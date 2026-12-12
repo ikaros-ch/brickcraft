@@ -1,0 +1,45 @@
+# Build output and temp files
+/target/
+*.tmp
+*.bak
+*~
+*.rs.bk
+
+# Generated pictures and test results
+/shots/
+
+# Third-party binaries (e.g. patcher2/Patcher.exe: not part of this program)
+/patcher2/
+*.exe
+*.dll
+*.pdb
+
+# Personal models and Studio files
+*.io
+*.ldr
+*.mpd
+*.lxfml
+*.ins
+CustomParts/
+
+# Copied Studio or LDraw library files
+ldraw/
+LDraw/
+parts/
+p/
+complete.zip
+LDConfig*.ldr
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+
+# Private working notes (kept locally, not published)
+NEXT_SESSION.md
+MECHANICS.md
+FEATURES.md
+mechanics.json
+

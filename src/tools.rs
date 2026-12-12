@@ -1,0 +1,1775 @@
+//! The top toolbar (Select, Hinge, Move, Clone, Hide, Connect | Collision, Snap, Grid |
+//! Render, Stability, Instruction | Mosaic), its options strip, the on-piece handles and the
+//! selected-piece status line. Every edit goes through `push_undo`.
+
+use crate::ldraw::*;
+use crate::render::{self, Look};
+use crate::{export, App, Mode, BRICK, PLATE, STUD};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2 as EVec2};
+use glam::{Mat4, Quat, Vec3};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Select,
+    Hinge,
+    Move,
+    Clone,
+    Hide,
+    Connect,
+    Render,
+    Stability,
+    Instruction,
+    Mosaic,
+    Measure,
+    /// Paint bucket (the Color Palette's): click parts to give them the current colour.
+    Paint,
+    /// Eyedropper: click a part to make its colour the current one.
+    Eyedrop,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SelectMode {
+    Single,
+    Connected,
+    SameColour,
+    SamePart,
+    SamePartColour,
+}
+
+impl SelectMode {
+    pub const ALL: [SelectMode; 5] = [SelectMode::Single, SelectMode::Connected, SelectMode::SameColour, SelectMode::SamePart, SelectMode::SamePartColour];
+    pub fn label(self) -> &'static str {
+        match self {
+            SelectMode::Single => "Single",
+            SelectMode::Connected => "Connected",
+            SelectMode::SameColour => "Same colour",
+            SelectMode::SamePart => "Same part",
+            SelectMode::SamePartColour => "Same part + colour",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GridSize {
+    Coarse,
+    Medium,
+    MediumPlate,
+    Fine,
+}
+
+impl GridSize {
+    pub const ALL: [GridSize; 4] = [GridSize::Coarse, GridSize::Medium, GridSize::MediumPlate, GridSize::Fine];
+    /// (horizontal step, vertical step) in LDU: Studio's GridExtensions table (Coarse 20/24,
+    /// Medium 10/12, Medium plate 10/8, Fine 1/1). Arrows move by the first, Page Up/Down by
+    /// the second (KeyboardShortCutManager::HandleMove).
+    pub fn steps(self) -> (f32, f32) {
+        match self {
+            GridSize::Coarse => (STUD, BRICK),
+            GridSize::Medium => (STUD / 2.0, BRICK / 2.0),
+            GridSize::MediumPlate => (STUD / 2.0, PLATE),
+            GridSize::Fine => (1.0, 1.0),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            GridSize::Coarse => "Coarse (1 stud / 1 brick)",
+            GridSize::Medium => "Medium (½ stud / ½ brick)",
+            GridSize::MediumPlate => "Medium (½ stud / 1 plate)",
+            GridSize::Fine => "Fine (1 LDraw unit)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColourSet {
+    Basic,
+    Greys,
+    AllSolid,
+}
+
+impl ColourSet {
+    pub fn label(self) -> &'static str {
+        match self {
+            ColourSet::Basic => "Basic colours",
+            ColourSet::Greys => "Black, greys and white",
+            ColourSet::AllSolid => "All solid colours",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RenderBg {
+    White,
+    LightGrey,
+    Dark,
+    Transparent,
+}
+
+impl RenderBg {
+    pub fn rgba(self) -> [u8; 4] {
+        match self {
+            RenderBg::White => [255, 255, 255, 255],
+            RenderBg::LightGrey => [235, 238, 242, 255],
+            RenderBg::Dark => [38, 40, 44, 255],
+            RenderBg::Transparent => [255, 255, 255, 0],
+        }
+    }
+}
+
+/// Handles drawn on the selection: the pivot, axis arrows, and Studio's rotate arcs (one per
+/// axis; `true` is the end that turns the part the positive way about that axis).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Handle {
+    Cube,
+    Axis(usize),
+    Ring(usize, bool),
+}
+
+pub struct RingDrag {
+    axis: usize,
+    pivot: Vec3,
+    start_doc: Document,
+    starts: Vec<(usize, Mat4)>,
+    start_mouse: Pos2,
+    /// Degrees turned so far (what the label shows).
+    pub applied: f32,
+}
+
+pub struct HandleDrag {
+    axis: usize,
+    start_doc: Document,
+    starts: Vec<(usize, Mat4)>,
+    start_mouse: Pos2,
+    applied: f32,
+}
+
+pub struct Tools {
+    pub tool: Tool,
+    pub select_mode: SelectMode,
+    pub collisions_on: bool,
+    pub snap_on: bool,
+    pub grid_on: bool,
+    pub grid: GridSize,
+    /// 0 = X, 1 = Y (up), 2 = Z.
+    pub axis: usize,
+    pub hinge_angle: f32,
+    /// Rotate left / right: degrees per click (any angle).
+    pub turn_angle: f32,
+    /// Dragging along a rotate arc turns the selection freely.
+    pub ring_drag: Option<RingDrag>,
+    /// Hinge pivot: the connector joining the selection to the rest (Studio's hinge tool)
+    /// instead of the selection's centre.
+    pub hinge_on_joint: bool,
+    pub move_offset: f32,
+    pub clone_stack: bool,
+    pub clone_offset: [f32; 3],
+    pub connect_first: Option<(usize, Conn)>,
+    pub render_bg: RenderBg,
+    pub render_scale: u32,
+    pub unstable: Option<HashSet<usize>>,
+    /// Clutch-power test result: the colour of every visible part by its index in
+    /// `instances` (marks or Trans-Clear), and the number of warnings and cautions.
+    pub clutch: Option<(HashMap<usize, u32>, usize, usize)>,
+    /// Centre-of-mass test result, one entry per connected structure (part indices are into
+    /// `instances`).
+    pub tipping: Option<Vec<crate::clutch::Tipping>>,
+    pub mosaic_img: Option<image::RgbaImage>,
+    pub mosaic_name: String,
+    pub mosaic_width: u32,
+    pub mosaic_set: ColourSet,
+    pub mosaic_tiles: bool,
+    pub box_start: Option<Pos2>,
+    pub handle_drag: Option<HandleDrag>,
+    pub replace_mode: bool,
+    pub buttons_drawn: usize,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Tools {
+            tool: Tool::Select,
+            select_mode: SelectMode::Single,
+            collisions_on: true,
+            snap_on: true,
+            grid_on: true,
+            grid: GridSize::Medium,
+            axis: 1,
+            hinge_angle: 90.0,
+            turn_angle: 90.0,
+            ring_drag: None,
+            hinge_on_joint: false,
+            move_offset: STUD,
+            clone_stack: true,
+            clone_offset: [STUD, 0.0, 0.0],
+            connect_first: None,
+            render_bg: RenderBg::White,
+            render_scale: 2,
+            unstable: None,
+            clutch: None,
+            tipping: None,
+            mosaic_img: None,
+            mosaic_name: String::new(),
+            mosaic_width: 32,
+            mosaic_set: ColourSet::Basic,
+            mosaic_tiles: false,
+            box_start: None,
+            handle_drag: None,
+            replace_mode: false,
+            buttons_drawn: 0,
+        }
+    }
+}
+
+/// World direction for a user-facing axis: X, Y (up = LDraw -Y), Z.
+pub fn axis_dir(a: usize) -> Vec3 {
+    [Vec3::X, Vec3::NEG_Y, Vec3::Z][a.min(2)]
+}
+
+/// Axis to turn about so a positive angle is clockwise seen from the +X side, from above,
+/// and from the +Z side. LDraw's Y points down, so "clockwise from above" is +angle about +Y.
+pub fn hinge_axis(a: usize) -> Vec3 {
+    [Vec3::NEG_X, Vec3::Y, Vec3::NEG_Z][a.min(2)]
+}
+
+/// Studio's handle colours: X orange, Y (up) cyan, Z green.
+const AXIS_COLOURS: [Color32; 3] = [Color32::from_rgb(245, 120, 70), Color32::from_rgb(60, 205, 235), Color32::from_rgb(150, 215, 80)];
+/// The pivot marker: Studio's yellow hexagon.
+const PIVOT_COLOUR: Color32 = Color32::from_rgb(250, 215, 30);
+const AXIS_NAMES: [&str; 3] = ["X", "Y (up)", "Z"];
+
+// ---------------------------------------------------------------- icons
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Select,
+    Hinge,
+    Move,
+    Clone,
+    Hide,
+    Connect,
+    Collision,
+    Snap,
+    Grid,
+    Render,
+    Stability,
+    Instruction,
+    Mosaic,
+    Measure,
+}
+
+fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
+    (0..=n).map(|i| {
+        let a = a0 + (a1 - a0) * i as f32 / n as f32;
+        c + EVec2::new(a.cos(), a.sin()) * r
+    }).collect()
+}
+
+fn arrow_head(p: &egui::Painter, tip: Pos2, dir: EVec2, size: f32, col: Color32) {
+    let d = dir.normalized();
+    let n = EVec2::new(-d.y, d.x);
+    p.add(egui::Shape::convex_polygon(vec![tip, tip - d * size + n * size * 0.55, tip - d * size - n * size * 0.55], col, Stroke::NONE));
+}
+
+fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
+    let c = r.center();
+    let s = r.width() * 0.5 - 5.0;
+    let st = Stroke::new(1.7, col);
+    let at = |x: f32, y: f32| c + EVec2::new(x * s, y * s);
+    match icon {
+        Icon::Select => {
+            let pts = [(-0.55, -0.85), (-0.55, 0.6), (-0.18, 0.25), (0.08, 0.85), (0.32, 0.72), (0.06, 0.14), (0.52, 0.14)];
+            p.add(egui::Shape::closed_line(pts.iter().map(|q| at(q.0, q.1)).collect(), st));
+        }
+        Icon::Hinge => {
+            let pts = arc(c, s * 0.75, -3.6, 0.2, 20);
+            let (a, b) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+            p.add(egui::Shape::line(pts, st));
+            arrow_head(p, b, b - a, 5.0, col);
+            p.circle_filled(c, 2.2, col);
+        }
+        Icon::Move => {
+            for d in [EVec2::X, -EVec2::X, EVec2::Y, -EVec2::Y] {
+                p.line_segment([c, c + d * s], st);
+                arrow_head(p, c + d * s, d, 4.5, col);
+            }
+        }
+        Icon::Clone => {
+            p.rect_stroke(Rect::from_min_max(at(-0.8, -0.8), at(0.3, 0.3)), 1.5, st, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(at(-0.3, -0.3), at(0.8, 0.8)), 1.5, st, egui::StrokeKind::Middle);
+        }
+        Icon::Hide => {
+            p.add(egui::Shape::line(arc(at(0.0, 0.9), s * 1.25, -2.35, -0.79, 14), st));
+            p.add(egui::Shape::line(arc(at(0.0, -0.9), s * 1.25, 0.79, 2.35, 14), st));
+            p.circle_filled(c, s * 0.3, col);
+            p.line_segment([at(-0.85, 0.85), at(0.85, -0.85)], Stroke::new(2.0, col));
+        }
+        Icon::Connect => {
+            p.circle_stroke(at(-0.55, 0.45), s * 0.3, st);
+            p.circle_filled(at(0.55, -0.45), s * 0.3, col);
+            p.line_segment([at(-0.3, 0.25), at(0.3, -0.25)], st);
+        }
+        Icon::Collision => {
+            p.circle_stroke(at(-0.3, 0.0), s * 0.6, st);
+            p.circle_stroke(at(0.3, 0.0), s * 0.6, st);
+        }
+        Icon::Snap => {
+            p.add(egui::Shape::line(arc(at(0.0, 0.1), s * 0.55, 0.0, std::f32::consts::PI, 12), Stroke::new(3.0, col)));
+            p.line_segment([at(-0.55, 0.1), at(-0.55, -0.75)], Stroke::new(3.0, col));
+            p.line_segment([at(0.55, 0.1), at(0.55, -0.75)], Stroke::new(3.0, col));
+        }
+        Icon::Grid => {
+            for k in [-0.8, -0.27, 0.27, 0.8] {
+                p.line_segment([at(k, -0.8), at(k, 0.8)], Stroke::new(1.2, col));
+                p.line_segment([at(-0.8, k), at(0.8, k)], Stroke::new(1.2, col));
+            }
+        }
+        Icon::Render => {
+            p.rect_stroke(Rect::from_min_max(at(-0.85, -0.45), at(0.85, 0.7)), 2.0, st, egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(at(-0.35, -0.7), at(0.2, -0.45)), 1.0, col);
+            p.circle_stroke(at(0.0, 0.12), s * 0.32, st);
+        }
+        Icon::Stability => {
+            p.rect_stroke(Rect::from_min_max(at(-0.55, -0.15), at(0.55, 0.5)), 1.0, st, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(at(-0.3, -0.8), at(0.3, -0.15)), 1.0, st, egui::StrokeKind::Middle);
+            p.line_segment([at(-0.9, 0.75), at(0.9, 0.75)], Stroke::new(2.0, col));
+        }
+        Icon::Instruction => {
+            p.rect_stroke(Rect::from_min_max(at(-0.65, -0.85), at(0.65, 0.85)), 1.5, st, egui::StrokeKind::Middle);
+            for y in [-0.45, -0.05, 0.35] {
+                p.line_segment([at(-0.4, y), at(0.4, y)], Stroke::new(1.2, col));
+            }
+        }
+        Icon::Measure => {
+            p.rect_stroke(Rect::from_min_max(at(-0.95, -0.35), at(0.95, 0.35)), 1.0, st, egui::StrokeKind::Middle);
+            for (k, x) in [-0.6f32, -0.2, 0.2, 0.6].iter().enumerate() {
+                let len = if k % 2 == 0 { 0.0 } else { 0.15 };
+                p.line_segment([at(*x, -0.35), at(*x, -len)], Stroke::new(1.2, col));
+            }
+        }
+        Icon::Mosaic => {
+            let cols = [
+                Color32::from_rgb(200, 40, 40), Color32::from_rgb(250, 200, 10), Color32::from_rgb(30, 90, 170),
+                Color32::from_rgb(0, 133, 43), Color32::from_rgb(244, 244, 244), Color32::from_rgb(214, 121, 35),
+                Color32::from_rgb(27, 42, 52), Color32::from_rgb(151, 203, 217), Color32::from_rgb(160, 165, 169),
+            ];
+            for (k, cc) in cols.iter().enumerate() {
+                let (i, j) = ((k % 3) as f32, (k / 3) as f32);
+                let m = at(-0.9 + i * 0.62, -0.9 + j * 0.62);
+                p.rect_filled(Rect::from_min_size(m, EVec2::splat(s * 0.56)), 1.0, *cc);
+            }
+        }
+    }
+}
+
+/// A toolbar button like the original's: the icon with the tool's name under it (the name is
+/// the tooltip's first words, before the colon).
+fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
+    let label = tip.split(':').next().unwrap_or("").trim();
+    let width = (label.chars().count() as f32 * 6.6 + 12.0).max(44.0);
+    let (full, resp) = ui.allocate_exact_size(EVec2::new(width, 46.0), Sense::click());
+    let r = Rect::from_center_size(Pos2::new(full.center().x, full.top() + 16.0), EVec2::splat(28.0));
+    let accent = ui.visuals().selection.bg_fill;
+    let bg = if on {
+        accent
+    } else if resp.hovered() {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(full, 4.0, bg);
+    let col = if on { Color32::WHITE } else { ui.visuals().text_color() };
+    paint_icon(ui.painter(), r, icon, col);
+    ui.painter().text(Pos2::new(full.center().x, full.bottom() - 7.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), col);
+    resp.on_hover_text(tip)
+}
+
+// ---------------------------------------------------------------- the toolbar
+
+impl App {
+    pub fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let mut n = 0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let t = self.tools.tool;
+            let pick = |ui: &mut egui::Ui, icon, tool, tip: &str, n: &mut usize| {
+                *n += 1;
+                icon_button(ui, icon, t == tool, tip).clicked().then_some(tool)
+            };
+            let mut chosen = None;
+            chosen = chosen.or(pick(ui, Icon::Select, Tool::Select, "Select: click, Shift/Ctrl+click to add, drag on empty space to box-select", &mut n));
+            egui::ComboBox::from_id_salt("select-mode").width(84.0).selected_text(self.tools.select_mode.label()).show_ui(ui, |ui| {
+                for m in SelectMode::ALL {
+                    ui.selectable_value(&mut self.tools.select_mode, m, m.label());
+                }
+            }).response.on_hover_text("Select mode");
+            chosen = chosen.or(pick(ui, Icon::Hinge, Tool::Hinge, "Hinge: rotate the selection about an axis by a typed angle or 90°/45° steps", &mut n));
+            chosen = chosen.or(pick(ui, Icon::Move, Tool::Move, "Move: move the selection along an axis (arrow keys or a typed offset)", &mut n));
+            chosen = chosen.or(pick(ui, Icon::Clone, Tool::Clone, "Clone: duplicate the selection with an offset", &mut n));
+            chosen = chosen.or(pick(ui, Icon::Hide, Tool::Hide, "Hide: click parts to hide them; Show all brings them back", &mut n));
+            chosen = chosen.or(pick(ui, Icon::Connect, Tool::Connect, "Connect: click a connector on one part, then one on another part to join them", &mut n));
+            ui.separator();
+            n += 3;
+            if icon_button(ui, Icon::Collision, self.tools.collisions_on, "Collision: show overlapping parts and collision warnings").clicked() {
+                self.tools.collisions_on = !self.tools.collisions_on;
+                self.mesh_dirty = true;
+            }
+            if icon_button(ui, Icon::Snap, self.tools.snap_on, "Snap: snap parts to studs, pin and axle holes while placing and dragging").clicked() {
+                self.tools.snap_on = !self.tools.snap_on;
+            }
+            if icon_button(ui, Icon::Grid, self.tools.grid_on, "Grid: round positions to the grid").clicked() {
+                self.tools.grid_on = !self.tools.grid_on;
+            }
+            egui::ComboBox::from_id_salt("grid-size").width(70.0).selected_text(format!("{:?}", self.tools.grid)).show_ui(ui, |ui| {
+                for g in GridSize::ALL {
+                    ui.selectable_value(&mut self.tools.grid, g, g.label());
+                }
+            }).response.on_hover_text("Grid size");
+            ui.separator();
+            chosen = chosen.or(pick(ui, Icon::Render, Tool::Render, "Render: export a picture of the current view", &mut n));
+            chosen = chosen.or(pick(ui, Icon::Stability, Tool::Stability, "Stability: mark parts that aren't attached to the main build", &mut n));
+            chosen = chosen.or(pick(ui, Icon::Instruction, Tool::Instruction, "Instruction: step-by-step view and PDF export", &mut n));
+            ui.separator();
+            chosen = chosen.or(pick(ui, Icon::Mosaic, Tool::Mosaic, "Mosaic: turn a picture into a flat plate mosaic", &mut n));
+            chosen = chosen.or(pick(ui, Icon::Measure, Tool::Measure, "Measure: click two points (studs, holes or surfaces) to see the distance", &mut n));
+            if let Some(tool) = chosen {
+                self.set_tool(tool);
+            }
+        });
+        self.tools.buttons_drawn = n;
+        self.tool_strip(ui);
+    }
+
+
+    /// Options for the active tool, in one row under the toolbar.
+    fn tool_strip(&mut self, ui: &mut egui::Ui) {
+        let axis_pick = |ui: &mut egui::Ui, axis: &mut usize| {
+            for (k, name) in AXIS_NAMES.iter().enumerate() {
+                ui.selectable_value(axis, k, egui::RichText::new(*name).color(AXIS_COLOURS[k]));
+            }
+        };
+        match self.tools.tool {
+            Tool::Select => {}
+            Tool::Hinge => {
+                ui.horizontal(|ui| {
+                    ui.label("Hinge about");
+                    axis_pick(ui, &mut self.tools.axis);
+                    ui.separator();
+                    ui.label("Pivot");
+                    ui.selectable_value(&mut self.tools.hinge_on_joint, false, "Selection centre");
+                    ui.selectable_value(&mut self.tools.hinge_on_joint, true, "Joint").on_hover_text(
+                        "Turn about the pin, axle or stud joining the selection to the rest of the model, along that connector's own axis",
+                    );
+                    ui.separator();
+                    for (label, a) in [("-90°", -90.0), ("-45°", -45.0), ("+45°", 45.0), ("+90°", 90.0)] {
+                        if ui.button(label).clicked() {
+                            self.hinge(a);
+                        }
+                    }
+                    ui.separator();
+                    ui.add(egui::DragValue::new(&mut self.tools.hinge_angle).suffix("°").range(-360.0..=360.0).speed(1.0));
+                    if ui.button("Apply angle").clicked() {
+                        self.ed.hinge(self.ed.tools.hinge_angle);
+                    }
+                    ui.label("Positive turns clockwise as seen from the axis' + side (from above for Y). ← / → keys step 90°, Shift 45°.");
+                });
+            }
+            Tool::Move => {
+                ui.horizontal(|ui| {
+                    ui.label("Move along");
+                    axis_pick(ui, &mut self.tools.axis);
+                    ui.separator();
+                    ui.add(egui::DragValue::new(&mut self.tools.move_offset).suffix(" LDU").speed(1.0));
+                    if ui.button("-").clicked() {
+                        self.ed.move_along(self.ed.tools.axis, -self.ed.tools.move_offset);
+                    }
+                    if ui.button("+").clicked() {
+                        self.ed.move_along(self.ed.tools.axis, self.ed.tools.move_offset);
+                    }
+                    ui.label("Arrow keys move by this offset (20 LDU = 1 stud, 8 = 1 plate).");
+                });
+            }
+            Tool::Clone => {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.tools.clone_stack, "Stack on top");
+                    if !self.tools.clone_stack {
+                        ui.label("Offset X / Y (up) / Z:");
+                        for v in self.tools.clone_offset.iter_mut() {
+                            ui.add(egui::DragValue::new(v).speed(1.0));
+                        }
+                    }
+                    if ui.button("Clone selection  (Ctrl+D)").clicked() {
+                        self.clone_selected();
+                    }
+                });
+            }
+            Tool::Hide => {
+                ui.horizontal(|ui| {
+                    if ui.button("Hide selection").clicked() {
+                        let sel = self.selection.clone();
+                        self.set_hidden(&sel, true);
+                    }
+                    if ui.button("Hide others").clicked() {
+                        let keep: HashSet<usize> = self.selection.iter().copied().collect();
+                        let others: Vec<usize> = self.instances.iter().map(|i| i.line).filter(|l| !keep.contains(l)).collect();
+                        self.set_hidden(&others, true);
+                    }
+                    if ui.button("Show all").clicked() {
+                        self.show_all();
+                    }
+                    ui.label(format!("{} hidden. Click a part to hide it.", self.hidden_count()));
+                });
+            }
+            Tool::Connect => {
+                ui.horizontal(|ui| {
+                    ui.label(match &self.tools.connect_first {
+                        None => "Click a connector (dot) on the part to move.".to_string(),
+                        Some((l, c)) => format!("Picked a {:?} on line {}. Now click a matching connector on another part.", c.kind, l + 1),
+                    });
+                    if self.tools.connect_first.is_some() && ui.button("Cancel").clicked() {
+                        self.tools.connect_first = None;
+                    }
+                    ui.label("Dots: yellow stud, blue anti-stud, green pin/axle, purple hole.");
+                });
+            }
+            Tool::Render => {
+                // Every render setting is in the render window.
+                ui.horizontal_wrapped(|ui| self.photo_controls(ui));
+            }
+            Tool::Stability => {
+                ui.horizontal(|ui| {
+                    if ui.button("Detached sections").on_hover_text("Mark parts not attached to the main build").clicked() {
+                        self.run_stability();
+                    }
+                    if ui.button("Stability test").on_hover_text("Studio's stability test: will each structure tip over (centre of mass over its floor), and how well each joint holds what hangs on it (clutch power)").clicked() {
+                        self.run_clutch_test();
+                    }
+                    if ui.button("Clear marks").clicked() {
+                        self.tools.unstable = None;
+                        self.tools.clutch = None;
+                        self.tools.tipping = None;
+                        self.mesh_dirty = true;
+                    }
+                    let n = self.tools.unstable.as_ref().map(|u| u.len());
+                    let tips = self.tools.tipping.as_ref().map(|t| t.iter().filter(|t| t.tips()).count()).unwrap_or(0);
+                    let tip_text = match tips {
+                        0 => "Balanced".to_string(),
+                        n => format!("{n} structure(s) tip over (red floor)"),
+                    };
+                    ui.label(match (n, &self.tools.clutch) {
+                        (_, Some((_, 0, 0))) => format!("{tip_text}; clutch power: every joint holds."),
+                        (_, Some((_, w, c))) => format!("{tip_text}; clutch power: {w} warning(s) in red, {c} caution(s) in pink; the rest is clear."),
+                        (Some(0), _) => "Every visible part is attached to the main build.".to_string(),
+                        (Some(n), _) => format!("{n} part(s) marked in yellow: not attached to the main build."),
+                        (None, None) => "Not run yet.".to_string(),
+                    });
+                });
+            }
+            Tool::Instruction => {
+                ui.horizontal(|ui| {
+                    if ui.button("Export PDF…").clicked() {
+                        self.export_pdf();
+                    }
+                    if ui.button("Back to Build").clicked() {
+                        self.mode = Mode::Build;
+                        self.set_tool(Tool::Select);
+                    }
+                    ui.label("Use < > or the arrow keys to page through the steps.");
+                });
+            }
+            Tool::Paint => {
+                ui.label(format!("Paint bucket: click parts to make them {}. Esc or Select to stop.", self.lib.colours.name(self.cur_color)));
+            }
+            Tool::Eyedrop => {
+                ui.label("Eyedropper: click a part to take its colour.");
+            }
+            Tool::Measure => {
+                ui.horizontal(|ui| {
+                    ui.label(match self.measured() {
+                        Some(d) => crate::features::measure_text(d),
+                        None => "Click two points: a stud, hole or other connector snaps exactly; otherwise the part surface or the ground.".into(),
+                    });
+                    if !self.features.measure.is_empty() && ui.button("Clear").clicked() {
+                        self.features.measure.clear();
+                    }
+                });
+            }
+            Tool::Mosaic => {
+                ui.horizontal(|ui| {
+                    if ui.button("Choose picture…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "gif"]).pick_file() {
+                            match image::open(&p) {
+                                Ok(img) => {
+                                    self.tools.mosaic_img = Some(img.into_rgba8());
+                                    self.tools.mosaic_name = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                                }
+                                Err(e) => self.status = format!("Could not open the picture: {e}"),
+                            }
+                        }
+                    }
+                    ui.label(if self.tools.mosaic_name.is_empty() { "no picture" } else { &self.tools.mosaic_name });
+                    ui.separator();
+                    ui.add(egui::Slider::new(&mut self.tools.mosaic_width, 8..=96).text("studs wide"));
+                    egui::ComboBox::from_id_salt("mosaic-set").selected_text(self.tools.mosaic_set.label()).show_ui(ui, |ui| {
+                        for c in [ColourSet::Basic, ColourSet::Greys, ColourSet::AllSolid] {
+                            ui.selectable_value(&mut self.tools.mosaic_set, c, c.label());
+                        }
+                    });
+                    ui.checkbox(&mut self.tools.mosaic_tiles, "Tiles (smooth)");
+                    if ui.add_enabled(self.tools.mosaic_img.is_some(), egui::Button::new("Create mosaic")).clicked() {
+                        let img = self.tools.mosaic_img.clone().unwrap();
+                        let n = self.ed.make_mosaic(&img, self.ed.tools.mosaic_width, self.ed.tools.mosaic_set, self.ed.tools.mosaic_tiles);
+                        self.status = format!("Mosaic placed: {n} parts in a new step");
+                    }
+                });
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ grid & helpers
+
+
+
+
+
+
+    // ------------------------------------------------------------ Select
+
+
+
+
+    // ------------------------------------------------------------ Hinge / Move / Clone
+
+
+
+
+    // ------------------------------------------------------------ Hide
+
+
+
+    // ------------------------------------------------------------ Connect
+
+
+
+
+
+    // ------------------------------------------------------------ Render / Stability / Instruction
+
+
+
+
+
+    // ------------------------------------------------------------ Mosaic
+
+
+
+    // ------------------------------------------------------------ handles on the selection
+
+
+
+
+
+
+
+
+
+
+    // ------------------------------------------------------------ 3D view input
+
+    /// Mouse handling in the 3D view while building.
+    pub fn view_input(&mut self, resp: &egui::Response, hover: Option<Pos2>, shift: bool, ctrl: bool) {
+        if let (Some(name), Some(p)) = (self.placing.clone(), hover) {
+            let g = self.ed.snap(&name, self.ed.place_rot, p, None, &[]);
+            if g != self.ghost {
+                self.ghost = g;
+                self.mesh_dirty = true;
+            }
+        }
+        let press = resp.interact_pointer_pos();
+        if self.placing.is_some() {
+            if resp.clicked() {
+                self.place_ghost();
+            } else if resp.secondary_clicked() {
+                self.placing = None;
+                self.ghost = None;
+                self.mesh_dirty = true;
+            }
+            return;
+        }
+        let tool = self.tools.tool;
+        if resp.clicked() {
+            if let Some(p) = press {
+                match tool {
+                    Tool::Hide => {
+                        let (o, d) = self.ray_at(p);
+                        if let Some((l, _, _)) = self.pick(o, d) {
+                            self.set_hidden(&[l], true);
+                        }
+                    }
+                    Tool::Connect => {
+                        self.connect_click(p);
+                    }
+                    Tool::Measure => self.measure_click(p),
+                    Tool::Paint | Tool::Eyedrop => {
+                        let (o, d) = self.ray_at(p);
+                        if let Some((l, _, _)) = self.pick(o, d) {
+                            if tool == Tool::Paint {
+                                let keep = std::mem::replace(&mut self.selection, vec![l]);
+                                let c = self.cur_color;
+                                self.set_selection_color(c);
+                                self.selection = keep;
+                            } else if let Some(c) = self.doc.part(l).map(|q| q.color) {
+                                self.cur_color = c;
+                                self.status = format!("Current colour: {}", self.lib.colours.name(c));
+                                self.set_tool(Tool::Select);
+                            }
+                        }
+                    }
+                    _ => match self.handle_at(p) {
+                        Some(Handle::Ring(a, positive)) => self.ring_turn(a, positive, shift),
+                        Some(_) => {}
+                        None => self.click_select(p, shift || ctrl),
+                    },
+                }
+            }
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
+            if let Some(p) = press {
+                match self.handle_at(p) {
+                    Some(Handle::Axis(a)) => self.start_axis_drag(a, p),
+                    Some(Handle::Cube) => {
+                        if let Some(&l) = self.selection.first() {
+                            let m = self.doc.part(l).map(|q| q.m).unwrap_or(Mat4::IDENTITY);
+                            let grab = m.inverse().transform_point3(self.pivot_world());
+                            self.start_part_drag(l, grab);
+                        }
+                    }
+                    Some(Handle::Ring(a, _)) => self.start_ring_drag(a, p),
+                    None => {
+                        let (o, d) = self.ray_at(p);
+                        match self.pick(o, d) {
+                            Some((l, _, local)) => self.start_part_drag(l, local),
+                            None => self.tools.box_start = Some(p),
+                        }
+                    }
+                }
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let Some(p) = hover.or(press) {
+                if self.tools.ring_drag.is_some() {
+                    self.update_ring_drag(p, shift);
+                } else if self.tools.handle_drag.is_some() {
+                    self.update_axis_drag(p);
+                } else if self.drag.is_some() {
+                    self.update_part_drag(p);
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            self.finish_axis_drag();
+            self.finish_ring_drag();
+            if let Some(d) = self.drag.take() {
+                if d.moved {
+                    self.push_undo_doc(d.start_doc);
+                    self.changed();
+                }
+            }
+            if let Some(a) = self.tools.box_start.take() {
+                if let Some(b) = hover.or(press) {
+                    self.box_select(Rect::from_two_pos(a, b), shift || ctrl);
+                }
+            }
+        }
+    }
+
+    pub fn start_part_drag(&mut self, line: usize, grab_local: Vec3) {
+        if !self.selection.contains(&line) {
+            self.selection = vec![line];
+        }
+        let start = self.selection.iter().filter_map(|s| self.doc.part(*s).map(|p| (*s, p.m))).collect();
+        self.drag = Some(crate::Drag { line, start_doc: self.doc.clone(), start, grab_local, moved: false });
+        self.mesh_dirty = true;
+    }
+
+    /// Dragging parts: with Snap on they jump to matching connectors (or the ground grid);
+    /// with Snap off they slide level, rounded to the grid.
+    pub fn update_part_drag(&mut self, p: Pos2) {
+        let Some(drag) = self.drag.as_ref() else { return };
+        let (line, grab) = (drag.line, drag.grab_local);
+        let Some(start_m) = drag.start.iter().find(|s| s.0 == line).map(|s| s.1) else { return };
+        let exclude: Vec<usize> = drag.start.iter().map(|s| s.0).collect();
+        let new_m = if self.tools.snap_on {
+            let name = self.doc.part(line).unwrap().name.clone();
+            let rot = Mat4::from_cols(start_m.x_axis, start_m.y_axis, start_m.z_axis, glam::Vec4::W);
+            self.snap(&name, rot, p, Some(grab), &exclude)
+        } else {
+            let g = start_m.transform_point3(grab);
+            let (o, d) = self.ray_at(p);
+            (d.y.abs() > 1e-6).then(|| {
+                let t = (g.y - o.y) / d.y;
+                let hit = o + d * t;
+                let mut delta = hit - g;
+                delta.y = 0.0;
+                if self.tools.grid_on {
+                    let s = self.grid_steps().0;
+                    delta.x = (delta.x / s).round() * s;
+                    delta.z = (delta.z / s).round() * s;
+                }
+                Mat4::from_translation(delta) * start_m
+            })
+        };
+        let Some(new_m) = new_m else { return };
+        let delta = new_m * start_m.inverse();
+        if self.doc.part(line).unwrap().m.abs_diff_eq(new_m, 1e-4) {
+            return;
+        }
+        let starts = self.drag.as_ref().unwrap().start.clone();
+        for (l, m0) in starts {
+            if let Some(pl) = self.doc.part_mut(l) {
+                pl.m = delta * m0;
+            }
+        }
+        self.drag.as_mut().unwrap().moved = true;
+        // Warnings are re-checked when the drag ends, not every frame.
+        let sm = self.sm();
+        self.instances = collect_instances(&self.doc, &sm);
+        self.mesh_dirty = true;
+    }
+
+    // ------------------------------------------------------------ selected-piece status line
+
+    pub fn selection_status(&mut self, ui: &mut egui::Ui) {
+        let sel: Vec<usize> = self.selection.iter().copied().filter(|l| self.doc.part(*l).is_some()).collect();
+        let Some(&first) = sel.first() else { return };
+        let p = self.doc.part(first).unwrap().clone();
+        let g = self.lib.part(&p.name);
+        let b = g.body();
+        let (w, d, h) = ((b.max.x - b.min.x) / STUD, (b.max.z - b.min.z) / STUD, b.max.y - b.min.y);
+        let number = p.name.trim_end_matches(".dat").trim_end_matches(".DAT").to_string();
+        ui.horizontal(|ui| {
+            if sel.len() > 1 {
+                ui.strong(format!("{} parts selected", sel.len()));
+                ui.separator();
+            }
+            ui.strong(&number);
+            ui.label(&g.desc);
+            ui.separator();
+            ui.label(self.lib.colours.name(p.color));
+            ui.separator();
+            ui.label(format!("{} × {} studs, {} LDU high", fmt_num(d.min(w).round().max(0.0)), fmt_num(d.max(w).round()), fmt_num(h)));
+            ui.separator();
+            ui.label("Price: not available").on_hover_text("No price data is built in.");
+            ui.separator();
+            let shift = ui.input(|i| i.modifiers.shift);
+            let turn = self.tools.turn_angle.to_radians() * if shift { 0.5 } else { 1.0 };
+            if ui.button("Rotate left").on_hover_text("Counter-clockwise seen from above by the angle beside (Shift: half)").clicked() {
+                self.rotate_selection(Vec3::Y, -turn);
+            }
+            ui.add(egui::DragValue::new(&mut self.tools.turn_angle).range(0.1..=360.0).speed(0.5).suffix("°")).on_hover_text("Any angle: type it or drag. Dragging a rotate arc on the part also turns it freely");
+            if ui.button("Rotate right").on_hover_text("Clockwise seen from above by the angle beside (Shift: half)").clicked() {
+                self.rotate_selection(Vec3::Y, turn);
+            }
+            ui.separator();
+            if ui.link("Find alternative bricks").on_hover_text("Shows parts with the same name pattern in the palette").clicked() {
+                self.search = g.desc.split_whitespace().collect::<Vec<_>>().join(" ");
+                self.pal.name = crate::studiopal::MAIN.into();
+                self.pal.cat = None;
+            }
+            if ui.link("Find compatible bricks").on_hover_text("Shows parts with the same footprint in the palette").clicked() {
+                self.search = format!("{} x {}", fmt_num(d.min(w).round()), fmt_num(d.max(w).round()));
+                self.pal.name = crate::studiopal::MAIN.into();
+                self.pal.cat = None;
+            }
+            if ui.link("Replace").on_hover_text("Then pick the new part in the palette").clicked() {
+                self.tools.replace_mode = true;
+                self.status = "Replace: pick the new part in the palette (Esc cancels).".into();
+            }
+            if ui.link("Copy").clicked() {
+                self.copy();
+                self.status = format!("Copied {} part(s); Ctrl+V pastes.", sel.len());
+            }
+            if ui.link("Mirror").on_hover_text("Mirror-image copy across the selection's centre").clicked() {
+                self.mirror_selection();
+            }
+        });
+    }
+
+
+}
+
+
+impl crate::editor::Editor {
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tools.tool = tool;
+        self.tools.connect_first = None;
+        self.placing = None;
+        self.ghost = None;
+        match tool {
+            Tool::Instruction => self.open_instructions(),
+            _ if self.mode == Mode::Instructions => self.mode = Mode::Build,
+            _ => {}
+        }
+        if tool == Tool::Stability {
+            self.run_stability();
+        }
+        self.mesh_dirty = true;
+    }
+
+    /// Horizontal and vertical step for moves (1 LDU each with the grid off).
+    pub fn grid_steps(&self) -> (f32, f32) {
+        if self.tools.grid_on { self.tools.grid.steps() } else { (1.0, 1.0) }
+    }
+
+    pub fn hidden_count(&self) -> usize {
+        self.doc.lines.iter().filter(|l| matches!(l, Line::Part(p) if p.hidden)).count()
+    }
+
+    /// Lines with any part drawn in red when collision display is on.
+    pub fn colliding_lines(&self) -> HashSet<usize> {
+        if !self.tools.collisions_on {
+            return HashSet::new();
+        }
+        self.warnings.iter().filter(|w| w.kind == "Collision").flat_map(|w| w.lines.iter().copied()).collect()
+    }
+
+    pub fn look_for(&self, line: usize, selected: &HashSet<usize>, colliding: &HashSet<usize>) -> Look {
+        if selected.contains(&line) {
+            Look::Selected
+        } else if colliding.contains(&line) {
+            Look::Colliding
+        } else if self.tools.unstable.as_ref().is_some_and(|u| u.contains(&line)) {
+            Look::Unstable
+        } else {
+            Look::Normal
+        }
+    }
+
+    /// Look of `self.instances[idx]`: as `look_for` its line, then the clutch-power colour
+    /// (parts inside a submodel share their line, so the test's marks go by instance).
+    pub fn look_at(&self, idx: usize, selected: &HashSet<usize>, colliding: &HashSet<usize>) -> Look {
+        let Some(i) = self.instances.get(idx) else { return Look::Normal };
+        match self.look_for(i.line, selected, colliding) {
+            Look::Normal => match self.tools.clutch.as_ref().and_then(|c| c.0.get(&idx)) {
+                Some(code) => Look::Paint(*code),
+                None => Look::Normal,
+            },
+            l => l,
+        }
+    }
+
+    /// Clutch-power colour of the first part drawn for document line `line`.
+    pub fn clutch_colour(&self, line: usize) -> Option<u32> {
+        let idx = self.instances.iter().position(|i| i.line == line)?;
+        self.tools.clutch.as_ref()?.0.get(&idx).copied()
+    }
+
+    pub fn visible_instances(&self) -> Vec<Instance> {
+        self.instances.iter().filter(|i| self.visible(i)).cloned().collect()
+    }
+
+    /// Lines picked by one click on `line`, following the select mode.
+    pub fn select_group(&mut self, line: usize) -> Vec<usize> {
+        let Some(p) = self.doc.part(line).cloned() else { return vec![] };
+        let vis = self.visible_instances();
+        let mut out: BTreeSet<usize> = BTreeSet::new();
+        match self.tools.select_mode {
+            SelectMode::Single => {
+                out.insert(line);
+            }
+            SelectMode::Connected => {
+                let (roots, _) = connectivity(&mut self.lib, &vis);
+                let mine: HashSet<usize> = vis.iter().zip(&roots).filter(|(i, _)| i.line == line).map(|(_, r)| *r).collect();
+                out.extend(vis.iter().zip(&roots).filter(|(_, r)| mine.contains(r)).map(|(i, _)| i.line));
+            }
+            mode => {
+                for i in &vis {
+                    if let Some(q) = self.doc.part(i.line) {
+                        let same_part = q.name.eq_ignore_ascii_case(&p.name);
+                        let same_col = q.color == p.color;
+                        let take = match mode {
+                            SelectMode::SameColour => same_col,
+                            SelectMode::SamePart => same_part,
+                            _ => same_part && same_col,
+                        };
+                        if take {
+                            out.insert(i.line);
+                        }
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// A click in the 3D view: pick, then replace (or with `add`, toggle) the selection.
+    pub fn click_select(&mut self, pos: Pos2, add: bool) {
+        let (o, d) = self.ray_at(pos);
+        match self.pick(o, d) {
+            Some((l, _, _)) => {
+                let group = self.select_group(l);
+                if add {
+                    if group.iter().all(|g| self.selection.contains(g)) {
+                        self.selection.retain(|s| !group.contains(s));
+                    } else {
+                        for g in group {
+                            if !self.selection.contains(&g) {
+                                self.selection.push(g);
+                            }
+                        }
+                    }
+                } else {
+                    self.selection = group;
+                }
+            }
+            None if !add => self.selection.clear(),
+            None => {}
+        }
+        self.mesh_dirty = true;
+    }
+
+    /// Box select: every visible part whose centre is inside the screen rectangle.
+    pub fn box_select(&mut self, r: Rect, add: bool) {
+        if !add {
+            self.selection.clear();
+        }
+        for i in self.visible_instances() {
+            let c = i.m.transform_point3(self.lib.part(&i.name).bbox().center());
+            if let Some((p, _)) = self.to_screen(c) {
+                if r.contains(p) && !self.selection.contains(&i.line) {
+                    self.selection.push(i.line);
+                }
+            }
+        }
+        self.mesh_dirty = true;
+    }
+
+    /// Turn the selection by `deg`: about the chosen axis through its own centre, or (pivot
+    /// "Joint") about the connector joining it to the rest, as Studio's hinge tool does.
+    pub fn hinge(&mut self, deg: f32) {
+        if self.tools.hinge_on_joint && self.placing.is_none() {
+            match self.hinge_joint() {
+                Some((at, axis)) => {
+                    let r = Mat4::from_axis_angle(axis, deg.to_radians());
+                    self.transform_selection(Mat4::from_translation(at) * r * Mat4::from_translation(-at));
+                    self.status = format!("Turned {deg}° about the joint at ({:.0}, {:.0}, {:.0}).", at.x, -at.y, at.z);
+                    return;
+                }
+                None => self.status = "No joint between the selection and the rest: turned about the selection's centre.".into(),
+            }
+        }
+        self.rotate_selection(hinge_axis(self.tools.axis), deg.to_radians());
+    }
+
+    /// The connector the selection hangs on: (point, axis), the axis signed like the picked
+    /// hinge axis so + still turns clockwise from its + side. A pin or axle through a hole
+    /// wins over a stud (which turns about its own upright axis); the first one found in line
+    /// order otherwise.
+    pub fn hinge_joint(&mut self) -> Option<(Vec3, Vec3)> {
+        let sel: HashSet<usize> = self.selected_parts().into_iter().collect();
+        if sel.is_empty() {
+            return None;
+        }
+        let vis = self.visible_instances();
+        let (mine, rest): (Vec<&Instance>, Vec<&Instance>) = vis.iter().partition(|i| sel.contains(&i.line));
+        let theirs: Vec<Conn> = rest.iter().flat_map(|i| world_conns(&mut self.lib, i)).collect();
+        let mut stud: Option<(Vec3, Vec3)> = None;
+        let mut axial: Option<(Vec3, Vec3)> = None;
+        'outer: for i in mine {
+            for a in world_conns(&mut self.lib, i) {
+                for b in &theirs {
+                    if a.kind.axial() && (a.joins_axially(b) || b.joins_axially(&a)) {
+                        // The middle of where the two overlap along the shaft.
+                        let (a0, a1) = a.span_along(a.axis);
+                        let (b0, b1) = b.span_along(a.axis);
+                        let mid = (a0.max(b0) + a1.min(b1)) * 0.5;
+                        let at = a.pos + a.axis * (mid - a.pos.dot(a.axis));
+                        axial = Some((at, a.axis));
+                        break 'outer;
+                    }
+                    // Two hinge points at one spot on one axis: the joint itself.
+                    if a.kind == ConnKind::Hinge && b.kind == ConnKind::Hinge && (a.pos - b.pos).length() < 0.5 && a.axis.dot(b.axis).abs() > 0.99 {
+                        axial = Some((a.pos, a.axis));
+                        break 'outer;
+                    }
+                    if stud.is_none() && !a.kind.axial() && a.kind.mates(b.kind) && (a.pos - b.pos).length() < 0.5 {
+                        stud = Some((a.pos, a.axis));
+                    }
+                }
+            }
+        }
+        let (at, axis) = axial.or(stud)?;
+        let want = hinge_axis(self.tools.axis);
+        let axis = axis.normalize_or_zero();
+        let axis = if axis.dot(want) < 0.0 { -axis } else { axis };
+        (axis != Vec3::ZERO).then_some((at, axis))
+    }
+
+    pub fn move_along(&mut self, axis: usize, amount: f32) {
+        self.transform_selection(Mat4::from_translation(axis_dir(axis) * amount));
+    }
+
+    /// Duplicate the selection (one undo step); the copies become the selection.
+    pub fn clone_selected(&mut self) -> usize {
+        let sel: Vec<usize> = self.selection.iter().copied().filter(|l| self.doc.part(*l).is_some()).collect();
+        if sel.is_empty() {
+            return 0;
+        }
+        let offset = if self.tools.clone_stack {
+            let mut bb = Aabb::empty();
+            for l in &sel {
+                let p = self.doc.part(*l).unwrap().clone();
+                let b = self.lib.part(&p.name).body().transformed(&p.m);
+                bb.add(b.min);
+                bb.add(b.max);
+            }
+            Vec3::new(0.0, -(bb.max.y - bb.min.y), 0.0)
+        } else {
+            let o = self.tools.clone_offset;
+            Vec3::new(o[0], -o[1], o[2])
+        };
+        self.push_undo();
+        let step = if self.all_steps && self.mode == Mode::Build { self.step_count() - 1 } else { self.step };
+        let parts: Vec<PartLine> = sel.iter().map(|l| self.doc.part(*l).unwrap().clone()).collect();
+        let mut new_sel: Vec<usize> = Vec::new();
+        for mut p in parts {
+            p.orig = None;
+            p.hidden = false;
+            p.m = Mat4::from_translation(offset) * p.m;
+            let sm = self.sm();
+            let (idx, n) = self.doc.insert_part(&sm, step, p);
+            for s in new_sel.iter_mut() {
+                if *s >= idx {
+                    *s += n;
+                }
+            }
+            new_sel.push(idx);
+        }
+        let count = new_sel.len();
+        self.selection = new_sel;
+        self.changed();
+        count
+    }
+
+    /// Hide or show lines (one undo step). Doesn't touch the file text.
+    pub fn set_hidden(&mut self, lines: &[usize], hidden: bool) {
+        if lines.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for l in lines {
+            if let Some(Line::Part(p)) = self.doc.lines.get_mut(*l) {
+                p.hidden = hidden;
+            }
+        }
+        if hidden {
+            self.selection.retain(|s| !lines.contains(s));
+        }
+        self.mesh_dirty = true;
+        self.refresh();
+    }
+
+    pub fn show_all(&mut self) {
+        let lines: Vec<usize> = self.doc.lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Part(p) if p.hidden)).map(|(i, _)| i).collect();
+        self.set_hidden(&lines, false);
+    }
+
+    /// Connectors of every visible part, in world space, with their line.
+    pub fn visible_connectors(&mut self) -> Vec<(usize, Conn)> {
+        let mut out = Vec::new();
+        for i in self.visible_instances() {
+            for c in world_conns(&mut self.lib, &i) {
+                out.push((i.line, c));
+                if out.len() > 6000 {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    fn connector_at(&mut self, pos: Pos2) -> Option<(usize, Conn)> {
+        let mut best: Option<(f32, usize, Conn)> = None;
+        for (l, c) in self.visible_connectors() {
+            if let Some((sp, depth)) = self.to_screen(c.pos) {
+                let d = sp.distance(pos);
+                let score = d + depth * 0.001;
+                if d < 12.0 && best.as_ref().is_none_or(|b| score < b.0) {
+                    best = Some((score, l, c));
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
+    }
+
+    /// Connect tool click. Returns true when two parts were joined.
+    pub fn connect_click(&mut self, pos: Pos2) -> bool {
+        let Some((line, c)) = self.connector_at(pos) else {
+            self.status = "No connector there; click one of the dots.".into();
+            return false;
+        };
+        let Some((first_line, a)) = self.tools.connect_first else {
+            self.tools.connect_first = Some((line, c));
+            return false;
+        };
+        if line == first_line {
+            self.tools.connect_first = Some((line, c));
+            return false;
+        }
+        self.tools.connect_first = None;
+        if !a.kind.mates(c.kind) {
+            self.status = format!("A {:?} doesn't fit a {:?}: pick a stud and an anti-stud, or a pin/axle and a hole.", a.kind, c.kind);
+            return false;
+        }
+        self.join_connectors(first_line, a, c);
+        true
+    }
+
+    /// Move part `line` so its connector `a` sits on connector `b`, turned to match.
+    pub fn join_connectors(&mut self, line: usize, a: Conn, b: Conn) {
+        let want = if a.kind.axial() {
+            if a.axis.dot(b.axis) >= 0.0 { b.axis } else { -b.axis }
+        } else {
+            -b.axis
+        };
+        let rot = Mat4::from_quat(Quat::from_rotation_arc(a.axis.normalize(), want.normalize()));
+        let mut t = Mat4::from_translation(b.pos) * rot * Mat4::from_translation(-a.pos);
+        if a.kind.axial() {
+            // `a` now sits on `b`. A shaft whose end only touches the hole's face is pushed through.
+            let a_at = Conn { pos: b.pos, axis: rot.transform_vector3(a.axis).normalize_or_zero(), ..a };
+            let placed: Vec<Conn> = match self.instances.iter().find(|i| i.line == line) {
+                Some(i) => world_conns(&mut self.lib, &Instance { m: t * i.m, ..i.clone() }),
+                None => Vec::new(),
+            };
+            t = Mat4::from_translation(insertion_slide(&placed, &a_at, &b)) * t;
+        }
+        self.push_undo();
+        if let Some(p) = self.doc.part_mut(line) {
+            p.m = t * p.m;
+        }
+        self.selection = vec![line];
+        self.status = "Joined.".into();
+        self.changed();
+    }
+
+    /// PNG of the current camera view (hidden parts left out) with the chosen background.
+    pub fn render_png(&mut self, path: &std::path::Path) -> Result<(u32, u32), String> {
+        let img = self.render_view_image();
+        img.save(path).map_err(|e| e.to_string())?;
+        Ok(img.dimensions())
+    }
+
+    pub fn render_view_image(&mut self) -> image::RgbaImage {
+        let k = self.tools.render_scale.clamp(1, 4) as f32;
+        let (w, h) = ((self.view_rect.width() * k).max(16.0) as u32, (self.view_rect.height() * k).max(16.0) as u32);
+        let bg = self.tools.render_bg.rgba();
+        self.picture(w, h, bg).0
+    }
+
+    /// The model as the camera sees it (hidden parts and later steps left out), `w` x `h`
+    /// pixels over `bg`. The Render tool and MCP's render_view both draw here: on the GPU with
+    /// no window, or in software when there is no GPU or the picture is bigger than it draws.
+    pub fn picture(&mut self, w: u32, h: u32, bg: [u8; 4]) -> (image::RgbaImage, &'static str) {
+        let items: Vec<(Instance, Look)> = self.visible_instances().into_iter().map(|i| (i, Look::Normal)).collect();
+        let mesh = render::build_mesh(&mut self.lib, &items, true);
+        let (vp, view) = (self.cam.view_proj(w as f32 / h.max(1) as f32), self.cam.view());
+        let f = |c: u8| c as f32 / 255.0;
+        if let Ok(g) = self.offscreen.get_or_insert_with(render::Headless::new) {
+            match g.picture(&mesh, [w, h], vp, [f(bg[0]), f(bg[1]), f(bg[2]), f(bg[3])]) {
+                Ok(img) => return (img, "gpu"),
+                Err(e) => eprintln!("picture: {e}; drawing in software"),
+            }
+        }
+        (export::raster_view(&mesh, w, h, vp, view, bg), "software")
+    }
+
+    /// Marks every visible part that isn't attached to the main (largest) connected group.
+    pub fn run_stability(&mut self) -> usize {
+        let vis = self.visible_instances();
+        let (roots, _) = connectivity(&mut self.lib, &vis);
+        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        for r in &roots {
+            *sizes.entry(*r).or_default() += 1;
+        }
+        let main = sizes.iter().max_by_key(|(r, s)| (**s, usize::MAX - **r)).map(|(r, _)| *r);
+        let marks: HashSet<usize> = vis.iter().zip(&roots).filter(|(_, r)| Some(**r) != main).map(|(i, _)| i.line).collect();
+        let n = marks.len();
+        self.tools.unstable = Some(marks);
+        self.tools.clutch = None;
+        self.tools.tipping = None;
+        self.status = if n == 0 { "Stability: everything is attached.".into() } else { format!("Stability: {n} part(s) not attached to the main build (marked yellow).") };
+        self.mesh_dirty = true;
+        n
+    }
+
+    /// Studio's clutch-power test on the visible parts (see `clutch.rs`): weak joints are
+    /// painted 320 / 4 (warnings) and 5 / 351 (cautions), everything else Trans-Clear.
+    /// Returns (warnings, cautions).
+    pub fn run_clutch_test(&mut self) -> (usize, usize) {
+        if self.clutch_weights.is_none() {
+            let dir = crate::clutch::studio_data_dir(self.lib.root.as_deref());
+            self.clutch_weights = Some(std::sync::Arc::new(crate::clutch::Weights::load(dir)));
+        }
+        let weights = self.clutch_weights.clone().unwrap();
+        let (at, vis): (Vec<usize>, Vec<Instance>) = self.instances.iter().enumerate().filter(|(_, i)| self.visible(i)).map(|(k, i)| (k, i.clone())).unzip();
+        let (_, overlaps) = connectivity(&mut self.lib, &vis);
+        let mass: Vec<f32> = vis
+            .iter()
+            .map(|i| {
+                let b = self.lib.part(&i.name).body();
+                let cols = [i.m.x_axis.truncate().length(), i.m.y_axis.truncate().length(), i.m.z_axis.truncate().length()];
+                weights.grams(&i.name, (b.max - b.min) * Vec3::from(cols))
+            })
+            .collect();
+        // Centre of mass first, as Studio's stability test does: world boxes of the
+        // parts' full geometry.
+        let boxes: Vec<(Vec3, Vec3)> = vis
+            .iter()
+            .map(|i| {
+                let b = self.lib.part(&i.name).bbox();
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for k in 0..8 {
+                    let c = Vec3::new(if k & 1 == 0 { b.min.x } else { b.max.x }, if k & 2 == 0 { b.min.y } else { b.max.y }, if k & 4 == 0 { b.min.z } else { b.max.z });
+                    let w = i.m.transform_point3(c);
+                    lo = lo.min(w);
+                    hi = hi.max(w);
+                }
+                (lo, hi)
+            })
+            .collect();
+        let mut tipping = crate::clutch::centre_of_mass(&boxes, &mass, &overlaps.links);
+        for t in &mut tipping {
+            for p in &mut t.parts {
+                *p = at[*p];
+            }
+        }
+        let tips = tipping.iter().filter(|t| t.tips()).count();
+        self.tools.tipping = Some(tipping);
+        let keys = crate::clutch::simulate(&overlaps.links, &mass);
+        let (warn, caution) = crate::clutch::counts(&keys);
+        let paint: HashMap<usize, u32> = at
+            .iter()
+            .zip(&keys)
+            .map(|(i, k)| (*i, k.map(|k| crate::clutch::KEY_COLOUR[k as usize]).unwrap_or(crate::clutch::FINE_COLOUR)))
+            .collect();
+        self.tools.unstable = None;
+        self.tools.clutch = Some((paint, warn, caution));
+        let listed = if weights.source.is_some() { "weights from Studio's parts list" } else { "weights estimated (no Studio install found)" };
+        let balance = if tips == 0 { "Balanced".to_string() } else { format!("{tips} structure(s) tip over") };
+        self.status = if warn + caution == 0 {
+            format!("{balance}; clutch power: every joint holds ({listed}).")
+        } else {
+            format!("{balance}; clutch power: {warn} warning(s) (red), {caution} caution(s) (pink) ({listed}).")
+        };
+        self.mesh_dirty = true;
+        (warn, caution)
+    }
+
+    pub fn open_instructions(&mut self) {
+        self.mode = Mode::Instructions;
+        self.all_steps = false;
+        self.step = 0;
+        self.selection.clear();
+        self.mesh_dirty = true;
+    }
+
+    pub fn mosaic_palette(&self, set: ColourSet) -> Vec<(u32, [u8; 3])> {
+        let codes: Vec<u32> = match set {
+            ColourSet::Basic => vec![0, 1, 2, 4, 5, 9, 10, 14, 15, 19, 22, 25, 28, 70, 71, 72, 191, 272, 288, 320],
+            ColourSet::Greys => vec![0, 72, 71, 15],
+            ColourSet::AllSolid => self.lib.colours.palette().into_iter().filter(|c| self.lib.colours.get(*c).rgba[3] == 255 && *c < 512).collect(),
+        };
+        codes.into_iter().map(|c| (c, { let k = self.lib.colours.get(c).rgba; [k[0], k[1], k[2]] })).collect()
+    }
+
+    /// Turns a picture into 1×1 plates (or tiles) lying flat, `width` studs wide, in a new
+    /// step beside the model. One undo step. Returns the number of parts placed.
+    // ponytail: one 1×1 part per pixel; merge runs into 1×2/1×4 plates to cut part count.
+    pub fn make_mosaic(&mut self, img: &image::RgbaImage, width: u32, set: ColourSet, tiles: bool) -> usize {
+        let width = width.clamp(1, 128);
+        let height = ((img.height() as f32 * width as f32 / img.width().max(1) as f32).round() as u32).clamp(1, 128);
+        let small = image::imageops::resize(img, width, height, image::imageops::FilterType::Triangle);
+        let pal = self.mosaic_palette(set);
+        let nearest = |p: [u8; 3]| {
+            pal.iter()
+                .min_by_key(|(_, c)| {
+                    let rm = (p[0] as i32 + c[0] as i32) / 2;
+                    let (dr, dg, db) = (p[0] as i32 - c[0] as i32, p[1] as i32 - c[1] as i32, p[2] as i32 - c[2] as i32);
+                    ((512 + rm) * dr * dr >> 8) + 4 * dg * dg + ((767 - rm) * db * db >> 8)
+                })
+                .map(|c| c.0)
+                .unwrap_or(15)
+        };
+        // Beside the model, on the ground, on the stud grid.
+        let mut bb = Aabb::empty();
+        for i in &self.instances {
+            let b = self.lib.part(&i.name).bbox().transformed(&i.m);
+            bb.add(b.min);
+            bb.add(b.max);
+        }
+        let (x0, z0) = if bb.is_empty() { (0.0, 0.0) } else { (((bb.max.x + 40.0) / STUD).ceil() * STUD, (bb.min.z / STUD).floor() * STUD) };
+        let part = if tiles { "3070b.dat" } else { "3024.dat" };
+        let plate = |name: &str, color: u32, pos: Vec3| PartLine { color, m: Mat4::from_translation(pos), name: name.into(), orig: None, hidden: false, glow: None };
+        // Two backing layers of 2x2 plates hold the pixels together like a real build: the
+        // upper one under the pixels, the lower one shifted a stud to bridge its seams.
+        let mut lines: Vec<PartLine> = Vec::new();
+        let (cx, cz) = (width.div_ceil(2), height.div_ceil(2));
+        let bridge = |n: u32| -> Vec<f32> { if n <= 1 { vec![20.0] } else { (0..n - 1).map(|i| 40.0 * i as f32 + 40.0).collect() } };
+        for bx in bridge(cx) {
+            for bz in bridge(cz) {
+                lines.push(plate("3022.dat", 72, Vec3::new(x0 + bx, -PLATE, z0 + bz)));
+            }
+        }
+        for i in 0..cx {
+            for k in 0..cz {
+                lines.push(plate("3022.dat", 72, Vec3::new(x0 + 40.0 * i as f32 + 20.0, -2.0 * PLATE, z0 + 40.0 * k as f32 + 20.0)));
+            }
+        }
+        let mut count = 0;
+        for j in 0..height {
+            for i in 0..width {
+                let px = small.get_pixel(i, j).0;
+                if px[3] < 128 {
+                    continue;
+                }
+                let color = nearest([px[0], px[1], px[2]]);
+                // Seen from above, +X is right and +Z is up, so row 0 goes to the far side.
+                let pos = Vec3::new(x0 + 10.0 + STUD * i as f32, -3.0 * PLATE, z0 + 10.0 + STUD * (height - 1 - j) as f32);
+                lines.push(plate(part, color, pos));
+                count += 1;
+            }
+        }
+        self.push_undo();
+        let step = self.step_count();
+        let sm = self.sm();
+        let mut rest = lines.into_iter();
+        if let Some(first) = rest.next() {
+            // One insert opens the new step; the rest follow it in one splice (fast).
+            let (idx, _) = self.doc.insert_part(&sm, step, first);
+            self.doc.lines.splice(idx + 1..idx + 1, rest.map(Line::Part));
+        }
+        self.selection.clear();
+        self.changed();
+        count
+    }
+
+    fn handles_active(&self) -> bool {
+        self.mode == Mode::Build
+            && self.placing.is_none()
+            && !self.selection.is_empty()
+            && matches!(self.tools.tool, Tool::Select | Tool::Move | Tool::Hinge | Tool::Clone)
+    }
+
+    /// Screen geometry of the handles: pivot, axis-arrow tips, rotate-arc polylines.
+    fn handle_geom(&mut self) -> Option<(Pos2, [Pos2; 3], [Vec<Pos2>; 3])> {
+        if !self.handles_active() {
+            return None;
+        }
+        let c = self.pivot_world();
+        let (pc, _) = self.to_screen(c)?;
+        let len = self.cam.dist * 0.12;
+        let mut tips = [pc; 3];
+        for (a, tip) in tips.iter_mut().enumerate() {
+            *tip = self.to_screen(c + axis_dir(a) * len)?.0;
+        }
+        // Studio's rotate arcs: a short arc per axis just outside the selection, on the side
+        // facing the viewer, from its negative end to its positive end.
+        let bb = self.selection_box();
+        let size = if bb.is_empty() { len } else { (bb.max - bb.min).length() * 0.5 };
+        let r = (size * 0.62).clamp(self.cam.dist * 0.04, self.cam.dist * 0.16);
+        let toward = self.cam.dir();
+        let ring = |app: &crate::editor::Editor, a: usize| -> Vec<Pos2> {
+            let n = axis_dir(a);
+            let mut w = toward - n * toward.dot(n);
+            if w.length() < 0.2 {
+                w = if a == 1 { Vec3::X } else { Vec3::NEG_Y };
+            }
+            let w = w.normalize();
+            let v = n.cross(w);
+            (0..=14)
+                .filter_map(|k| {
+                    let t = (k as f32 / 14.0 - 0.5) * RING_SPAN;
+                    app.to_screen(c + (w * t.cos() + v * t.sin()) * r).map(|p| p.0)
+                })
+                .collect()
+        };
+        Some((pc, tips, [ring(self, 0), ring(self, 1), ring(self, 2)]))
+    }
+
+    /// The selection's bounding box (world space).
+    fn selection_box(&mut self) -> Aabb {
+        let mut bb = Aabb::empty();
+        for l in self.selection.clone() {
+            if let Some(p) = self.doc.part(l).cloned() {
+                let b = self.lib.part(&p.name).body().transformed(&p.m);
+                bb.add(b.min);
+                bb.add(b.max);
+            }
+        }
+        bb
+    }
+
+    pub fn pivot_world(&mut self) -> Vec3 {
+        let bb = self.selection_box();
+        if bb.is_empty() { Vec3::ZERO } else { bb.center() }
+    }
+
+    pub fn handle_at(&mut self, pos: Pos2) -> Option<Handle> {
+        let (pc, tips, rings) = self.handle_geom()?;
+        if (pos - pc).abs().max_elem() < 9.0 {
+            return Some(Handle::Cube);
+        }
+        let seg_dist = |p: Pos2, a: Pos2, b: Pos2| {
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            p.distance(a + ab * t)
+        };
+        for (a, tip) in tips.iter().enumerate() {
+            let start = pc + (*tip - pc) * 0.3;
+            if seg_dist(pos, start, *tip) < 7.0 {
+                return Some(Handle::Axis(a));
+            }
+        }
+        for (a, ring) in rings.iter().enumerate() {
+            if let Some(k) = ring.windows(2).position(|w| seg_dist(pos, w[0], w[1]) < 8.0) {
+                return Some(Handle::Ring(a, k >= ring.len() / 2));
+            }
+        }
+        None
+    }
+
+    /// Centre-of-mass overlay: each structure's floor box (green when balanced, red when it
+    /// tips, fading with the margin) and its centre of mass dropped onto that floor.
+    pub fn draw_tipping(&self, painter: &egui::Painter) {
+        let Some(list) = self.tools.tipping.as_ref() else { return };
+        for t in list {
+            let [r, g, b, a] = t.rgba();
+            let col = Color32::from_rgba_unmultiplied((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, (a.min(1.0) * 160.0) as u8);
+            let edge = Color32::from_rgb((r * 220.0) as u8, (g * 200.0) as u8, (b * 200.0) as u8);
+            let (lo, hi) = (t.support_min, t.support_max);
+            let y = hi.y;
+            let corners = [Vec3::new(lo.x, y, lo.z), Vec3::new(hi.x, y, lo.z), Vec3::new(hi.x, y, hi.z), Vec3::new(lo.x, y, hi.z)];
+            let pts: Vec<Pos2> = corners.iter().filter_map(|c| self.to_screen(*c).map(|p| p.0)).collect();
+            if pts.len() == 4 {
+                painter.add(egui::Shape::convex_polygon(pts.clone(), col, Stroke::new(2.0, edge)));
+            }
+            let floor = Vec3::new(t.com.x, y, t.com.z);
+            if let (Some((pc, _)), Some((pf, _))) = (self.to_screen(t.com), self.to_screen(floor)) {
+                painter.line_segment([pc, pf], Stroke::new(1.5, edge));
+                painter.circle_filled(pc, 5.0, edge);
+                painter.circle_stroke(pf, 6.0, Stroke::new(2.0, edge));
+            }
+        }
+    }
+
+    /// Studio's look: thin axis arrows, a dotted arc per axis with an arrowhead at each end and
+    /// a dot in the middle (the hovered one brighter, with its axis line through the pivot), and
+    /// a yellow hexagon at the pivot.
+    pub fn draw_handles(&mut self, painter: &egui::Painter) {
+        let Some((pc, tips, rings)) = self.handle_geom() else { return };
+        let hover = painter.ctx().pointer_hover_pos().and_then(|p| self.handle_at(p));
+        for (a, tip) in tips.iter().enumerate() {
+            let on = hover == Some(Handle::Axis(a));
+            let col = if on { AXIS_COLOURS[a] } else { AXIS_COLOURS[a].gamma_multiply(0.8) };
+            painter.line_segment([pc + (*tip - pc) * 0.3, *tip], Stroke::new(if on { 3.0 } else { 2.0 }, col));
+            arrow_head(painter, *tip, *tip - pc, if on { 12.0 } else { 10.0 }, col);
+        }
+        for (a, ring) in rings.iter().enumerate() {
+            if ring.len() < 3 {
+                continue;
+            }
+            let on = matches!(hover, Some(Handle::Ring(h, _)) if h == a);
+            let col = if on { AXIS_COLOURS[a] } else { AXIS_COLOURS[a].gamma_multiply(0.85) };
+            if on {
+                // The axis it turns about, through the pivot.
+                let d = (tips[a] - pc).normalized() * 2000.0;
+                painter.line_segment([pc - d, pc + d], Stroke::new(1.0, col.gamma_multiply(0.7)));
+            }
+            for p in &ring[2..ring.len() - 2] {
+                painter.circle_filled(*p, if on { 2.6 } else { 2.0 }, col);
+            }
+            painter.circle_filled(ring[ring.len() / 2], if on { 5.0 } else { 4.0 }, col);
+            let (n0, n1) = (ring.len() - 1, ring.len() - 2);
+            for (tip, back, positive) in [(ring[0], ring[1], false), (ring[n0], ring[n1], true)] {
+                let big = hover == Some(Handle::Ring(a, positive));
+                arrow_head(painter, tip, tip - back, if big { 13.0 } else { 10.0 }, col);
+            }
+        }
+        let hex: Vec<Pos2> = (0..6).map(|k| pc + EVec2::angled(k as f32 * TAU / 6.0 + TAU / 12.0) * 9.0).collect();
+        painter.add(egui::Shape::convex_polygon(hex, PIVOT_COLOUR, Stroke::new(1.0, Color32::from_rgb(120, 95, 0))));
+    }
+
+    pub fn start_axis_drag(&mut self, axis: usize, mouse: Pos2) {
+        let starts = self.selection.iter().filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))).collect();
+        self.tools.handle_drag = Some(HandleDrag { axis, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
+    }
+
+    /// Moves the selection along the dragged arrow, rounded to the grid.
+    pub fn update_axis_drag(&mut self, mouse: Pos2) {
+        let Some((pc, tips, _)) = self.handle_geom() else { return };
+        let Some(d) = self.tools.handle_drag.as_ref() else { return };
+        let a = d.axis;
+        let s = tips[a] - pc;
+        if s.length() < 4.0 {
+            return;
+        }
+        let px = (mouse - d.start_mouse).dot(s.normalized());
+        let world = px / s.length() * self.cam.dist * 0.12;
+        let (gx, gy) = self.grid_steps();
+        let g = if a == 1 { gy } else { gx };
+        let amount = (world / g).round() * g;
+        if (amount - d.applied).abs() < 1e-3 {
+            return;
+        }
+        let t = Mat4::from_translation(axis_dir(a) * amount);
+        let starts = d.starts.clone();
+        for (l, m0) in starts {
+            if let Some(p) = self.doc.part_mut(l) {
+                p.m = t * m0;
+            }
+        }
+        self.tools.handle_drag.as_mut().unwrap().applied = amount;
+        let sm = self.sm();
+        self.instances = collect_instances(&self.doc, &sm);
+        self.mesh_dirty = true;
+    }
+
+    pub fn finish_axis_drag(&mut self) {
+        if let Some(d) = self.tools.handle_drag.take() {
+            if d.applied != 0.0 {
+                self.push_undo_doc(d.start_doc);
+                self.changed();
+            }
+        }
+    }
+
+    /// Dragging along a rotate arc: the selection turns about that axis through its centre by
+    /// the angle the pointer moves round it, in whole degrees (15° steps with Shift).
+    pub fn start_ring_drag(&mut self, axis: usize, mouse: Pos2) {
+        let starts = self.selection.iter().filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))).collect();
+        let pivot = self.pivot_world();
+        self.tools.ring_drag = Some(RingDrag { axis, pivot, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
+    }
+
+    pub fn update_ring_drag(&mut self, mouse: Pos2, coarse: bool) {
+        let Some(d) = self.tools.ring_drag.as_ref() else { return };
+        let n = axis_dir(d.axis);
+        let (pivot, start) = (d.pivot, d.start_mouse);
+        // Where the pointer meets the arc's plane, then the turn from the press to now about n.
+        let on_plane = |app: &Self, p: Pos2| {
+            let (o, dir) = app.ray_at(p);
+            let den = dir.dot(n);
+            (den.abs() > 1e-4).then(|| o + dir * ((pivot - o).dot(n) / den) - pivot)
+        };
+        let (Some(a), Some(b)) = (on_plane(self, start), on_plane(self, mouse)) else { return };
+        let deg = n.dot(a.cross(b)).atan2(a.dot(b)).to_degrees();
+        let step = if coarse { 15.0 } else { 1.0 };
+        let deg = (deg / step).round() * step;
+        if (deg - d.applied).abs() < 1e-3 {
+            return;
+        }
+        let t = Mat4::from_translation(pivot) * Mat4::from_axis_angle(n, deg.to_radians()) * Mat4::from_translation(-pivot);
+        let starts = d.starts.clone();
+        for (l, m0) in starts {
+            if let Some(p) = self.doc.part_mut(l) {
+                p.m = t * m0;
+                p.orig = None;
+            }
+        }
+        self.tools.ring_drag.as_mut().unwrap().applied = deg;
+        self.status = format!("Turned {deg:.0}°");
+        let sm = self.sm();
+        self.instances = collect_instances(&self.doc, &sm);
+        self.mesh_dirty = true;
+    }
+
+    pub fn finish_ring_drag(&mut self) {
+        if let Some(d) = self.tools.ring_drag.take() {
+            if d.applied != 0.0 {
+                self.push_undo_doc(d.start_doc);
+                self.changed();
+            }
+        }
+    }
+
+    /// Rotate arc click on one of its ends: 90° (45° with Shift) the way that end points.
+    pub fn ring_turn(&mut self, axis: usize, positive: bool, shift: bool) {
+        let a = if shift { FRAC_PI_4 } else { FRAC_PI_2 };
+        self.rotate_selection(axis_dir(axis), if positive { a } else { -a });
+    }
+
+    /// Rotate arc click: 90° clockwise about that axis (45° with Shift).
+    pub fn ring_click(&mut self, axis: usize, shift: bool) {
+        let a = if shift { FRAC_PI_4 } else { FRAC_PI_2 };
+        self.rotate_selection(hinge_axis(axis), a);
+    }
+
+    /// Replace: keep position, rotation and colour; change the part.
+    pub fn replace_selection(&mut self, name: &str) {
+        self.tools.replace_mode = false;
+        let sel: Vec<usize> = self.selection.iter().copied().filter(|l| self.doc.part(*l).is_some()).collect();
+        if sel.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for l in sel {
+            if let Some(p) = self.doc.part_mut(l) {
+                p.name = name.to_string();
+            }
+        }
+        self.status = format!("Replaced with {}", self.lib.description(name));
+        self.changed();
+    }
+}
+
+
+impl crate::editor::Editor {
+    /// Mirror across the X = centre plane. Positions and turns mirror; the part shapes
+    /// themselves are not swapped for left/right variants (partial).
+    pub fn mirror_selection(&mut self) {
+        let sel: Vec<usize> = self.selection.iter().copied().filter(|l| self.doc.part(*l).is_some()).collect();
+        if sel.is_empty() {
+            return;
+        }
+        let c = self.pivot_world();
+        let flip = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        let world = Mat4::from_translation(c) * flip * Mat4::from_translation(-c);
+        // True mirror: each part becomes its mirror-image counterpart (made by the Part
+        // Designer on first use), so left/right shapes really flip.
+        let renamed: Vec<(usize, String)> = sel
+            .iter()
+            .map(|l| {
+                let n = self.doc.part(*l).unwrap().name.clone();
+                let m = self.mirrored_part(&n).unwrap_or(n);
+                (*l, m)
+            })
+            .collect();
+        self.push_undo();
+        for (l, name) in renamed {
+            if let Some(p) = self.doc.part_mut(l) {
+                p.m = world * p.m * flip;
+                p.name = name;
+            }
+        }
+        self.changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hinge_y_is_clockwise_from_above() {
+        // Seen from above (LDraw -Y), +X is right and +Z is up on screen; clockwise turns
+        // the 3 o'clock point (+X) to 6 o'clock (-Z).
+        let r = Mat4::from_axis_angle(hinge_axis(1), FRAC_PI_2);
+        let p = r.transform_point3(Vec3::new(10.0, 0.0, 0.0));
+        assert!((p - Vec3::new(0.0, 0.0, -10.0)).length() < 1e-4, "{p:?}");
+    }
+}
+
+/// How much of a circle each rotate arc covers (radians).
+const RING_SPAN: f32 = 1.3;
+

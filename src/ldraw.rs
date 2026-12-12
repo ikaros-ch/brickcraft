@@ -1,0 +1,2394 @@
+//! LDraw documents (exact round-trip), the parts library, geometry flattening and
+//! connection points derived from LDraw primitives. Line parsing is done by `weldr`.
+
+use glam::{Mat4, Vec3, Vec4};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+// ---------------------------------------------------------------- document
+
+#[derive(Clone, Debug)]
+pub struct PartLine {
+    pub color: u32,
+    pub m: Mat4,
+    pub name: String,
+    /// Original text; written back verbatim while the part is untouched.
+    pub orig: Option<String>,
+    /// Hidden in the editor only (never written to files); travels with the line through
+    /// edits and undo.
+    pub hidden: bool,
+    /// Gives off light (right-click > Emit Light): shown bright in the build view and lighting
+    /// its surroundings in the photo-real render. Saved as a `0 !BRICKCRAFT LIGHT` line before
+    /// the part, which other programs read as a comment.
+    pub glow: Option<Glow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glow {
+    pub color: [u8; 3],
+    /// How bright: 1 a soft glow, 10 a strong lamp.
+    pub strength: f32,
+}
+
+impl Glow {
+    pub fn meta(&self) -> String {
+        format!("0 !BRICKCRAFT LIGHT {} {} {} {}", self.color[0], self.color[1], self.color[2], fmt_num(self.strength))
+    }
+
+    pub fn parse(raw: &str) -> Option<Glow> {
+        let t: Vec<&str> = raw.split_whitespace().collect();
+        if t.len() == 7 && t[0] == "0" && t[1] == "!BRICKCRAFT" && t[2] == "LIGHT" {
+            Some(Glow { color: [t[3].parse().ok()?, t[4].parse().ok()?, t[5].parse().ok()?], strength: t[6].parse().ok()? })
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Line {
+    Part(PartLine),
+    Raw(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    pub lines: Vec<Line>,
+    pub bom: bool,
+    pub crlf: bool,
+    pub final_eol: bool,
+    pub latin1: bool,
+}
+
+/// A submodel = a range of lines (one `0 FILE` section, or the whole file).
+#[derive(Clone, Debug)]
+pub struct SubModel {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+fn mat_from_weldr(r: &weldr::SubFileRefCmd) -> Mat4 {
+    Mat4::from_cols(
+        Vec4::new(r.row0.x, r.row1.x, r.row2.x, 0.0),
+        Vec4::new(r.row0.y, r.row1.y, r.row2.y, 0.0),
+        Vec4::new(r.row0.z, r.row1.z, r.row2.z, 0.0),
+        Vec4::new(r.pos.x, r.pos.y, r.pos.z, 1.0),
+    )
+}
+
+pub fn v3(v: &weldr::Vec3) -> Vec3 {
+    Vec3::new(v.x, v.y, v.z)
+}
+
+pub fn parse_color(tok: &str) -> Option<u32> {
+    if let Some(h) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+        u32::from_str_radix(h, 16).ok()
+    } else if let Some(h) = tok.strip_prefix('#') {
+        u32::from_str_radix(h, 16).ok()
+    } else {
+        tok.parse().ok()
+    }
+}
+
+/// Text after the first `n` whitespace-separated tokens (file names may contain spaces).
+fn rest_after_tokens(s: &str, n: usize) -> &str {
+    let mut rest = s.trim_start();
+    for _ in 0..n {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        rest = rest[end..].trim_start();
+    }
+    rest
+}
+
+/// Stand-in for '_' in sub-file names while weldr parses them (see `Library::commands`).
+const UNDERSCORE: &str = "-x5f-";
+
+pub fn parse_line(s: &str) -> Line {
+    let t = s.trim();
+    let toks: Vec<&str> = t.split_whitespace().collect();
+    if toks.len() >= 15 && toks[0] == "1" {
+        let name = rest_after_tokens(t, 14).to_string();
+        // weldr parses the numbers; colour codes like 0x2RRGGBB and file names with
+        // spaces/underscores are outside its grammar, so they are swapped for safe tokens.
+        let probe = format!("1 16 {} x.dat\n", toks[2..14].join(" "));
+        if let (Some(color), Ok(cmds)) = (parse_color(toks[1]), weldr::parse_raw(probe.as_bytes())) {
+            if let Some(weldr::Command::SubFileRef(r)) = cmds.first() {
+                return Line::Part(PartLine { color, m: mat_from_weldr(r), name, orig: Some(s.to_string()), hidden: false, glow: None });
+            }
+        }
+    }
+    Line::Raw(s.to_string())
+}
+
+pub fn fmt_num(v: f32) -> String {
+    let r = (v as f64 * 1e6).round() / 1e6;
+    if r == 0.0 {
+        return "0".into();
+    }
+    let mut s = format!("{r:.6}");
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+pub fn fmt_color(c: u32) -> String {
+    if c >= 0x0200_0000 { format!("0x{c:07X}") } else { c.to_string() }
+}
+
+impl PartLine {
+    pub fn text(&self) -> String {
+        if let Some(o) = &self.orig {
+            return o.clone();
+        }
+        let m = &self.m;
+        let nums = [
+            m.w_axis.x, m.w_axis.y, m.w_axis.z,
+            m.x_axis.x, m.y_axis.x, m.z_axis.x,
+            m.x_axis.y, m.y_axis.y, m.z_axis.y,
+            m.x_axis.z, m.y_axis.z, m.z_axis.z,
+        ];
+        let nums: Vec<String> = nums.iter().map(|v| fmt_num(*v)).collect();
+        format!("1 {} {} {}", fmt_color(self.color), nums.join(" "), self.name)
+    }
+}
+
+pub fn is_step(raw: &str) -> bool {
+    let mut it = raw.split_whitespace();
+    it.next() == Some("0") && matches!(it.next(), Some("STEP") | Some("ROTSTEP"))
+}
+
+fn meta_file_name(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    let mut it = t.split_whitespace();
+    if it.next() == Some("0") && it.next() == Some("FILE") {
+        return Some(rest_after_tokens(t, 2).to_string());
+    }
+    None
+}
+
+pub fn norm_name(n: &str) -> String {
+    n.trim().replace('\\', "/").to_lowercase()
+}
+
+impl Document {
+    pub fn parse(bytes: &[u8]) -> Document {
+        let (bom, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            Some(b) => (true, b),
+            None => (false, bytes),
+        };
+        // Older LDraw files are often Latin-1; decode byte-for-char so they write back exactly.
+        let (text, latin1) = match std::str::from_utf8(body) {
+            Ok(t) => (t.to_string(), false),
+            Err(_) => (body.iter().map(|&b| b as char).collect::<String>(), true),
+        };
+        let lf = text.matches('\n').count();
+        let crlf_n = text.matches("\r\n").count();
+        // Mixed line endings: keep each '\r' inside its line so nothing changes on save.
+        let crlf = crlf_n > 0 && crlf_n == lf;
+        let final_eol = text.ends_with('\n');
+        let mut lines: Vec<Line> = Vec::new();
+        let mut parts: Vec<&str> = text.split('\n').collect();
+        if final_eol {
+            parts.pop();
+        }
+        // A light line belongs to the part after it.
+        let mut glow: Option<(Glow, String)> = None;
+        for l in parts {
+            let l = if crlf { l.strip_suffix('\r').unwrap_or(l) } else { l };
+            if let Some(g) = Glow::parse(l) {
+                if let Some((_, raw)) = glow.take() {
+                    lines.push(Line::Raw(raw));
+                }
+                glow = Some((g, l.to_string()));
+                continue;
+            }
+            let mut line = parse_line(l);
+            match (&mut line, glow.take()) {
+                (Line::Part(p), Some((g, _))) => p.glow = Some(g),
+                (_, Some((_, raw))) => lines.push(Line::Raw(raw)),
+                _ => {}
+            }
+            lines.push(line);
+        }
+        if let Some((_, raw)) = glow {
+            lines.push(Line::Raw(raw));
+        }
+        Document { lines, bom, crlf, final_eol, latin1 }
+    }
+
+    pub fn serialize(&self) -> Vec<u8> {
+        let eol = if self.crlf { "\r\n" } else { "\n" };
+        let mut s = String::new();
+        for (i, l) in self.lines.iter().enumerate() {
+            if i > 0 {
+                s.push_str(eol);
+            }
+            match l {
+                Line::Part(p) => {
+                    if let Some(g) = p.glow {
+                        s.push_str(&g.meta());
+                        s.push_str(eol);
+                    }
+                    s.push_str(&p.text())
+                }
+                Line::Raw(r) => s.push_str(r),
+            }
+        }
+        if self.final_eol {
+            s.push_str(eol);
+        }
+        let mut out = Vec::new();
+        if self.bom {
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        if self.latin1 {
+            out.extend(s.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }));
+        } else {
+            out.extend_from_slice(s.as_bytes());
+        }
+        out
+    }
+
+    pub fn new_empty(name: &str) -> Document {
+        let mut d = Document { crlf: true, final_eol: true, ..Default::default() };
+        d.lines.push(Line::Raw(format!("0 {name}")));
+        d.lines.push(Line::Raw(format!("0 Name: {name}.ldr")));
+        d.lines.push(Line::Raw("0 Author: ".into()));
+        d
+    }
+
+    pub fn submodels(&self) -> Vec<SubModel> {
+        let mut out: Vec<SubModel> = Vec::new();
+        for (i, l) in self.lines.iter().enumerate() {
+            if let Line::Raw(r) = l {
+                if let Some(n) = meta_file_name(r) {
+                    if let Some(last) = out.last_mut() {
+                        last.end = i;
+                    } else if i > 0 && self.lines[..i].iter().any(|l| matches!(l, Line::Part(_))) {
+                        out.push(SubModel { name: String::new(), start: 0, end: i });
+                    }
+                    out.push(SubModel { name: n, start: i, end: self.lines.len() });
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push(SubModel { name: String::new(), start: 0, end: self.lines.len() });
+        }
+        out
+    }
+
+    pub fn find_submodel(&self, name: &str) -> Option<SubModel> {
+        let n = norm_name(name);
+        self.submodels().into_iter().find(|s| !s.name.is_empty() && norm_name(&s.name) == n)
+    }
+
+    /// (line index, step) of every part line in a submodel.
+    pub fn parts_with_steps(&self, sm: &SubModel) -> Vec<(usize, usize)> {
+        let mut step = 0;
+        let mut out = Vec::new();
+        for i in sm.start..sm.end {
+            match &self.lines[i] {
+                Line::Raw(r) if is_step(r) => step += 1,
+                Line::Part(_) => out.push((i, step)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Steps that hold parts (a trailing STEP closes the last step, it doesn't open one).
+    pub fn step_count(&self, sm: &SubModel) -> usize {
+        self.parts_with_steps(sm).last().map(|p| p.1 + 1).unwrap_or(1)
+    }
+
+    fn step_lines(&self, sm: &SubModel) -> usize {
+        self.lines[sm.start..sm.end].iter().filter(|l| matches!(l, Line::Raw(r) if is_step(r))).count()
+    }
+
+    /// Insert a part into `step` (adding STEP lines if that step doesn't exist yet).
+    /// Returns the new line index; later line indices shift by the returned count.
+    pub fn insert_part(&mut self, sm: &SubModel, step: usize, p: PartLine) -> (usize, usize) {
+        let have = self.step_lines(sm);
+        if have < step {
+            let at = self.insert_index(sm, usize::MAX);
+            let add = step - have;
+            for k in 0..add {
+                self.lines.insert(at + k, Line::Raw("0 STEP".into()));
+            }
+            self.lines.insert(at + add, Line::Part(p));
+            (at + add, add + 1)
+        } else {
+            let at = self.insert_index(sm, step);
+            self.lines.insert(at, Line::Part(p));
+            (at, 1)
+        }
+    }
+
+    /// Where a new part for `step` goes: just before the STEP line that closes it.
+    pub fn insert_index(&self, sm: &SubModel, step: usize) -> usize {
+        let mut s = 0;
+        for i in sm.start..sm.end {
+            if let Line::Raw(r) = &self.lines[i] {
+                if is_step(r) {
+                    if s == step {
+                        return i;
+                    }
+                    s += 1;
+                }
+            }
+        }
+        let mut i = sm.end;
+        while i > sm.start {
+            match &self.lines[i - 1] {
+                Line::Raw(r) if r.trim().is_empty() || r.trim() == "0 NOFILE" => i -= 1,
+                _ => break,
+            }
+        }
+        i
+    }
+
+    pub fn part(&self, i: usize) -> Option<&PartLine> {
+        match self.lines.get(i) {
+            Some(Line::Part(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn part_mut(&mut self, i: usize) -> Option<&mut PartLine> {
+        match self.lines.get_mut(i) {
+            Some(Line::Part(p)) => {
+                p.orig = None;
+                Some(p)
+            }
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- colours
+
+#[derive(Clone, Copy, Debug)]
+pub struct Colour {
+    pub rgba: [u8; 4],
+    pub edge: [u8; 3],
+}
+
+pub struct ColourTable {
+    pub map: HashMap<u32, (String, Colour)>,
+}
+
+const BUILTIN_COLOURS: &[(u32, &str, u32, u8)] = &[
+    (0, "Black", 0x1B2A34, 255), (1, "Blue", 0x1E5AA8, 255), (2, "Green", 0x00852B, 255),
+    (3, "Dark Turquoise", 0x069D9F, 255), (4, "Red", 0xB40000, 255), (5, "Dark Pink", 0xD3359D, 255),
+    (6, "Brown", 0x543324, 255), (7, "Light Grey", 0x8A928D, 255), (8, "Dark Grey", 0x545955, 255),
+    (9, "Light Blue", 0x97CBD9, 255), (10, "Bright Green", 0x58AB41, 255), (11, "Light Turquoise", 0x00AAA4, 255),
+    (12, "Salmon", 0xF06D61, 255), (13, "Pink", 0xF6A9BB, 255), (14, "Yellow", 0xFAC80A, 255),
+    (15, "White", 0xF4F4F4, 255), (17, "Light Green", 0xADD9A8, 255), (18, "Light Yellow", 0xFFD67F, 255),
+    (19, "Tan", 0xD7BA8C, 255), (22, "Purple", 0x81007B, 255), (25, "Orange", 0xD67923, 255),
+    (26, "Magenta", 0x901F76, 255), (27, "Lime", 0xA5CA18, 255), (28, "Dark Tan", 0x897D62, 255),
+    (70, "Reddish Brown", 0x5F3109, 255), (71, "Light Bluish Grey", 0xA0A5A9, 255),
+    (72, "Dark Bluish Grey", 0x6C6E68, 255), (73, "Medium Blue", 0x7396C8, 255),
+    (84, "Medium Nougat", 0xAA7D55, 255), (85, "Dark Purple", 0x441A91, 255),
+    (191, "Bright Light Orange", 0xFCAC00, 255), (226, "Bright Light Yellow", 0xFFEC6C, 255),
+    (272, "Dark Blue", 0x19325A, 255), (288, "Dark Green", 0x00451A, 255), (308, "Dark Brown", 0x352100, 255),
+    (320, "Dark Red", 0x720012, 255), (33, "Trans Dark Blue", 0x0020A0, 128), (34, "Trans Green", 0x237841, 128),
+    (36, "Trans Red", 0xC91A09, 128), (43, "Trans Light Blue", 0xAEE9EF, 128), (46, "Trans Yellow", 0xF5CD2F, 128),
+    (47, "Trans Clear", 0xFCFCFC, 128),
+];
+
+impl ColourTable {
+    pub fn builtin() -> ColourTable {
+        let mut map = HashMap::new();
+        for &(code, name, rgb, a) in BUILTIN_COLOURS {
+            let c = Colour {
+                rgba: [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, a],
+                edge: if code == 0 { [0x59, 0x59, 0x59] } else { [0x33, 0x33, 0x33] },
+            };
+            map.insert(code, (name.to_string(), c));
+        }
+        ColourTable { map }
+    }
+
+    /// Overlay the colours from LDConfig.ldr (parsed with weldr).
+    pub fn load_ldconfig(&mut self, bytes: &[u8]) {
+        for line in String::from_utf8_lossy(bytes).lines() {
+            if !line.contains("!COLOUR") {
+                continue;
+            }
+            if let Ok(cmds) = weldr::parse_raw(format!("{}\n", line.trim()).as_bytes()) {
+                for c in cmds {
+                    if let weldr::Command::Colour(c) = c {
+                        let v = c.value;
+                        let e = c.edge;
+                        self.map.insert(c.code, (c.name.replace('_', " "), Colour {
+                            rgba: [v.red, v.green, v.blue, c.alpha.unwrap_or(255)],
+                            edge: [e.red, e.green, e.blue],
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn get(&self, code: u32) -> Colour {
+        if code >= 0x0200_0000 {
+            let rgb = code & 0xFFFFFF;
+            return Colour { rgba: [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255], edge: [0x33; 3] };
+        }
+        self.map.get(&code).map(|c| c.1).unwrap_or(Colour { rgba: [0xA0, 0xA5, 0xA9, 255], edge: [0x33; 3] })
+    }
+
+    pub fn name(&self, code: u32) -> String {
+        if code >= 0x0200_0000 {
+            return format!("#{:06X}", code & 0xFFFFFF);
+        }
+        self.map.get(&code).map(|c| c.0.clone()).unwrap_or_else(|| format!("Colour {code}"))
+    }
+
+    pub fn palette(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.map.keys().copied().filter(|c| *c != 16 && *c != 24 && *c < 10000).collect();
+        v.sort();
+        v
+    }
+}
+
+// ---------------------------------------------------------------- connections
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConnKind {
+    Stud,
+    AntiStud,
+    Pin,
+    PinHole,
+    Axle,
+    AxleHole,
+    /// A hinge point (bump5000, e.g. 4592/4593's lever pivot): two parts' hinge points at one
+    /// spot on parallel axes form a joint that turns about that axis.
+    Hinge,
+    /// A bar (Studio axial subtype 13: 30374, a clip's handle) and a clip that holds one
+    /// (subtype 12: 4085, a minifig hand). A bar also fits a pin hole.
+    Bar,
+    Clip,
+    /// One side of one of Studio's paired joints (its connectivity types 1 ball joints, 4, 6
+    /// hinges, minifig arms and hands, turntables, and 8): (type, subtype). Two sides meet at
+    /// one spot when their types match and their subtypes are a pair (2k and 2k+1), e.g. a
+    /// minifig arm (6, 8) and hand (6, 9), hinge plates 2429 (6, 60) and 2430 (6, 61).
+    Joint(i16, i16),
+}
+
+impl ConnKind {
+    pub fn axial(self) -> bool {
+        matches!(self, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::AxleHole | ConnKind::Bar | ConnKind::Clip)
+    }
+
+    /// Pins, axles and bars go into holes and clips.
+    pub fn male(self) -> bool {
+        matches!(self, ConnKind::Pin | ConnKind::Axle | ConnKind::Bar)
+    }
+
+    /// Joints whose parts may turn about the meeting point (they sit inside each other).
+    pub fn pivot(self) -> bool {
+        matches!(self, ConnKind::Hinge | ConnKind::Joint(..))
+    }
+
+    pub fn mates(self, other: ConnKind) -> bool {
+        use ConnKind::*;
+        matches!(
+            (self, other),
+            (Stud, AntiStud) | (AntiStud, Stud) | (Pin, PinHole) | (PinHole, Pin) | (Axle, AxleHole)
+                | (AxleHole, Axle) | (Axle, PinHole) | (PinHole, Axle) | (Hinge, Hinge) | (Bar, Clip) | (Clip, Bar)
+                | (Bar, PinHole) | (PinHole, Bar)
+        ) || matches!((self, other), (Joint(t, a), Joint(u, b)) if t == u && a == (b ^ 1))
+    }
+}
+
+/// Connections from Studio's own connectivity file (its older binary layout, which most of its
+/// library uses): per record a 16-bit type and subtype, a 3 x 4 transform as 12 floats (columns,
+/// then position; LDraw units and axes), then the type's data. Type 3 is a stud grid and 2 a
+/// receptacle grid (cells 10 LDU apart, value 10 at a stud's centre); type 0 an axial connection
+/// (subtype 2 pin hole, 3 pin, 6 axle hole, 7 axle, 12 clip, 13 bar; its length is a float at
+/// byte 2 of 8). Types 1, 4, 6 and 8 are paired joints (`ConnKind::Joint`); others are skipped.
+pub fn studio_conns(b: &[u8]) -> Vec<Conn> {
+    // The newer layout (custom parts made with recent Studio versions) starts with a 32-bit type
+    // that no older record type has.
+    if b.len() >= 8 && !matches!(i16::from_le_bytes([b[0], b[1]]), 0..=4 | 6 | 8) {
+        return studio_conns_v1(b);
+    }
+    let size = |t: i16| -> Option<Option<usize>> {
+        match t {
+            2 | 3 => Some(None),
+            0 => Some(Some(8)),
+            1 => Some(Some(0)),
+            4 => Some(Some(2)),
+            6 => Some(Some(17)),
+            8 => Some(Some(7)),
+            _ => None,
+        }
+    };
+    let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let h = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 52 <= b.len() {
+        let (t, sub) = (h(i), h(i + 2));
+        let m: Vec<f32> = (0..12).map(|k| f(i + 4 + 4 * k)).collect();
+        let (xc, yc, zc, pos) = (Vec3::new(m[0], m[1], m[2]), Vec3::new(m[3], m[4], m[5]), Vec3::new(m[6], m[7], m[8]), Vec3::new(m[9], m[10], m[11]));
+        i += 52;
+        let axis = -yc.normalize_or_zero();
+        match size(t) {
+            Some(None) => {
+                if i + 4 > b.len() {
+                    break;
+                }
+                let (rows, cols) = (h(i).max(0) as usize, h(i + 2).max(0) as usize);
+                i += 4;
+                let n = (rows + 1) * (cols + 1);
+                if i + 4 * n > b.len() {
+                    break;
+                }
+                for r in 0..=rows {
+                    for c in 0..=cols {
+                        if h(i + 4 * (r * (cols + 1) + c)) == 10 {
+                            let p = pos + xc * (10.0 * c as f32) - zc * (10.0 * r as f32);
+                            // Both grids point their y column up; a receptacle faces down, as
+                            // the ones found in the part's shape do.
+                            let (kind, axis) = if t == 3 { (ConnKind::Stud, axis) } else { (ConnKind::AntiStud, -axis) };
+                            out.push(Conn { kind, pos: p, axis, lo: 0.0, hi: 0.0 });
+                        }
+                    }
+                }
+                i += 4 * n;
+            }
+            Some(Some(n)) => {
+                if t == 0 && i + 6 <= b.len() {
+                    let kind = match sub {
+                        2 => Some(ConnKind::PinHole),
+                        3 => Some(ConnKind::Pin),
+                        6 => Some(ConnKind::AxleHole),
+                        7 => Some(ConnKind::Axle),
+                        12 => Some(ConnKind::Clip),
+                        13 => Some(ConnKind::Bar),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        out.push(Conn { kind, pos, axis, lo: 0.0, hi: f(i + 2).max(0.0) });
+                    }
+                } else if matches!(t, 1 | 4 | 6 | 8) {
+                    out.push(Conn { kind: ConnKind::Joint(t, sub), pos, axis, lo: 0.0, hi: 0.0 });
+                }
+                i += n;
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+/// Studio's newer connectivity layout, read from the files it writes for custom parts (decoded
+/// from the person's own files): per record a 32-bit type and subtype, the
+/// same 3 x 4 transform, then the type's data. Type 16 is axial with 9 bytes (length a float at
+/// byte 2) and subtype flags 64 pin hole, 256 pin, 4096 axle hole, 16384 axle; types 8192 (stud)
+/// and 1024 (receptacle) are grids: 16-bit rows and columns, then 8 bytes per cell (value 10 at
+/// a stud's centre) and one more byte. Records of other types end the reading.
+fn studio_conns_v1(b: &[u8]) -> Vec<Conn> {
+    let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let w = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let h = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 56 <= b.len() {
+        let (t, sub) = (w(i), w(i + 4));
+        let m: Vec<f32> = (0..12).map(|k| f(i + 8 + 4 * k)).collect();
+        let (xc, yc, zc, pos) = (Vec3::new(m[0], m[1], m[2]), Vec3::new(m[3], m[4], m[5]), Vec3::new(m[6], m[7], m[8]), Vec3::new(m[9], m[10], m[11]));
+        let axis = -yc.normalize_or_zero();
+        i += 56;
+        match t {
+            16 if i + 9 <= b.len() => {
+                let kind = match sub {
+                    64 => Some(ConnKind::PinHole),
+                    256 => Some(ConnKind::Pin),
+                    4096 => Some(ConnKind::AxleHole),
+                    16384 => Some(ConnKind::Axle),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    out.push(Conn { kind, pos, axis, lo: 0.0, hi: f(i + 2).max(0.0) });
+                }
+                i += 9;
+            }
+            1024 | 8192 if i + 4 <= b.len() => {
+                let (rows, cols) = (h(i).max(0) as usize, h(i + 2).max(0) as usize);
+                i += 4;
+                let n = (rows + 1) * (cols + 1);
+                if i + 8 * n > b.len() {
+                    break;
+                }
+                for r in 0..=rows {
+                    for c in 0..=cols {
+                        if w(i + 8 * (r * (cols + 1) + c)) == 10 {
+                            let p = pos + xc * (10.0 * c as f32) - zc * (10.0 * r as f32);
+                            let (kind, axis) = if t == 8192 { (ConnKind::Stud, axis) } else { (ConnKind::AntiStud, -axis) };
+                            out.push(Conn { kind, pos: p, axis, lo: 0.0, hi: 0.0 });
+                        }
+                    }
+                }
+                i += 8 * n + 1;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Conn {
+    pub kind: ConnKind,
+    pub pos: Vec3,
+    pub axis: Vec3,
+    /// Pins, axles and holes run from `pos + lo*axis` to `pos + hi*axis` (0, 0 for studs).
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl Conn {
+    /// Interval this connection covers along direction `d` (assumed parallel to its axis).
+    pub fn span_along(&self, d: Vec3) -> (f32, f32) {
+        let (a, s) = (self.pos.dot(d), self.axis.dot(d).signum());
+        let (p, q) = (a + s * self.lo, a + s * self.hi);
+        (p.min(q), p.max(q))
+    }
+
+    /// A pin/axle and a hole join when they lie on one axis line and their lengths overlap;
+    /// an axle therefore joins every hole or bush it passes through.
+    pub fn joins_axially(&self, o: &Conn) -> bool {
+        if !self.kind.mates(o.kind) || self.axis.dot(o.axis).abs() < AXIAL_PARALLEL {
+            return false;
+        }
+        let off = o.pos - self.pos;
+        if (off - self.axis * off.dot(self.axis)).length() > AXIAL_SIDE_TOLERANCE {
+            return false;
+        }
+        let (a0, a1) = self.span_along(self.axis);
+        let (b0, b1) = o.span_along(self.axis);
+        let overlap = a1.min(b1) - a0.max(b0);
+        let point = a1 - a0 < 0.1 || b1 - b0 < 0.1;
+        overlap > 0.1 || point && overlap > -0.5
+    }
+
+    /// How far this pin or axle must slide along its own axis to pass through `hole`, when the
+    /// two are on one line (their connection points already meet) but only touch end to face:
+    /// a shaft's connection point is its end, so a shaft pointing away from the hole would sit
+    /// outside it. It is pushed in until its end is flush with the hole's far face. 0 when it
+    /// already passes through, or when the two do not belong together.
+    pub fn insertion_shift(&self, hole: &Conn) -> f32 {
+        if !self.kind.mates(hole.kind) || self.axis.dot(hole.axis).abs() < AXIAL_PARALLEL || self.joins_axially(hole) {
+            return 0.0;
+        }
+        let off = hole.pos - self.pos;
+        if (off - self.axis * off.dot(self.axis)).length() > AXIAL_SIDE_TOLERANCE {
+            return 0.0;
+        }
+        let (m0, m1) = self.span_along(self.axis);
+        let (h0, h1) = hole.span_along(self.axis);
+        if m1 <= h0 + 0.5 {
+            h1 - m1
+        } else if m0 >= h1 - 0.5 {
+            h0 - m0
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The extra move for a part just put with its connector `o` on `target` (`placed` are all of
+/// its connectors in that pose): a pin or axle (or the part with the hole) that is not yet
+/// through the hole slides along it until it is. `Vec3::ZERO` when any connector of the part
+/// already joins `target`: a pin has several, and the one used to place it may sit on the face.
+pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
+    let shaft_moves = o.kind.male();
+    let through = |c: &Conn| if shaft_moves { c.joins_axially(target) } else { target.joins_axially(c) };
+    if placed.iter().any(through) {
+        Vec3::ZERO
+    } else if shaft_moves {
+        o.axis * o.insertion_shift(target)
+    } else {
+        -target.axis * target.insertion_shift(o)
+    }
+}
+
+/// Which LDraw primitive names mark a connection point. Studs are `stud*.dat` except the
+/// underside tubes (`stud3*`, `stud4*`), which mark where anti-studs are.
+///
+/// Pins, axles and holes are told apart by the primitive's own LDraw description, because
+/// names overlap: `axlehol8.dat` ("Technic Axle Perimeter") is the body of an axle.
+// ponytail: a few parts (e.g. bricks with an axle hole) use the axle perimeter shape for a
+// hole and get read as an axle; tell them apart by surrounding geometry if that matters.
+pub fn classify_primitive(name: &str, desc: &str) -> Option<ConnKind> {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let base = base.strip_suffix(".dat").unwrap_or(base);
+    let d = desc.to_lowercase();
+    if base.starts_with("stud3") || base.starts_with("stud4") {
+        return Some(ConnKind::AntiStud);
+    }
+    if base == "bump5000" {
+        return Some(ConnKind::Hinge);
+    }
+    // Only primitives mark connections: not whole parts (numbered) nor subparts.
+    // ponytail: gears like 3648b build their axle hole from unmarked subpart slices, so they
+    // get no hole; derive bores from geometry if gear trains must check as connected.
+    if base.starts_with(|c: char| c.is_ascii_digit()) || name.contains("s/") || d.starts_with('~') {
+        return None;
+    }
+    if !d.is_empty() && !base.starts_with("stud") {
+        return if ["peg hole", "connector hole", "beam hole", "pin hole", "wheel hole"].iter().any(|w| d.contains(w)) {
+            Some(ConnKind::PinHole)
+        } else if d.contains("axle hole") {
+            Some(ConnKind::AxleHole)
+        } else if d.contains("technic axle") || d.trim() == "axle" {
+            // Studio 2.26's p/axle.dat is described as plain "Axle"; older libraries say "Technic Axle".
+            Some(ConnKind::Axle)
+        } else if ["pin 1.0", "pin 0.5", "pin 2.0", "pin middle"].iter().any(|w| d.contains(w)) {
+            Some(ConnKind::Pin)
+        } else {
+            None
+        };
+    }
+    if base.contains("axlehol") || base.starts_with("axl") && base.contains("hol") {
+        Some(ConnKind::AxleHole)
+    } else if ["peghole", "connhole", "connhol", "beamhole", "npeghol", "pinhole"].iter().any(|p| base.starts_with(p)) {
+        Some(ConnKind::PinHole)
+    } else if base.starts_with("axle") {
+        Some(ConnKind::Axle)
+    } else if base.starts_with("connect") || base.starts_with("confric") {
+        Some(ConnKind::Pin)
+    } else if base.starts_with("stud3") || base.starts_with("stud4") {
+        Some(ConnKind::AntiStud) // tube marker; turned into receptacles below
+    } else if base.starts_with("stud") && !base.starts_with("studline") {
+        Some(ConnKind::Stud)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------- part geometry
+
+#[derive(Clone, Copy, Debug)]
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Aabb {
+    pub fn empty() -> Aabb {
+        Aabb { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN) }
+    }
+    pub fn add(&mut self, p: Vec3) {
+        self.min = self.min.min(p);
+        self.max = self.max.max(p);
+    }
+    pub fn is_empty(&self) -> bool {
+        self.min.x > self.max.x
+    }
+    pub fn center(&self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+    pub fn corners(&self) -> [Vec3; 8] {
+        let (a, b) = (self.min, self.max);
+        [
+            Vec3::new(a.x, a.y, a.z), Vec3::new(b.x, a.y, a.z), Vec3::new(a.x, b.y, a.z), Vec3::new(b.x, b.y, a.z),
+            Vec3::new(a.x, a.y, b.z), Vec3::new(b.x, a.y, b.z), Vec3::new(a.x, b.y, b.z), Vec3::new(b.x, b.y, b.z),
+        ]
+    }
+    pub fn transformed(&self, m: &Mat4) -> Aabb {
+        let mut o = Aabb::empty();
+        for c in self.corners() {
+            o.add(m.transform_point3(c));
+        }
+        o
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PartGeom {
+    /// Triangles with LDraw colour code (16 = the part's own colour).
+    pub tris: Vec<([Vec3; 3], u32)>,
+    pub edges: Vec<[Vec3; 2]>,
+    pub conns: Vec<Conn>,
+    pub bbox: Option<Aabb>,
+    /// Bounding box without studs: used for collisions and resting on the ground.
+    pub body: Option<Aabb>,
+    pub desc: String,
+    pub missing: bool,
+    /// Studio's collider boxes for the part (centre, half size, axes), when its library has
+    /// them: collisions are judged on these, which follow hollow and L-shaped parts closely.
+    pub colliders: Vec<(Vec3, Vec3, [Vec3; 3])>,
+}
+
+/// Studio's collider file: one box per line, `9 0` then a 3 x 3 rotation, the centre and the
+/// half sizes (LDU, the part's own frame), sometimes a trailing name.
+pub fn studio_colliders(text: &str) -> Vec<(Vec3, Vec3, [Vec3; 3])> {
+    text.lines()
+        .filter_map(|l| {
+            let v: Vec<f32> = l.split_whitespace().take(17).filter_map(|t| t.parse().ok()).collect();
+            if v.len() < 17 || v[0] != 9.0 {
+                return None;
+            }
+            let r = &v[2..11];
+            let axes = [Vec3::new(r[0], r[3], r[6]), Vec3::new(r[1], r[4], r[7]), Vec3::new(r[2], r[5], r[8])];
+            Some((Vec3::new(v[11], v[12], v[13]), Vec3::new(v[14], v[15], v[16]).abs(), axes))
+        })
+        .collect()
+}
+
+impl PartGeom {
+    pub fn bbox(&self) -> Aabb {
+        self.bbox.unwrap_or(Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) })
+    }
+    pub fn body(&self) -> Aabb {
+        self.body.or(self.bbox).unwrap_or(Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) })
+    }
+}
+
+pub struct Library {
+    pub root: Option<PathBuf>,
+    /// Parts shipped inside an .io file's CustomParts folder, keyed by LDraw reference name.
+    pub custom: HashMap<String, Vec<u8>>,
+    /// A folder of the person's own parts (laid out like an LDraw folder: parts/, p/),
+    /// read where it is at runtime.
+    pub custom_root: Option<PathBuf>,
+    /// Parts made in the Brick Creator (searched before everything but the open file's own).
+    pub designer_root: Option<PathBuf>,
+    pub colours: ColourTable,
+    cmds: HashMap<String, Option<Arc<Vec<weldr::Command>>>>,
+    parts: HashMap<String, Arc<PartGeom>>,
+}
+
+impl Library {
+    pub fn new(root: Option<PathBuf>) -> Library {
+        let mut colours = ColourTable::builtin();
+        if let Some(r) = &root {
+            if let Ok(b) = std::fs::read(r.join("LDConfig.ldr")) {
+                colours.load_ldconfig(&b);
+            }
+        }
+        Library { root, custom: HashMap::new(), custom_root: None, designer_root: None, colours, cmds: HashMap::new(), parts: HashMap::new() }
+    }
+
+    /// A part that exists only in memory (Brick Creator preview).
+    pub fn put_virtual(&mut self, name: &str, bytes: Vec<u8>) {
+        let n = norm_name(name);
+        self.custom.insert(n.clone(), bytes);
+        self.parts.remove(&n);
+        self.cmds.remove(&n);
+    }
+
+    /// Drops the in-memory parts whose names start with `prefix` (Brick Creator regenerates them).
+    pub fn forget_prefix(&mut self, prefix: &str) {
+        self.custom.retain(|k, _| !k.starts_with(prefix));
+        self.parts.retain(|k, _| !k.starts_with(prefix));
+        self.cmds.retain(|k, _| !k.starts_with(prefix));
+    }
+
+    /// Forget loaded parts so files written since (Brick Creator) are read again.
+    pub fn clear_cache(&mut self) {
+        self.parts.clear();
+        self.cmds.clear();
+    }
+
+    pub fn set_custom_root(&mut self, dir: Option<PathBuf>) {
+        self.custom_root = dir;
+        self.parts.clear();
+        self.cmds.clear();
+    }
+
+    pub fn set_custom(&mut self, custom: HashMap<String, Vec<u8>>) {
+        self.custom = custom;
+        self.parts.clear();
+        self.cmds.clear();
+    }
+
+    /// A part's Studio side file (`connectivity/<part>.conn` or `collider/<part>.col`), looked
+    /// up like the part itself: the open .io's custom parts, Brick Creator's folder, the custom
+    /// parts folder (Studio's own keeps them there), Studio's library, then the parts library. Empty files say
+    /// nothing and are skipped.
+    pub fn side_file(&self, part: &str, folder: &str, ext: &str) -> Option<Vec<u8>> {
+        let file = format!("{}.{ext}", norm_name(part).trim_end_matches(".dat").trim_end_matches(".ldr"));
+        let from_disk = |root: &Option<PathBuf>| root.as_ref().and_then(|r| std::fs::read(r.join(folder).join(&file)).ok());
+        self.custom
+            .get(&format!("{folder}/{file}"))
+            .cloned()
+            .filter(|b| !b.is_empty())
+            .or_else(|| from_disk(&self.designer_root).filter(|b| !b.is_empty()))
+            .or_else(|| from_disk(&self.custom_root).filter(|b| !b.is_empty()))
+            // Studio's own files, also when the parts library is another (the LDraw download).
+            .or_else(|| from_disk(&studio_ldraw()).filter(|b| !b.is_empty()))
+            .or_else(|| from_disk(&self.root).filter(|b| !b.is_empty()))
+    }
+
+    pub fn read_file(&self, name: &str) -> Option<Vec<u8>> {
+        let n = norm_name(name);
+        if let Some(b) = self.custom.get(&n) {
+            return Some(b.clone());
+        }
+        if let Some(root) = &self.designer_root {
+            if let Ok(b) = std::fs::read(root.join("parts").join(&n)) {
+                return Some(b);
+            }
+        }
+        if let Some(root) = &self.custom_root {
+            for dir in ["parts", "p", ""] {
+                if let Ok(b) = std::fs::read(root.join(dir).join(&n)) {
+                    return Some(b);
+                }
+            }
+        }
+        if let Some(root) = &self.root {
+            for dir in ["parts", "p", "models", "unofficial/parts", "unofficial/p", "UnOfficial/parts", "UnOfficial/p"] {
+                let p = root.join(dir).join(&n);
+                if let Ok(b) = std::fs::read(&p) {
+                    return Some(b);
+                }
+                // Case-sensitive file systems: try the name as written.
+                let p2 = root.join(dir).join(name.replace('\\', "/"));
+                if let Ok(b) = std::fs::read(&p2) {
+                    return Some(b);
+                }
+            }
+        }
+        crate::builtin::part_text(&n).map(|s| s.into_bytes())
+    }
+
+    fn commands(&mut self, name: &str) -> Option<Arc<Vec<weldr::Command>>> {
+        let n = norm_name(name);
+        if let Some(c) = self.cmds.get(&n) {
+            return c.clone();
+        }
+        let parsed = self.read_file(&n).map(|bytes| {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            let mut text = String::from_utf8_lossy(body).replace("\r\n", "\n");
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            // weldr's file names allow only letters, digits and / \ . - ; references to names
+            // with '_' (PartDesigner's pieces, some LDraw parts) are escaped here and restored
+            // in `flatten`.
+            if text.contains('_') {
+                text = text.lines().map(|l| if l.trim_start().starts_with("1 ") { l.replace('_', UNDERSCORE) } else { l.to_string() } + "\n").collect();
+            }
+            // Direct colours (0x2RRGGBB, decals) are outside weldr's grammar: give them as numbers.
+            if text.contains("0x") || text.contains("0X") {
+                text = text
+                    .lines()
+                    .map(|l| {
+                        let t: Vec<&str> = l.split_whitespace().collect();
+                        match (t.first(), t.get(1).and_then(|c| if c.starts_with("0x") || c.starts_with("0X") { parse_color(c) } else { None })) {
+                            (Some(k), Some(c)) if matches!(*k, "1" | "2" | "3" | "4" | "5") => format!("{k} {c} {}\n", t[2..].join(" ")),
+                            _ => format!("{l}\n"),
+                        }
+                    })
+                    .collect();
+            }
+            let by_line = || -> Vec<weldr::Command> {
+                text.lines()
+                    .filter_map(|l| weldr::parse_raw(format!("{}\n", l.trim()).as_bytes()).ok())
+                    .flatten()
+                    .collect()
+            };
+            // One odd line must not lose the whole part: parse line by line when the parser
+            // fails, or when it stops early and drops shape lines (some PartDesigner lines
+            // make it stop without an error).
+            let shape_lines = text.lines().filter(|l| matches!(l.trim_start().as_bytes().first(), Some(b'1'..=b'5'))).count();
+            Arc::new(match weldr::parse_raw(text.as_bytes()) {
+                Ok(c) if c.iter().filter(|c| !matches!(c, weldr::Command::Comment(_))).count() >= shape_lines => c,
+                _ => by_line(),
+            })
+        });
+        self.cmds.insert(n, parsed.clone());
+        parsed
+    }
+
+    pub fn description(&mut self, name: &str) -> String {
+        self.part(name).desc.clone()
+    }
+
+    pub fn part(&mut self, name: &str) -> Arc<PartGeom> {
+        let n = norm_name(name);
+        if let Some(p) = self.parts.get(&n) {
+            return p.clone();
+        }
+        let mut g = PartGeom::default();
+        let mut bbox = Aabb::empty();
+        let mut body = Aabb::empty();
+        let mut tubes: Vec<Conn> = Vec::new();
+        if let Some(cmds) = self.commands(&n) {
+            g.desc = description_of(&cmds);
+            self.flatten(&cmds, Mat4::IDENTITY, 16, false, false, 0, &mut g, &mut bbox, &mut body, &mut tubes);
+        }
+        if g.tris.is_empty() && g.edges.is_empty() {
+            g.missing = true;
+            g.desc = format!("Missing part {name}");
+            let b = Aabb { min: Vec3::new(-10.0, 0.0, -10.0), max: Vec3::new(10.0, 24.0, 10.0) };
+            crate::builtin::box_tris(b, &mut g);
+            bbox = b;
+            body = b;
+        }
+        if !bbox.is_empty() {
+            g.bbox = Some(bbox);
+        }
+        if !body.is_empty() {
+            g.body = Some(body);
+        }
+        derive_antistuds(&mut g, &tubes);
+        derive_gear_bore(&mut g);
+        // Studio snaps parts with its own connectivity files, beside its parts library (read where
+        // it is installed). Connections they list that the geometry didn't show (parts drawn
+        // without stud, tube, pin or axle primitives, e.g. 19071c01 the WeDo 2.0 hub, or 44728's
+        // underside) are added; ones the geometry already has are kept as they are.
+        if !g.missing {
+            if let Some(c) = self.side_file(&n, "connectivity", "conn") {
+                for sc in studio_conns(&c) {
+                    // A Studio joint where the shape already has a hinge point is that hinge.
+                    let same = |k: &Conn| k.kind == sc.kind || k.kind == ConnKind::Hinge && matches!(sc.kind, ConnKind::Joint(..));
+                    if !g.conns.iter().any(|k| same(k) && k.pos.distance(sc.pos) < 2.0) {
+                        g.conns.push(sc);
+                    }
+                }
+            }
+        }
+        if !g.missing {
+            if let Some(t) = self.side_file(&n, "collider", "col") {
+                g.colliders = studio_colliders(&String::from_utf8_lossy(&t));
+            }
+        }
+        dedupe_conns(&mut g.conns);
+        let a = Arc::new(g);
+        self.parts.insert(n, a.clone());
+        a
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flatten(
+        &mut self,
+        cmds: &[weldr::Command],
+        m: Mat4,
+        color: u32,
+        in_stud: bool,
+        in_conn: bool,
+        depth: u32,
+        g: &mut PartGeom,
+        bbox: &mut Aabb,
+        body: &mut Aabb,
+        tubes: &mut Vec<Conn>,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        let res = |c: u32| if c == 16 { color } else { c };
+        for c in cmds {
+            match c {
+                weldr::Command::SubFileRef(r) => {
+                    let name = match &r.file {
+                        weldr::SubFileRef::UnresolvedRef(s) => s.replace(UNDERSCORE, "_"),
+                        weldr::SubFileRef::ResolvedRef(_) => continue,
+                    };
+                    let cm = m * mat_from_weldr(r);
+                    let sub = self.commands(&name);
+                    let desc = sub.as_ref().map(|s| description_of(s)).unwrap_or_default();
+                    // The outermost connection primitive decides; the pieces it is built from don't.
+                    let kind = if in_conn { None } else { classify_primitive(&norm_name(&name), &desc) };
+                    // Some parts (e.g. Technic plates) draw their holes as plain cylinders of
+                    // Technic-hole size; read those as pin holes.
+                    // ponytail: any bare radius-6 cylinder counts; check for an open bore if
+                    // non-hole cylinders of that size cause false joins.
+                    let kind = kind.or_else(|| {
+                        let base = norm_name(&name);
+                        let round = base.rsplit('/').next() == Some("4-4cyli.dat")
+                            && (cm.x_axis.truncate().length() - 6.0).abs() < 0.35
+                            && (cm.z_axis.truncate().length() - 6.0).abs() < 0.35;
+                        (round && !in_conn && !in_stud).then_some(ConnKind::PinHole)
+                    });
+                    let first_tri = g.tris.len();
+                    if let Some(sub) = sub {
+                        let stud = in_stud || kind == Some(ConnKind::Stud);
+                        let conn = in_conn || kind.is_some();
+                        self.flatten(&sub, cm, res(r.color), stud, conn, depth + 1, g, bbox, body, tubes);
+                    }
+                    if let Some(k) = kind {
+                        let axis = cm.transform_vector3(Vec3::NEG_Y).normalize_or_zero();
+                        // A stud is 4 LDU tall (top at its y -4) and what sits on it rests 4 LDU
+                        // below its top. Studs stretched along their axis (3660's front row is
+                        // stud2a at y 4 scaled 2: base lowered to the slope, top level with the
+                        // others) are measured from the top, not from their lowered base.
+                        let pos = if k == ConnKind::Stud {
+                            cm.transform_point3(Vec3::new(0.0, -4.0, 0.0)) - axis * 4.0
+                        } else {
+                            cm.transform_point3(Vec3::ZERO)
+                        };
+                        // How far the pin / axle / hole runs along its axis, from its own geometry.
+                        let (mut lo, mut hi) = (0.0f32, 0.0f32);
+                        if k.axial() {
+                            for (v, _) in &g.tris[first_tri..] {
+                                for p in v {
+                                    let t = (*p - pos).dot(axis);
+                                    lo = lo.min(t);
+                                    hi = hi.max(t);
+                                }
+                            }
+                        }
+                        let conn = Conn { kind: k, pos, axis, lo, hi };
+                        if k == ConnKind::AntiStud { tubes.push(conn) } else { g.conns.push(conn) }
+                    }
+                }
+                weldr::Command::Triangle(t) => {
+                    let v = t.vertices.map(|p| m.transform_point3(v3(&p)));
+                    add_tri(g, v, res(t.color), in_stud, bbox, body);
+                }
+                weldr::Command::Quad(q) => {
+                    let v = q.vertices.map(|p| m.transform_point3(v3(&p)));
+                    add_tri(g, [v[0], v[1], v[2]], res(q.color), in_stud, bbox, body);
+                    add_tri(g, [v[0], v[2], v[3]], res(q.color), in_stud, bbox, body);
+                }
+                weldr::Command::Line(l) => {
+                    g.edges.push(l.vertices.map(|p| m.transform_point3(v3(&p))));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn add_tri(g: &mut PartGeom, v: [Vec3; 3], color: u32, in_stud: bool, bbox: &mut Aabb, body: &mut Aabb) {
+    for p in v {
+        bbox.add(p);
+        if !in_stud {
+            body.add(p);
+        }
+    }
+    g.tris.push((v, color));
+}
+
+/// Anti-studs come from the part's own geometry: if it has top studs or underside tubes
+/// (stud3/stud4 primitives) and its footprint is a whole number of studs, every stud-grid
+/// position on the bottom face is a receptacle.
+// ponytail: grid rule misses odd undersides (1x1 tiles, jumpers); upgrade by sampling the
+// underside geometry when those matter.
+fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn]) {
+    let has_studs = g.conns.iter().any(|c| c.kind == ConnKind::Stud);
+    let Some(b) = g.body else { return };
+    if !has_studs && tubes.is_empty() {
+        return;
+    }
+    let (w, d) = (b.max.x - b.min.x, b.max.z - b.min.z);
+    let whole = |v: f32| (v / 20.0).round() >= 1.0 && (v - (v / 20.0).round() * 20.0).abs() < 1.5;
+    if !whole(w) || !whole(d) {
+        // Narrower than one stud (4592's 16 LDU round base is stud4a turned upside down): each
+        // upright tube is a receptacle at the body's bottom, under the tube.
+        if w < 20.0 && d < 20.0 {
+            for t in tubes.iter().filter(|t| t.axis.y.abs() > 0.99) {
+                g.conns.push(Conn { kind: ConnKind::AntiStud, pos: Vec3::new(t.pos.x, b.max.y, t.pos.z), axis: Vec3::Y, lo: 0.0, hi: 0.0 });
+            }
+        }
+        return;
+    }
+    let (nx, nz) = ((w / 20.0).round() as i32, (d / 20.0).round() as i32);
+    if nx * nz > 400 {
+        return;
+    }
+    for i in 0..nx {
+        for k in 0..nz {
+            g.conns.push(Conn {
+                kind: ConnKind::AntiStud,
+                pos: Vec3::new(b.min.x + 10.0 + 20.0 * i as f32, b.max.y, b.min.z + 10.0 + 20.0 * k as f32),
+                axis: Vec3::Y,
+                lo: 0.0,
+                hi: 0.0,
+            });
+        }
+    }
+}
+
+/// A part file's description: its first comment. A file that sits inside a model (an .io's
+/// CustomParts: Studio embeds its own copies of primitives there) starts with `0 FILE name`
+/// first, which is skipped; "Hi-Res " (Studio's high-resolution primitives) is dropped so the
+/// copy reads like the library's own.
+fn description_of(cmds: &[weldr::Command]) -> String {
+    for c in cmds {
+        let weldr::Command::Comment(c) = c else { break };
+        let t = c.text.trim();
+        if t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("FILE ")) {
+            continue;
+        }
+        return t.strip_prefix("Hi-Res ").unwrap_or(t).to_string();
+    }
+    String::new()
+}
+
+/// The axis of a flat round part (gear, wheel, tyre): the thin way through its body box, as
+/// (local axis, thickness, longest side across). `None` when the part is not disc-shaped.
+fn disc_axis(g: &PartGeom) -> Option<(Vec3, f32, f32)> {
+    let b = g.body?;
+    let ext = b.max - b.min;
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&p, &q| ext[p].total_cmp(&ext[q]));
+    let (thin, mid, wide) = (ext[order[0]], ext[order[1]], ext[order[2]]);
+    // Two sides of nearly one length and a clearly shorter third: a disc, turning about the third.
+    if thin > 0.9 * mid || wide - mid > 0.15 * wide {
+        return None;
+    }
+    let mut axis = Vec3::ZERO;
+    axis[order[0]] = 1.0;
+    Some((axis, thin, wide))
+}
+
+/// A few gears (3648a/b, 24505) build their centre bore from unmarked subparts, so no primitive
+/// says "axle hole" even though the description does. Put the hole on the disc's own axis.
+fn derive_gear_bore(g: &mut PartGeom) {
+    let d = g.desc.to_lowercase();
+    let says_hole = d.contains("axle hole") || d.contains("axlehole");
+    if !says_hole || d.contains("without") || d.contains("axleholes") || d.contains("axle holes") || g.conns.iter().any(|c| c.kind == ConnKind::AxleHole) {
+        return;
+    }
+    let (Some((axis, thick, _)), Some(b)) = (disc_axis(g), g.body) else { return };
+    g.conns.push(Conn { kind: ConnKind::AxleHole, pos: b.center(), axis, lo: -thick / 2.0, hi: thick / 2.0 });
+}
+
+fn dedupe_conns(c: &mut Vec<Conn>) {
+    let mut out: Vec<Conn> = Vec::new();
+    for x in c.drain(..) {
+        // Same point, same direction: one connection covering both lengths.
+        match out.iter_mut().find(|o| o.kind == x.kind && o.pos.distance(x.pos) < 0.5 && (!x.kind.axial() || o.axis.dot(x.axis) > 0.99)) {
+            Some(o) => {
+                o.lo = o.lo.min(x.lo);
+                o.hi = o.hi.max(x.hi);
+            }
+            None => out.push(x),
+        }
+    }
+    *c = out;
+}
+
+// ---------------------------------------------------------------- instances & checks
+
+/// One placed part after expanding submodels.
+#[derive(Clone, Debug)]
+pub struct Instance {
+    /// Line in the edited submodel this instance belongs to.
+    pub line: usize,
+    pub step: usize,
+    pub m: Mat4,
+    pub color: u32,
+    pub name: String,
+}
+
+pub fn collect_instances(doc: &Document, sm: &SubModel) -> Vec<Instance> {
+    let subs: HashMap<String, Vec<usize>> = doc
+        .submodels()
+        .into_iter()
+        .filter(|s| !s.name.is_empty())
+        .map(|s| (norm_name(&s.name), doc.parts_with_steps(&s).into_iter().map(|p| p.0).collect()))
+        .collect();
+    let mut out = Vec::new();
+    for (i, step) in doc.parts_with_steps(sm) {
+        let p = doc.part(i).unwrap();
+        expand(doc, &subs, p, p.m, p.color, i, step, 0, &mut out);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand(doc: &Document, subs: &HashMap<String, Vec<usize>>, p: &PartLine, m: Mat4, color: u32, line: usize, step: usize, depth: u32, out: &mut Vec<Instance>) {
+    if depth < 16 {
+        if let Some(sub) = subs.get(&norm_name(&p.name)) {
+            for &j in sub {
+                let q = doc.part(j).unwrap();
+                let c = if q.color == 16 { color } else { q.color };
+                expand(doc, subs, q, m * q.m, c, line, step, depth + 1, out);
+            }
+            return;
+        }
+    }
+    out.push(Instance { line, step, m, color, name: p.name.clone() });
+}
+
+#[derive(Clone, Debug)]
+pub struct Warning {
+    pub kind: &'static str,
+    pub text: String,
+    pub lines: Vec<usize>,
+}
+
+pub fn world_conns(lib: &mut Library, inst: &Instance) -> Vec<Conn> {
+    let g = lib.part(&inst.name);
+    g.conns
+        .iter()
+        .map(|c| Conn {
+            kind: c.kind,
+            pos: inst.m.transform_point3(c.pos),
+            axis: inst.m.transform_vector3(c.axis).normalize_or_zero(),
+            ..*c
+        })
+        .collect()
+}
+
+fn key(p: Vec3) -> (i32, i32, i32) {
+    (p.x.round() as i32, p.y.round() as i32, p.z.round() as i32)
+}
+
+/// How far (LDU) a pin or axle may sit off a hole's centre line and still count as in it:
+/// well under the 6 LDU hole radius, and 1/8 of the 20 LDU spacing between holes.
+pub const AXIAL_SIDE_TOLERANCE: f32 = 2.5;
+
+/// How deep (LDU) two parts threaded on one axle may sit inside each other's box.
+const NEST_DEPTH: f32 = 6.0;
+
+/// On one axle, a part whose radius is this many times smaller than the other's (a bush in a
+/// rim) may sit anywhere inside it.
+const NEST_RADII: f32 = 1.5;
+
+/// A pin or axle joins a hole only when their axes are this close to parallel (cosine, ~5.7°).
+const AXIAL_PARALLEL: f32 = 0.995;
+
+/// Hole points are looked up in cells this wide, so a pin or axle on any line (not only along
+/// an axis: wheels tilt, steering turns) finds the holes near it without comparing every pair.
+const HOLE_CELL: f32 = 20.0;
+/// How far past its own ends a pin or axle looks for a hole's point: the longest hole (a
+/// hub or a bush) is about this long, and its point sits on one face.
+const HOLE_REACH: f32 = 30.0;
+
+fn hole_cell(p: Vec3) -> (i32, i32, i32) {
+    ((p.x / HOLE_CELL).floor() as i32, (p.y / HOLE_CELL).floor() as i32, (p.z / HOLE_CELL).floor() as i32)
+}
+
+fn neighbour_cells() -> impl Iterator<Item = (i32, i32, i32)> {
+    (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| (x, y, z))))
+}
+
+/// Pairs of instances that overlap on purpose, from `connectivity`.
+#[derive(Default)]
+pub struct Overlaps {
+    /// A pin or axle sits inside the other part's hole: no collision at all.
+    pub pinned: std::collections::HashSet<(usize, usize)>,
+    /// Both are threaded on the same pin or axle (the pair maps to its direction): they may
+    /// nest a little along it.
+    pub nested: HashMap<(usize, usize), (Vec3, Vec3)>,
+    /// Every joined pair (lower index first) with the clutch weight of each connection
+    /// between them (see `clutch_weight`); the clutch-power test reads these.
+    pub links: HashMap<(usize, usize), Vec<f32>>,
+}
+
+/// How much one connection holds, on the scale of Studio's clutch-power test:
+/// a stud in an anti-stud 1, a Technic pin in its hole 3, an axle in an axle hole strong when
+/// it lies flat and 0.1 standing upright (it slides out), anything that turns freely 0.5.
+/// `a` is the pin/axle side for axial pairs; the axis is in LDraw space (Y down).
+pub fn clutch_weight(a: &Conn, b: &Conn) -> f32 {
+    use ConnKind::*;
+    match (a.kind, b.kind) {
+        (Stud, AntiStud) | (AntiStud, Stud) => 1.0,
+        (Pin, PinHole) | (PinHole, Pin) => 3.0,
+        (Axle, AxleHole) | (AxleHole, Axle) => (400.0 * (1.0 - a.axis.normalize_or_zero().y.abs()).powi(4)).max(0.1),
+        // Studio's ConnectivityType Hinge (262144) adds 1.
+        (Hinge, Hinge) | (Joint(..), Joint(..)) => 1.0,
+        _ => 0.5,
+    }
+}
+
+/// Which connected group each instance belongs to (a representative index per group), and
+/// the pairs that overlap on purpose (pinned, meshing, nested on one axle).
+pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overlaps) {
+    let n = inst.len();
+    // Connections: union-find over matching connection points.
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], x: usize) -> usize {
+        let mut r = x;
+        while p[r] != r {
+            r = p[r];
+        }
+        p[x] = r;
+        r
+    }
+    // Studs meet anti-studs at the same point. Pins and axles meet holes on the same axis
+    // line: real LDraw puts hole points on the hole faces and the pin point at its middle.
+    let mut points: HashMap<(i32, i32, i32), Vec<(usize, Conn)>> = HashMap::new();
+    // Pins and axles, and holes bucketed by where their point is (cells of HOLE_CELL LDU).
+    let mut males: Vec<(usize, Conn)> = Vec::new();
+    let mut holes: HashMap<(i32, i32, i32), Vec<(usize, Conn)>> = HashMap::new();
+    // Parts joined by a pin or axle sit inside each other's holes: not a collision.
+    let mut pinned: std::collections::HashSet<(usize, usize)> = Default::default();
+    // Parts threaded on the same pin or axle may nest (a bush in a rim's hub): they get more
+    // room along it.
+    let mut nested: HashMap<(usize, usize), (Vec3, Vec3)> = HashMap::new();
+    for (pi, i) in inst.iter().enumerate() {
+        for c in world_conns(lib, i) {
+            match c.kind {
+                ConnKind::Pin | ConnKind::Axle | ConnKind::Bar => males.push((pi, c)),
+                ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip => holes.entry(hole_cell(c.pos)).or_default().push((pi, c)),
+                _ => points.entry(key(c.pos)).or_default().push((pi, c)),
+            }
+        }
+    }
+    let join = |parent: &mut Vec<usize>, a: usize, b: usize| {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        parent[ra] = rb;
+    };
+    let mut links: HashMap<(usize, usize), Vec<f32>> = HashMap::new();
+    // Joints (hinges, minifig arms, ball joints...) often sit at half units (12.5, 9.5), where two
+    // copies of one spot can round different ways: they meet by distance instead of by cell.
+    let mut joint_pairs: std::collections::HashSet<(usize, usize)> = Default::default();
+    let joints: Vec<(usize, Conn)> = points.values_mut().flat_map(|v| {
+        let (j, rest): (Vec<_>, Vec<_>) = std::mem::take(v).into_iter().partition(|c| matches!(c.1.kind, ConnKind::Joint(..)));
+        *v = rest;
+        j
+    }).collect();
+    for a in 0..joints.len() {
+        for b in a + 1..joints.len() {
+            let ((pa, ca), (pb, cb)) = (joints[a], joints[b]);
+            if pa != pb && ca.kind.mates(cb.kind) && ca.pos.distance(cb.pos) < 1.0 {
+                join(&mut parent, pa, pb);
+                let pair = (pa.min(pb), pa.max(pb));
+                pinned.insert(pair);
+                joint_pairs.insert(pair);
+                links.entry(pair).or_default().push(clutch_weight(&ca, &cb));
+            }
+        }
+    }
+    for v in points.values() {
+        for a in 0..v.len() {
+            for b in a + 1..v.len() {
+                let hinge_off_axis = v[a].1.kind == ConnKind::Hinge && v[a].1.axis.dot(v[b].1.axis).abs() < AXIAL_PARALLEL;
+                if v[a].0 != v[b].0 && v[a].1.kind.mates(v[b].1.kind) && !hinge_off_axis {
+                    join(&mut parent, v[a].0, v[b].0);
+                    let pair = (v[a].0.min(v[b].0), v[a].0.max(v[b].0));
+                    // A hinge's ball sits in the other part's socket: not a collision.
+                    if v[a].1.kind.pivot() {
+                        pinned.insert(pair);
+                    }
+                    if !(v[a].1.kind == ConnKind::Hinge && joint_pairs.contains(&pair)) {
+                        links.entry(pair).or_default().push(clutch_weight(&v[a].1, &v[b].1));
+                    }
+                }
+            }
+        }
+    }
+    // Pins and axles look for holes on their line (a little sideways), along their whole length
+    // and a hole's own length beyond it; the line may point any way, not only along an axis.
+    for (pa, x) in &males {
+        let (a0, a1) = x.span_along(x.axis);
+        let here = x.pos.dot(x.axis);
+        let mut cells: std::collections::HashSet<(i32, i32, i32)> = Default::default();
+        let mut t = a0 - HOLE_REACH;
+        while t <= a1 + HOLE_REACH + HOLE_CELL * 0.5 {
+            let p = x.pos + x.axis * (t.min(a1 + HOLE_REACH) - here);
+            let (cx, cy, cz) = hole_cell(p);
+            for (dx, dy, dz) in neighbour_cells() {
+                cells.insert((cx + dx, cy + dy, cz + dz));
+            }
+            t += HOLE_CELL * 0.5;
+        }
+        let mut threaded: Vec<usize> = Vec::new();
+        for cell in cells {
+            for (pb, y) in holes.get(&cell).into_iter().flatten() {
+                if pa != pb && x.joins_axially(y) {
+                    join(&mut parent, *pa, *pb);
+                    pinned.insert((*pa.min(pb), *pa.max(pb)));
+                    links.entry((*pa.min(pb), *pa.max(pb))).or_default().push(clutch_weight(x, y));
+                    threaded.push(*pb);
+                }
+            }
+        }
+        for (k, &p) in threaded.iter().enumerate() {
+            for &q in &threaded[k + 1..] {
+                if p != q {
+                    nested.insert((p.min(q), p.max(q)), (x.axis, x.pos));
+                }
+            }
+        }
+    }
+    // Tyres have no connection points of their own: one sits around a rim or hub on the same
+    // axis. It joins any part that has a bore or axle on its axis inside its width; that part
+    // lies within the tyre, which is not a collision. Meshing gears overlap by design.
+    struct Disc {
+        at: usize,
+        centre: Vec3,
+        axis: Vec3,
+        half_width: f32,
+        radius: f32,
+        tyre: bool,
+    }
+    let mut discs: Vec<Disc> = Vec::new();
+    for (pi, i) in inst.iter().enumerate() {
+        let g = lib.part(&i.name);
+        let d = g.desc.to_lowercase();
+        let tyre = d.split(|c: char| !c.is_alphanumeric()).any(|w| w == "tyre" || w == "tire");
+        if !(tyre || d.contains("gear") && !d.contains("rack")) {
+            continue;
+        }
+        if let (Some((axis, thick, across)), Some(b)) = (disc_axis(&g), g.body) {
+            let w = i.m.transform_vector3(axis);
+            let scale = w.length().max(1e-6);
+            discs.push(Disc { at: pi, centre: i.m.transform_point3(b.center()), axis: w / scale, half_width: thick * scale / 2.0, radius: across * scale / 2.0, tyre });
+        }
+    }
+    for t in discs.iter().filter(|d| d.tyre) {
+        let along = t.centre.dot(t.axis);
+        for (pj, j) in inst.iter().enumerate().filter(|(pj, _)| *pj != t.at) {
+            let on_axis = world_conns(lib, j).into_iter().any(|c| {
+                let off = c.pos - t.centre;
+                if !c.kind.axial() || c.axis.dot(t.axis).abs() < 0.95 || (off - t.axis * off.dot(t.axis)).length() > 3.0 {
+                    return false;
+                }
+                let (c0, c1) = c.span_along(t.axis);
+                c1.min(along + t.half_width) - c0.max(along - t.half_width) > 0.5 || c1 - c0 < 0.1 && (c0 - along).abs() <= t.half_width
+            });
+            if on_axis {
+                join(&mut parent, t.at, pj);
+                pinned.insert((t.at.min(pj), t.at.max(pj)));
+                // A tyre pressed on a rim: Studio's "anything else" weight.
+                links.entry((t.at.min(pj), t.at.max(pj))).or_default().push(0.5);
+            }
+        }
+    }
+    let gears: Vec<&Disc> = discs.iter().filter(|d| !d.tyre).collect();
+    for (a, ga) in gears.iter().enumerate() {
+        for gb in &gears[a + 1..] {
+            let off = gb.centre - ga.centre;
+            let apart = (off - ga.axis * off.dot(ga.axis)).length();
+            let reach = ga.radius + gb.radius;
+            // Parallel axes, side by side at about the sum of the radii, in the same plane.
+            if ga.axis.dot(gb.axis).abs() > 0.95 && apart >= 0.6 * reach && apart <= reach + 2.0 && off.dot(ga.axis).abs() < ga.half_width + gb.half_width {
+                pinned.insert((ga.at.min(gb.at), ga.at.max(gb.at)));
+            }
+        }
+    }
+    let roots = (0..n).map(|i| find(&mut parent, i)).collect();
+    (roots, Overlaps { pinned, nested, links })
+}
+
+/// A part's body box in the world, kept as turned (centre, half sizes, three unit axes).
+struct Obb {
+    c: Vec3,
+    h: Vec3,
+    a: [Vec3; 3],
+}
+
+impl Obb {
+    /// The body box of `g` placed by `m`, each half size reduced by `shrink`.
+    fn new(g: &PartGeom, m: &Mat4, shrink: f32) -> Obb {
+        let b = g.body();
+        let half = (b.max - b.min) * 0.5;
+        let cols = [m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate()];
+        let len = cols.map(|v| v.length().max(1e-9));
+        Obb {
+            c: m.transform_point3(b.center()),
+            h: (Vec3::new(half.x * len[0], half.y * len[1], half.z * len[2]) - Vec3::splat(shrink)).max(Vec3::ZERO),
+            a: [cols[0] / len[0], cols[1] / len[1], cols[2] / len[2]],
+        }
+    }
+
+    /// One of Studio's collider boxes placed by `m`, each half size reduced by `shrink`.
+    fn from_box(b: &(Vec3, Vec3, [Vec3; 3]), m: &Mat4, shrink: f32) -> Obb {
+        let a = b.2.map(|v| m.transform_vector3(v));
+        let len = a.map(|v| v.length().max(1e-9));
+        Obb {
+            c: m.transform_point3(b.0),
+            h: (Vec3::new(b.1.x * len[0], b.1.y * len[1], b.1.z * len[2]) - Vec3::splat(shrink)).max(Vec3::ZERO),
+            a: [a[0] / len[0], a[1] / len[1], a[2] / len[2]],
+        }
+    }
+
+    fn radius(&self, d: Vec3) -> f32 {
+        (0..3).map(|k| self.h[k] * self.a[k].dot(d).abs()).sum()
+    }
+
+    /// Separating-axis test: the boxes overlap when no face or edge direction separates them.
+    fn overlaps(&self, o: &Obb) -> bool {
+        let t = o.c - self.c;
+        let mut axes: Vec<Vec3> = self.a.iter().chain(o.a.iter()).copied().collect();
+        for p in self.a {
+            for q in o.a {
+                axes.push(p.cross(q));
+            }
+        }
+        axes.into_iter().all(|d| {
+            let l = d.length();
+            l < 1e-4 || t.dot(d).abs() / l < (self.radius(d) + o.radius(d)) / l
+        })
+    }
+}
+
+/// Whether the surfaces of two placed parts cut through each other inside `lo..hi` (world):
+/// an edge of one passes through a face of the other, both ends more than `DEPTH` LDU from
+/// it, so faces that only touch or rest on each other don't count.
+fn surfaces_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, hi: Vec3) -> bool {
+    surfaces_cross_by(ga, ma, gb, mb, lo, hi, 1.5)
+}
+
+/// surfaces_cross with the depth an edge must reach past a face on both sides.
+fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, hi: Vec3, depth: f32) -> bool {
+    // World triangles meeting the region, each with its box.
+    let near = |g: &PartGeom, m: &Mat4| -> Vec<([Vec3; 3], Vec3, Vec3)> {
+        g.tris
+            .iter()
+            .filter_map(|(t, _)| {
+                let w = t.map(|v| m.transform_point3(v));
+                let (a, b) = (w[0].min(w[1]).min(w[2]), w[0].max(w[1]).max(w[2]));
+                (a.cmple(hi).all() && b.cmpge(lo).all()).then_some((w, a, b))
+            })
+            .collect()
+    };
+    // An edge of `e` passing through triangle `t` (well inside its edges).
+    let pierces = |e: &[Vec3; 3], t: &[Vec3; 3]| {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]);
+        let len = n.length();
+        if len < 1e-6 {
+            return false;
+        }
+        let n = n / len;
+        (0..3).any(|k| {
+            let (p, q) = (e[k], e[(k + 1) % 3]);
+            let (dp, dq) = ((p - t[0]).dot(n), (q - t[0]).dot(n));
+            if !(dp > depth && dq < -depth || dp < -depth && dq > depth) {
+                return false;
+            }
+            let x = p + (q - p) * (dp / (dp - dq));
+            (0..3).all(|j| (t[(j + 1) % 3] - t[j]).cross(x - t[j]).dot(n) > 0.01 * len.sqrt())
+        })
+    };
+    let (ta, tb) = (near(ga, ma), near(gb, mb));
+    ta.iter().any(|(a, a0, a1)| tb.iter().any(|(b, b0, b1)| a0.cmple(*b1).all() && b0.cmple(*a1).all() && (pierces(a, b) || pierces(b, a))))
+}
+
+/// One judged placement for `--compare-collisions`: the two parts, Studio's collider boxes'
+/// verdict and BrickCraft's own (the parts' shapes alone).
+pub struct Verdict {
+    pub parts: (String, String),
+    pub studio: bool,
+    pub own: bool,
+    /// BrickCraft's verdict at each depth of DEPTHS.
+    pub own_at: Vec<bool>,
+    /// As the model has it (not nudged).
+    pub as_placed: bool,
+}
+
+/// How far parts may sink into each other when no Studio boxes judge them (see `DEPTHS`).
+pub const OWN_DEPTH: f32 = 3.5;
+
+/// Depths the comparison tries (LDU an edge must pass a face by on both sides).
+pub const DEPTHS: [f32; 8] = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0];
+
+/// For every pair of parts in `inst` close enough to touch, as placed and nudged 2 and 4 LDU
+/// each way along each axis: whether Studio's collider boxes overlap, and whether BrickCraft's
+/// shape test (`surfaces_cross`) says they collide. Pairs joined by a pin, axle or hinge, and
+/// parts without Studio boxes, are left out. Studio's files are only read here, as the answer key.
+pub fn compare_verdicts(lib: &mut Library, inst: &[Instance]) -> Vec<Verdict> {
+    let (_, overlaps) = connectivity(lib, inst);
+    let geoms: Vec<Arc<PartGeom>> = inst.iter().map(|i| lib.part(&i.name)).collect();
+    let mut nudges = vec![Vec3::ZERO];
+    for d in [2.0, -2.0, 4.0, -4.0] {
+        nudges.extend([Vec3::X * d, Vec3::Y * d, Vec3::Z * d]);
+    }
+    let mut out = Vec::new();
+    for a in 0..inst.len() {
+        for b in a + 1..inst.len() {
+            let (ga, gb) = (&geoms[a], &geoms[b]);
+            if ga.colliders.is_empty() || gb.colliders.is_empty() || overlaps.pinned.contains(&(a, b)) || inst[a].line == inst[b].line {
+                continue;
+            }
+            let (ba, bb) = (ga.body().transformed(&inst[a].m), gb.body().transformed(&inst[b].m));
+            if ba.min.cmpgt(bb.max + Vec3::splat(6.0)).any() || bb.min.cmpgt(ba.max + Vec3::splat(6.0)).any() {
+                continue;
+            }
+            let sa: Vec<Obb> = ga.colliders.iter().map(|c| Obb::from_box(c, &inst[a].m, 0.25)).collect();
+            for n in &nudges {
+                let mb = Mat4::from_translation(*n) * inst[b].m;
+                if !Obb::new(ga, &inst[a].m, 1.5).overlaps(&Obb::new(gb, &mb, 1.5)) {
+                    continue;
+                }
+                let sb: Vec<Obb> = gb.colliders.iter().map(|c| Obb::from_box(c, &mb, 0.25)).collect();
+                let studio = sa.iter().any(|x| sb.iter().any(|y| x.overlaps(y)));
+                let bb = gb.body().transformed(&mb);
+                let own_at: Vec<bool> = DEPTHS.iter().map(|d| surfaces_cross_by(ga, &inst[a].m, gb, &mb, ba.min.max(bb.min), ba.max.min(bb.max), *d)).collect();
+                out.push(Verdict { parts: (inst[a].name.clone(), inst[b].name.clone()), studio, own: own_at[4], own_at, as_placed: *n == Vec3::ZERO });
+            }
+        }
+    }
+    out
+}
+
+/// Connectivity, collision and missing-part warnings for the given instances.
+pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
+    let mut w = Vec::new();
+    let n = inst.len();
+    for i in inst {
+        if lib.part(&i.name).missing {
+            w.push(Warning { kind: "Missing part", text: format!("{} is not in the parts library", i.name), lines: vec![i.line] });
+        }
+    }
+    let (roots, overlaps) = connectivity(lib, inst);
+    if n > 1 {
+        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        for i in 0..n {
+            *sizes.entry(roots[i]).or_default() += 1;
+        }
+        let main = sizes.iter().max_by_key(|(r, s)| (**s, usize::MAX - **r)).map(|(r, _)| *r).unwrap();
+        for i in 0..n {
+            if roots[i] != main {
+                let d = lib.description(&inst[i].name);
+                w.push(Warning {
+                    kind: "Not connected",
+                    text: format!("{} ({}) is not attached to the main model", d, inst[i].name),
+                    lines: vec![inst[i].line],
+                });
+            }
+        }
+    }
+    // Collisions: shrunken body boxes that still overlap. Sweep along X so only boxes whose
+    // X ranges meet are compared.
+    let boxes: Vec<Aabb> = inst.iter().map(|i| lib.part(&i.name).body().transformed(&i.m)).collect();
+    // A part that states no connections at all (a custom part: its holes are unknown) is not
+    // reported against a pin or axle, which may well be threaded through it.
+    let geoms: Vec<Arc<PartGeom>> = inst.iter().map(|i| lib.part(&i.name)).collect();
+    let male = |k: usize| geoms[k].conns.iter().any(|c| c.kind.male());
+    let unknown = |k: usize| !geoms[k].missing && geoms[k].conns.is_empty();
+    let tol = 1.5;
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|p, q| boxes[*p].min.x.total_cmp(&boxes[*q].min.x));
+    for (k, &p) in order.iter().enumerate() {
+        for &q in &order[k + 1..] {
+            if boxes[q].min.x >= boxes[p].max.x - 2.0 * tol {
+                break;
+            }
+            let (a, b) = (p.min(q), p.max(q));
+            if inst[a].line == inst[b].line && inst[a].m == inst[b].m || overlaps.pinned.contains(&(a, b)) {
+                continue;
+            }
+            if male(a) && unknown(b) || male(b) && unknown(a) {
+                continue;
+            }
+            let (x, y) = (&boxes[a], &boxes[b]);
+            let ov = (x.max.min(y.max) - x.min.max(y.min)) - Vec3::splat(2.0 * tol);
+            // Parts on one axle may sit a little inside each other along it (a bush in a rim's hub).
+            let nests = overlaps.nested.get(&(a, b)).is_some_and(|(axis, on_line)| {
+                // (extent along the axle, farthest corner from it)
+                let measure = |k: usize| {
+                    let (mut lo, mut hi, mut reach) = (f32::MAX, f32::MIN, 0.0f32);
+                    for c in geoms[k].body().corners() {
+                        let p = inst[k].m.transform_point3(c) - *on_line;
+                        let t = p.dot(*axis);
+                        lo = lo.min(t);
+                        hi = hi.max(t);
+                        reach = reach.max((p - *axis * t).length());
+                    }
+                    (lo, hi, reach)
+                };
+                let (ma, mb) = (measure(a), measure(b));
+                let depth = ma.1.min(mb.1) - ma.0.max(mb.0);
+                // A part much narrower than the other sits in its hub: any depth. Similar parts
+                // on one axle may only touch, or nest a little.
+                depth <= NEST_DEPTH || ma.2.min(mb.2) * NEST_RADII <= ma.2.max(mb.2)
+            });
+            // The boxes are tested in each part's own frame: a part turned 30° has a larger
+            // world box than it fills.
+            // Where Studio has collider boxes for both parts, they must meet too (Studio's own test).
+            let studio = |k: usize| geoms[k].colliders.iter().map(|c| Obb::from_box(c, &inst[k].m, 0.25)).collect::<Vec<_>>();
+            let walls_meet = || {
+                if geoms[a].colliders.is_empty() || geoms[b].colliders.is_empty() {
+                    // No Studio boxes: the parts' own surfaces decide, letting them sink in as far
+                    // as Studio's boxes do (`--compare-collisions` picked the depth: closest to
+                    // Studio's verdicts before real overlaps start to be missed).
+                    return surfaces_cross_by(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, x.min.max(y.min), x.max.min(y.max), OWN_DEPTH);
+                }
+                let (pa, pb) = (studio(a), studio(b));
+                // Meshing gears and racks interleave their teeth: Studio's boxes alone decide.
+                let gear = |k: usize| geoms[k].desc.to_lowercase().contains("gear");
+                // Studio's boxes are thin walls with gaps (springs, piston rods, arm frames):
+                // when they miss, the parts' own surfaces must not cut through each other.
+                pa.iter().any(|x| pb.iter().any(|y| x.overlaps(y))) || !(gear(a) && gear(b)) && surfaces_cross(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, x.min.max(y.min), x.max.min(y.max))
+            };
+            if ov.x > 0.0 && ov.y > 0.0 && ov.z > 0.0 && inst[a].line != inst[b].line && !nests && Obb::new(&geoms[a], &inst[a].m, tol).overlaps(&Obb::new(&geoms[b], &inst[b].m, tol)) && walls_meet() {
+                w.push(Warning {
+                    kind: "Collision",
+                    text: format!("{} and {} overlap", lib.description(&inst[a].name), lib.description(&inst[b].name)),
+                    lines: vec![inst[a].line, inst[b].line],
+                });
+            }
+        }
+    }
+    w
+}
+
+// ---------------------------------------------------------------- library folder
+
+/// Studio's bundled parts library where Studio installs by default (tests use it).
+pub const STUDIO_LDRAW: &str = "C:/Program Files/Studio 2.0/ldraw";
+
+/// Whether `dir` is a BrickLink Studio install (its parts library inside).
+pub fn is_studio(dir: &Path) -> bool {
+    dir.join("ldraw").join("parts").join("3001.dat").is_file()
+}
+
+/// Looks for BrickLink Studio: its default folder, the folders installed apps say they are in
+/// (Windows' Uninstall entries), then "Program Files" and the drive root on every drive.
+pub fn find_studio() -> Option<PathBuf> {
+    let default = PathBuf::from(STUDIO_LDRAW).parent().map(Path::to_path_buf);
+    if let Some(d) = default.filter(|d| is_studio(d)) {
+        return Some(d);
+    }
+    let mut cands: Vec<PathBuf> = Vec::new();
+    for key in [r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall", r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall"] {
+        let mut c = std::process::Command::new("reg");
+        c.args(["query", key, "/s"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let Ok(out) = c.stdin(std::process::Stdio::null()).output() else { continue };
+        for l in String::from_utf8_lossy(&out.stdout).lines() {
+            let l = l.trim();
+            for name in ["InstallLocation", "DisplayIcon"] {
+                if let Some(v) = l.strip_prefix(name).and_then(|r| r.trim_start().strip_prefix("REG_SZ")) {
+                    let p = PathBuf::from(v.trim().trim_matches('"').split(',').next().unwrap_or(""));
+                    if p.to_string_lossy().to_lowercase().contains("studio") {
+                        cands.push(if p.extension().is_some() { p.parent().map(Path::to_path_buf).unwrap_or(p) } else { p });
+                    }
+                }
+            }
+        }
+    }
+    for d in b'C'..=b'Z' {
+        let root = PathBuf::from(format!("{}:\\", d as char));
+        for sub in ["Program Files\\Studio 2.0", "Program Files (x86)\\Studio 2.0", "Studio 2.0"] {
+            cands.push(root.join(sub));
+        }
+    }
+    cands.into_iter().find(|d| is_studio(d))
+}
+
+/// Studio's install folder: the `studio_dir` setting, else found on this computer. Looked up
+/// once a run.
+pub fn studio_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| crate::load_settings().get("studio_dir").and_then(|v| v.as_str()).map(PathBuf::from).filter(|d| is_studio(d)).or_else(find_studio)).clone()
+}
+
+/// Studio's parts library, with its connection and collider files.
+pub fn studio_ldraw() -> Option<PathBuf> {
+    studio_dir().map(|d| d.join("ldraw"))
+}
+
+/// The person's own custom parts folder: the configured one, else Studio's default
+/// location under %LOCALAPPDATA% (only when `allow_studio`).
+pub fn find_custom_parts_dir(configured: Option<&Path>, allow_studio: bool) -> Option<PathBuf> {
+    if let Some(c) = configured {
+        return c.is_dir().then(|| c.to_path_buf());
+    }
+    if !allow_studio {
+        return None;
+    }
+    let d = PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("Stud.io").join("CustomParts");
+    d.is_dir().then_some(d)
+}
+
+pub fn find_ldraw_dir(configured: Option<&Path>, allow_studio: bool) -> Option<PathBuf> {
+    find_own_ldraw_dir(configured).or_else(|| if allow_studio { studio_ldraw() } else { None })
+}
+
+fn find_own_ldraw_dir(configured: Option<&Path>) -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(c) = configured {
+        cands.push(c.to_path_buf());
+    }
+    if let Ok(e) = std::env::var("LDRAWDIR") {
+        cands.push(PathBuf::from(e));
+    }
+    cands.push(PathBuf::from("C:/LDraw"));
+    if let Ok(h) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        cands.push(Path::new(&h).join("LDraw"));
+        cands.push(Path::new(&h).join("ldraw"));
+        cands.push(Path::new(&h).join("Documents").join("LDraw"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            cands.push(d.join("ldraw"));
+        }
+    }
+    cands.into_iter().find(|c| c.join("parts").is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_exact() {
+        let src = "\u{feff}0 Test\r\n0 FILE main.ldr\r\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\r\n0 STEP\r\n1 0x2FF0000 10.5 -24 0 0 0 1 0 1 0 -1 0 0 my part_x.dat\r\n0 NOFILE\r\n";
+        let d = Document::parse(src.as_bytes());
+        assert_eq!(d.serialize(), src.as_bytes());
+        assert_eq!(d.lines.iter().filter(|l| matches!(l, Line::Part(_))).count(), 2);
+        if let Line::Part(p) = &d.lines[4] {
+            assert_eq!(p.name, "my part_x.dat");
+            assert_eq!(p.color, 0x2FF0000);
+            let mut q = p.clone();
+            q.orig = None;
+            assert_eq!(q.text(), "1 0x2FF0000 10.5 -24 0 0 0 1 0 1 0 -1 0 0 my part_x.dat");
+        } else {
+            panic!()
+        }
+    }
+
+    #[test]
+    fn roundtrip_latin1_mixed_endings() {
+        let mut src = b"0 Caf\xE9 model\r\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n0 STEP\r\n0 Author: J\xF6rg".to_vec();
+        assert_eq!(Document::parse(&src).serialize(), src);
+        src.extend_from_slice(b"\n");
+        assert_eq!(Document::parse(&src).serialize(), src);
+    }
+
+    /// A stud stretched along its axis (3660's front row: stud2a at y 4 scaled 2) connects at
+    /// its top less 4 LDU, level with the plain studs, not at its lowered base.
+    #[test]
+    fn stretched_stud_connects_from_its_top() {
+        let mut lib = Library::new(None);
+        lib.put_virtual("studtest.dat", b"0 Stud\n2 24 6 0 0 6 -4 0\n".to_vec());
+        lib.put_virtual("tstep.dat", b"0 Test Step Top\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 studtest.dat\n1 16 0 4 20 1 0 0 0 2 0 0 0 1 studtest.dat\n4 16 -10 0 -10 10 0 -10 10 24 30 -10 24 30\n".to_vec());
+        let g = lib.part("tstep.dat");
+        let ys: Vec<f32> = g.conns.iter().filter(|c| c.kind == ConnKind::Stud).map(|c| c.pos.y).collect();
+        assert_eq!(ys.len(), 2, "{:?}", g.conns);
+        assert!(ys.iter().all(|y| y.abs() < 1e-4), "{ys:?}");
+    }
+
+    /// Studio's tutorial snail (TutorialManager's stage-16 scene): the head brick sits on
+    /// the 3660's two front studs and the whole body is one piece. Needs Studio's library.
+    #[test]
+    fn studio_snail_body_and_head_connect() {
+        let root = std::path::PathBuf::from(STUDIO_LDRAW);
+        if !root.join("parts/3660.dat").is_file() {
+            eprintln!("skipped: no Studio library");
+            return;
+        }
+        let mut lib = Library::new(Some(root));
+        let inst: Vec<Instance> = crate::editor::Editor::tutorial_snail()
+            .into_iter()
+            .enumerate()
+            .map(|(k, (n, c, m))| Instance { line: k, step: 0, m, color: c, name: n.to_string() })
+            .collect();
+        let (roots, ov) = connectivity(&mut lib, &inst);
+        // Every part is in one group: 3004, 3021, 3660, 4286 x2, head 3004, 3298, and the
+        // lever bases (7, 8: a 16 LDU stud4a tube each on the head) with their levers
+        // (9, 10: bump5000 hinge points shared with the base).
+        assert!((0..11).all(|k| roots[k] == roots[0]), "{roots:?}");
+        assert_eq!(ov.links.get(&(5, 7)).map(|l| l.len()), Some(1));
+        assert_eq!(ov.links.get(&(5, 8)).map(|l| l.len()), Some(1));
+        assert_eq!(ov.links.get(&(7, 9)).map(|l| l.as_slice()), Some(&[1.0f32][..]));
+        assert_eq!(ov.links.get(&(8, 10)).map(|l| l.as_slice()), Some(&[1.0f32][..]));
+        assert_eq!(ov.links.get(&(2, 5)).map(|l| l.len()), Some(2));
+        assert_eq!(ov.links.get(&(1, 3)).map(|l| l.len()), Some(1));
+        assert_eq!(ov.links.get(&(1, 4)).map(|l| l.len()), Some(1));
+        // A lever's ball sits in its base's socket: joined, so not a collision.
+        assert!(ov.pinned.contains(&(7, 9)) && ov.pinned.contains(&(8, 10)));
+        let w = analyse(&mut lib, &inst);
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn pin_in_technic_brick_connects() {
+        let mut lib = Library::new(None);
+        let brick = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, 0.0)), color: 4, name: "3700.dat".into() };
+        let base = Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)), color: 2, name: "3020.dat".into() };
+        // Pin turned to run along Z, its middle on the hole's front face.
+        let pin = Instance { line: 2, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -14.0, 10.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), color: 0, name: "3673.dat".into() };
+        let w = analyse(&mut lib, &[brick.clone(), base.clone(), pin.clone()]);
+        assert!(w.is_empty(), "{w:?}");
+        let far = Instance { m: Mat4::from_translation(Vec3::new(0.0, -14.0, 60.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), ..pin };
+        assert!(analyse(&mut lib, &[brick, base, far]).iter().any(|w| w.kind == "Not connected"));
+    }
+
+    #[test]
+    fn primitives_are_told_apart_by_description() {
+        use ConnKind::*;
+        let k = |n: &str, d: &str| classify_primitive(n, d);
+        // Studio 2.26 describes axle.dat as just "Axle"; older libraries say "Technic Axle".
+        assert_eq!(k("axle.dat", "Axle"), Some(Axle));
+        assert_eq!(k("axle.dat", "Technic Axle"), Some(Axle));
+        assert_eq!(k("axlehole.dat", "Technic Axle Hole Closed"), Some(AxleHole));
+        assert_eq!(k("axl2hole.dat", "Technic Axle Hole Reduced Closed"), Some(AxleHole));
+        assert_eq!(k("peghole.dat", "Peg Hole End"), Some(PinHole));
+        assert_eq!(k("connect.dat", "Technic Pin 1.0 with Base Collar"), Some(Pin));
+        // Axle-shaped things that are not axles.
+        assert_eq!(k("axlehols.dat", "Axle Sloped"), None);
+        assert_eq!(k("axleend.dat", "Axle End Surface"), None);
+    }
+
+    #[test]
+    fn studs_from_geometry() {
+        let mut lib = Library::new(None);
+        let g = lib.part("3001.dat");
+        let studs = g.conns.iter().filter(|c| c.kind == ConnKind::Stud).count();
+        let anti = g.conns.iter().filter(|c| c.kind == ConnKind::AntiStud).count();
+        assert_eq!((studs, anti), (8, 8));
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+
+    #[test]
+    fn three_thousand_parts_stay_fast() {
+        let mut s = String::from("0 FILE main.ldr\n");
+        for k in 0..1500 {
+            let (x, z, y) = ((k % 30) * 40, ((k / 30) % 25) * 40, -24 * (k / 750) as i32);
+            s += &format!("1 4 {x} {y} {z} 1 0 0 0 1 0 0 0 1 3003.dat\n");
+            if k % 50 == 0 {
+                s += "0 STEP\n";
+            }
+        }
+        s += "1 16 0 -100 0 1 0 0 0 1 0 0 0 1 sub.ldr\n0 NOFILE\n0 FILE sub.ldr\n";
+        for k in 0..1500 {
+            s += &format!("1 1 {} 0 0 1 0 0 0 1 0 0 0 1 3024.dat\n", k * 20);
+        }
+        let d = Document::parse(s.as_bytes());
+        let mut lib = Library::new(None);
+        let t = std::time::Instant::now();
+        let inst = collect_instances(&d, &d.submodels()[0]);
+        let w = analyse(&mut lib, &inst);
+        let ms = t.elapsed().as_millis();
+        assert_eq!(inst.len(), 3000);
+        assert!(ms < 3000, "collect + analyse took {ms} ms");
+        println!("3000 parts: collect+analyse {ms} ms, {} warnings", w.len());
+    }
+}
+
+#[cfg(test)]
+mod real_library {
+    use super::*;
+
+    /// Technic combinations from real parts (see `TECHNIC_CASES`), when LDRAWDIR points at a
+    /// library. The built-in parts describe their axle "Technic Axle", the real library just
+    /// "Axle": a test on the built-in set alone passed while real axles stayed unconnected.
+    #[test]
+    fn technic_combinations_on_real_parts() {
+        let Ok(dir) = std::env::var("LDRAWDIR") else { return };
+        let mut lib = Library::new(Some(PathBuf::from(dir)));
+        let bad: Vec<String> = TECHNIC_CASES
+            .iter()
+            .filter_map(|(name, clean, lines)| check_technic_case(&mut lib, *clean, lines).err().map(|e| format!("{name}: {e}")))
+            .collect();
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Runs against the official LDraw library when LDRAWDIR points at it.
+    #[test]
+    fn real_parts() {
+        let Ok(dir) = std::env::var("LDRAWDIR") else { return };
+        let mut lib = Library::new(Some(PathBuf::from(&dir)));
+        // BC_SCAN=<words>: scan the library's parts whose description has one of the words
+        // (comma separated) and list those whose connections look incomplete (diagnostics).
+        if let Ok(words) = std::env::var("BC_SCAN") {
+            let words: Vec<String> = words.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+            let mut names: Vec<String> = std::fs::read_dir(PathBuf::from(&dir).join("parts"))
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.to_lowercase().ends_with(".dat"))
+                .collect();
+            names.sort();
+            let (mut seen, mut no_axle_hole, mut no_pin_hole) = (0, 0, 0);
+            for n in names {
+                let head = std::fs::read(PathBuf::from(&dir).join("parts").join(&n)).ok().map(|b| String::from_utf8_lossy(&b).lines().next().unwrap_or("").to_lowercase());
+                let Some(head) = head else { continue };
+                if head.starts_with("0 ~") || !words.iter().any(|w| head.contains(w.as_str())) {
+                    continue;
+                }
+                let g = lib.part(&n);
+                seen += 1;
+                let count = |k: ConnKind| g.conns.iter().filter(|c| c.kind == k).count();
+                let (ah, ph, ax, pn) = (count(ConnKind::AxleHole), count(ConnKind::PinHole), count(ConnKind::Axle), count(ConnKind::Pin));
+                let wants_axle_hole = head.contains("axle hole") || head.contains("axlehole");
+                let wants_pin_hole = head.contains("pin hole") || head.contains("with holes") || head.contains("with hole");
+                if wants_axle_hole && ah == 0 {
+                    no_axle_hole += 1;
+                    println!("NO-AXLEHOLE {n} '{}' pinholes {ph} axles {ax} pins {pn}", &head[2..]);
+                }
+                if wants_pin_hole && ph == 0 {
+                    no_pin_hole += 1;
+                    println!("NO-PINHOLE  {n} '{}' axleholes {ah} axles {ax} pins {pn}", &head[2..]);
+                }
+            }
+            println!("scanned {seen} parts; wanting an axle hole but none {no_axle_hole}; wanting a pin hole but none {no_pin_hole}");
+            return;
+        }
+        // BC_PARTS="3713.dat,3648b.dat": list these parts' connections instead (diagnostics).
+        if let Ok(list) = std::env::var("BC_PARTS") {
+            for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                let g = lib.part(p);
+                let b = g.bbox();
+                println!("{p} '{}' bbox {:?}..{:?}", g.desc, b.min, b.max);
+                for c in g.conns.iter().filter(|c| !matches!(c.kind, ConnKind::Stud | ConnKind::AntiStud)) {
+                    println!("    {:?} at {:?} axis {:?} lo {:.1} hi {:.1}", c.kind, c.pos, c.axis, c.lo, c.hi);
+                }
+                let studs = g.conns.iter().filter(|c| c.kind == ConnKind::Stud).count();
+                let anti = g.conns.iter().filter(|c| c.kind == ConnKind::AntiStud).count();
+                println!("    studs {studs} anti-studs {anti}");
+            }
+            return;
+        }
+        for p in ["3001.dat", "3700.dat", "3673.dat", "32523.dat", "3068b.dat", "3005.dat", "3062b.dat", "3039.dat"] {
+            let t = std::time::Instant::now();
+            let g = lib.part(p);
+            let count = |k: ConnKind| g.conns.iter().filter(|c| c.kind == k).count();
+            println!(
+                "{p} '{}' tris {} | stud {} anti {} pin {} pinhole {} axle {} axlehole {} | {} ms",
+                g.desc, g.tris.len(), count(ConnKind::Stud), count(ConnKind::AntiStud), count(ConnKind::Pin),
+                count(ConnKind::PinHole), count(ConnKind::Axle), count(ConnKind::AxleHole), t.elapsed().as_millis()
+            );
+            for c in g.conns.iter().filter(|c| !matches!(c.kind, ConnKind::Stud | ConnKind::AntiStud)) {
+                println!("    {:?} at {:?} axis {:?}", c.kind, c.pos, c.axis);
+            }
+        }
+        let brick = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, 0.0)), color: 4, name: "3700.dat".into() };
+        let base = Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)), color: 2, name: "3001.dat".into() };
+        let pin = Instance { line: 2, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -14.0, 10.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), color: 0, name: "3673.dat".into() };
+        let w = analyse(&mut lib, &[brick, base, pin]);
+        assert!(w.is_empty(), "real pin in real Technic brick: {w:?}");
+        let w = analyse(&mut lib, &axle_through_two_beams(-10.0));
+        assert!(w.is_empty(), "real axle 8 through two real beams: {w:?}");
+    }
+}
+
+/// Two 3-hole beams stacked, with an axle 8 standing in the end hole; `axle_y` is its middle.
+/// Used by the unit tests and the in-app self-test.
+pub fn axle_through_two_beams(axle_y: f32) -> Vec<Instance> {
+    let at = |line, m: Mat4, name: &str| Instance { line, step: 0, m, color: 0, name: name.into() };
+    vec![
+        at(0, Mat4::IDENTITY, "32523.dat"),
+        at(1, Mat4::from_translation(Vec3::new(0.0, -20.0, 0.0)), "32523.dat"),
+        // Axle 8 runs along X; turned upright to go through the vertical holes at z = 20.
+        at(2, Mat4::from_translation(Vec3::new(0.0, axle_y, 20.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2), "3707.dat"),
+    ]
+}
+
+/// Technic combinations built from real library parts (the LDraw / Studio `parts` folder, not
+/// the few built-in ones): (name, joins cleanly, part lines). A clean case must give no
+/// warning at all; the others are deliberately wrong and must report a loose part. Each pair
+/// of numbers in a line is the usual LDraw matrix; pins and axles stand upright (Y) or along Z.
+/// Used by the unit test (when LDRAWDIR is set) and by the in-app self-test.
+pub const TECHNIC_CASES: &[(&str, bool, &[&str])] = &[
+    ("pin in a beam", true, &["1 4 0 0 0 1 0 0 0 1 0 0 0 1 32523.dat", "1 1 0 0 0 0 -1 0 1 0 0 0 0 1 3673.dat"]),
+    (
+        "pin through two stacked beams",
+        true,
+        &["1 4 0 0 0 1 0 0 0 1 0 0 0 1 32523.dat", "1 14 0 20 0 1 0 0 0 1 0 0 0 1 32523.dat", "1 1 0 10 0 0 -1 0 1 0 0 0 0 1 3673.dat"],
+    ),
+    (
+        "two beams crossed, one pin",
+        true,
+        &["1 4 0 0 0 1 0 0 0 1 0 0 0 1 32523.dat", "1 14 0 20 0 0 0 1 0 1 0 -1 0 0 32523.dat", "1 1 0 10 0 0 -1 0 1 0 0 0 0 1 3673.dat"],
+    ),
+    ("pin 6 LDU off the hole", false, &["1 4 0 0 0 1 0 0 0 1 0 0 0 1 32523.dat", "1 1 6 0 0 0 -1 0 1 0 0 0 0 1 3673.dat"]),
+    (
+        "axle 6 through two beams and a bush",
+        true,
+        &[
+            "1 4 0 0 0 1 0 0 0 1 0 0 0 1 32523.dat",
+            "1 14 0 20 0 1 0 0 0 1 0 0 0 1 32523.dat",
+            "1 7 0 40 0 1 0 0 0 0 -1 0 1 0 3713.dat",
+            "1 1 0 20 0 0 -1 0 1 0 0 0 0 1 3706.dat",
+        ],
+    ),
+    (
+        "axle 6 not reaching the third beam",
+        false,
+        &[
+            "1 4 0 0 0 1 0 0 0 1 0 0 0 1 32523.dat",
+            "1 14 0 20 0 1 0 0 0 1 0 0 0 1 32523.dat",
+            "1 7 0 100 0 1 0 0 0 1 0 0 0 1 32523.dat",
+            "1 1 0 20 0 0 -1 0 1 0 0 0 0 1 3706.dat",
+        ],
+    ),
+    (
+        "8 and 24 tooth gears meshing on axles in a beam",
+        true,
+        &[
+            "1 4 0 0 0 1 0 0 0 1 0 0 0 1 32316.dat",
+            "1 1 0 0 -20 0 -1 0 1 0 0 0 0 1 3706.dat",
+            "1 1 0 0 20 0 -1 0 1 0 0 0 0 1 3706.dat",
+            "1 14 0 -20 -20 1 0 0 0 0 -1 0 1 0 3647.dat",
+            "1 7 0 -20 20 1 0 0 0 0 -1 0 1 0 3648b.dat",
+        ],
+    ),
+    (
+        "cross block, pin and beam",
+        true,
+        &["1 7 0 0 0 1 0 0 0 1 0 0 0 1 6536.dat", "1 4 0 20 20 0 0 1 1 0 0 0 1 0 32523.dat", "1 1 0 20 10 0 0 1 0 1 0 -1 0 0 3673.dat"],
+    ),
+    (
+        "pin through a Technic brick into a beam",
+        true,
+        &["1 4 0 0 0 1 0 0 0 1 0 0 0 1 3701.dat", "1 1 0 10 0 0 0 1 0 1 0 -1 0 0 3673.dat", "1 14 20 10 20 0 0 1 1 0 0 0 1 0 32523.dat"],
+    ),
+    (
+        "axle pin: pin end in a beam, axle end in a cross block",
+        true,
+        &["1 4 -10 0 0 0 -1 0 1 0 0 0 0 1 32523.dat", "1 1 0 0 0 1 0 0 0 1 0 0 0 1 43093.dat", "1 7 10 0 0 1 0 0 0 1 0 0 0 1 6536.dat"],
+    ),
+];
+
+/// Placed parts from LDraw part lines (line numbers are the positions in `lines`).
+pub fn instances_from_lines(lines: &[&str]) -> Vec<Instance> {
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| match parse_line(l) {
+            Line::Part(p) => Some(Instance { line: i, step: 0, m: p.m, color: p.color, name: p.name }),
+            Line::Raw(_) => None,
+        })
+        .collect()
+}
+
+/// Runs one `TECHNIC_CASES` entry: `Ok(())` when it behaves as stated, else what went wrong.
+/// `Err` also when a part is missing from the library (the case cannot be judged then).
+pub fn check_technic_case(lib: &mut Library, clean: bool, lines: &[&str]) -> Result<(), String> {
+    let inst = instances_from_lines(lines);
+    if let Some(i) = inst.iter().find(|i| lib.part(&i.name).missing) {
+        return Err(format!("{} is not in the parts library", i.name));
+    }
+    let w = analyse(lib, &inst);
+    let texts: Vec<String> = w.iter().map(|w| format!("{}: {}", w.kind, w.text)).collect();
+    if clean && !w.is_empty() {
+        return Err(format!("should join cleanly but warns: {}", texts.join("; ")));
+    }
+    if !clean && !w.iter().any(|w| w.kind == "Not connected") {
+        return Err("should leave a part loose but reports no Not connected".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod axle_tests {
+    use super::*;
+
+    /// A shaft's connection point is its end. Meeting a hole's face with the shaft pointing away
+    /// leaves it outside the hole; `insertion_shift` pushes it in, and leaves the rest alone.
+    #[test]
+    fn shaft_pointing_away_from_a_hole_is_pushed_in() {
+        // A bush 20 LDU long: its hole point is on one face, its axis points out of the bush.
+        let hole = Conn { kind: ConnKind::AxleHole, pos: Vec3::new(0.0, 0.0, -10.0), axis: Vec3::NEG_Z, lo: -20.0, hi: 0.0 };
+        let pointing_in = Conn { kind: ConnKind::Axle, pos: hole.pos, axis: Vec3::NEG_Z, lo: -120.0, hi: 0.0 };
+        let pointing_away = Conn { axis: Vec3::Z, ..pointing_in };
+        assert!(pointing_in.joins_axially(&hole) && pointing_in.insertion_shift(&hole) == 0.0);
+        assert!(!pointing_away.joins_axially(&hole), "touching the face is not a connection");
+        let slide = pointing_away.insertion_shift(&hole);
+        assert!((slide - 20.0).abs() < 1e-3, "pushed in by the bush's length, got {slide}");
+        let pushed = Conn { pos: pointing_away.pos + pointing_away.axis * slide, ..pointing_away };
+        assert!(pushed.joins_axially(&hole) && pushed.insertion_shift(&hole) == 0.0);
+        // Same from the other face: the shaft lies beyond the far face (its body runs 0..120
+        // ahead of its end) and is pulled back through.
+        let far = Conn { pos: Vec3::new(0.0, 0.0, 10.0), axis: Vec3::Z, lo: 0.0, hi: 120.0, ..pointing_in };
+        assert!(!far.joins_axially(&hole));
+        let slide = far.insertion_shift(&hole);
+        assert!((slide + 20.0).abs() < 1e-3, "pulled back by the bush's length, got {slide}");
+        let pulled = Conn { pos: far.pos + far.axis * slide, ..far };
+        assert!(pulled.joins_axially(&hole) && pulled.insertion_shift(&hole) == 0.0);
+        // A pin that does not belong (wrong kind) or sits off the line stays where it is.
+        assert_eq!(Conn { kind: ConnKind::Pin, ..pointing_away }.insertion_shift(&hole), 0.0);
+        assert_eq!(Conn { pos: pointing_away.pos + Vec3::X * 12.0, ..pointing_away }.insertion_shift(&hole), 0.0);
+    }
+
+    #[test]
+    fn axle_through_two_beams_connects_without_collisions() {
+        let mut lib = Library::new(None);
+        // Both axle ends are 60+ LDU from every hole face: only the whole length can join them.
+        let w = analyse(&mut lib, &axle_through_two_beams(-10.0));
+        assert!(w.is_empty(), "{w:?}");
+        // Stopping short of the beams, the axle is loose.
+        let w = analyse(&mut lib, &axle_through_two_beams(-120.0));
+        assert!(w.iter().any(|w| w.kind == "Not connected"), "{w:?}");
+        // Same axle moved past the end of the beams: loose again.
+        let mut v = axle_through_two_beams(-10.0);
+        v[2].m.w_axis.z = 50.0;
+        assert!(analyse(&mut lib, &v).iter().any(|w| w.kind == "Not connected"));
+    }
+}
+
+#[cfg(test)]
+mod studio_files_tests {
+    use super::*;
+
+    #[test]
+    fn studio_connectivity_and_collider_files_read() {
+        // One stud grid (2 x 2 half cells: a single stud at the centre cell) and a pin hole 20 long.
+        let mut b = Vec::new();
+        let rec = |b: &mut Vec<u8>, t: i16, sub: i16, pos: [f32; 3], axis_y: [f32; 3]| {
+            b.extend(t.to_le_bytes());
+            b.extend(sub.to_le_bytes());
+            for v in [1.0f32, 0.0, 0.0, axis_y[0], axis_y[1], axis_y[2], 0.0, 0.0, 1.0, pos[0], pos[1], pos[2]] {
+                b.extend(v.to_le_bytes());
+            }
+        };
+        rec(&mut b, 3, 23, [-10.0, 0.0, 10.0], [0.0, 1.0, 0.0]);
+        b.extend(2i16.to_le_bytes());
+        b.extend(2i16.to_le_bytes());
+        for k in 0..9 {
+            b.extend((if k == 4 { 10i16 } else { 0 }).to_le_bytes());
+            b.extend(4i16.to_le_bytes());
+        }
+        rec(&mut b, 0, 2, [0.0, 10.0, -10.0], [0.0, 0.0, -1.0]);
+        b.extend([0u8, 0]);
+        b.extend(20.0f32.to_le_bytes());
+        b.extend([0u8, 0]);
+        let c = studio_conns(&b);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].kind, c[0].pos, c[0].axis), (ConnKind::Stud, Vec3::new(0.0, 0.0, 0.0), Vec3::NEG_Y));
+        assert_eq!((c[1].kind, c[1].hi, c[1].axis), (ConnKind::PinHole, 20.0, Vec3::Z));
+        let boxes = studio_colliders("9 0 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0 2.0 0.0 38.5 0.5 18.5 null\nnot a box\n");
+        assert_eq!(boxes.len(), 1);
+        assert_eq!((boxes[0].0, boxes[0].1), (Vec3::new(0.0, 2.0, 0.0), Vec3::new(38.5, 0.5, 18.5)));
+    }
+
+    /// Shock absorbers and suspension arms with a brick, a beam, an axle or a pin pushed
+    /// through their material must be reported as colliding. Needs Studio's library.
+    #[test]
+    fn suspension_parts_collide_with_what_goes_through_them() {
+        let root = std::path::PathBuf::from(STUDIO_LDRAW);
+        if !root.join("parts/73129.dat").is_file() {
+            eprintln!("skipped: no Studio library");
+            return;
+        }
+        let mut lib = Library::new(Some(root));
+        let parts = ["73129.dat", "76138.dat", "76537.dat", "41838.dat", "48912c01.dat", "48912c04.dat", "32181c05.dat", "2909c01.dat", "74741-f1.dat", "75348-f1.dat", "47373-f1.dat", "32294.dat", "57515.dat", "2738.dat", "32195b.dat", "15459.dat", "6572.dat"];
+        let mut missed = Vec::new();
+        for p in parts {
+            let g = lib.part(p);
+            if g.missing {
+                continue;
+            }
+            // A point on the part's own surface near the middle of its body.
+            let c = g.body().center();
+            let on = g.tris.iter().map(|(t, _)| (t[0] + t[1] + t[2]) / 3.0).min_by(|a, b| a.distance(c).total_cmp(&b.distance(c))).unwrap();
+            for other in ["3005.dat", "3702.dat", "3706.dat", "2780.dat"] {
+                let o = lib.part(other);
+                let m = Mat4::from_translation(on - o.body().center());
+                let inst = vec![
+                    Instance { line: 0, step: 0, m: Mat4::IDENTITY, color: 4, name: p.into() },
+                    Instance { line: 1, step: 0, m, color: 1, name: other.into() },
+                ];
+                let w = analyse(&mut lib, &inst);
+                if !w.iter().any(|w| w.kind == "Collision") {
+                    let ob = Obb::new(&o, &m, 1.5);
+                    let inside = g.tris.iter().flat_map(|(t, _)| t.iter()).filter(|v| (0..3).all(|k| (**v - ob.c).dot(ob.a[k]).abs() < ob.h[k])).count();
+                    if inside > 0 {
+                    missed.push(format!("{p} ({}) through {other}: {:?}; conns {}, colliders {}, own vertices inside the probe {inside}", g.desc, w.iter().map(|w| w.kind).collect::<Vec<_>>(), g.conns.len(), g.colliders.len()));
+                    }
+                }
+            }
+        }
+        assert!(missed.is_empty(), "no collision reported:\n{}", missed.join("\n"));
+    }
+}

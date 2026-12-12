@@ -1,0 +1,1218 @@
+//! Photo-real rendering (File > Render Image, Studio's "Photo Realistic" render): a CPU path
+//! tracer over the model's triangles. Smoothed normals, LDraw colours turned into materials by
+//! their finish (ABS plastic with a clear coat, transparent, chrome, metallic, pearl, rubber,
+//! glow), image-based lighting presets with a key light, a floor that catches shadows (also on
+//! a transparent background), depth of field, progressive passes and a denoiser. BrickCraft's
+//! own code; Studio's renderer is not used.
+
+use crate::ldraw::{Instance, Library};
+use crate::render::Camera;
+use glam::{Vec2, Vec3};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+mod gpu;
+pub mod anim;
+pub mod env;
+pub mod window;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lighting {
+    /// Soft white studio dome with a key light (Studio's default look).
+    Studio,
+    /// Blue sky with a warm sun.
+    Daylight,
+    /// Dark room with a strong key and a rim light.
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Background {
+    /// The lighting's own surroundings.
+    Environment,
+    Colour([u8; 3]),
+    /// Nothing behind the model (PNG alpha); the floor keeps only its shadow.
+    Transparent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    /// Samples per pixel.
+    pub samples: u32,
+    pub bounces: u32,
+    pub lighting: Lighting,
+    pub background: Background,
+    /// A floor under the model that catches shadows.
+    pub floor: bool,
+    /// Depth of field: lens size as a share of the distance to the target (0 = all sharp).
+    pub aperture: f32,
+    pub denoise: bool,
+    pub exposure: f32,
+    /// Render on the graphics card when there is one (the CPU otherwise).
+    pub gpu: bool,
+    /// Floor height (LDU, y down); under the scene when None.
+    pub floor_at: Option<f32>,
+    /// Depth of field: the distance from the camera that is sharp (LDU); the camera's target
+    /// when None.
+    pub focus: Option<f32>,
+    /// Where the key light comes from, turned about the vertical (degrees; 0 = left-front), and
+    /// how bright the lights are (1 = the preset's own).
+    pub light_turn: f32,
+    pub light_strength: f32,
+    /// Live preview: report pictures often.
+    pub preview: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false }
+    }
+}
+
+/// Studio's quality steps: samples per pixel.
+pub const QUALITY: [(&str, u32); 4] = [("Draft", 16), ("Medium", 64), ("High", 256), ("Ultra", 1024)];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Plastic,
+    Glass,
+    Metal,
+    Rubber,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Material {
+    albedo: Vec3,
+    kind: Kind,
+    rough: f32,
+    /// Clear-coat reflectance at normal incidence.
+    f0: f32,
+    /// Light it gives off (linear; zero for most). The surface keeps its own shading under it.
+    emit: Vec3,
+}
+
+impl Material {
+    /// A plain surface for surroundings: matte (`rough` 1) to glossy (0), and light it gives off.
+    pub fn surround(rgb: [f32; 3], rough: f32, f0: f32, emit: [f32; 3]) -> Material {
+        Material { albedo: Vec3::from(rgb), kind: if rough >= 0.99 { Kind::Rubber } else { Kind::Plastic }, rough, f0, emit: Vec3::from(emit) }
+    }
+}
+
+fn srgb_to_linear(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// A material from an LDraw colour: its finish from the name, its colour in linear light.
+fn material(name: &str, rgba: [u8; 4]) -> Material {
+    let n = name.to_lowercase();
+    let albedo = Vec3::new(srgb_to_linear(rgba[0]), srgb_to_linear(rgba[1]), srgb_to_linear(rgba[2]));
+    if rgba[3] < 250 || n.starts_with("trans") || n.contains("opal") {
+        Material { albedo, kind: Kind::Glass, rough: if n.contains("opal") || n.contains("glitter") { 0.15 } else { 0.0 }, f0: 0.04, emit: Vec3::ZERO }
+    } else if n.contains("chrome") {
+        Material { albedo: albedo.max(Vec3::splat(0.25)), kind: Kind::Metal, rough: 0.03, f0: 1.0, emit: Vec3::ZERO }
+    } else if n.contains("metal") || n.contains("copper") || n.contains("silver") && !n.contains("flat") || n.contains("gold") && !n.contains("pearl") {
+        Material { albedo, kind: Kind::Metal, rough: 0.22, f0: 1.0, emit: Vec3::ZERO }
+    } else if n.contains("pearl") || n.contains("satin") {
+        Material { albedo, kind: Kind::Plastic, rough: 0.25, f0: 0.12, emit: Vec3::ZERO }
+    } else if n.contains("rubber") {
+        Material { albedo, kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO }
+    } else if n.contains("glow") {
+        Material { albedo, kind: Kind::Plastic, rough: 0.06, f0: 0.045, emit: albedo * 0.6 }
+    } else {
+        // ABS: a coloured base under a thin, slightly rough clear coat.
+        Material { albedo, kind: Kind::Plastic, rough: 0.06, f0: 0.045, emit: Vec3::ZERO }
+    }
+}
+
+struct Tri {
+    v: [Vec3; 3],
+    n: [Vec3; 3],
+    mat: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    lo: Vec3,
+    hi: Vec3,
+    /// Leaf: first triangle; inner: left child (right is left + 1).
+    start: u32,
+    count: u32,
+}
+
+pub struct Scene {
+    tris: Vec<Tri>,
+    mats: Vec<Material>,
+    nodes: Vec<Node>,
+    /// The model's bounds (without its surroundings).
+    hi: Vec3,
+    lo: Vec3,
+    /// Materials from this index on belong to the surroundings: they don't shadow the lights
+    /// (the key light shines into a showroom through its ceiling).
+    env_mat: u32,
+}
+
+/// Triangles of the instances, with normals smoothed across edges flatter than 35 degrees.
+#[cfg(test)]
+pub fn scene(lib: &mut Library, insts: &[Instance]) -> Scene {
+    scene_lit(lib, insts, &Default::default())
+}
+
+/// Triangles of the instances; parts in `glows` (by line) give off light.
+pub fn scene_lit(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>) -> Scene {
+    scene_with(lib, insts, glows, &|_, _| Vec::new())
+}
+
+/// `scene_lit` with surroundings: `surround` gets the model's bounds and gives the triangles
+/// around it (env.rs).
+pub fn scene_with(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>, surround: &dyn Fn(Vec3, Vec3) -> Vec<env::EnvTri>) -> Scene {
+    let parts: Vec<(Instance, Option<crate::ldraw::Glow>)> = insts.iter().map(|i| (i.clone(), glows.get(&i.line).copied())).collect();
+    scene_parts(lib, &parts, surround)
+}
+
+/// The scene from parts that may come from several models, each with its own light.
+pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::Glow>)], surround: &dyn Fn(Vec3, Vec3) -> Vec<env::EnvTri>) -> Scene {
+    let mut tris: Vec<Tri> = Vec::new();
+    let mut mats: Vec<Material> = Vec::new();
+    let mut mat_of: std::collections::HashMap<(u32, Option<[u32; 4]>, bool), u32> = Default::default();
+    for (inst, glow) in parts {
+        let g = lib.part(&inst.name);
+        let glow = *glow;
+        // Tyres, rubber bands and belts are matte rubber whatever their colour is called.
+        let desc = lib.description(&inst.name).to_lowercase();
+        let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
+        for (v, c) in &g.tris {
+            let code = if *c == 16 { inst.color } else { *c };
+            let key = (code, glow.map(|g| [g.color[0] as u32, g.color[1] as u32, g.color[2] as u32, g.strength.to_bits()]), rubber);
+            let m = *mat_of.entry(key).or_insert_with(|| {
+                let mut m = material(&lib.colours.name(code), lib.colours.get(code).rgba);
+                if rubber && m.kind != Kind::Glass {
+                    m = Material { kind: Kind::Rubber, rough: 1.0, f0: 0.0, ..m };
+                }
+                if let Some(g) = glow {
+                    // A light: its colour times its brightness (shown as Kind::Glow emission).
+                    // A light keeps its plastic and its shading; the light is added on top.
+                    m.emit = Vec3::new(srgb_to_linear(g.color[0]), srgb_to_linear(g.color[1]), srgb_to_linear(g.color[2])) * g.strength * 0.25;
+                }
+                mats.push(m);
+                (mats.len() - 1) as u32
+            });
+            let p = v.map(|p| inst.m.transform_point3(p));
+            let n = (p[1] - p[0]).cross(p[2] - p[0]);
+            if n.length_squared() < 1e-12 {
+                continue;
+            }
+            let n = n.normalize();
+            tris.push(Tri { v: p, n: [n; 3], mat: m });
+        }
+    }
+    smooth(&mut tris);
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for t in &tris {
+        for p in t.v {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    if tris.is_empty() {
+        (lo, hi) = (Vec3::ZERO, Vec3::ZERO);
+    }
+    // The surroundings: flat faces, their own materials.
+    let env_mat = mats.len() as u32;
+    for (v, m) in surround(lo, hi) {
+        let n = (v[1] - v[0]).cross(v[2] - v[0]);
+        if n.length_squared() < 1e-12 {
+            continue;
+        }
+        mats.push(m);
+        tris.push(Tri { v, n: [n.normalize(); 3], mat: (mats.len() - 1) as u32 });
+    }
+    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat };
+    s.build();
+    s
+}
+
+fn smooth(tris: &mut [Tri]) {
+    let key = |p: Vec3| ((p.x * 20.0).round() as i64, (p.y * 20.0).round() as i64, (p.z * 20.0).round() as i64);
+    let mut at: std::collections::HashMap<(i64, i64, i64), Vec<u32>> = Default::default();
+    for (i, t) in tris.iter().enumerate() {
+        for p in t.v {
+            at.entry(key(p)).or_default().push(i as u32);
+        }
+    }
+    let face: Vec<Vec3> = tris.iter().map(|t| t.n[0]).collect();
+    let cos = 35f32.to_radians().cos();
+    for (i, t) in tris.iter_mut().enumerate() {
+        let f = face[i];
+        for k in 0..3 {
+            let mut sum = Vec3::ZERO;
+            for &j in &at[&key(t.v[k])] {
+                let g = face[j as usize];
+                if g.dot(f) > cos {
+                    sum += g;
+                }
+            }
+            t.n[k] = sum.normalize_or(f);
+        }
+    }
+}
+
+impl Scene {
+    /// How far along a ray the first surface is (focus picking).
+    pub fn pick(&self, o: Vec3, d: Vec3) -> Option<f32> {
+        self.hit(o, d, f32::MAX).map(|h| h.0)
+    }
+
+    /// The model's bounds (without its surroundings).
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        (self.lo, self.hi)
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.tris.len()
+    }
+
+    fn build(&mut self) {
+        let n = self.tris.len();
+        let cent: Vec<Vec3> = self.tris.iter().map(|t| (t.v[0] + t.v[1] + t.v[2]) / 3.0).collect();
+        let mut idx: Vec<u32> = (0..n as u32).collect();
+        self.nodes.push(Node { lo: Vec3::ZERO, hi: Vec3::ZERO, start: 0, count: n as u32 });
+        let mut stack = vec![0usize];
+        while let Some(ni) = stack.pop() {
+            let (start, count) = (self.nodes[ni].start as usize, self.nodes[ni].count as usize);
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            let (mut clo, mut chi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for &t in &idx[start..start + count] {
+                for p in self.tris[t as usize].v {
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                clo = clo.min(cent[t as usize]);
+                chi = chi.max(cent[t as usize]);
+            }
+            self.nodes[ni].lo = lo;
+            self.nodes[ni].hi = hi;
+            if count <= 4 {
+                continue;
+            }
+            // Binned surface-area split.
+            let ext = chi - clo;
+            let axis = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 };
+            if ext[axis] < 1e-6 {
+                continue;
+            }
+            const BINS: usize = 12;
+            let bin = |c: Vec3| (((c[axis] - clo[axis]) / ext[axis] * BINS as f32) as usize).min(BINS - 1);
+            let mut bl = [(Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u32); BINS];
+            for &t in &idx[start..start + count] {
+                let b = &mut bl[bin(cent[t as usize])];
+                for p in self.tris[t as usize].v {
+                    b.0 = b.0.min(p);
+                    b.1 = b.1.max(p);
+                }
+                b.2 += 1;
+            }
+            let area = |lo: Vec3, hi: Vec3| {
+                let d = (hi - lo).max(Vec3::ZERO);
+                d.x * d.y + d.y * d.z + d.z * d.x
+            };
+            let (mut best, mut cost) = (0, f32::MAX);
+            for s in 1..BINS {
+                let (mut a, mut b) = ((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u32), (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u32));
+                for (k, x) in bl.iter().enumerate() {
+                    let side = if k < s { &mut a } else { &mut b };
+                    if x.2 > 0 {
+                        side.0 = side.0.min(x.0);
+                        side.1 = side.1.max(x.1);
+                        side.2 += x.2;
+                    }
+                }
+                if a.2 == 0 || b.2 == 0 {
+                    continue;
+                }
+                let c = area(a.0, a.1) * a.2 as f32 + area(b.0, b.1) * b.2 as f32;
+                if c < cost {
+                    cost = c;
+                    best = s;
+                }
+            }
+            if best == 0 {
+                continue;
+            }
+            let slice = &mut idx[start..start + count];
+            let mut i = 0;
+            for j in 0..slice.len() {
+                if bin(cent[slice[j] as usize]) < best {
+                    slice.swap(i, j);
+                    i += 1;
+                }
+            }
+            if i == 0 || i == count {
+                continue;
+            }
+            let left = self.nodes.len();
+            self.nodes.push(Node { lo, hi, start: start as u32, count: i as u32 });
+            self.nodes.push(Node { lo, hi, start: (start + i) as u32, count: (count - i) as u32 });
+            self.nodes[ni].start = left as u32;
+            self.nodes[ni].count = 0;
+            stack.push(left);
+            stack.push(left + 1);
+        }
+        // Leaves point into the triangle list in BVH order.
+        let old = std::mem::take(&mut self.tris);
+        let mut slots: Vec<Option<Tri>> = old.into_iter().map(Some).collect();
+        self.tris = idx.iter().map(|&i| slots[i as usize].take().unwrap()).collect();
+    }
+
+    /// Nearest hit: (distance, triangle, barycentric u, v).
+    fn hit(&self, o: Vec3, d: Vec3, tmax: f32) -> Option<(f32, usize, f32, f32)> {
+        self.hit_where(o, d, tmax, false)
+    }
+
+    /// `hit`; with `models_only` the surroundings are passed through (shadow rays).
+    fn hit_where(&self, o: Vec3, d: Vec3, tmax: f32, models_only: bool) -> Option<(f32, usize, f32, f32)> {
+        if self.nodes.is_empty() || self.tris.is_empty() {
+            return None;
+        }
+        let inv = Vec3::ONE / d;
+        let mut best: Option<(f32, usize, f32, f32)> = None;
+        let mut tmax = tmax;
+        let mut stack = [0u32; 64];
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let n = self.nodes[stack[sp] as usize];
+            let t0 = (n.lo - o) * inv;
+            let t1 = (n.hi - o) * inv;
+            let tn = t0.min(t1).max_element();
+            let tf = t0.max(t1).min_element();
+            if tn > tf || tf < 0.0 || tn > tmax {
+                continue;
+            }
+            if n.count > 0 {
+                for i in n.start as usize..(n.start + n.count) as usize {
+                    let t = &self.tris[i];
+                    if models_only && t.mat >= self.env_mat {
+                        continue;
+                    }
+                    let (e1, e2) = (t.v[1] - t.v[0], t.v[2] - t.v[0]);
+                    let p = d.cross(e2);
+                    let det = e1.dot(p);
+                    if det.abs() < 1e-9 {
+                        continue;
+                    }
+                    let id = 1.0 / det;
+                    let s = o - t.v[0];
+                    let u = s.dot(p) * id;
+                    if !(0.0..=1.0).contains(&u) {
+                        continue;
+                    }
+                    let q = s.cross(e1);
+                    let v = d.dot(q) * id;
+                    if v < 0.0 || u + v > 1.0 {
+                        continue;
+                    }
+                    let dist = e2.dot(q) * id;
+                    if dist > 1e-3 && dist < tmax {
+                        tmax = dist;
+                        best = Some((dist, i, u, v));
+                    }
+                }
+            } else if sp + 2 <= stack.len() {
+                stack[sp] = n.start;
+                stack[sp + 1] = n.start + 1;
+                sp += 2;
+            }
+        }
+        best
+    }
+
+    fn blocked(&self, o: Vec3, d: Vec3, tmax: f32) -> bool {
+        self.hit_where(o, d, tmax, true).is_some()
+    }
+}
+
+/// A small, fast random generator per pixel and pass.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+fn basis(n: Vec3) -> (Vec3, Vec3) {
+    let a = if n.x.abs() > 0.9 { Vec3::Y } else { Vec3::X };
+    let t = n.cross(a).normalize();
+    (t, n.cross(t))
+}
+
+fn cosine_dir(n: Vec3, r: &mut Rng) -> Vec3 {
+    let (u1, u2) = (r.next(), r.next());
+    let (rad, phi) = (u1.sqrt(), u2 * std::f32::consts::TAU);
+    let (t, b) = basis(n);
+    (t * rad * phi.cos() + b * rad * phi.sin() + n * (1.0 - u1).max(0.0).sqrt()).normalize()
+}
+
+/// A direction in a cone around `d` (cos of the half angle `cmax`).
+fn cone_dir(d: Vec3, cmax: f32, r: &mut Rng) -> Vec3 {
+    let c = 1.0 - r.next() * (1.0 - cmax);
+    let s = (1.0 - c * c).max(0.0).sqrt();
+    let phi = r.next() * std::f32::consts::TAU;
+    let (t, b) = basis(d);
+    (t * s * phi.cos() + b * s * phi.sin() + d * c).normalize()
+}
+
+fn reflect(d: Vec3, n: Vec3) -> Vec3 {
+    d - n * 2.0 * d.dot(n)
+}
+
+/// A rough mirror: the mirror direction nudged by `rough`, kept above the surface.
+fn glossy(d: Vec3, n: Vec3, rough: f32, r: &mut Rng) -> Vec3 {
+    let m = reflect(d, n);
+    if rough <= 0.0 {
+        return m;
+    }
+    let jitter = Vec3::new(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5) * 2.0 * rough;
+    let g = (m + jitter).normalize_or(m);
+    if g.dot(n) > 0.0 { g } else { m }
+}
+
+fn schlick(f0: f32, cos: f32) -> f32 {
+    f0 + (1.0 - f0) * (1.0 - cos.clamp(0.0, 1.0)).powi(5)
+}
+
+/// Up in LDraw is -Y.
+const UP: Vec3 = Vec3::NEG_Y;
+
+struct Light {
+    dir: Vec3,
+    cos_max: f32,
+    radiance: Vec3,
+}
+
+/// The surroundings' light (without the lights, which are sampled on their own).
+fn environment(l: Lighting, d: Vec3) -> Vec3 {
+    let up = d.dot(UP);
+    match l {
+        Lighting::Studio => {
+            let t = (up * 0.5 + 0.5).clamp(0.0, 1.0);
+            Vec3::splat(0.22 + 0.33 * t * t)
+        }
+        Lighting::Daylight => {
+            if up < 0.0 {
+                Vec3::new(0.32, 0.30, 0.27)
+            } else {
+                let h = (1.0 - up).powi(3);
+                Vec3::new(0.25, 0.45, 0.95) * (1.0 - h) + Vec3::new(0.85, 0.9, 1.0) * h
+            }
+        }
+        Lighting::Dark => Vec3::splat(0.035) + Vec3::splat(0.05 * up.max(0.0)),
+    }
+}
+
+fn lights(set: &Settings, view_dir: Vec3) -> Vec<Light> {
+    // Key light from above, to the side of the camera (turned by light_turn about the vertical).
+    let turn = glam::Quat::from_axis_angle(UP, set.light_turn.to_radians());
+    let right = view_dir.cross(UP).normalize_or(Vec3::X);
+    let key = turn * (UP * 1.3 - view_dir * 0.6 + right * 0.7).normalize();
+    let k = set.light_strength.max(0.0);
+    let mut ls = match set.lighting {
+        Lighting::Studio => vec![Light { dir: key, cos_max: 12f32.to_radians().cos(), radiance: Vec3::splat(17.0) }],
+        Lighting::Daylight => vec![Light { dir: turn * (UP * 1.6 + right * 0.9 - view_dir * 0.3).normalize(), cos_max: 0.6f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.93, 0.82) * 2300.0 }],
+        Lighting::Dark => vec![
+            Light { dir: key, cos_max: 8f32.to_radians().cos(), radiance: Vec3::splat(11.0) },
+            Light { dir: turn * (UP * 0.6 + view_dir * 1.0 - right * 0.5).normalize(), cos_max: 10f32.to_radians().cos(), radiance: Vec3::new(0.7, 0.8, 1.0) * 4.0 },
+        ],
+    };
+    for l in &mut ls {
+        l.radiance *= k;
+    }
+    ls
+}
+
+fn solid_angle(cos_max: f32) -> f32 {
+    std::f32::consts::TAU * (1.0 - cos_max)
+}
+
+struct Ctx<'a> {
+    scene: &'a Scene,
+    set: Settings,
+    lights: Vec<Light>,
+    floor_y: f32,
+}
+
+/// What a surface is at a hit: position, shading normal, material.
+struct Surf {
+    p: Vec3,
+    n: Vec3,
+    mat: Material,
+    floor: bool,
+}
+
+impl Ctx<'_> {
+    fn intersect(&self, o: Vec3, d: Vec3) -> Option<Surf> {
+        let floor_t = if self.set.floor && d.y.abs() > 1e-6 { Some((self.floor_y - o.y) / d.y).filter(|t| *t > 1e-3) } else { None };
+        let tmax = floor_t.unwrap_or(f32::MAX);
+        if let Some((t, i, u, v)) = self.scene.hit(o, d, tmax) {
+            let tri = &self.scene.tris[i];
+            let mut n = (tri.n[0] * (1.0 - u - v) + tri.n[1] * u + tri.n[2] * v).normalize_or(tri.n[0]);
+            // LDraw triangles don't reliably face outwards: shade the side the ray sees.
+            if n.dot(d) > 0.0 {
+                n = -n;
+            }
+            return Some(Surf { p: o + d * t, n, mat: self.scene.mats[tri.mat as usize], floor: false });
+        }
+        let t = floor_t?;
+        let p = o + d * t;
+        Some(Surf { p, n: UP, mat: Material { albedo: Vec3::splat(0.8), kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO }, floor: true })
+    }
+
+    /// Light arriving straight from the lights at a diffuse point.
+    fn direct(&self, p: Vec3, n: Vec3, r: &mut Rng) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        for l in &self.lights {
+            let d = cone_dir(l.dir, l.cos_max, r);
+            let c = d.dot(n);
+            if c <= 0.0 || self.scene.blocked(p + n * 0.02, d, f32::MAX) {
+                continue;
+            }
+            sum += l.radiance * solid_angle(l.cos_max) * c / std::f32::consts::PI;
+        }
+        sum
+    }
+
+    /// The share of the lights a point on the floor sees (for shadows on a transparent background).
+    fn lit_share(&self, p: Vec3, r: &mut Rng) -> f32 {
+        let (mut seen, mut all) = (0.0, 0.0);
+        for l in &self.lights {
+            let w = l.radiance.length() * solid_angle(l.cos_max);
+            all += w;
+            if !self.scene.blocked(p + UP * 0.02, cone_dir(l.dir, l.cos_max, r), f32::MAX) {
+                seen += w;
+            }
+        }
+        // The soft dome shades too: a few rays upward.
+        let mut sky = 0.0;
+        for _ in 0..2 {
+            if !self.scene.blocked(p + UP * 0.02, cosine_dir(UP, r), f32::MAX) {
+                sky += 0.5;
+            }
+        }
+        if all > 0.0 { 0.7 * seen / all + 0.3 * sky } else { sky }
+    }
+
+    fn light_hit(&self, d: Vec3) -> Vec3 {
+        self.lights.iter().filter(|l| d.dot(l.dir) >= l.cos_max).map(|l| l.radiance).sum()
+    }
+
+    /// Radiance along a camera ray, its alpha, and the first surface's colour and normal.
+    fn trace(&self, o: Vec3, d: Vec3, r: &mut Rng) -> (Vec3, f32, Vec3, Vec3) {
+        let first = self.intersect(o, d);
+        let Some(s0) = first else {
+            let bg = match self.set.background {
+                Background::Environment => ((environment(self.set.lighting, d) * if self.set.lighting == Lighting::Studio { 2.2 } else { 1.0 }).min(Vec3::splat(1.2)), 1.0),
+                Background::Colour(c) => (Vec3::new(srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])), 1.0),
+                Background::Transparent => (Vec3::ZERO, 0.0),
+            };
+            return (bg.0, bg.1, bg.0, Vec3::ZERO);
+        };
+        if s0.floor && self.set.background != Background::Environment {
+            // The floor shows only as a shadow on a coloured or see-through background.
+            let shade = self.lit_share(s0.p, r);
+            return match self.set.background {
+                Background::Transparent => (Vec3::ZERO, (1.0 - shade).clamp(0.0, 1.0) * 0.75, Vec3::ZERO, UP),
+                Background::Colour(c) => {
+                    let bg = Vec3::new(srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]));
+                    (bg * (0.35 + 0.65 * shade), 1.0, bg, UP)
+                }
+                Background::Environment => unreachable!(),
+            };
+        }
+        let (albedo, normal) = (s0.mat.albedo, s0.n);
+        let mut radiance = Vec3::ZERO;
+        let mut through = Vec3::ONE;
+        let mut d = d;
+        let mut o;
+        let mut hit = Some(s0);
+        let mut specular = true;
+        for bounce in 0..self.set.bounces.max(1) {
+            let Some(s) = hit.take() else {
+                radiance += through * environment(self.set.lighting, d);
+                if specular {
+                    radiance += through * self.light_hit(d);
+                }
+                break;
+            };
+            let m = s.mat;
+            let cos_i = (-d).dot(s.n).max(0.0);
+            // A glowing surface: its light, a little brighter face-on so its shape still shows,
+            // on top of its own plastic shading and reflections.
+            if m.emit != Vec3::ZERO {
+                radiance += through * m.emit * (0.3 + 0.7 * cos_i);
+            }
+            match m.kind {
+                Kind::Metal => {
+                    through *= m.albedo + (Vec3::ONE - m.albedo) * (1.0 - cos_i).powi(5);
+                    d = glossy(d, s.n, m.rough, r);
+                    o = s.p + s.n * 0.02;
+                    specular = m.rough < 0.1;
+                }
+                Kind::Glass => {
+                    // A thin wall: reflects by Fresnel, otherwise the light passes straight on,
+                    // tinted by the colour (each wall it crosses tints it again).
+                    let f = schlick(0.05, cos_i);
+                    if r.next() < f {
+                        d = glossy(d, s.n, m.rough * 0.5, r);
+                        o = s.p + s.n * 0.02;
+                    } else {
+                        if m.rough > 0.0 {
+                            d = (d + Vec3::new(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5) * m.rough).normalize_or(d);
+                        }
+                        o = s.p - s.n * 0.02;
+                        through *= m.albedo.powf(0.5);
+                    }
+                    specular = true;
+                }
+                Kind::Plastic | Kind::Rubber => {
+                    // Rubber is rough and matte: no shine, even at a grazing angle.
+                    let f = if m.kind == Kind::Rubber { 0.0 } else { schlick(m.f0, cos_i) };
+                    if r.next() < f {
+                        d = glossy(d, s.n, m.rough, r);
+                        o = s.p + s.n * 0.02;
+                        specular = m.rough < 0.1;
+                    } else {
+                        through *= m.albedo;
+                        radiance += through * self.direct(s.p + s.n * 0.02, s.n, r);
+                        d = cosine_dir(s.n, r);
+                        o = s.p + s.n * 0.02;
+                        specular = false;
+                    }
+                }
+            }
+            if bounce > 2 {
+                let q = through.max_element().clamp(0.05, 0.95);
+                if r.next() > q {
+                    break;
+                }
+                through /= q;
+            }
+            hit = self.intersect(o, d);
+        }
+        (radiance, 1.0, albedo, normal)
+    }
+}
+
+/// Where a render is: passes done, the latest picture, and whether it is finished.
+#[derive(Default)]
+pub struct Progress {
+    pub passes: u32,
+    pub total: u32,
+    pub image: Option<image::RgbaImage>,
+    pub done: bool,
+    pub seconds: f32,
+    /// What renders it: the graphics card's name, or the CPU.
+    pub device: String,
+    /// What the counts count ("" samples; "frames" for an animation).
+    pub unit: &'static str,
+}
+
+/// Filmic tone curve (ACES fit) to sRGB.
+fn to_srgb(x: f32) -> u8 {
+    let a = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    let a = a.clamp(0.0, 1.0);
+    let s = if a <= 0.0031308 { a * 12.92 } else { 1.055 * a.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5) as u8
+}
+
+/// Renders `insts` as `cam` sees them. `report` gets a picture after some passes (return false
+/// to stop early); `cancel` stops it too. Returns the finished picture.
+#[cfg(test)]
+pub fn render(lib: &mut Library, insts: &[Instance], cam: &Camera, set: Settings, cancel: &AtomicBool, report: impl FnMut(&Progress) -> bool) -> image::RgbaImage {
+    let scene = scene(lib, insts);
+    render_scene(&scene, cam, set, cancel, report)
+}
+
+pub fn render_scene(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, mut report: impl FnMut(&Progress) -> bool) -> image::RgbaImage {
+    if set.gpu {
+        let t0 = std::time::Instant::now();
+        let mut device = String::new();
+        let mut fwd = |p: &Progress| {
+            let mut p2 = Progress { passes: p.passes, total: p.total, image: p.image.clone(), done: p.done, seconds: p.seconds, device: device.clone(), unit: "" };
+            if p2.device.is_empty() {
+                p2.device = "graphics card".into();
+            }
+            report(&p2)
+        };
+        match gpu::render(scene, cam, set, cancel, &mut fwd) {
+            Ok((img, name)) => {
+                device = name;
+                let _ = &device;
+                let done = Progress { passes: set.samples, total: set.samples, image: Some(img.clone()), done: true, seconds: t0.elapsed().as_secs_f32(), device: format!("graphics card ({device})"), unit: "" };
+                report(&done);
+                return img;
+            }
+            Err(e) => eprintln!("photoreal: graphics card not used ({e}); rendering on the CPU"),
+        }
+    }
+    let started = std::time::Instant::now();
+    let (w, h) = (set.width.clamp(16, 8192), set.height.clamp(16, 8192));
+    let aspect = w as f32 / h as f32;
+    let view_dir = -cam.dir();
+    let floor_y = set.floor_at.unwrap_or(if scene.tris.is_empty() { 0.0 } else { scene.hi.y });
+    let ctx = Ctx { scene, set, lights: lights(&set, view_dir), floor_y };
+    let n = (w * h) as usize;
+    let mut acc = vec![[0f32; 4]; n];
+    let mut albedo = vec![Vec3::ZERO; n];
+    let mut normal = vec![Vec3::ZERO; n];
+    let threads = std::thread::available_parallelism().map(|t| t.get()).unwrap_or(4).max(1);
+    let passes = set.samples.max(1);
+    let focus = set.focus.unwrap_or(cam.dist).max(1.0);
+    let lens = set.aperture.clamp(0.0, 1.0) * cam.dist * 0.012;
+    let mut prog = Progress { total: passes, device: format!("CPU ({threads} threads)"), ..Default::default() };
+    let mut last_report = std::time::Instant::now();
+    for pass in 0..passes {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let rows_per = (h as usize).div_ceil(threads * 4).max(1);
+        let chunks: Vec<(usize, &mut [[f32; 4]], &mut [Vec3], &mut [Vec3])> = acc
+            .chunks_mut(rows_per * w as usize)
+            .zip(albedo.chunks_mut(rows_per * w as usize))
+            .zip(normal.chunks_mut(rows_per * w as usize))
+            .enumerate()
+            .map(|(k, ((a, b), c))| (k * rows_per, a, b, c))
+            .collect();
+        let work = Mutex::new(chunks);
+        std::thread::scope(|sc| {
+            for _ in 0..threads {
+                sc.spawn(|| loop {
+                    let job = work.lock().unwrap().pop();
+                    let Some((row0, a, al, nm)) = job else { break };
+                    for (k, px) in a.iter_mut().enumerate() {
+                        let idx = row0 * w as usize + k;
+                        let (x, y) = ((idx % w as usize) as f32, (idx / w as usize) as f32);
+                        let mut r = Rng((idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (pass as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
+                        r.next();
+                        let ndc = Vec2::new((x + r.next()) / w as f32 * 2.0 - 1.0, 1.0 - (y + r.next()) / h as f32 * 2.0);
+                        let (mut o, mut d) = cam.ray(ndc, aspect);
+                        if lens > 0.0 && !cam.ortho {
+                            // Depth of field: a point on the lens, aimed at the focus plane.
+                            let fp = o + d * (focus / d.dot(view_dir).max(1e-3));
+                            let (t, b) = basis(view_dir);
+                            let (ra, an) = (r.next().sqrt() * lens, r.next() * std::f32::consts::TAU);
+                            o += t * ra * an.cos() + b * ra * an.sin();
+                            d = (fp - o).normalize();
+                        }
+                        let (c, alpha, alb, nrm) = ctx.trace(o, d, &mut r);
+                        let c = if c.is_finite() { c.min(Vec3::splat(40.0)) } else { Vec3::ZERO };
+                        px[0] += c.x;
+                        px[1] += c.y;
+                        px[2] += c.z;
+                        px[3] += alpha;
+                        if pass == 0 {
+                            al[k] = alb;
+                            nm[k] = nrm;
+                        }
+                    }
+                });
+            }
+        });
+        prog.passes = pass + 1;
+        prog.seconds = started.elapsed().as_secs_f32();
+        if last_report.elapsed().as_millis() > if set.preview { 90 } else { 400 } || pass == 0 {
+            prog.image = Some(finish(&acc, pass + 1, w, h, set.exposure, if set.preview && set.denoise { Some((&albedo, &normal)) } else { None }));
+            if !report(&prog) {
+                break;
+            }
+            last_report = std::time::Instant::now();
+        }
+    }
+    let done = prog.passes.max(1);
+    let img = finish(&acc, done, w, h, set.exposure, if set.denoise { Some((&albedo, &normal)) } else { None });
+    prog.image = Some(img.clone());
+    prog.done = true;
+    prog.seconds = started.elapsed().as_secs_f32();
+    report(&prog);
+    img
+}
+
+/// The averaged passes as a picture, optionally denoised (an edge-aware blur guided by each
+/// pixel's first surface colour and normal, so edges and colours stay sharp).
+fn finish(acc: &[[f32; 4]], passes: u32, w: u32, h: u32, exposure: f32, guide: Option<(&[Vec3], &[Vec3])>) -> image::RgbaImage {
+    let k = 1.0 / passes as f32;
+    let mut col: Vec<[f32; 4]> = acc.iter().map(|p| [p[0] * k, p[1] * k, p[2] * k, p[3] * k]).collect();
+    if let Some((alb, nrm)) = guide {
+        let src = col.clone();
+        let (wi, hi) = (w as i32, h as i32);
+        let strength = (1.0 / (passes as f32).sqrt()).clamp(0.02, 1.0);
+        let radius = if passes < 32 { 3 } else { 2 };
+        for y in 0..hi {
+            for x in 0..wi {
+                let i = (y * wi + x) as usize;
+                let (a0, n0, c0) = (alb[i], nrm[i], Vec3::new(src[i][0], src[i][1], src[i][2]));
+                let mut sum = [0f32; 4];
+                let mut wsum = 0.0;
+                for dy in -radius..=radius {
+                    for dx in -radius..=radius {
+                        let (xx, yy) = (x + dx, y + dy);
+                        if xx < 0 || yy < 0 || xx >= wi || yy >= hi {
+                            continue;
+                        }
+                        let j = (yy * wi + xx) as usize;
+                        let ws = (-((dx * dx + dy * dy) as f32) / 4.5).exp();
+                        let wn = nrm[j].dot(n0).max(0.0).powi(16);
+                        let wa = (-(alb[j] - a0).length_squared() * 80.0).exp();
+                        let cj = Vec3::new(src[j][0], src[j][1], src[j][2]);
+                        let wc = (-(cj - c0).length_squared() / (strength * (c0.length_squared() + 0.05))).exp();
+                        let wt = ws * wn * wa * wc;
+                        for c in 0..4 {
+                            sum[c] += src[j][c] * wt;
+                        }
+                        wsum += wt;
+                    }
+                }
+                if wsum > 0.0 {
+                    col[i] = sum.map(|s| s / wsum);
+                }
+            }
+        }
+    }
+    let mut img = image::RgbaImage::new(w, h);
+    for (i, p) in img.pixels_mut().enumerate() {
+        let c = col[i];
+        let a = c[3].clamp(0.0, 1.0);
+        p.0 = [to_srgb(c[0] * exposure), to_srgb(c[1] * exposure), to_srgb(c[2] * exposure), (a * 255.0 + 0.5) as u8];
+    }
+    img
+}
+
+/// A render running on its own thread (the window shows its progress).
+pub struct Job {
+    pub progress: Arc<Mutex<Progress>>,
+    pub cancel: Arc<AtomicBool>,
+    pub settings: Settings,
+}
+
+impl Job {
+    pub fn start(scene: Arc<Scene>, cam: Camera, set: Settings, ctx: eframe::egui::Context) -> Job {
+        let progress = Arc::new(Mutex::new(Progress { total: set.samples, ..Default::default() }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (p, c) = (progress.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            render_scene(&scene, &cam, set, &c, |pr| {
+                let mut g = p.lock().unwrap();
+                g.passes = pr.passes;
+                g.total = pr.total;
+                g.seconds = pr.seconds;
+                g.done = pr.done;
+                g.device = pr.device.clone();
+                if let Some(i) = &pr.image {
+                    g.image = Some(i.clone());
+                }
+                ctx.request_repaint();
+                !c.load(Ordering::Relaxed)
+            });
+            p.lock().unwrap().done = true;
+            ctx.request_repaint();
+        });
+        Job { progress, cancel, settings: set }
+    }
+}
+
+/// Settings from a tool call's arguments (MCP render_view with photoreal).
+pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
+    let s = |k: &str| a.get(k).and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+    let samples = a.get("samples").and_then(|v| v.as_u64()).map(|v| v as u32).or_else(|| QUALITY.iter().find(|q| q.0.eq_ignore_ascii_case(&s("quality"))).map(|q| q.1)).unwrap_or(64);
+    let lighting = match s("lighting").as_str() {
+        "daylight" | "outdoor" | "sun" => Lighting::Daylight,
+        "dark" | "night" => Lighting::Dark,
+        _ => Lighting::Studio,
+    };
+    let background = match s("background").as_str() {
+        "transparent" | "none" => Background::Transparent,
+        "" | "environment" => Background::Environment,
+        hex => {
+            let h = hex.trim_start_matches('#');
+            let c = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("ff"), 16).unwrap_or(255);
+            Background::Colour([c(0), c(2), c(4)])
+        }
+    };
+    Settings {
+        width: w,
+        height: h,
+        samples: samples.clamp(1, 4096),
+        lighting,
+        background,
+        floor: a.get("floor").and_then(|v| v.as_bool()).unwrap_or(true),
+        aperture: a.get("depth_of_field").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        denoise: a.get("denoise").and_then(|v| v.as_bool()).unwrap_or(true),
+        exposure: a.get("exposure").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+        gpu: a.get("gpu").and_then(|v| v.as_bool()).unwrap_or(true),
+        ..Default::default()
+    }
+}
+
+impl crate::editor::Editor {
+    /// Emit Light: sets or clears each part's light (one undo step).
+    pub fn set_glow(&mut self, lines: &[(usize, Option<crate::ldraw::Glow>)]) -> usize {
+        if lines.iter().all(|(l, g)| self.doc.part(*l).is_none_or(|p| p.glow == *g)) {
+            return 0;
+        }
+        self.push_undo();
+        let mut n = 0;
+        for (l, g) in lines {
+            if let Some(p) = self.doc.part_mut(*l) {
+                p.glow = *g;
+                n += 1;
+            }
+        }
+        self.dirty = true;
+        self.mesh_dirty = true;
+        self.status = format!("{n} part(s) {}", if lines.first().is_some_and(|x| x.1.is_some()) { "give off light" } else { "no longer give off light" });
+        n
+    }
+
+    /// The parts that give off light, by line (for the renderer).
+    pub fn glows(&self) -> std::collections::HashMap<usize, crate::ldraw::Glow> {
+        self.instances.iter().filter_map(|i| self.doc.part(i.line).and_then(|p| p.glow).map(|g| (i.line, g))).collect()
+    }
+
+    /// A photo-real picture of what the camera sees (hidden parts and later steps left out).
+    pub fn photoreal(&mut self, set: Settings) -> (image::RgbaImage, String) {
+        self.photoreal_in(set, &env::Surround::None)
+    }
+
+    /// `photoreal` inside surroundings (the showroom, or an OBJ file).
+    pub fn photoreal_in(&mut self, set: Settings, surround: &env::Surround) -> (image::RgbaImage, String) {
+        let insts = self.visible_instances();
+        let cam = self.cam;
+        let glows = self.glows();
+        let sf = |lo: Vec3, hi: Vec3| -> Vec<env::EnvTri> {
+            match surround {
+                env::Surround::Showroom => env::showroom(lo, hi),
+                env::Surround::Custom(p, s) => env::load_obj(p, *s, lo, hi).unwrap_or_default(),
+                env::Surround::None => Vec::new(),
+            }
+        };
+        let set = if *surround == env::Surround::None { set } else { Settings { floor: false, background: Background::Environment, ..set } };
+        let sc = scene_with(&mut self.lib, &insts, &glows, &sf);
+        let mut device = String::new();
+        let img = render_scene(&sc, &cam, set, &AtomicBool::new(false), |p| {
+            device = p.device.clone();
+            true
+        });
+        (img, device)
+    }
+}
+
+// ---------------------------------------------------------------- the window
+
+/// Image sizes offered (0 = the view's size).
+pub const SIZES: [(&str, u32, u32); 5] = [("View size", 0, 0), ("1280 x 720", 1280, 720), ("1920 x 1080", 1920, 1080), ("2560 x 1440", 2560, 1440), ("3840 x 2160 (4K)", 3840, 2160)];
+
+/// File > Render Image's Photo Realistic side: the chosen settings and the render going on.
+#[derive(Default)]
+pub struct PhotoUi {
+    pub set: Settings,
+    pub size: usize,
+    pub job: Option<Job>,
+    pub tex: Option<(u32, eframe::egui::TextureHandle)>,
+    pub open: bool,
+    pub custom_bg: [u8; 3],
+    /// Animation: turntable or build steps, frames (turntable), frames a second, photo-real.
+    pub anim_kind: Option<anim::AnimKind>,
+    pub anim_frames: u32,
+    pub anim_fps: u32,
+    pub anim_quick: bool,
+    /// The render window (window.rs).
+    pub ui: window::RenderUi,
+}
+
+impl crate::App {
+    /// The Render tool's strip: opens the render window.
+    pub fn photo_controls(&mut self, ui: &mut eframe::egui::Ui) {
+        if ui.button(eframe::egui::RichText::new("Render Image…").strong()).on_hover_text("Photo-real render with a live preview and every setting").clicked() {
+            self.open_render_window();
+        }
+    }
+
+    pub fn start_photo(&mut self, ctx: &eframe::egui::Context) {
+        let (sw, sh) = (SIZES[self.photo.size].1, SIZES[self.photo.size].2);
+        let (w, h) = if sw == 0 { ((self.view_rect.width().max(64.0)) as u32, (self.view_rect.height().max(64.0)) as u32) } else { (sw, sh) };
+        let mut set = self.photo.set;
+        set.width = w;
+        set.height = h;
+        let insts = self.visible_instances();
+        let glows = self.ed.glows();
+        let sc = scene_lit(&mut self.ed.lib, &insts, &glows);
+        let cam = self.cam;
+        self.photo.job = Some(Job::start(Arc::new(sc), cam, set, ctx.clone()));
+        self.photo.tex = None;
+        self.photo.open = true;
+        self.status = format!("Rendering {w} x {h}, {} samples...", set.samples);
+    }
+
+    pub fn start_animation(&mut self, ctx: &eframe::egui::Context, path: std::path::PathBuf) {
+        let (sw, sh) = (SIZES[self.photo.size].1, SIZES[self.photo.size].2);
+        let (w, h) = if sw == 0 { ((self.view_rect.width().max(64.0)) as u32, (self.view_rect.height().max(64.0)) as u32) } else { (sw, sh) };
+        let set = Settings { width: w, height: h, ..self.photo.set };
+        let kind = self.photo.anim_kind.unwrap_or(anim::AnimKind::Turntable);
+        let (count, fps) = (self.photo.anim_frames, self.photo.anim_fps);
+        if self.photo.anim_quick {
+            self.status = match self.ed.render_animation(kind, count, fps, false, set, &path, |_, _| true) {
+                Ok((n, dir)) => format!("Saved {n} frames as {} and in {}", path.display(), dir.display()),
+                Err(e) => format!("Animation failed: {e}"),
+            };
+            return;
+        }
+        let frames = self.ed.animation_frames(kind, count);
+        let glows = self.ed.glows();
+        let all: Vec<crate::ldraw::Instance> = frames.last().map(|f| f.insts.clone()).unwrap_or_default();
+        let floor = scene_lit(&mut self.ed.lib, &all, &glows).hi.y;
+        // Turntable frames share one scene's parts; each is built once here (they need the library).
+        let scenes: Vec<(Arc<Scene>, Camera)> = frames.into_iter().map(|f| (Arc::new(scene_lit(&mut self.ed.lib, &f.insts, &glows)), f.cam)).collect();
+        let n = scenes.len();
+        let job = anim::start(scenes, Settings { floor_at: Some(floor), ..set }, fps, path, ctx.clone());
+        job.progress.lock().unwrap().unit = "frames";
+        self.photo.job = Some(job);
+        self.photo.tex = None;
+        self.photo.open = true;
+        self.status = format!("Rendering a {n}-frame animation...");
+    }
+
+    /// The render window: the picture as it improves, passes and time, Stop and Save.
+    pub fn photo_window(&mut self, ctx: &eframe::egui::Context) {
+        use eframe::egui;
+        if !self.photo.open {
+            return;
+        }
+        let Some(job) = &self.photo.job else { return };
+        let cancel = job.cancel.clone();
+        let (passes, total, secs, done, img, device, unit) = {
+            let g = job.progress.lock().unwrap();
+            (g.passes, g.total, g.seconds, g.done, g.image.clone(), g.device.clone(), if g.unit.is_empty() { "samples" } else { g.unit })
+        };
+        let stamp = passes * 2 + done as u32;
+        if let Some(img) = img.as_ref().filter(|_| self.photo.tex.as_ref().is_none_or(|t| t.0 != stamp)) {
+            let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            self.photo.tex = Some((stamp, ctx.load_texture("photo", ci, egui::TextureOptions::LINEAR)));
+        }
+        let mut open = true;
+        let mut stop = false;
+        let mut save = false;
+        egui::Window::new("Photo Realistic Render").open(&mut open).default_size([820.0, 560.0]).resizable(true).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if done {
+                    ui.label(format!("Done: {passes} {unit} in {secs:.1} s"));
+                } else {
+                    ui.add(egui::ProgressBar::new(passes as f32 / total.max(1) as f32).desired_width(220.0).text(format!("{passes} / {total} {unit}, {secs:.0} s")));
+                    stop = ui.button("Stop").on_hover_text("Keep the picture as it is now").clicked();
+                }
+                save = ui.add_enabled(img.is_some(), egui::Button::new("Save PNG…")).clicked();
+                if !device.is_empty() {
+                    ui.weak(format!("on the {device}"));
+                }
+            });
+            if let Some((_, t)) = &self.photo.tex {
+                let avail = ui.available_size();
+                let s = t.size_vec2();
+                let k = (avail.x / s.x).min(avail.y / s.y).min(1.0);
+                // A checkerboard shows where the picture is see-through.
+                let (r, _) = ui.allocate_exact_size(s * k, egui::Sense::hover());
+                let cell = 10.0;
+                for iy in 0..(r.height() / cell).ceil() as i32 {
+                    for ix in 0..(r.width() / cell).ceil() as i32 {
+                        let c = if (ix + iy) % 2 == 0 { egui::Color32::from_gray(200) } else { egui::Color32::from_gray(235) };
+                        let cr = egui::Rect::from_min_size(r.min + egui::vec2(ix as f32 * cell, iy as f32 * cell), egui::vec2(cell, cell)).intersect(r);
+                        ui.painter().rect_filled(cr, 0.0, c);
+                    }
+                }
+                ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+        });
+        if stop {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if save {
+            let ext = [".png", ".jpg", ".bmp"][self.photo.ui.format.min(2)].trim_start_matches('.');
+            if let (Some(img), Some(p)) = (img, rfd::FileDialog::new().set_file_name(format!("{} render.{ext}", self.title)).add_filter(ext.to_uppercase(), &[ext]).save_file()) {
+                // JPEG and BMP have no see-through: those parts go white.
+                let saved = if ext == "png" {
+                    img.save(&p)
+                } else {
+                    let mut rgb = image::RgbImage::new(img.width(), img.height());
+                    for (x, y, px) in img.enumerate_pixels() {
+                        let a = px[3] as f32 / 255.0;
+                        let mix = |c: u8| (c as f32 * a + 255.0 * (1.0 - a)) as u8;
+                        rgb.put_pixel(x, y, image::Rgb([mix(px[0]), mix(px[1]), mix(px[2])]));
+                    }
+                    rgb.save(&p)
+                };
+                self.status = match saved {
+                    Ok(()) => format!("Saved {} x {} render to {}", img.width(), img.height(), p.display()),
+                    Err(e) => format!("Could not save: {e}"),
+                };
+            }
+        }
+        if !open {
+            cancel.store(true, Ordering::Relaxed);
+            self.photo.open = false;
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn materials_by_finish() {
+        assert_eq!(material("Red", [180, 0, 0, 255]).kind, Kind::Plastic);
+        assert_eq!(material("Trans-Clear", [252, 252, 252, 128]).kind, Kind::Glass);
+        assert_eq!(material("Chrome Silver", [224, 224, 224, 255]).kind, Kind::Metal);
+        assert_eq!(material("Rubber Black", [33, 33, 33, 255]).kind, Kind::Rubber);
+        assert_eq!(material("Pearl Gold", [170, 127, 46, 255]).kind, Kind::Plastic);
+        assert_eq!(material("Rubber Black", [33, 33, 33, 255]).f0, 0.0);
+    }
+
+    /// The graphics card and the CPU draw the same picture (skipped without a card).
+    #[test]
+    fn gpu_matches_cpu() {
+        let mut lib = Library::new(None);
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() };
+        let sc = scene(&mut lib, &[inst]);
+        let mut cam = Camera::default();
+        cam.target = Vec3::new(0.0, -12.0, 0.0);
+        cam.dist = 260.0;
+        let set = Settings { width: 96, height: 64, samples: 32, denoise: false, ..Default::default() };
+        let Ok((g, _)) = gpu::render(&sc, &cam, set, &AtomicBool::new(false), &mut |_| true) else { return };
+        let c = render_scene(&sc, &cam, Settings { gpu: false, ..set }, &AtomicBool::new(false), |_| true);
+        let mean = |img: &image::RgbaImage| img.pixels().map(|p| p.0[0] as f32 + p.0[1] as f32 + p.0[2] as f32).sum::<f32>() / (img.width() * img.height()) as f32;
+        let (a, b) = (mean(&g), mean(&c));
+        assert!((a - b).abs() < 12.0, "gpu {a} cpu {b}");
+        let (pg, pc) = (g.get_pixel(48, 32).0, c.get_pixel(48, 32).0);
+        assert!(pg[0] > pg[1] && pc[0] > pc[1], "{pg:?} {pc:?}");
+    }
+
+    /// A brick on the built-in library: lit pixels where it is, the floor's shadow beside it,
+    /// and a see-through background where nothing is.
+    #[test]
+    fn renders_a_brick_with_shadow_and_alpha() {
+        let mut lib = Library::new(None);
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() };
+        let mut cam = Camera::default();
+        cam.target = Vec3::new(0.0, -12.0, 0.0);
+        cam.dist = 260.0;
+        let set = Settings { width: 96, height: 64, samples: 8, background: Background::Transparent, denoise: false, ..Default::default() };
+        let img = render(&mut lib, &[inst], &cam, set, &AtomicBool::new(false), |_| true);
+        let centre = img.get_pixel(48, 32).0;
+        assert_eq!(centre[3], 255);
+        assert!(centre[0] > centre[1] && centre[0] > centre[2], "{centre:?}");
+        assert_eq!(img.get_pixel(1, 1).0[3], 0, "the corner should be see-through");
+    }
+}

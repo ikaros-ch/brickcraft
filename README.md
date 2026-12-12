@@ -1,0 +1,319 @@
+<p align="center"><img src="assets/logo.png" alt="Brickcraft logo" width="200"></p>
+
+# Brickcraft
+
+An open-source common-bricks CAD and building-instructions editor written in Rust
+(egui + wgpu, LDraw parsing with `weldr`).
+
+- **Brick Creator** tab: a part-making workspace laid out like PartDesigner (Shape and Connectivity modes; Select, Element, Brick, Stud, Bottom, Acc., Hole, Eraser tools; drag on the grid to draw; real holes; `.part` files; Export to Studio). Start it directly with `--creator`.
+- Opens and saves BrickLink Studio `.io` files (plain and legacy password-protected),
+  LDraw `.ldr` and multi-model `.mpd`; unedited saves keep every entry byte-for-byte.
+- Snap points (studs, anti-studs, pin and axle holes) come from LDraw geometry.
+- Build steps, parts list, connectivity and collision warnings, PDF instructions.
+- Studio-style toolbar (Select, Hinge, Move, Clone, Hide, Connect, Collision, Snap, Grid,
+  Render, Stability, Instruction, Mosaic, Measure), view presets and orthographic view.
+- Model tools: submodels, step tools and playback, colour replace / eyedropper, statistics.
+- Right panel laid out like Studio's: Color Palette (paint bucket, eyedropper, colour chooser by
+  family, favourite colours, colours in the model) and Step List (model chooser, search, steps
+  that fold open to their parts, drag parts onto another step, hide / delete / new step).
+- Instruction Maker page designer: pages holding several steps, step pictures, parts lists,
+  submodel callouts and numbers moved and sized by hand, text, arrows and pictures, page setup;
+  PDF and PNG pages follow the layout. Studio's own layouts (model.ins) open, and are saved back
+  in the .io; unedited files stay byte-identical. Start in it with `--instructions`.
+- Welcome screen at start (new, open, example, recent files with pictures and part counts; it
+  can be turned off), reference images in the building area (Model > Add Reference Image; kept in
+  the .io), and split view (View > Add Viewport: up to three more views with their own cameras).
+- Exports: PDF instructions, PNG renders, CSV parts list, BrickLink wanted list, OBJ, STL,
+  Studio's Mosaic file (.mo).
+- File > Import > 3D model: an OBJ or STL becomes a brick sculpture the way Studio's does
+  (size, wall thickness, solid base, up axis, which bricks to merge into, colours from the
+  OBJ's texture or materials or one colour per layer, a step per layer). MCP: `import_3d_model`.
+- Help > Debug Info: version, branch, commit and the parts folders in use.
+- Brick Creator: make bricks, plates, tiles and Technic blocks of any size, combine parts
+  into one, and true mirror-image parts; they travel inside saved .io files. Decals: a PNG
+  or JPEG on any face (the Decal tool), drawn as small squares in the picture's own colours so
+  every LDraw program shows them. Exported parts also get Studio's connection and collider files.
+
+## Install
+
+Download **BrickCraft-Setup.exe** from the newest GitHub release and run it. Pick where BrickCraft
+goes and which parts library it uses:
+
+- **Download the official LDraw library** (about 137 MB from library.ldraw.org, free under
+  CC BY 4.0) into a folder you choose; BrickLink Studio is not needed.
+- an LDraw library already on the computer, or
+- BrickLink Studio's library, when Studio is installed (its connection and collision data
+  then comes along; without Studio, connections are worked out from the parts' own shapes).
+
+It adds Start menu and desktop shortcuts and an entry in Windows' installed apps (Uninstall asks
+whether to delete the downloaded library too). Without a window:
+`brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
+or only the library: `brickcraft --download-library <folder>`.
+## What's new in 0.3.11
+
+- **Ready to be public:** BrickCraft now has no files from BrickLink Studio or PartDesigner
+  built in (the Brick Creator's icons are its own drawings), and the tutorial is in its own
+  words. It is released under the MIT licence.
+- The mouse turns the camera the same way in the render window and in instruction step pictures
+  as in the build view.
+- **Settings** (Edit > Settings): every setting in one window: theme, parts library (with a
+  button to download the official LDraw library), Studio's folder, custom parts, updates, AI
+  assistants and privacy. The Help menu is grouped and shorter.
+## What's new in 0.3.10.1
+
+- **Render window:** the preview is now a plain 3D view, drawn once each time something changes,
+  instead of a live photo-real render, so it no longer slows the computer down. Render still makes
+  the photo-real picture.
+- Everything for rendering is in the render window: the quick picture moved there
+  ("Quick picture…", at the chosen image size and format); the Render tool only opens it.
+## What's new in 0.3.10
+
+- **Installer:** run **BrickCraft-Setup.exe**, choose where BrickCraft goes and which parts library
+  it uses: download the official LDraw library (free, about 137 MB, from library.ldraw.org; no
+  Studio needed), one already on the computer, or BrickLink Studio's. Adds Start menu and desktop
+  shortcuts and an entry in Windows' installed apps to uninstall it.
+- **Finds BrickLink Studio wherever it is installed** (or lets Setup choose its folder), and reads
+  Studio's connection and collision data from there even when you use the LDraw library.
+- **Collisions without Studio data** are now judged by the parts' real shapes instead of their
+  outer boxes: much closer to Studio's own verdicts, and far fewer false alarms on custom parts
+  (servo motors, controller boards). `brickcraft --compare-collisions <models>` measures how often
+  BrickCraft and Studio agree.
+## What's new in 0.3.9
+
+- **Better collision warnings for shock absorbers, springs and suspension arms:** Studio's
+  collision boxes for these parts are thin walls with gaps, so a brick, beam, axle or pin pushed
+  through them went unreported. When those boxes miss, BrickCraft now also checks whether the
+  parts' own shapes cut into each other (by more than 1.5 LDU). Meshing gears and racks are left
+  to Studio's boxes.
+## What's new in 0.3.8
+
+- **New Render window:** Render opens a window with a live preview on the left and every
+  setting on the right, like Studio's Render Image: quality (Medium, High, Very High, Custom
+  samples), solid or transparent background, floor shadow, light preset, direction, rotation
+  and strength, lights following the camera, CPU or graphics card, perspective or orthographic
+  camera with presets, pan, zoom and field of view, Studio's image size presets or a custom
+  size, and PNG, JPG or BMP. Drag the preview to turn the camera, right-drag to pan, wheel to zoom.
+- **Focus anywhere:** "Pick focus point" and click the preview to put the depth-of-field focus
+  on that spot.
+- **Several models in one render:** add more .io or .ldr files, then drag them across the
+  floor, right-drag to turn them, or type their place and turn.
+- **Surroundings:** a showroom (plank floor, brick walls, steel pillars, ceiling light panels)
+  or your own 3D surroundings from an .obj file (with its .mtl colours and lights), sized to fit.
+  MCP `render_view` `surroundings`.
+- Glowing parts keep their shape and shading when lit instead of turning flat.
+- Rotate left / right turns by any angle you type; dragging a rotate arc on the part turns it
+  freely (1° steps, 15° with Shift).
+- Instruction pages: boxes can be dragged again, and each step's picture has its own camera.
+## What's new in 0.3.7
+
+- **Photo-real render on the graphics card:** the path tracer runs as a compute shader on
+  any graphics card wgpu supports (several times faster), with the CPU as fallback. The render
+  window says which one drew it; "Use graphics card" turns it off.
+- **Parts that give off light:** right-click > Emit Light (warm white, white, the part's or the
+  current colour, red, green, blue, with a brightness). They show bright in the build view and
+  light their surroundings in the render. Saved as a `0 !BRICKCRAFT LIGHT` line before the part.
+  MCP `set_light`.
+- **Render animations:** a turntable (once round the model) or the build step by step,
+  photo-real or quick, saved as a looping GIF and as PNG frames. MCP `render_animation`.
+- Tyres, rubber bands and belts render matte (no shine); the Dark lighting is darker.
+
+## What's new in 0.3.6
+
+- **Photo-realistic rendering (File > Render Image):** a path-traced picture of the view, like
+  Studio's photo-real render. Plastic with a clear coat, transparent, chrome, metallic, pearl
+  and rubber parts by their LDraw colour; Studio, Daylight or Dark lighting; the surroundings,
+  a colour or a transparent background with the floor's shadow; depth of field; denoising;
+  exposure; quality from Draft to Ultra and sizes up to 4K. The picture improves live in its
+  own window with Stop and Save PNG. The quick PNG of the view is still there.
+- MCP `render_view` with `photoreal: true` (quality, lighting, background, floor,
+  depth_of_field, denoise, exposure).
+
+## What's new in 0.3.5
+
+- **More connections, like Studio:** bars and clips, minifig arms and hands, hinge plates,
+  click hinges, turntables and ball joints now connect, read from Studio's own connection files.
+  Custom parts use the connection files their .io carries (and Studio's custom parts folder),
+  including Studio's newer file layout. A tile snapped onto a plate no longer lands under it.
+  `brickcraft --test-connections` snaps 24 kinds of pairs over MCP and checks them.
+- **Rotate handles like Studio's:** short dotted arcs with an arrowhead at each end (click one
+  to turn that way, Shift for 45°), a yellow hexagon at the pivot and the axis line on hover.
+- **Instruction Maker:** Lock Page, Change Layout and Insert (Image, Text, Arrow, Flip, Size
+  Guide, Color Guide, Bill of Materials) above the page; a Format / Global Style panel (fill,
+  border, corner radius, lines between columns or rows, slot spacing).
+- **Size Guide for more parts:** axles, beams, liftarms, pins, bars, tiles, plates and bricks
+  drawn at their real size (1:1) with their length in studs, picked in a Create Size Guide
+  dialog. MCP `page_style`, `page_lock`, `add_size_guide`, `add_flip`, `add_color_guide`,
+  `add_bom_page`.
+
+## What's new in 0.3.4
+
+- **Color Validator works:** the tab beside the Step List lists parts in a colour LEGO doesn't
+  make them in (from your Studio install's element list), with the nearest colours each part is
+  made in: click a row to select those parts, a colour to repaint them. MCP `color_check` and
+  `part_colors`.
+- **Colour chooser like Studio's:** search, a column of colour groups, colours by category, and
+  colours the selected part isn't made in dimmed (or hidden with "Color not available").
+- **Help > Check for Updates:** finds a newer BrickCraft on GitHub, shows what's new, installs it
+  and restarts; checks once a day at start and can install by itself. MCP
+  `check_for_updates` / `install_update`.
+- **Smaller windows:** the right panel no longer slides under the 3D view; long names end in "…".
+- Brick Creator over MCP: a plate or tile without a height is one plate high (was three).
+
+## What's new in 0.3.3
+
+- **Parts palette like Studio's:** a palette dropdown (Main, New Parts, Custom Parts, Studio's
+  contest and set palettes from your Stud.io folder, your palette folders), tabs Shapes /
+  BL Categories / Colors, a category list with pictures and sub categories, and tiles under
+  "Category (n)" headings, in the palette's colours with "4x" counts for sets. Categories come
+  from your Studio install at runtime. MCP tools `palettes` and `palette_parts`.
+- **Snapping and collisions match Studio:** Studio's own connection (.conn) and collider (.col)
+  files are read from its install, so models that open cleanly in Studio (e.g. sturdyCar) no
+  longer show false loose parts or collisions.
+- **Help > Start Tutorial:** Studio's snail tutorial, 19 stages with their checks (MCP `tutorial`).
+- **File > Import > 3D model:** turns an OBJ or STL into bricks (Studio's sculpture import), and
+  **File > Export As > Mosaic** (.mo). Help > Debug Info.
+- Connectivity fixes: stretched studs, narrow stud tubes and hinge joints connect as in Studio.
+
+## What's new in 0.3.1
+
+- **Connect AI Assistants (Help menu):** an MCP server inside the open window, on
+  `http://127.0.0.1:8765/mcp` (this computer only), with copyable setup for opencode, Claude Code
+  and Claude Desktop. It refuses requests whose Host or Origin is not loopback and sends no CORS
+  headers, so a web page cannot call it. See "Connect from the window" below.
+- **Split and Merge:** right-click Split turns a plain brick, plate or tile into 1 x 1 units and
+  Merge joins a selection back into one part (also MCP `split_selection` / `merge_selection`).
+  Parts are recognised from their LDraw description and geometry; slopes, corners and Technic
+  parts are not handled.
+- **Right-click Add To Palette and Reference Image** now work from the building area.
+
+## What's new in 0.3.0
+
+- **Headless and MCP control:** `--mcp` (an MCP server for AI assistants), `--mcp --window`
+  (the same, watching the model change live) and `--headless script.json`. All of them use the
+  same window-free editor as the menus. See "Control over MCP" below.
+- **Pictures with no window:** `render_view` draws the model on the graphics card offscreen,
+  falling back to software drawing.
+- **Instruction Maker page designer:** pages holding several steps; step pictures, parts lists,
+  submodel callouts and numbers moved and sized by hand; text, arrows, pictures and page setup.
+  PDF and PNG pages follow the layout. Studio's own layouts (model.ins) open and are saved back in
+  the .io, and unedited files stay byte-identical.
+- **Welcome screen, reference images and split viewports:** new, open, example and recent files
+  at start; pictures in the building area (kept in the .io like Studio's); up to three more
+  views with their own cameras.
+- **Brick Creator decals and Studio connection files:** a picture on any face, and the
+  connection and collider files Studio reads beside a custom part.
+- **Recently used parts and palette folders:** Recent and folder groups at the top of the parts
+  palette.
+- **LDD import and export:** .lxf / .lxfml files through LDD's own part table (read from the
+  Studio or LDD install).
+
+Parts come from the LDraw library (set its folder in Settings, or `LDRAWDIR`);
+a small built-in starter set works without one.
+
+## Build and run
+
+```
+cargo build
+cargo run -- [model.io | model.ldr | model.mpd]
+```
+
+Command-line helpers:
+
+| Option | What it does |
+|---|---|
+| `--export-pdf out.pdf [model]` | write instruction booklet |
+| `--check model...` | print connectivity / collision warnings |
+| `--roundtrip file-or-folder...` | open, save unedited to a temp copy, compare |
+| `--screenshot out.png` / `--self-test out.json` | automated checks |
+
+Unfinished menu commands are greyed out with the reason.
+
+BrickCraft keeps its own custom parts in `%LOCALAPPDATA%\BrickCraft\CustomParts` (Brick Creator
+parts go there) and also reads the custom parts you already have in Stud.io's folder.
+
+| Option | What it does |
+|---|---|
+| `--creator` | start in the Brick Creator |
+| `--instructions` | start in the Instruction Maker's page designer |
+| `--welcome` / `--viewports` | open the welcome screen / the split view (also in screenshot runs) |
+| `file.part` | open a PartDesigner or Brick Creator part in the Brick Creator |
+| `--mcp` | MCP server on stdin/stdout, no window (see below) |
+| `--mcp --window` | the same server with the window open: you watch each change happen |
+| `--headless script.json` | run a list of tool calls with no window; exits 1 at the first failing step |
+
+## Control over MCP
+
+An AI assistant (Claude Code or any MCP client) can build models and design parts in BrickCraft
+through the same code the menus and tools use. Register the installed copy:
+
+```
+claude mcp add brickcraft -- "$env:LOCALAPPDATA\BrickCraft\brickcraft.exe" --mcp
+```
+
+(`%LOCALAPPDATA%\BrickCraft\brickcraft.exe` from cmd.) Add `--window` after `--mcp` to watch the
+model change live in the BrickCraft window.
+
+### Connect from the window
+
+Help > **Connect AI Assistants (MCP)** starts a Streamable-HTTP MCP server inside the running
+window on `http://127.0.0.1:8765/mcp` (the port is editable, and only this computer can connect).
+The same window answers the tool calls, so changes appear live and the window must stay open.
+The dialog has a **Copy** button for each client:
+
+- **opencode** — an `opencode.json` entry, either `type: "local"` (launch
+  `brickcraft.exe --mcp --window`) or `type: "remote"` with the in-app URL.
+- **Claude Code** — `claude mcp add --transport http brickcraft http://127.0.0.1:8765/mcp`, or
+  `claude mcp add brickcraft -- "<path>\brickcraft.exe" --mcp --window` for stdio.
+- **Claude Desktop** — `%APPDATA%\Claude\claude_desktop_config.json` with the program as the
+  command, or `npx -y mcp-remote <url>` (needs Node.js) for the in-app server.
+
+The server can start with the window: **Start server** remembers the choice in `settings.json`
+(`mcp_server`, `mcp_port`), and **Stop server** turns it off. `--mcp --window` is unchanged for
+clients that launch BrickCraft themselves; the in-app server is for attaching to a window that is
+already open. `GET /health` answers `ok`; `POST /mcp` is the MCP endpoint. The server listens on
+127.0.0.1 only, sends no CORS headers, and answers 403 to any request whose `Host` or `Origin` is
+not loopback, so a web page you visit (or a DNS name rebound to 127.0.0.1) cannot call its tools;
+programs such as opencode, Claude Code and mcp-remote send no `Origin` and are not affected.
+
+**Register the copy, never `target\debug` or `target\release`.** A running MCP server keeps its
+program file locked, and a locked file in `target\` makes the next build fail. `./install.ps1`
+builds the release program and copies it to `%LOCALAPPDATA%\BrickCraft\brickcraft.exe` (it also
+runs as part of `./build.ps1`); it can update the copy even while a server is running.
+
+What the tools cover:
+
+- Models: `new_model`, `open_model`, `save_model` (.io / .ldr / .mpd), `model_info`, `list_parts`,
+  `search_palette` ("2x4", "technic beam", "3001"), `list_colors`, `check_model`,
+  `export` (ldr, mpd, io, obj, stl, dae, pov, csv, wantedlist, pdf).
+- Building: `place_part`, `select`, `move_selection`, `rotate_selection`, `clone_selection`,
+  `delete_selection`, `split_selection`, `merge_selection`, `set_color`, `hide_parts`,
+  `show_parts`, `undo`, `redo`.
+- Steps and submodels: `add_step`, `remove_step`, `goto_step`, `move_to_step`, `create_submodel`,
+  `release_submodel`, `list_submodels`.
+- Any finished menu command: `run_command` with the original's handler name (the list is in the
+  tool's description; dialogs and panels stay in the window).
+- Brick Creator: `creator_new`, `creator_open`, `creator_add_brick`, `creator_add_stud`,
+  `creator_add_bottom`, `creator_add_accessory`, `creator_cut_hole`, `creator_add_decal`, `creator_list`,
+  `creator_delete`, `creator_save` (.part), `creator_export` (the part can be placed at once).
+- Reference images: `add_reference_image`, `list_reference_images`, `set_reference_image`,
+  `remove_reference_image`.
+- Instruction pages: `page_list`, `page_add`, `page_remove`, `page_template`, `page_layout`
+  (move or size a box), `add_text`, `add_arrow`, `add_image`, `remove_item`, `page_setup`,
+  `page_undo`, `export_instructions` (PDF or PNG pages). Page positions are mm from the top-left.
+- Pictures: `render_view` returns a PNG drawn on the graphics card with no window (software
+  drawing if there is no graphics card), and can save it to a file.
+
+Positions are in studs across and plates up (a brick is 3 plates; up is positive), or raw LDraw
+units with `"units": "ldu"`. A `--headless` script is a JSON list such as
+`[{"tool": "place_part", "args": {"part": "3001", "color": "Red"}}, {"tool": "save_model", "args": {"path": "out.io"}}]`.
+Set `BRICKCRAFT_DATA_DIR` to keep settings and Brick Creator parts in another folder (the tests
+do this so they never touch yours).
+
+## Licence
+
+BrickCraft is released under the MIT licence (see `LICENSE`). It contains no files from
+BrickLink Studio or PartDesigner: when they are installed, BrickCraft reads their parts library
+and connection data where they are, on your own computer. See `CREDITS.md`.
+
+LEGO® is a trademark of the LEGO Group, and BrickLink® and Studio belong to the LEGO Group's
+BrickLink; neither sponsors or endorses this project.

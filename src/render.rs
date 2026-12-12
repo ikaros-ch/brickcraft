@@ -1,0 +1,495 @@
+//! Meshes, the orbit camera and the wgpu renderer (draws into an offscreen texture that
+//! egui shows as an image).
+
+use crate::ldraw::{Aabb, Instance, Library};
+use eframe::egui;
+use eframe::egui_wgpu::{self, wgpu};
+use glam::{Mat4, Vec2, Vec3};
+use wgpu::util::DeviceExt;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    pub pos: [f32; 3],
+    pub nrm: [f32; 3],
+    pub col: [f32; 4],
+}
+
+#[derive(Clone, Default)]
+pub struct Mesh {
+    pub opaque: Vec<Vertex>,
+    pub trans: Vec<Vertex>,
+    pub lines: Vec<Vertex>,
+    pub bbox: Option<Aabb>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look {
+    Normal,
+    Selected,
+    Ghost,
+    /// Overlaps another part (collision display on).
+    Colliding,
+    /// Marked by the stability check: not attached to the main build.
+    Unstable,
+    /// Drawn wholly in this LDraw colour (the clutch-power test's marks).
+    Paint(u32),
+    /// Gives off light of this colour: drawn bright and unshaded.
+    Glow([u8; 3]),
+}
+
+/// Selection colour: the theme's blue accent.
+pub const HIGHLIGHT: [f32; 3] = [0.18, 0.52, 1.0];
+pub const COLLIDE: [f32; 3] = [0.95, 0.12, 0.12];
+pub const UNSTABLE: [f32; 3] = [1.0, 0.72, 0.0];
+
+pub fn build_mesh(lib: &mut Library, items: &[(Instance, Look)], edges: bool) -> Mesh {
+    let mut mesh = Mesh::default();
+    let mut bb = Aabb::empty();
+    for (inst, look) in items {
+        let g = lib.part(&inst.name);
+        for (v, c) in &g.tris {
+            let code = match look {
+                Look::Paint(p) => *p,
+                _ if *c == 16 => inst.color,
+                _ => *c,
+            };
+            let colour = lib.colours.get(code);
+            let mut col = colour.rgba.map(|x| x as f32 / 255.0);
+            match look {
+                Look::Selected => {
+                    for k in 0..3 {
+                        col[k] = col[k] * 0.6 + HIGHLIGHT[k] * 0.4;
+                    }
+                }
+                Look::Ghost => col[3] = col[3].min(0.55),
+                Look::Colliding => {
+                    for k in 0..3 {
+                        col[k] = col[k] * 0.45 + COLLIDE[k] * 0.55;
+                    }
+                }
+                Look::Unstable => {
+                    for k in 0..3 {
+                        col[k] = col[k] * 0.45 + UNSTABLE[k] * 0.55;
+                    }
+                }
+                Look::Glow(g) => {
+                    for k in 0..3 {
+                        col[k] = (col[k] * 0.15 + g[k] as f32 / 255.0 * 1.0).min(1.0);
+                    }
+                }
+                Look::Normal | Look::Paint(_) => {}
+            }
+            let p = v.map(|p| inst.m.transform_point3(p));
+            let mut n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            // A normal twice as long tells the shader the face gives off light.
+            if matches!(look, Look::Glow(_)) {
+                n *= 2.0;
+            }
+            let target = if col[3] < 0.99 { &mut mesh.trans } else { &mut mesh.opaque };
+            for q in p {
+                bb.add(q);
+                target.push(Vertex { pos: q.into(), nrm: n.into(), col });
+            }
+        }
+        if edges || matches!(look, Look::Selected | Look::Colliding | Look::Unstable) {
+            let ec = match look {
+                Look::Selected => [HIGHLIGHT[0], HIGHLIGHT[1], HIGHLIGHT[2], 1.0],
+                Look::Colliding => [COLLIDE[0], COLLIDE[1], COLLIDE[2], 1.0],
+                Look::Unstable => [UNSTABLE[0], UNSTABLE[1], UNSTABLE[2], 1.0],
+                _ => {
+                    let e = lib.colours.get(if let Look::Paint(p) = look { *p } else { inst.color }).edge;
+                    [e[0] as f32 / 255.0, e[1] as f32 / 255.0, e[2] as f32 / 255.0, 1.0]
+                }
+            };
+            for e in &g.edges {
+                for p in e {
+                    let q = inst.m.transform_point3(*p);
+                    mesh.lines.push(Vertex { pos: q.into(), nrm: [0.0; 3], col: ec });
+                }
+            }
+        }
+    }
+    if !bb.is_empty() {
+        mesh.bbox = Some(bb);
+    }
+    mesh
+}
+
+/// Light grey stud grid on the ground (y = 0).
+pub fn add_ground_grid(mesh: &mut Mesh, half: i32, col: [f32; 4]) {
+    let h = (half * 20) as f32;
+    for i in -half..=half {
+        let t = (i * 20) as f32;
+        for (a, b) in [([t, 0.0, -h], [t, 0.0, h]), ([-h, 0.0, t], [h, 0.0, t])] {
+            mesh.lines.push(Vertex { pos: a, nrm: [0.0; 3], col });
+            mesh.lines.push(Vertex { pos: b, nrm: [0.0; 3], col });
+        }
+    }
+}
+
+// ---------------------------------------------------------------- camera
+
+#[derive(Clone, Copy, Debug)]
+pub struct Camera {
+    pub target: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+    pub fov: f32,
+    /// Orthographic (no perspective) projection.
+    pub ortho: bool,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Camera { target: Vec3::new(0.0, -20.0, 0.0), yaw: 0.6, pitch: 0.5, dist: 500.0, fov: 35f32.to_radians(), ortho: false }
+    }
+}
+
+impl Camera {
+    pub fn dir(&self) -> Vec3 {
+        Vec3::new(self.pitch.cos() * self.yaw.sin(), -self.pitch.sin(), self.pitch.cos() * self.yaw.cos())
+    }
+    pub fn eye(&self) -> Vec3 {
+        self.target + self.dir() * self.dist
+    }
+    pub fn view(&self) -> Mat4 {
+        glam::camera::rh::view::look_at_mat4(self.eye(), self.target, Vec3::NEG_Y)
+    }
+    pub fn view_proj(&self, aspect: f32) -> Mat4 {
+        let far = self.dist * 20.0 + 5000.0;
+        let p = if self.ortho {
+            // Same apparent size at the target as the perspective view.
+            let h = self.dist * (self.fov * 0.5).tan();
+            let w = h * aspect.max(0.01);
+            glam::camera::rh::proj::directx::orthographic(-w, w, -h, h, -far, far)
+        } else {
+            glam::camera::rh::proj::directx::perspective(self.fov, aspect.max(0.01), (self.dist * 0.02).max(1.0), far)
+        };
+        p * self.view()
+    }
+    /// World ray through a normalised device coordinate (-1..1, y up).
+    pub fn ray(&self, ndc: Vec2, aspect: f32) -> (Vec3, Vec3) {
+        let inv = self.view_proj(aspect).inverse();
+        let a = inv.project_point3(Vec3::new(ndc.x, ndc.y, 0.0));
+        let b = inv.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
+        (a, (b - a).normalize())
+    }
+    pub fn fit(&mut self, b: Aabb) {
+        self.target = b.center();
+        let r = ((b.max - b.min).length() * 0.5).max(20.0);
+        self.dist = r / (self.fov * 0.5).sin() * 1.05;
+    }
+    /// Screen-plane pan: right and up vectors scaled to world units per pixel.
+    pub fn pan(&mut self, dx: f32, dy: f32, px_height: f32) {
+        let fwd = -self.dir();
+        let right = fwd.cross(Vec3::NEG_Y).normalize_or_zero();
+        let up = right.cross(fwd).normalize_or_zero();
+        let k = 2.0 * self.dist * (self.fov * 0.5).tan() / px_height.max(1.0);
+        self.target += (-right * dx + up * dy) * k;
+    }
+}
+
+// ---------------------------------------------------------------- GPU
+
+const SHADER: &str = r#"
+struct U { vp: mat4x4<f32>, light: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+struct VIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col: vec4<f32> };
+struct VOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec4<f32> };
+@vertex fn vs(v: VIn) -> VOut {
+    var o: VOut;
+    o.p = u.vp * vec4<f32>(v.pos, 1.0);
+    o.n = v.nrm;
+    o.c = v.col;
+    return o;
+}
+@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
+    if (length(i.n) > 1.5) { return vec4<f32>(min(i.c.rgb * 1.15 + vec3<f32>(0.08), vec3<f32>(1.0)), i.c.a); }
+    let n = normalize(i.n + vec3<f32>(0.0, 0.0, 1e-6));
+    let l = abs(dot(n, normalize(u.light.xyz)));
+    let k = 0.5 + 0.5 * l;
+    return vec4<f32>(i.c.rgb * k, i.c.a);
+}
+@fragment fn fs_line(i: VOut) -> @location(0) vec4<f32> { return i.c; }
+"#;
+
+pub const LIGHT: [f32; 3] = [-0.35, -1.0, 0.55];
+const SAMPLES: u32 = 4;
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+struct Targets {
+    size: [u32; 2],
+    color_tex: wgpu::Texture,
+    color: wgpu::TextureView,
+    msaa: wgpu::TextureView,
+    depth: wgpu::TextureView,
+}
+
+pub struct Gpu {
+    tri: wgpu::RenderPipeline,
+    tri_blend: wgpu::RenderPipeline,
+    line: wgpu::RenderPipeline,
+    ubuf: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    targets: Option<Targets>,
+    tex_id: Option<egui::TextureId>,
+    vb: [Option<(wgpu::Buffer, u32)>; 3],
+}
+
+impl Gpu {
+    pub fn new(rs: &egui_wgpu::RenderState) -> Gpu {
+        Gpu::new_on(&rs.device)
+    }
+
+    /// The pipelines on any device: the window's, or a windowless one (`Headless`).
+    pub fn new_on(dev: &wgpu::Device) -> Gpu {
+        let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("brick shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let layout = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let ubuf = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 80,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+        });
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
+        let make = |topology, fs: &str, blend: bool, bias: i32| {
+            dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attrs,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(!blend),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState { constant: bias, slope_scale: if bias != 0 { 1.0 } else { 0.0 }, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: if blend { Some(wgpu::BlendState::ALPHA_BLENDING) } else { None },
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let tri = make(wgpu::PrimitiveTopology::TriangleList, "fs", false, 2);
+        let tri_blend = make(wgpu::PrimitiveTopology::TriangleList, "fs", true, 2);
+        let line = make(wgpu::PrimitiveTopology::LineList, "fs_line", false, 0);
+        Gpu { tri, tri_blend, line, ubuf, bind, targets: None, tex_id: None, vb: [None, None, None] }
+    }
+
+    pub fn upload(&mut self, rs: &egui_wgpu::RenderState, mesh: &Mesh) {
+        self.upload_on(&rs.device, mesh);
+    }
+
+    pub fn upload_on(&mut self, dev: &wgpu::Device, mesh: &Mesh) {
+        for (k, data) in [&mesh.opaque, &mesh.lines, &mesh.trans].into_iter().enumerate() {
+            self.vb[k] = if data.is_empty() {
+                None
+            } else {
+                let b = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(data),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                Some((b, data.len() as u32))
+            };
+        }
+    }
+
+    /// Makes the offscreen textures for `size`; true when they were (re)made.
+    fn ensure_targets(&mut self, dev: &wgpu::Device, size: [u32; 2]) -> bool {
+        if self.targets.as_ref().map(|t| t.size) == Some(size) {
+            return false;
+        }
+        let tex = |format, samples, usage| {
+            dev.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color_tex = tex(COLOR_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let color = color_tex.create_view(&Default::default());
+        let msaa = tex(COLOR_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
+        let depth = tex(DEPTH_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
+        self.targets = Some(Targets { size, color_tex, color, msaa, depth });
+        true
+    }
+
+    pub fn render(&mut self, rs: &egui_wgpu::RenderState, size: [u32; 2], vp: Mat4, bg: [f32; 3]) -> egui::TextureId {
+        let size = [size[0].clamp(1, 8192), size[1].clamp(1, 8192)];
+        if self.ensure_targets(&rs.device, size) || self.tex_id.is_none() {
+            let color = &self.targets.as_ref().unwrap().color;
+            let mut r = rs.renderer.write();
+            match self.tex_id {
+                Some(id) => r.update_egui_texture_from_wgpu_texture(&rs.device, color, wgpu::FilterMode::Linear, id),
+                None => self.tex_id = Some(r.register_native_texture(&rs.device, color, wgpu::FilterMode::Linear)),
+            }
+        }
+        self.draw(&rs.device, &rs.queue, vp, [bg[0], bg[1], bg[2], 1.0]);
+        self.tex_id.unwrap()
+    }
+
+    /// Draws the uploaded mesh into the offscreen textures.
+    /// Draws the uploaded mesh into the offscreen textures over `bg` (RGBA; alpha 0 = clear).
+    pub fn draw(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, vp: Mat4, bg: [f32; 4]) {
+        let mut u = [0f32; 20];
+        u[..16].copy_from_slice(&vp.to_cols_array());
+        u[16..19].copy_from_slice(&LIGHT);
+        queue.write_buffer(&self.ubuf, 0, bytemuck::cast_slice(&u));
+        let t = self.targets.as_ref().unwrap();
+        let mut enc = dev.create_command_encoder(&Default::default());
+        {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&t.color),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg[3] as f64 }),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rp.set_bind_group(0, &self.bind, &[]);
+            for (k, pipe) in [(0, &self.tri), (1, &self.line), (2, &self.tri_blend)] {
+                if let Some((b, n)) = &self.vb[k] {
+                    rp.set_pipeline(pipe);
+                    rp.set_vertex_buffer(0, b.slice(..));
+                    rp.draw(0..*n, 0..1);
+                }
+            }
+        }
+        queue.submit([enc.finish()]);
+    }
+
+    /// The last drawn picture, read back from the GPU.
+    pub fn read_rgba(&self, dev: &wgpu::Device, queue: &wgpu::Queue) -> Result<image::RgbaImage, String> {
+        let t = self.targets.as_ref().ok_or("nothing drawn yet")?;
+        let [w, h] = t.size;
+        // Rows of a texture copy are padded to 256 bytes.
+        let row = (w * 4).div_ceil(256) * 256;
+        let buf = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = dev.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &t.color_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        dev.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let data = buf.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
+        let mut img = image::RgbaImage::new(w, h);
+        for y in 0..h {
+            let src = &data[(y * row) as usize..(y * row + w * 4) as usize];
+            img.as_mut()[(y * w * 4) as usize..((y + 1) * w * 4) as usize].copy_from_slice(src);
+        }
+        Ok(img)
+    }
+}
+
+/// The renderer on its own GPU device, with no window or surface (`--mcp`, `--headless`).
+pub struct Headless {
+    dev: wgpu::Device,
+    queue: wgpu::Queue,
+    gpu: Gpu,
+}
+
+impl Headless {
+    pub fn new() -> Result<Headless, String> {
+        let inst = wgpu::Instance::default();
+        let adapter = block_on(inst.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: None, ..Default::default() })).map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (dev, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()), ..Default::default() }))
+            .map_err(|e| format!("no GPU device: {e}"))?;
+        Ok(Headless { gpu: Gpu::new_on(&dev), dev, queue })
+    }
+
+    /// A picture `size` pixels big; an error when the GPU can't make one that big.
+    pub fn picture(&mut self, mesh: &Mesh, size: [u32; 2], vp: Mat4, bg: [f32; 4]) -> Result<image::RgbaImage, String> {
+        let max = self.dev.limits().max_texture_dimension_2d;
+        if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {
+            return Err(format!("{} x {} is more than the GPU draws ({max})", size[0], size[1]));
+        }
+        self.gpu.upload_on(&self.dev, mesh);
+        self.gpu.ensure_targets(&self.dev, size);
+        self.gpu.draw(&self.dev, &self.queue, vp, bg);
+        self.gpu.read_rgba(&self.dev, &self.queue)
+    }
+}
+
+/// Runs a future that finishes without outside events (wgpu's native requests do).
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}

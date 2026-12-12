@@ -1,0 +1,1852 @@
+//! Control over MCP (Model Context Protocol) and scripted runs.
+//!
+//! `--mcp`: a stdio MCP server (JSON-RPC 2.0, one message per line) with no window.
+//! `--mcp --window`: the same server while the window is open; each call runs inside the window's
+//! frame loop, so the model changes live. `--headless script.json`: a list of tool calls.
+//! Every path goes through `call`, which uses the same Editor methods as the menus and tools.
+//! stdout carries protocol messages only; anything else goes to stderr.
+
+use crate::creator::{AccType, BottomType, BrickType, HoleType, Kind, Piece, StudType, Tool as CTool};
+use crate::editor::Editor;
+use crate::features::ViewPreset;
+use crate::ldraw::*;
+use eframe::egui;
+use glam::{Mat4, Vec3};
+use serde_json::{json, Value};
+use std::io::{BufRead, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+const PROTOCOL: &str = "2025-06-18";
+
+const UNITS: &str = "Positions are in studs across (x, z; 1 stud = 20 LDraw units) and plates up (y; 1 plate = 8 LDU, a brick is 3 plates; up is positive), or raw LDraw units with units=\"ldu\" (y points down, as in LDraw files).";
+
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({ "name": name, "description": description, "inputSchema": { "type": "object", "properties": properties, "required": required } })
+}
+
+fn xyz(extra: Value) -> Value {
+    let mut p = json!({
+        "x": { "type": "number", "description": "Across, in studs (or LDU)" },
+        "y": { "type": "number", "description": "Up, in plates (or LDU, down positive)" },
+        "z": { "type": "number", "description": "Depth, in studs (or LDU)" },
+        "units": { "type": "string", "enum": ["studs", "ldu"], "description": "studs (default) or ldu" }
+    });
+    if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+        p.extend(e.clone());
+    }
+    p
+}
+
+fn indices(desc: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "integer" }, "description": desc })
+}
+
+/// Commands of the original that run without a window (MCP's run_command).
+pub fn command_handlers() -> Vec<&'static str> {
+    use crate::commands::{Status, COMMANDS, WINDOW_ONLY};
+    let mut v: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|c| matches!(c.status, Status::Done | Status::Partial) && c.handler != "-" && !WINDOW_ONLY.iter().any(|w| w.0 == c.handler))
+        .map(|c| c.handler)
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+pub fn tool_list() -> Vec<Value> {
+    let face = json!({ "type": "string", "enum": ["top", "bottom", "front", "back", "left", "right"], "description": "Which face of the part to work on (front = -z). Default top." });
+    let element = json!({ "type": "integer", "description": "The component (from creator_list) to work on; default: the one under the point" });
+    let commands = command_handlers().join(", ");
+    let template = json!({ "type": "string", "enum": crate::ins::TEMPLATES.iter().map(|t| t.0).collect::<Vec<_>>(), "description": "Rows by columns of steps (OneByOne = one step)" });
+    vec![
+        tool("new_model", "Start a new, empty model (the old one is dropped without saving).", json!({ "title": { "type": "string" } }), &[]),
+        tool("open_model", "Open a model: Studio .io (plain or password-protected), LDraw .ldr, .mpd or .dat, or LDD .lxf / .lxfml.", json!({ "path": { "type": "string" } }), &["path"]),
+        tool("save_model", "Save the model. The extension picks the format: .io (Studio), .ldr or .mpd (LDraw). Unedited .io files keep every entry byte-for-byte.", json!({ "path": { "type": "string" } }), &["path"]),
+        tool("model_info", "Title, file, part and step counts, submodels, size, selection, warnings and the parts library in use.", json!({}), &[]),
+        tool("list_parts", &format!("The parts of the current submodel: index (use it with select and other tools; indices shift after adding or removing parts), part file, description, colour, step, position, hidden, selected. {UNITS}"), json!({ "units": { "type": "string", "enum": ["studs", "ldu"] }, "offset": { "type": "integer" }, "limit": { "type": "integer" } }), &[]),
+        tool("search_palette", "Find parts in the parts palette by keyword, part number or size (\"2x4\", \"technic beam\", \"3001\"). Every word must match.", json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]),
+        tool("list_colors", "Every colour: LDraw code, name, hex and whether it is transparent.", json!({ "query": { "type": "string", "description": "Only colours whose name contains this" } }), &[]),
+        tool("place_part", &format!("Add a part to the current step. x/z place the part's own LDraw origin; y is the height of its bottom above the ground (0 = on the ground). rot turns it about the vertical axis in degrees. {UNITS}"), xyz(json!({ "part": { "type": ["string", "integer"], "description": "Part file or number, e.g. 3001 or 3001.dat (a Brick Creator export works at once)" }, "color": { "type": ["string", "integer"], "description": "LDraw colour code or name (default: the current colour)" }, "rot": { "type": "number" }, "rot_x": { "type": "number" }, "rot_z": { "type": "number" } })), &["part"]),
+        tool("select", "Select parts: by indices, or mode all / none / same_part / same_colour / same_part_colour / connected (the last four start from index).", json!({ "indices": indices("Part indices"), "mode": { "type": "string", "enum": ["indices", "all", "none", "same_part", "same_colour", "same_part_colour", "connected"] }, "index": { "type": "integer" }, "add": { "type": "boolean", "description": "Add to the selection instead of replacing it" } }), &[]),
+        tool("move_selection", &format!("Move the selected parts by dx, dy, dz. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
+        tool("rotate_selection", "Turn the selected parts about their centre: axis x, y (vertical) or z, by degrees. Quarter turns land back on the stud grid.", json!({ "axis": { "type": "string", "enum": ["x", "y", "z"] }, "degrees": { "type": "number" } }), &["degrees"]),
+        tool("hinge", "Hinge tool: turn the selection by degrees, + clockwise seen from the axis' + side. pivot 'centre' (default) turns about the selection's centre on axis x, y (up) or z; 'joint' turns about the pin, axle or stud joining the selection to the rest, along that connector's axis (Studio's hinge). Returns the pivot used (LDraw coordinates).", json!({ "degrees": { "type": "number" }, "axis": { "type": "string", "enum": ["x", "y", "z"] }, "pivot": { "type": "string", "enum": ["centre", "joint"] } }), &["degrees"]),
+        tool("delete_selection", "Delete the selected parts.", json!({}), &[]),
+        tool("split_selection", "Split the selected bricks, plates and tiles into 1 x 1 parts of the same kind and colour, one per stud (the original's right-click Split). The new parts become the selection.", json!({}), &[]),
+        tool("merge_selection", "Merge the selected bricks, plates or tiles into the one part that covers them (the original's right-click Merge). They must be the same kind, colour and height, face the same way up and fill one whole rectangle of studs.", json!({}), &[]),
+        tool("clone_selection", &format!("Copy the selected parts, offset by dx, dy, dz (default: stacked on top). The copies become the selection. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
+        tool("set_color", "Make a colour current and give it to the selected parts.", json!({ "color": { "type": ["string", "integer"] } }), &["color"]),
+        tool("hide_parts", "Hide parts (default: the selection). Hidden parts stay in the file.", json!({ "indices": indices("Part indices") }), &[]),
+        tool("show_parts", "Show hidden parts (default: all of them).", json!({ "indices": indices("Part indices") }), &[]),
+        tool("undo", "Undo the last change.", json!({}), &[]),
+        tool("redo", "Redo the last undone change.", json!({}), &[]),
+        tool("add_step", "Start a new step at the end; parts placed next go into it.", json!({}), &[]),
+        tool("remove_step", "Remove a step (1-based; default the current one). Its parts join the step before.", json!({ "step": { "type": "integer" } }), &[]),
+        tool("goto_step", "Show the model up to a step (1-based) and make it current, or all steps.", json!({ "step": { "type": "integer" }, "all": { "type": "boolean" } }), &[]),
+        tool("move_to_step", "Move parts (default: the selection) into a step (1-based).", json!({ "step": { "type": "integer" }, "indices": indices("Part indices") }), &["step"]),
+        tool("create_submodel", "Turn the selected parts into a submodel; they stay where they were.", json!({ "name": { "type": "string" } }), &[]),
+        tool("release_submodel", "Unpack the selected submodel back into separate parts.", json!({}), &[]),
+        tool("list_submodels", "The model's submodels with their part counts; which one is being edited.", json!({}), &[]),
+        tool("check_model", "Connectivity and collision warnings: parts not connected to anything, parts overlapping, missing parts.", json!({}), &[]),
+        tool("export", "Write the model to a file: ldr, mpd, io, obj (with .mtl), stl, dae (Collada), pov (POV-Ray), csv (parts list), wantedlist (BrickLink XML), lxf / lxfml (LDD) or pdf (building instructions).", json!({ "format": { "type": "string", "enum": ["ldr", "mpd", "io", "mo", "obj", "stl", "dae", "pov", "csv", "wantedlist", "lxf", "lxfml", "pdf"] }, "path": { "type": "string" } }), &["format", "path"]),
+        tool("run_command", &format!("Run a menu command of the original by its handler name. Available: {commands}."), json!({ "handler": { "type": "string" } }), &["handler"]),
+        tool("render_view", "A picture of the model (PNG), drawn with the GPU and no window, or photoreal: true for the path-traced render (File > Render Image's Photo Realistic: quality Draft/Medium/High/Ultra or samples, lighting studio/daylight/dark, background environment/transparent/#rrggbb, floor shadow, depth_of_field 0-1, denoise, exposure). Optionally saved to path.", json!({ "photoreal": { "type": "boolean" }, "quality": { "type": "string", "enum": ["Draft", "Medium", "High", "Ultra"] }, "samples": { "type": "integer" }, "lighting": { "type": "string", "enum": ["studio", "daylight", "dark"] }, "background": { "type": "string" }, "floor": { "type": "boolean" }, "depth_of_field": { "type": "number" }, "denoise": { "type": "boolean" }, "gpu": { "type": "boolean", "description": "Render on the graphics card (default true; the CPU when there is none)" }, "surroundings": { "type": "string", "description": "showroom, or the path of an OBJ file" }, "surroundings_size": { "type": "number" }, "focus": { "type": "number", "description": "Depth of field: the sharp distance from the camera (LDU)" }, "exposure": { "type": "number" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "view": { "type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom", "current"] }, "yaw": { "type": "number", "description": "Degrees, instead of view" }, "pitch": { "type": "number", "description": "Degrees, instead of view" }, "step": { "type": "integer", "description": "Show the model up to this step (1-based); default all" }, "fit": { "type": "boolean", "description": "Frame the whole model (default true)" }, "path": { "type": "string" } }), &[]),
+        tool("page_list", "Instruction pages: paper size, and for each page its template, the steps on it, its boxes (step picture, parts list, submodel callout, step number) and its texts, arrows and pictures. Page positions are mm from the page's top-left corner.", json!({}), &[]),
+        tool("page_add", "Add an instruction page with a template (how many steps it holds); steps flow on through the pages.", json!({ "at": { "type": "integer", "description": "Page number it becomes (default: last)" }, "template": template.clone() }), &[]),
+        tool("page_remove", "Remove an instruction page; its steps flow on to the next pages.", json!({ "page": { "type": "integer" } }), &["page"]),
+        tool("page_template", "Change how many steps a page holds; steps flow on through the pages.", json!({ "page": { "type": "integer" }, "template": template }), &["page", "template"]),
+        tool("page_layout", "Move or size a box on a page by hand (mm): a step's picture, parts, callout or number box (slot = which step on the page, 1-based), or a text, arrow or picture by its id.", json!({ "page": { "type": "integer" }, "box": { "type": "string", "description": "picture, parts, callout, number, or an item id from page_list" }, "slot": { "type": "integer" }, "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" } }), &["page", "box", "x", "y"]),
+        tool("add_text", "Put text on an instruction page at x, y (mm from the top-left).", json!({ "page": { "type": "integer" }, "text": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" }, "size": { "type": "number", "description": "Font size (Studio pixels, default 20)" }, "bold": { "type": "boolean" }, "color": { "type": "string", "description": "#RRGGBB" } }), &["page", "text", "x", "y"]),
+        tool("add_arrow", "Draw an arrow on an instruction page through points (mm), the head at the last one.", json!({ "page": { "type": "integer" }, "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } }, "thickness": { "type": "number", "description": "Studio pixels (default 4)" }, "color": { "type": "string" } }), &["page", "points"]),
+        tool("add_image", "Put a picture (PNG or JPEG file) on an instruction page; it is stored inside the .io.", json!({ "page": { "type": "integer" }, "path": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" } }), &["page", "path", "x", "y", "w"]),
+        tool("remove_item", "Remove a text, arrow or picture from a page by its id.", json!({ "page": { "type": "integer" }, "id": { "type": "string" } }), &["page", "id"]),
+        tool("page_setup", "Paper (A4, A3, A2, Letter, Legal, Tabloid), portrait or landscape, and margins in mm.", json!({ "paper": { "type": "string" }, "portrait": { "type": "boolean" }, "margin": { "type": "number" } }), &[]),
+        tool("page_undo", "Undo the last change to the instruction pages (redo=true to redo).", json!({ "redo": { "type": "boolean" } }), &[]),
+        tool("export_instructions", "Write the instructions as laid out: a PDF file, or PNG pages (page-001.png ...) into a folder.", json!({ "format": { "type": "string", "enum": ["pdf", "png"] }, "path": { "type": "string" } }), &["path"]),
+        tool("add_reference_image", &format!("Put a picture (PNG or JPEG file) in the building area to build over: on the ground or standing (front / side). It is kept in the .io. {UNITS}"), xyz(json!({ "path": { "type": "string" }, "width": { "type": "number", "description": "Width in studs (default 20)" }, "facing": { "type": "string", "enum": ["ground", "front", "side"] }, "opacity": { "type": "number", "description": "0 to 1 (default 0.6)" } })), &["path"]),
+        tool("list_reference_images", "The reference images: name, centre, size (studs), facing, opacity, hidden, locked.", json!({}), &[]),
+        tool("set_reference_image", &format!("Move, size, fade, hide or lock a reference image (index from list_reference_images, 1-based). {UNITS}"), xyz(json!({ "index": { "type": "integer" }, "width": { "type": "number" }, "facing": { "type": "string", "enum": ["ground", "front", "side"] }, "opacity": { "type": "number" }, "hidden": { "type": "boolean" }, "locked": { "type": "boolean" } })), &["index"]),
+        tool("remove_reference_image", "Remove a reference image (1-based index).", json!({ "index": { "type": "integer" } }), &["index"]),
+        tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (LDU) and axis. Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
+        tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole).", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
+        tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
+        tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
+        tool("import_3d_model", "File > Import > 3D model (Studio's sculpture): turn an OBJ or STL file into bricks, one cell per 1x1 brick, beside the model in a new step. size = studs across the wider flat side; wall = brick thickness of the walls (0 = shell only); base = solid layers at the bottom; up = the file's up axis (default +Z for STL, +Y for OBJ). Colours come from the OBJ's texture or material colours, else white.", json!({ "path": { "type": "string" }, "size": { "type": "integer" }, "wall": { "type": "integer" }, "base": { "type": "integer" }, "up": { "type": "string", "enum": ["+X", "+Y", "+Z", "-X", "-Y", "-Z"] }, "merge": { "type": "boolean", "description": "Merge into bigger bricks (default true)" }, "bricks": { "type": "array", "items": { "type": "string" }, "description": "Bricks merging may use, e.g. [\"1x2\", \"2x4\"] (default all; 1x1 always)" }, "layer_colours": { "type": "boolean" }, "steps": { "type": "boolean", "description": "A step per layer (default true)" }, "submodel": { "type": "boolean" } }), &["path"]),
+        tool("tutorial", "Help > Start Tutorial (the snail build). action: start (puts the open model aside, stage 1), next, prev, goto (with stage 1-19; builds that stage's scene), status, finish (brings the model back). Returns the stage, its title and text, and whether its mission check passes now. search = the palette search text, for the search mission (stage 11).", json!({ "action": { "type": "string", "enum": ["start", "next", "prev", "goto", "status", "finish"] }, "stage": { "type": "integer" }, "search": { "type": "string" } }), &["action"]),
+        tool("recent_parts", "The recently used parts (newest first).", json!({}), &[]),
+        tool("palette_folders", "The palette folders and the parts in each.", json!({}), &[]),
+        tool("check_for_updates", "Help > Check for Updates: the newest BrickCraft release on GitHub , whether it is newer than this one, and its notes.", json!({}), &[]),
+        tool("install_update", "Download the newest release's brickcraft.exe and put it in place of this program (the running one is renamed aside). It is used from the next start. Refused for development builds and when nothing newer exists.", json!({}), &[]),
+        tool("color_check", "Color Validator: parts of the current submodel in a colour LEGO doesn't make them in (from the Studio install's element list), grouped by part and colour, each with its part indices and up to 6 colours it is made in (nearest first); repaint with set_color. Also how many parts couldn't be checked.", json!({}), &[]),
+        tool("part_colors", "The LDraw colours a part is made in (Studio's element list).", json!({ "part": { "type": "string" } }), &["part"]),
+        tool("page_style", "Instruction page look (Studio's Page Design > Format, or Global Style without page): fill (page background [r,g,b] or null), border ([r,g,b] or null), border_px, radius_px (rounded corners), sep_cols / sep_rows (lines between the step slots), sep_px, sep_color, spacing_mm [across, down] between slots. Give only what changes; reset: true takes a page back to the global style. Returns the page list.", json!({ "page": { "type": "integer" }, "fill": {}, "border": {}, "border_px": { "type": "number" }, "radius_px": { "type": "number" }, "sep_cols": { "type": "boolean" }, "sep_rows": { "type": "boolean" }, "sep_px": { "type": "number" }, "sep_color": { "type": "array" }, "spacing_mm": { "type": "array" }, "reset": { "type": "boolean" } }), &[]),
+        tool("page_step_view", "The camera of a step's picture on an instruction page (Studio's Step Editor view): yaw (turn, degrees), pitch (tilt, -89..89), zoom (1 fills the box); only what is given changes. slot = the step's slot on the page (from page_list, 1-based, default 1); reset: true goes back to the default angle.", json!({ "page": { "type": "integer" }, "slot": { "type": "integer" }, "yaw": { "type": "number" }, "pitch": { "type": "number" }, "zoom": { "type": "number" }, "reset": { "type": "boolean" } }), &["page"]),
+        tool("page_lock", "Lock Page: a locked instruction page's boxes and items can't be changed (Studio's IsLocked).", json!({ "page": { "type": "integer" }, "locked": { "type": "boolean" } }), &["page", "locked"]),
+        tool("size_guide_candidates", "Parts on an instruction page a Size Guide can show (axles, beams, liftarms, pins, bars, tiles, plates and bricks at least 2 studs long).", json!({ "page": { "type": "integer" } }), &["page"]),
+        tool("add_size_guide", "Insert > Size Guide: a part drawn at its real size (1:1) with its length in studs in a circle, at the page's bottom right. part and color pick one (default: the first candidate on the page).", json!({ "page": { "type": "integer" }, "part": { "type": "string" }, "color": { "type": "integer" } }), &["page"]),
+        tool("add_flip", "Insert > Flip: the turn-the-model-over sign, at the page's top right.", json!({ "page": { "type": "integer" } }), &["page"]),
+        tool("add_color_guide", "Insert > Color Guide: the colours of the page's parts with their names.", json!({ "page": { "type": "integer" } }), &["page"]),
+        tool("add_bom_page", "Insert > Bill of Materials: a parts-list page after page `after` (default: at the end).", json!({ "after": { "type": "integer" } }), &[]),
+        tool("render_animation", "Render an animation like Studio's: kind turntable (frames, default 36, once round the model from the current view) or steps (one frame per build step); photo-real (default; quality, lighting, background, floor, gpu as in render_view) or quick: true for the view's own pictures. Writes path (a looping GIF at fps, default 12) and the frames as PNGs in \"<name> frames\" beside it.", json!({ "path": { "type": "string" }, "kind": { "type": "string", "enum": ["turntable", "steps"] }, "frames": { "type": "integer" }, "fps": { "type": "integer" }, "quick": { "type": "boolean" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "quality": { "type": "string" }, "samples": { "type": "integer" }, "lighting": { "type": "string" }, "background": { "type": "string" }, "floor": { "type": "boolean" }, "gpu": { "type": "boolean" } }), &["path"]),
+        tool("set_light", "Emit Light (right-click menu): the parts at indices (default: the selection) give off light of color [r,g,b] (default warm white) at strength (default 4; 1 soft, 10 a lamp), shown bright in the view and lighting the photo-real render; off: true removes it. Saved in the file as a 0 !BRICKCRAFT LIGHT line.", json!({ "indices": indices("Part indices"), "color": { "type": "array" }, "strength": { "type": "number" }, "off": { "type": "boolean" } }), &[]),
+        tool("palettes", "The parts palette's dropdown, in Studio's order: Main (the whole library), New Parts, Custom Parts, Studio's contest and set palettes (read from the person's Stud.io folder), then palette folders (\"Folder: <name>\"), each with its tile count.", json!({}), &[]),
+        tool("palette_parts", "One palette's tiles under Studio's headings: tab shapes (default; Studio's Shapes categories with sub categories) or bl (BrickLink categories). category limits it to one heading, search filters by name or number. Each tile: part, description, colour and quantity (set palettes), sub category. limit = tiles per heading (default 200).", json!({ "palette": { "type": "string" }, "tab": { "type": "string", "enum": ["shapes", "bl"] }, "category": { "type": "string" }, "search": { "type": "string" }, "limit": { "type": "integer" } }), &[]),
+        tool("palette_folder_add", "Add parts (default: the selected ones) to a palette folder, made when new.", json!({ "folder": { "type": "string" }, "parts": { "type": "array", "items": { "type": "string" } } }), &["folder"]),
+        tool("palette_folder_remove", "Remove a part from a palette folder, or the whole folder when no part is given.", json!({ "folder": { "type": "string" }, "part": { "type": "string" } }), &["folder"]),
+        tool("creator_new", "Brick Creator: start a new, empty part design.", json!({}), &[]),
+        tool("creator_open", "Brick Creator: open a .part file (Brick Creator's or PartDesigner's).", json!({ "path": { "type": "string" } }), &["path"]),
+        tool("creator_add_brick", "Brick Creator: draw a brick, plate or tile w x d studs, h_plates high (3 = brick, 1 = plate), with studs on top and tubes below. x, z = its corner in studs (default: centred); y = its bottom in plates.", json!({ "w": { "type": "integer" }, "d": { "type": "integer" }, "h_plates": { "type": "number" }, "type": { "type": "string", "enum": ["brick", "plate", "tile"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["w", "d"]),
+        tool("creator_add_stud", "Brick Creator: put a stud on a face at x, z (studs; for side faces also y in plates).", json!({ "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "hollow": { "type": "boolean" } }), &[]),
+        tool("creator_add_bottom", "Brick Creator: put a bottom connection (tube, post, tooth or base) under a part at x, z.", json!({ "kind": { "type": "string", "enum": ["tube", "post", "tooth", "base"] }, "x": { "type": "number" }, "z": { "type": "number" }, "element": element }), &["kind"]),
+        tool("creator_add_accessory", "Brick Creator: put an accessory (axle, clip, handle, pin) on a face at x, y, z.", json!({ "kind": { "type": "string", "enum": ["axle", "clip", "handle", "pin"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "long": { "type": "boolean", "description": "Drag-length version" } }), &["kind"]),
+        tool("creator_cut_hole", "Brick Creator: cut a hole (axle, axlex, techpin, bar, pin, round) into a face at x, y, z; through=true goes right through.", json!({ "kind": { "type": "string", "enum": ["axle", "axlex", "techpin", "bar", "pin", "round"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "through": { "type": "boolean" } }), &["kind"]),
+        tool("creator_add_decal", "Brick Creator: put a picture (PNG or JPEG file) on a face at x, y, z; it fills most of the face and keeps its shape. It shows in every LDraw program as small coloured squares.", json!({ "path": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element }), &["path"]),
+        tool("creator_list", "Brick Creator: the components of the part being designed, with their sizes (studs and plates).", json!({}), &[]),
+        tool("creator_delete", "Brick Creator: delete components by index.", json!({ "indices": indices("Component indices from creator_list") }), &["indices"]),
+        tool("creator_save", "Brick Creator: save the design as a .part file.", json!({ "path": { "type": "string" } }), &["path"]),
+        tool("creator_export", "Brick Creator: export the design as a part into BrickCraft's custom parts folder; place_part can use it at once.", json!({ "file": { "type": "string", "description": "File name, e.g. my-brick (.dat is added)" }, "name": { "type": "string", "description": "Description shown in the palette" }, "overwrite": { "type": "boolean" }, "to_studio": { "type": "boolean", "description": "Also copy it to Studio's custom parts folder" } }), &["file"]),
+    ]
+}
+
+// ------------------------------------------------------------ arguments
+
+fn num(a: &Value, k: &str) -> Option<f32> {
+    a.get(k).and_then(Value::as_f64).map(|v| v as f32)
+}
+
+fn text<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+    a.get(k).and_then(Value::as_str)
+}
+
+fn need<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
+    text(a, k).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("{k} is required"))
+}
+
+fn flag(a: &Value, k: &str) -> Option<bool> {
+    a.get(k).and_then(Value::as_bool)
+}
+
+fn list(a: &Value, k: &str) -> Option<Vec<usize>> {
+    a.get(k).and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_u64).map(|n| n as usize).collect())
+}
+
+fn ldu(a: &Value) -> bool {
+    text(a, "units") == Some("ldu")
+}
+
+/// A move in studs / plates (up positive) or raw LDU.
+fn delta(a: &Value, kx: &str, ky: &str, kz: &str) -> Vec3 {
+    let (x, y, z) = (num(a, kx).unwrap_or(0.0), num(a, ky).unwrap_or(0.0), num(a, kz).unwrap_or(0.0));
+    if ldu(a) { Vec3::new(x, y, z) } else { Vec3::new(x * 20.0, -y * 8.0, z * 20.0) }
+}
+
+fn ok(v: Value) -> Result<Vec<Value>, String> {
+    Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() })])
+}
+
+fn colour(ed: &Editor, v: Option<&Value>) -> Result<Option<u32>, String> {
+    let Some(v) = v else { return Ok(None) };
+    if let Some(n) = v.as_u64() {
+        return Ok(Some(n as u32));
+    }
+    let s = v.as_str().unwrap_or("").trim();
+    if let Ok(n) = s.parse::<u32>() {
+        return Ok(Some(n));
+    }
+    let key = |n: &str| n.to_lowercase().replace(['_', '-', ' '], "");
+    ed.lib.colours.map.iter().find(|(_, (n, _))| key(n) == key(s)).map(|(c, _)| Some(*c)).ok_or_else(|| format!("no colour named {s} (see list_colors)"))
+}
+
+fn part_file(ed: &mut Editor, v: Option<&Value>) -> Result<String, String> {
+    let raw = match v {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        _ => return Err("part is required".into()),
+    };
+    let name = if raw.to_lowercase().ends_with(".dat") || raw.to_lowercase().ends_with(".ldr") { raw.clone() } else { format!("{raw}.dat") };
+    if ed.lib.part(&name).missing {
+        // Suggestions from what the library scan has found so far; never wait for it here.
+        ed.ensure_catalogue(false);
+        let close: Vec<String> = ed.catalogue.iter().filter(|e| crate::catalogue_match(e, &raw.to_lowercase())).take(5).map(|e| format!("{} ({})", e.0, e.1)).collect();
+        return Err(format!("{name} is not in the parts library{}", if close.is_empty() { String::new() } else { format!("; maybe: {}", close.join(", ")) }));
+    }
+    Ok(name)
+}
+
+/// A part's origin in the units asked for, and its bottom's height (plates, up positive).
+fn place_of(ed: &mut Editor, p: &PartLine, ldu: bool) -> Value {
+    let o = p.m.w_axis.truncate();
+    if ldu {
+        return json!({ "x": o.x, "y": o.y, "z": o.z });
+    }
+    let b = ed.lib.part(&p.name).body().transformed(&p.m);
+    let r = |v: f32| (v * 1000.0).round() / 1000.0;
+    json!({ "x": r(o.x / 20.0), "y": r(-b.max.y / 8.0), "z": r(o.z / 20.0) })
+}
+
+fn part_row(ed: &mut Editor, line: usize, step: usize, ldu: bool) -> Value {
+    let p = ed.doc.part(line).cloned().unwrap();
+    json!({
+        "index": line,
+        "part": p.name,
+        "description": ed.lib.description(&p.name),
+        "color": p.color,
+        "color_name": ed.lib.colours.name(p.color),
+        "step": step + 1,
+        "position": place_of(ed, &p, ldu),
+        "hidden": p.hidden,
+        "selected": ed.selection.contains(&line),
+    })
+}
+
+fn steps_of(ed: &Editor) -> std::collections::BTreeMap<usize, usize> {
+    ed.doc.parts_with_steps(&ed.sm()).into_iter().collect()
+}
+
+fn targets(ed: &Editor, a: &Value) -> Vec<usize> {
+    list(a, "indices").unwrap_or_else(|| ed.selection.clone())
+}
+
+// ------------------------------------------------------------ the dispatcher
+
+/// Runs one tool. The window (over its channel), `--mcp` and `--headless` all come here.
+pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String> {
+    match name {
+        "new_model" => {
+            let t = text(a, "title").unwrap_or("Untitled").to_string();
+            ed.set_doc(Document::new_empty(&t), None, None, t.clone());
+            ok(json!({ "title": t }))
+        }
+        "open_model" => {
+            let p = PathBuf::from(need(a, "path")?);
+            ed.load_file(&p)?;
+            model_info(ed)
+        }
+        "save_model" => {
+            let p = PathBuf::from(need(a, "path")?);
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !["io", "ldr", "mpd", "dat"].contains(&ext.as_str()) {
+                return Err("save_model writes .io, .ldr or .mpd (use export for other formats)".into());
+            }
+            ed.save_to(&p)?;
+            ok(json!({ "saved": p, "parts": ed.instances.len() }))
+        }
+        "model_info" => model_info(ed),
+        "list_parts" => {
+            let l = ldu(a);
+            let off = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let lim = a.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
+            let rows: Vec<(usize, usize)> = steps_of(ed).into_iter().skip(off).take(lim).collect();
+            let parts: Vec<Value> = rows.into_iter().map(|(line, s)| part_row(ed, line, s, l)).collect();
+            ok(json!({ "total": steps_of(ed).len(), "parts": parts }))
+        }
+        "search_palette" => {
+            let q = need(a, "query")?.to_lowercase();
+            let lim = a.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
+            ed.ensure_catalogue(true);
+            let found: Vec<Value> = ed.catalogue.iter().filter(|e| crate::catalogue_match(e, &q)).take(lim).map(|e| json!({ "part": e.0, "description": e.1, "category": e.2 })).collect();
+            ok(json!({ "found": found.len(), "parts": found }))
+        }
+        "list_colors" => {
+            let q = text(a, "query").unwrap_or("").to_lowercase();
+            let rows: Vec<Value> = ed
+                .lib
+                .colours
+                .palette()
+                .into_iter()
+                .filter(|c| ed.lib.colours.name(*c).to_lowercase().contains(&q))
+                .map(|c| {
+                    let k = ed.lib.colours.get(c);
+                    json!({ "code": c, "name": ed.lib.colours.name(c), "hex": format!("#{:02X}{:02X}{:02X}", k.rgba[0], k.rgba[1], k.rgba[2]), "transparent": k.rgba[3] < 255 })
+                })
+                .collect();
+            ok(json!({ "colors": rows }))
+        }
+        "place_part" => {
+            let name = part_file(ed, a.get("part"))?;
+            let c = colour(ed, a.get("color"))?.unwrap_or(ed.cur_color);
+            let rot = Mat4::from_rotation_y(num(a, "rot").unwrap_or(0.0).to_radians()) * Mat4::from_rotation_x(num(a, "rot_x").unwrap_or(0.0).to_radians()) * Mat4::from_rotation_z(num(a, "rot_z").unwrap_or(0.0).to_radians());
+            let origin = if ldu(a) {
+                Vec3::new(num(a, "x").unwrap_or(0.0), num(a, "y").unwrap_or(0.0), num(a, "z").unwrap_or(0.0))
+            } else {
+                let body = ed.lib.part(&name).body().transformed(&rot);
+                Vec3::new(num(a, "x").unwrap_or(0.0) * 20.0, -num(a, "y").unwrap_or(0.0) * 8.0 - body.max.y, num(a, "z").unwrap_or(0.0) * 20.0)
+            };
+            ed.cur_color = c;
+            let line = ed.add_part(&name, Mat4::from_translation(origin) * rot, c);
+            let step = steps_of(ed).get(&line).copied().unwrap_or(0);
+            let mut row = part_row(ed, line, step, ldu(a));
+            let loose = ed.warnings.iter().any(|w| w.lines.contains(&line) && w.kind != "Collision");
+            row["connected"] = json!(!loose);
+            ok(row)
+        }
+        "select" => {
+            let mode = text(a, "mode").unwrap_or("indices");
+            let add = flag(a, "add").unwrap_or(false);
+            let picked: Vec<usize> = match mode {
+                "all" => steps_of(ed).into_keys().collect(),
+                "none" => Vec::new(),
+                "indices" => list(a, "indices").ok_or("indices is required")?,
+                m => {
+                    use crate::tools::SelectMode;
+                    let i = a.get("index").and_then(Value::as_u64).ok_or("index is required for this mode")? as usize;
+                    let keep = ed.tools.select_mode;
+                    ed.tools.select_mode = match m {
+                        "same_part" => SelectMode::SamePart,
+                        "same_colour" | "same_color" => SelectMode::SameColour,
+                        "same_part_colour" | "same_part_color" => SelectMode::SamePartColour,
+                        "connected" => SelectMode::Connected,
+                        _ => return Err(format!("unknown mode {m}")),
+                    };
+                    let g = ed.select_group(i);
+                    ed.tools.select_mode = keep;
+                    g
+                }
+            };
+            if let Some(bad) = picked.iter().find(|l| ed.doc.part(**l).is_none()) {
+                return Err(format!("{bad} is not a part index (see list_parts)"));
+            }
+            if !add || mode == "none" {
+                ed.selection.clear();
+            }
+            for l in picked {
+                if !ed.selection.contains(&l) {
+                    ed.selection.push(l);
+                }
+            }
+            ed.mesh_dirty = true;
+            ok(json!({ "selection": ed.selection }))
+        }
+        "move_selection" => {
+            need_selection(ed)?;
+            ed.transform_selection(Mat4::from_translation(delta(a, "dx", "dy", "dz")));
+            ok(json!({ "moved": ed.selection.len() }))
+        }
+        "rotate_selection" => {
+            need_selection(ed)?;
+            let axis = match text(a, "axis").unwrap_or("y") {
+                "x" => Vec3::X,
+                "z" => Vec3::Z,
+                _ => Vec3::Y,
+            };
+            ed.rotate_selection(axis, num(a, "degrees").ok_or("degrees is required")?.to_radians());
+            ok(json!({ "rotated": ed.selection.len() }))
+        }
+        "hinge" => {
+            need_selection(ed)?;
+            ed.tools.axis = match text(a, "axis").unwrap_or("y") {
+                "x" => 0,
+                "z" => 2,
+                _ => 1,
+            };
+            ed.tools.hinge_on_joint = text(a, "pivot") == Some("joint");
+            let joint = if ed.tools.hinge_on_joint { ed.hinge_joint() } else { None };
+            ed.hinge(num(a, "degrees").ok_or("degrees is required")?);
+            ok(json!({
+                "turned": ed.selection.len(),
+                "pivot": joint.map(|(p, d)| json!({ "at": [p.x, p.y, p.z], "axis": [d.x, d.y, d.z] })),
+                "status": ed.status,
+            }))
+        }
+        "delete_selection" => {
+            let n = need_selection(ed)?;
+            ed.delete_selection();
+            ok(json!({ "deleted": n }))
+        }
+        "split_selection" => {
+            need_selection(ed)?;
+            ed.ensure_catalogue(true);
+            let n = ed.split_selection();
+            if n == 0 {
+                return Err(ed.status.clone());
+            }
+            ok(json!({ "split": n, "selection": ed.selection }))
+        }
+        "merge_selection" => {
+            need_selection(ed)?;
+            ed.ensure_catalogue(true);
+            let n = ed.merge_selection()?;
+            ok(json!({ "merged": n, "selection": ed.selection }))
+        }
+        "clone_selection" => {
+            need_selection(ed)?;
+            let custom = ["dx", "dy", "dz"].iter().any(|k| a.get(*k).is_some());
+            let keep = (ed.tools.clone_stack, ed.tools.clone_offset);
+            if custom {
+                let d = delta(a, "dx", "dy", "dz");
+                ed.tools.clone_stack = false;
+                ed.tools.clone_offset = [d.x, d.y, d.z];
+            } else {
+                ed.tools.clone_stack = true;
+            }
+            let n = ed.clone_selected();
+            (ed.tools.clone_stack, ed.tools.clone_offset) = keep;
+            ok(json!({ "copies": n, "selection": ed.selection }))
+        }
+        "set_color" => {
+            let c = colour(ed, a.get("color"))?.ok_or("color is required")?;
+            ed.set_selection_color(c);
+            ok(json!({ "color": c, "name": ed.lib.colours.name(c), "recoloured": ed.selection.len() }))
+        }
+        "hide_parts" => {
+            let t = targets(ed, a);
+            ed.set_hidden(&t, true);
+            ok(json!({ "hidden": t.len() }))
+        }
+        "show_parts" => {
+            match list(a, "indices") {
+                Some(t) => ed.set_hidden(&t, false),
+                None => ed.show_all(),
+            }
+            ok(json!({ "shown": true }))
+        }
+        "undo" => {
+            let n = ed.undo.len();
+            ed.undo();
+            ok(json!({ "undone": n > 0 }))
+        }
+        "redo" => {
+            let n = ed.redo.len();
+            ed.redo();
+            ok(json!({ "redone": n > 0 }))
+        }
+        "add_step" => {
+            ed.new_step();
+            ok(json!({ "current_step": ed.step + 1 }))
+        }
+        "remove_step" => {
+            let s = num(a, "step").map(|s| s as usize).unwrap_or(ed.step + 1);
+            if s == 0 || s > ed.step_count() {
+                return Err(format!("there are {} steps", ed.step_count()));
+            }
+            if !ed.delete_step(s - 1) {
+                return Err("a model with one step has nothing to remove".into());
+            }
+            ok(json!({ "steps": ed.step_count() }))
+        }
+        "goto_step" => {
+            if flag(a, "all") == Some(true) || a.get("step").is_none() {
+                ed.all_steps = true;
+            } else {
+                let s = num(a, "step").unwrap_or(1.0).max(1.0) as usize;
+                ed.all_steps = false;
+                ed.step = (s - 1).min(ed.step_count().saturating_sub(1));
+            }
+            ed.mesh_dirty = true;
+            ok(json!({ "current_step": ed.step + 1, "all_steps": ed.all_steps, "steps": ed.step_count() }))
+        }
+        "move_to_step" => {
+            let s = num(a, "step").ok_or("step is required")?.max(1.0) as usize;
+            let t = targets(ed, a);
+            let n = ed.move_parts_to_step(&t, s - 1);
+            ok(json!({ "moved": n, "steps": ed.step_count() }))
+        }
+        "create_submodel" => {
+            need_selection(ed)?;
+            let name = text(a, "name").map(String::from).unwrap_or_else(|| ed.new_submodel_name());
+            let name = if name.to_lowercase().ends_with(".ldr") { name } else { format!("{name}.ldr") };
+            ed.create_submodel(&name).ok_or("could not make a submodel of the selection")?;
+            ok(json!({ "submodel": name }))
+        }
+        "release_submodel" => {
+            let n = ed.release_submodel();
+            if n == 0 {
+                return Err("select a submodel first".into());
+            }
+            ok(json!({ "released_parts": n }))
+        }
+        "list_submodels" => {
+            let subs = ed.doc.submodels();
+            let rows: Vec<Value> = subs
+                .iter()
+                .enumerate()
+                .map(|(k, s)| json!({ "index": k, "name": if s.name.is_empty() { "Main Model".to_string() } else { s.name.clone() }, "parts": ed.doc.parts_with_steps(s).len(), "editing": k == ed.model }))
+                .collect();
+            ok(json!({ "submodels": rows }))
+        }
+        "check_model" => {
+            let rows: Vec<Value> = ed.warnings.iter().map(|w| json!({ "kind": w.kind, "text": w.text, "parts": w.lines })).collect();
+            ok(json!({ "ok": rows.is_empty(), "warnings": rows }))
+        }
+        "export" => {
+            let f = need(a, "format")?;
+            let p = PathBuf::from(need(a, "path")?);
+            ed.write_export(f, &p)?;
+            ok(json!({ "exported": p, "format": f }))
+        }
+        "run_command" => {
+            let h = need(a, "handler")?;
+            if let Some(w) = crate::commands::WINDOW_ONLY.iter().find(|w| w.0 == h) {
+                return Err(format!("{h} needs the window ({})", w.1));
+            }
+            if !ed.exec(h) {
+                return Err(format!("{h} is not a command BrickCraft can run (see run_command's description)"));
+            }
+            ok(json!({ "ran": h, "status": ed.status }))
+        }
+        "render_view" => render_view(ed, a),
+        "page_list" => page_list(ed),
+        "list_connectors" => {
+            let l = a.get("index").and_then(Value::as_u64).ok_or("index is required")? as usize;
+            let rows: Vec<Value> = part_conns(ed, l)?.iter().enumerate().map(|(k, c)| json!({ "connector": k, "kind": format!("{:?}", c.kind), "pos": [c.pos.x, c.pos.y, c.pos.z], "axis": [c.axis.x, c.axis.y, c.axis.z] })).collect();
+            ok(json!({ "index": l, "connectors": rows }))
+        }
+        "connect" => {
+            let n = |k: &str| a.get(k).and_then(Value::as_u64).map(|v| v as usize).ok_or(format!("{k} is required"));
+            let (l, f, o, t) = (n("index")?, n("from")?, n("onto")?, n("to")?);
+            if l == o {
+                return Err("a part can't connect to itself".into());
+            }
+            let ca = *part_conns(ed, l)?.get(f).ok_or("no such connector on the part (see list_connectors)")?;
+            let cb = *part_conns(ed, o)?.get(t).ok_or("no such connector on the other part")?;
+            if !ca.kind.mates(cb.kind) {
+                return Err(format!("a {:?} doesn't fit a {:?}", ca.kind, cb.kind));
+            }
+            ed.join_connectors(l, ca, cb);
+            let loose = ed.warnings.iter().any(|w| w.lines.contains(&l) && w.kind != "Collision");
+            ok(json!({ "joined": true, "connected": !loose }))
+        }
+        "stability_check" => {
+            let n = ed.run_stability();
+            let marked: Vec<usize> = ed.tools.unstable.clone().map(|s| { let mut v: Vec<usize> = s.into_iter().collect(); v.sort(); v }).unwrap_or_default();
+            ok(json!({ "loose_parts": n, "indices": marked }))
+        }
+        "clutch_power_check" => {
+            let (w, c) = ed.run_clutch_test();
+            // By part drawn: `index` is the document line (a submodel's parts share its line).
+            let mut marked: Vec<(usize, u32)> = ed.tools.clutch.as_ref().map(|c| c.0.iter().filter(|(_, k)| **k != crate::clutch::FINE_COLOUR).map(|(i, k)| (*i, *k)).collect()).unwrap_or_default();
+            marked.sort();
+            let weights = ed.clutch_weights.as_ref().is_some_and(|w| w.source.is_some());
+            let list: Vec<Value> = marked.iter().filter_map(|(i, k)| ed.instances.get(*i).map(|p| json!({ "index": p.line, "part": p.name, "colour": k }))).collect();
+            let tipping: Vec<Value> = ed
+                .tools
+                .tipping
+                .iter()
+                .flatten()
+                .map(|t| {
+                    let mut lines: Vec<usize> = t.parts.iter().filter_map(|i| ed.instances.get(*i).map(|p| p.line)).collect();
+                    lines.sort();
+                    lines.dedup();
+                    json!({ "tips": t.tips(), "ratio": t.ratio, "parts": t.parts.len(), "centre_of_mass": t.com.to_array(), "floor_min": t.support_min.to_array(), "floor_max": t.support_max.to_array(), "indices": lines })
+                })
+                .collect();
+            let tips = tipping.iter().filter(|t| t["tips"] == true).count();
+            ok(json!({ "warnings": w, "cautions": c, "marked": list, "studio_weights": weights, "tipping_structures": tips, "structures": tipping }))
+        }
+        "import_3d_model" => {
+            use crate::sculpt::{Opts, Up, BRICKS};
+            let path = std::path::PathBuf::from(need(a, "path")?);
+            let int = |k: &str| a.get(k).and_then(Value::as_u64).map(|v| v as u32);
+            let flag = |k: &str| a.get(k).and_then(Value::as_bool);
+            let d = Opts::default();
+            let mut o = Opts {
+                size: int("size").unwrap_or(d.size),
+                skin: int("wall").unwrap_or(d.skin),
+                base: int("base").unwrap_or(d.base),
+                up: match text(a, "up") {
+                    Some(s) => Up::parse(s).ok_or_else(|| format!("up must be one of +X +Y +Z -X -Y -Z, not {s}"))?,
+                    None => Up::for_file(&path),
+                },
+                merge: flag("merge").unwrap_or(true),
+                layer_colours: flag("layer_colours").unwrap_or(false),
+                steps: flag("steps").unwrap_or(true),
+                submodel: flag("submodel").unwrap_or(false),
+                ..d
+            };
+            if let Some(list) = a.get("bricks").and_then(Value::as_array) {
+                let want: Vec<String> = list.iter().filter_map(Value::as_str).map(|s| s.trim().to_lowercase()).collect();
+                for (k, (_, l, s)) in BRICKS.iter().enumerate() {
+                    o.use_brick[k] = k == 0 || want.contains(&format!("{s}x{l}")) || want.contains(&format!("{l}x{s}"));
+                }
+            }
+            let before = ed.step_count();
+            let n = ed.import_sculpture(&path, &o)?;
+            let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+            for l in &ed.selection {
+                if let Some(p) = ed.doc.part(*l) {
+                    *used.entry(p.name.clone()).or_default() += 1;
+                }
+            }
+            ok(json!({ "bricks": n, "by_part": used, "steps_before": before, "steps_after": ed.step_count(), "up": o.up.label() }))
+        }
+        "tutorial" => {
+            use crate::tutorial::{FINISH, STAGES};
+            match need(a, "action")? {
+                "start" => ed.tutorial_start(),
+                "next" => ed.tutorial_next(),
+                "prev" => ed.tutorial_prev(),
+                "goto" => {
+                    let s = a.get("stage").and_then(Value::as_u64).ok_or("goto needs stage")? as usize;
+                    if !(1..=FINISH).contains(&s) {
+                        return Err(format!("stage must be 1..={FINISH}"));
+                    }
+                    ed.tutorial_go(s);
+                }
+                "finish" => ed.tutorial_finish(),
+                "status" => {}
+                other => return Err(format!("unknown action {other}")),
+            }
+            let t = &ed.tutorial;
+            let st = &STAGES[t.stage];
+            let check = t.running() && ed.tutorial_check(text(a, "search").unwrap_or(""));
+            ok(json!({ "running": t.running(), "stage": t.stage, "title": st.title, "text": st.text, "progress": st.progress, "manual": st.manual, "passed": check, "completed_once": t.completed, "parts": ed.instances.len(), "title_of_model": ed.title }))
+        }
+        "recent_parts" => ok(json!({ "parts": ed.recent_parts })),
+        "check_for_updates" => {
+            let r = crate::update::latest()?;
+            ok(json!({ "current": crate::update::current(), "latest": r.version, "newer": r.is_newer(), "notes": r.notes, "via": r.via, "can_install": crate::update::installed_exe().map(|p| p.display().to_string()).unwrap_or_else(|e| e) }))
+        }
+        "install_update" => {
+            let r = crate::update::latest()?;
+            if !r.is_newer() {
+                return Err(format!("BrickCraft {} is the newest version", crate::update::current()));
+            }
+            let v = crate::update::install(&r)?;
+            ok(json!({ "installed": v, "program": crate::update::installed_exe()?.display().to_string(), "note": "the new version is used from the next start" }))
+        }
+        "color_check" => {
+            if !ed.colour_avail().is_loaded() {
+                return Err("needs BrickLink Studio installed (its data/elementInfoList.json lists the colours each part is made in)".into());
+            }
+            let (problems, unknown) = ed.colour_problems();
+            let rows: Vec<Value> = problems
+                .iter()
+                .map(|p| json!({ "part": p.part, "description": ed.lib.description(&p.part), "color": p.colour, "color_name": ed.lib.colours.name(p.colour), "indices": p.lines, "made_in": p.suggestions.iter().map(|c| json!({ "color": c, "name": ed.lib.colours.name(*c) })).collect::<Vec<_>>() }))
+                .collect();
+            ok(json!({ "problems": rows, "parts_in_wrong_colour": problems.iter().map(|p| p.lines.len()).sum::<usize>(), "not_checked": unknown }))
+        }
+        "part_colors" => {
+            let part = need(a, "part")?.to_string();
+            let mut c: Vec<u32> = ed.made_in(&[part.clone()]).ok_or(format!("{part} isn't in Studio's element list"))?.into_iter().collect();
+            c.sort();
+            ok(json!({ "part": part, "colors": c.iter().map(|c| json!({ "color": c, "name": ed.lib.colours.name(*c) })).collect::<Vec<_>>() }))
+        }
+        "page_style" => {
+            let page = match a.get("page") {
+                Some(_) => Some(page_arg(a)?),
+                None => None,
+            };
+            if flag(a, "reset") == Some(true) {
+                let p = page.ok_or("reset needs page")?;
+                ed.layout(|ins, n| ins.set_style(n, Some(p), None))?;
+            } else {
+                let base = match page {
+                    Some(p) => ed.pages().get(p).map(|pg| pg.style).ok_or_else(|| format!("there is no page {}", p + 1))?,
+                    None => ed.ins.global_style(),
+                };
+                let s = crate::ins::PageStyle::from_json(a, base);
+                ed.layout(|ins, n| ins.set_style(n, page, Some(s)))?;
+            }
+            page_list(ed)
+        }
+        "page_step_view" => {
+            let p = page_arg(a)?;
+            let slot = a.get("slot").and_then(Value::as_u64).unwrap_or(1).max(1) as usize - 1;
+            let view = if flag(a, "reset") == Some(true) {
+                None
+            } else {
+                let cur = ed.pages().get(p).and_then(|pg| pg.slots.get(slot)).and_then(|s| s.view).unwrap_or_default();
+                Some(crate::ins::StepView { yaw: num(a, "yaw").unwrap_or(cur.yaw), pitch: num(a, "pitch").unwrap_or(cur.pitch), zoom: num(a, "zoom").unwrap_or(cur.zoom) })
+            };
+            ed.layout(|ins, n| ins.set_step_view(n, p, slot, view))?;
+            page_list(ed)
+        }
+        "page_lock" => {
+            let p = page_arg(a)?;
+            let on = flag(a, "locked").ok_or("locked is required")?;
+            ed.layout(|ins, n| ins.set_locked(n, p, on))?;
+            page_list(ed)
+        }
+        "size_guide_candidates" => {
+            let p = page_arg(a)?;
+            let c = ed.size_guide_candidates(p)?;
+            ok(json!({ "parts": c.iter().map(|(n, col, d)| json!({ "part": n, "color": col, "color_name": ed.lib.colours.name(*col), "description": d })).collect::<Vec<_>>() }))
+        }
+        "add_size_guide" => {
+            let p = page_arg(a)?;
+            let part = text(a, "part").map(|s| crate::ldraw::norm_name(if s.to_lowercase().ends_with(".dat") { s.to_string() } else { format!("{s}.dat") }.as_str()));
+            let col = a.get("color").and_then(Value::as_u64).map(|c| c as u32).unwrap_or(ed.cur_color);
+            let id = ed.add_size_guide(p, part.as_deref().map(|n| (n, col)))?;
+            ok(json!({ "id": id }))
+        }
+        "add_flip" => {
+            let p = page_arg(a)?;
+            let id = ed.add_flip(p)?;
+            ok(json!({ "id": id }))
+        }
+        "add_color_guide" => {
+            let p = page_arg(a)?;
+            let id = ed.add_color_guide(p)?;
+            ok(json!({ "id": id }))
+        }
+        "add_bom_page" => {
+            let at = a.get("after").and_then(Value::as_u64).map(|v| v as usize).unwrap_or(usize::MAX);
+            let k = ed.layout(|ins, n| ins.add_bom_page(n, at))?;
+            ok(json!({ "page": k + 1 }))
+        }
+        "render_animation" => {
+            let path = std::path::PathBuf::from(need(a, "path")?);
+            let w = a.get("width").and_then(Value::as_u64).unwrap_or(480).clamp(16, 3840) as u32;
+            let h = a.get("height").and_then(Value::as_u64).unwrap_or(320).clamp(16, 2160) as u32;
+            let mut set = crate::pathtrace::settings_from(a, w, h);
+            if a.get("quality").is_none() && a.get("samples").is_none() {
+                set.samples = 16;
+            }
+            let kind = if text(a, "kind") == Some("steps") { crate::pathtrace::anim::AnimKind::Steps } else { crate::pathtrace::anim::AnimKind::Turntable };
+            let frames = a.get("frames").and_then(Value::as_u64).unwrap_or(36) as u32;
+            let fps = a.get("fps").and_then(Value::as_u64).unwrap_or(12) as u32;
+            ed.ensure_catalogue(false);
+            if ed.view_rect.width() < 2.0 || ed.cam.dist <= 0.0 {
+                ed.fit_view();
+            }
+            let started = std::time::Instant::now();
+            let (n, dir) = ed.render_animation(kind, frames, fps, flag(a, "quick") != Some(true), set, &path, |_, _| true)?;
+            ok(json!({ "frames": n, "gif": path.display().to_string(), "frames_folder": dir.display().to_string(), "seconds": started.elapsed().as_secs_f32() }))
+        }
+        "set_light" => {
+            let lines: Vec<usize> = list(a, "indices").unwrap_or_else(|| ed.selection.clone());
+            if lines.is_empty() {
+                return Err("give indices or select parts first".into());
+            }
+            let glow = if flag(a, "off") == Some(true) {
+                None
+            } else {
+                let c = a.get("color").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_u64().map(|x| x.min(255) as u8)).collect::<Vec<_>>()).filter(|v| v.len() == 3).map(|v| [v[0], v[1], v[2]]).unwrap_or([255, 214, 160]);
+                Some(crate::ldraw::Glow { color: c, strength: num(a, "strength").unwrap_or(4.0).clamp(0.1, 100.0) })
+            };
+            let n = ed.set_glow(&lines.iter().map(|l| (*l, glow)).collect::<Vec<_>>());
+            ok(json!({ "parts": n, "light": glow.map(|g| json!({ "color": g.color, "strength": g.strength })) }))
+        }
+        "palettes" => {
+            const SECTIONS: [&str; 4] = ["built-in", "contest", "set", "folder"];
+            let names = ed.palette_names();
+            let list: Vec<Value> = names.into_iter().map(|(n, s)| json!({ "name": n, "section": SECTIONS[s as usize], "tiles": ed.palette_items(&n).map(|i| i.len()).unwrap_or(0) })).collect();
+            ok(json!({ "palettes": list }))
+        }
+        "palette_parts" => {
+            let name = text(a, "palette").unwrap_or(crate::studiopal::MAIN).to_string();
+            let mut items = ed.palette_items(&name)?;
+            if let Some(q) = text(a, "search").map(str::to_lowercase).filter(|q| !q.is_empty()) {
+                items.retain(|it| crate::catalogue_match(&(it.part.clone(), it.desc.clone(), String::new()), &q));
+            }
+            let bl = text(a, "tab") == Some("bl");
+            let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+            let groups: Vec<Value> = ed
+                .group_palette(&items, bl)
+                .into_iter()
+                .filter(|g| text(a, "category").is_none_or(|c| g.name.eq_ignore_ascii_case(c)))
+                .map(|g| {
+                    let tiles: Vec<Value> = g.items.iter().take(limit).map(|(it, sub)| json!({ "part": it.part, "description": it.desc, "colour": it.colour, "quantity": it.qty, "sub_category": sub })).collect();
+                    json!({ "category": g.name, "count": g.items.len(), "sub_categories": g.subs.iter().map(|s| json!({ "name": s.0, "count": s.1 })).collect::<Vec<_>>(), "tiles": tiles })
+                })
+                .collect();
+            ok(json!({ "palette": name, "tab": if bl { "bl" } else { "shapes" }, "categories": groups }))
+        }
+        "palette_folders" => ok(json!({ "folders": ed.palette_folders.iter().map(|(n, p)| json!({ "name": n, "parts": p })).collect::<Vec<_>>() })),
+        "palette_folder_add" => {
+            let folder = need(a, "folder")?.to_string();
+            let parts: Vec<String> = match a.get("parts").and_then(Value::as_array) {
+                Some(list) => {
+                    let mut out = Vec::new();
+                    for p in list {
+                        out.push(part_file(ed, Some(p))?);
+                    }
+                    out
+                }
+                None => ed.selected_part_names(),
+            };
+            let n = ed.add_to_folder(&folder, &parts)?;
+            ok(json!({ "folder": folder, "added": n }))
+        }
+        "palette_folder_remove" => {
+            let folder = need(a, "folder")?.to_string();
+            ed.remove_from_folder(&folder, text(a, "part"))?;
+            ok(json!({ "removed": text(a, "part").unwrap_or("the folder") }))
+        }
+        "add_reference_image" => {
+            let path = need(a, "path")?;
+            let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let name = Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "picture.png".into());
+            let k = ed.add_reference_image(&name, bytes)?;
+            ed.edit_reference_image(k, |r| set_refimg(r, a))?;
+            ok(refimg_row(ed, k))
+        }
+        "list_reference_images" => ok(json!({ "reference_images": (0..ed.refimgs.list.len()).map(|k| refimg_row(ed, k)).collect::<Vec<_>>() })),
+        "set_reference_image" => {
+            let k = (num(a, "index").ok_or("index is required")?.max(1.0) as usize) - 1;
+            ed.edit_reference_image(k, |r| set_refimg(r, a))?;
+            ok(refimg_row(ed, k))
+        }
+        "remove_reference_image" => {
+            let k = (num(a, "index").ok_or("index is required")?.max(1.0) as usize) - 1;
+            ed.remove_reference_image(k)?;
+            ok(json!({ "left": ed.refimgs.list.len() }))
+        }
+        "page_add" => {
+            let at = num(a, "at").map(|p| (p as usize).saturating_sub(1)).unwrap_or(usize::MAX);
+            let t = text(a, "template").unwrap_or("OneByOne").to_string();
+            let k = ed.layout(|ins, n| ins.add_page(n, at, &t))?;
+            ok(json!({ "page": k + 1, "pages": ed.pages().len() }))
+        }
+        "page_remove" => {
+            let p = page_arg(a)?;
+            ed.layout(|ins, n| ins.remove_page(n, p))?;
+            ok(json!({ "pages": ed.pages().len() }))
+        }
+        "page_template" => {
+            let p = page_arg(a)?;
+            let t = need(a, "template")?.to_string();
+            ed.layout(|ins, n| ins.set_template(n, p, &t))?;
+            page_list(ed)
+        }
+        "page_layout" => {
+            let p = page_arg(a)?;
+            let b = need(a, "box")?.to_string();
+            let (x, y) = (num(a, "x").ok_or("x is required")?, num(a, "y").ok_or("y is required")?);
+            let pages = ed.pages();
+            let page = pages.get(p).ok_or_else(|| format!("there is no page {}", p + 1))?;
+            if ["picture", "parts", "callout", "number"].contains(&b.as_str()) {
+                let slot = num(a, "slot").map(|s| (s as usize).max(1) - 1).unwrap_or(0);
+                let steps = crate::ins::flat_steps(&ed.doc);
+                let s = page.slots.get(slot).ok_or_else(|| format!("page {} has no slot {}", p + 1, slot + 1))?;
+                let crate::ins::SlotKind::Step(Some(k)) = s.kind else { return Err("that slot holds no step".into()) };
+                let cur = crate::ins::step_boxes(s, &steps[k]);
+                let now = match b.as_str() { "picture" => cur.picture, "parts" => cur.parts, "callout" => cur.callout, _ => cur.number }.ok_or_else(|| format!("this step has no {b} box"))?;
+                let r = [x, y, num(a, "w").unwrap_or(now[2]), num(a, "h").unwrap_or(now[3])];
+                ed.layout(|ins, n| ins.set_box(n, p, slot, &b, r))?;
+            } else {
+                let it = page.items.iter().find(|i| i.id == b).ok_or_else(|| format!("page {} has no box or item {b}", p + 1))?;
+                let r = [x, y, num(a, "w").unwrap_or(it.rect[2]), num(a, "h").unwrap_or(it.rect[3])];
+                ed.layout(|ins, n| ins.move_item(n, p, &b, r, None))?;
+            }
+            ok(json!({ "moved": b }))
+        }
+        "add_text" => {
+            let p = page_arg(a)?;
+            let t = need(a, "text")?.to_string();
+            let size = num(a, "size").unwrap_or(20.0);
+            let h = num(a, "h").unwrap_or(size / crate::ins::PX_PER_MM * 1.25 * t.lines().count().max(1) as f32);
+            let w = num(a, "w").unwrap_or_else(|| t.lines().map(|l| crate::ins::text_width(l, size / crate::ins::PX_PER_MM)).fold(10.0, f32::max));
+            let kind = crate::ins::ItemKind::Text { text: t, size, color: hex_colour(text(a, "color")), bold: flag(a, "bold").unwrap_or(false) };
+            let r = [num(a, "x").unwrap_or(0.0), num(a, "y").unwrap_or(0.0), w, h];
+            let id = ed.layout(|ins, n| ins.add_item(n, p, kind, r))?;
+            ok(json!({ "id": id }))
+        }
+        "add_arrow" => {
+            let p = page_arg(a)?;
+            let pts: Vec<[f32; 2]> = a.get("points").and_then(Value::as_array).ok_or("points is required")?.iter().filter_map(|q| q.as_array().filter(|v| v.len() == 2).map(|v| [v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32])).collect();
+            if pts.len() < 2 {
+                return Err("an arrow needs at least two points [[x, y], [x, y]]".into());
+            }
+            let kind = crate::ins::ItemKind::Arrow { pts, width: num(a, "thickness").unwrap_or(4.0), color: hex_colour(text(a, "color")) };
+            let id = ed.layout(|ins, n| ins.add_item(n, p, kind, [0.0; 4]))?;
+            ok(json!({ "id": id }))
+        }
+        "add_image" => {
+            let p = page_arg(a)?;
+            let path = need(a, "path")?;
+            let img = image::open(path).map_err(|e| format!("{path}: {e}"))?;
+            let mut png = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+            let w = num(a, "w").ok_or("w is required")?;
+            let h = num(a, "h").unwrap_or(w * img.height() as f32 / img.width().max(1) as f32);
+            let r = [num(a, "x").unwrap_or(0.0), num(a, "y").unwrap_or(0.0), w, h];
+            let id = ed.layout(|ins, n| {
+                let res = ins.add_image_bytes(png);
+                ins.add_item(n, p, crate::ins::ItemKind::Image { path: res }, r)
+            })?;
+            ok(json!({ "id": id }))
+        }
+        "remove_item" => {
+            let p = page_arg(a)?;
+            let id = need(a, "id")?.to_string();
+            ed.layout(|ins, n| ins.remove_item(n, p, &id))?;
+            ok(json!({ "removed": id }))
+        }
+        "page_setup" => {
+            let s = ed.ins.setup();
+            let paper = text(a, "paper").unwrap_or(if s.paper == "Custom" { "A4" } else { s.paper }).to_string();
+            let portrait = flag(a, "portrait").unwrap_or(s.h > s.w);
+            let margin = num(a, "margin").unwrap_or(s.margins[0]);
+            ed.layout(|ins, n| ins.set_setup(n, &paper, portrait, margin))?;
+            page_list(ed)
+        }
+        "page_undo" => {
+            let done = if flag(a, "redo") == Some(true) { ed.ins.redo() } else { ed.ins.undo() };
+            ed.dirty = true;
+            ok(json!({ "done": done, "pages": ed.pages().len() }))
+        }
+        "export_instructions" => {
+            let f = text(a, "format").unwrap_or("pdf");
+            if f != "pdf" && f != "png" {
+                return Err("format is pdf or png".into());
+            }
+            let p = PathBuf::from(need(a, "path")?);
+            ed.write_export(f, &p)?;
+            ok(json!({ "exported": p, "format": f, "pages": ed.pages().len() }))
+        }
+        "creator_new" => {
+            ed.creator.new_design();
+            ok(json!({ "components": 0 }))
+        }
+        "creator_open" => {
+            ed.cr_open(Path::new(need(a, "path")?))?;
+            creator_list(ed)
+        }
+        "creator_add_brick" => {
+            let w = num(a, "w").ok_or("w is required")?.round().max(1.0);
+            let d = num(a, "d").ok_or("d is required")?.round().max(1.0);
+            let given = num(a, "h_plates");
+            let ty = match text(a, "type") {
+                Some(t) => BrickType::from_token(t).ok_or_else(|| format!("unknown type {t}"))?,
+                None if given.is_some_and(|h| h < 3.0) => BrickType::Plate,
+                None => BrickType::Brick,
+            };
+            // A plate or tile is one plate high unless told otherwise, a brick three.
+            let h = given.unwrap_or(if ty == BrickType::Brick { 3.0 } else { 1.0 }).max(1.0);
+            if let Some(c) = colour(ed, a.get("color"))? {
+                ed.creator.color = c;
+            }
+            ed.cr_set_tool(CTool::Brick);
+            ed.creator.brick = ty;
+            ed.creator.height = h * 8.0;
+            let (x0, z0) = (num(a, "x").unwrap_or(-w / 2.0), num(a, "z").unwrap_or(-d / 2.0));
+            let base = -num(a, "y").unwrap_or(0.0) * 8.0;
+            let ca = Vec3::new(x0 * 20.0 + 10.0, base, z0 * 20.0 + 10.0);
+            let cb = Vec3::new((x0 + w - 1.0) * 20.0 + 10.0, base, (z0 + d - 1.0) * 20.0 + 10.0);
+            let i = ed.cr_draw_rect(ca, cb);
+            ok(elem_row(ed, i))
+        }
+        "creator_add_stud" => {
+            ed.cr_set_tool(CTool::Stud);
+            ed.creator.stud = if flag(a, "hollow") == Some(true) { StudType::Hollow } else { StudType::Regular };
+            creator_click(ed, a, false)
+        }
+        "creator_add_bottom" => {
+            let k = need(a, "kind")?;
+            ed.cr_set_tool(CTool::Bottom);
+            ed.creator.bottom = match k {
+                "base" | "empty" => BottomType::Empty,
+                t => BottomType::from_token(t).ok_or_else(|| format!("unknown bottom {t}"))?,
+            };
+            let mut a = a.clone();
+            a["face"] = json!("bottom");
+            creator_click(ed, &a, false)
+        }
+        "creator_add_accessory" => {
+            let k = need(a, "kind")?;
+            ed.cr_set_tool(CTool::Acc);
+            ed.creator.acc = AccType::from_token(k).ok_or_else(|| format!("unknown accessory {k}"))?;
+            creator_click(ed, a, flag(a, "long").unwrap_or(false))
+        }
+        "creator_cut_hole" => {
+            let k = need(a, "kind")?;
+            ed.cr_set_tool(CTool::Hole);
+            ed.creator.hole = HoleType::from_token(k).ok_or_else(|| format!("unknown hole {k}"))?;
+            creator_click(ed, a, flag(a, "through").unwrap_or(false))
+        }
+        "creator_add_decal" => {
+            ed.cr_load_decal(Path::new(need(a, "path")?))?;
+            ed.cr_set_tool(CTool::Decal);
+            creator_click(ed, a, false)
+        }
+        "creator_list" => creator_list(ed),
+        "creator_delete" => {
+            let mut t = list(a, "indices").ok_or("indices is required")?;
+            t.retain(|i| *i < ed.creator.elems.len());
+            ed.creator.sel = t.iter().map(|i| (*i, Piece::Whole)).collect();
+            ed.creator.delete_selection();
+            creator_list(ed)
+        }
+        "creator_save" => {
+            let p = PathBuf::from(need(a, "path")?);
+            ed.cr_save_to(&p)?;
+            ok(json!({ "saved": p }))
+        }
+        "creator_export" => {
+            if ed.creator.elems.is_empty() {
+                return Err("the design is empty".into());
+            }
+            let f = &mut ed.creator.export;
+            f.file = need(a, "file")?.to_string();
+            f.name = text(a, "name").unwrap_or("").to_string();
+            f.overwrite = flag(a, "overwrite").unwrap_or(false);
+            f.to_studio = flag(a, "to_studio").unwrap_or(false);
+            f.selected_only = false;
+            let file = ed.cr_export()?;
+            ok(json!({ "part": file, "use": format!("place_part with part={file}") }))
+        }
+        _ => Err(format!("unknown tool {name}")),
+    }
+}
+
+fn set_refimg(r: &mut crate::refimg::RefImage, a: &Value) {
+    if ["x", "y", "z"].iter().any(|k| a.get(*k).is_some()) {
+        let l = ldu(a);
+        let get = |k: &str, cur: f32, per: f32| num(a, k).map(|v| if l { v } else { v * per }).unwrap_or(cur);
+        r.pos = Vec3::new(get("x", r.pos.x, 20.0), if l { get("y", r.pos.y, 1.0) } else { num(a, "y").map(|v| -v * 8.0).unwrap_or(r.pos.y) }, get("z", r.pos.z, 20.0));
+    }
+    if let Some(w) = num(a, "width") {
+        let k = r.size[1] / r.size[0];
+        let w = if ldu(a) { w } else { w * 20.0 };
+        r.size = [w, w * k];
+    }
+    if let Some(f) = text(a, "facing").and_then(crate::refimg::Facing::parse) {
+        r.facing = f;
+    }
+    if let Some(o) = num(a, "opacity") {
+        r.opacity = o;
+    }
+    if let Some(h) = flag(a, "hidden") {
+        r.hidden = h;
+    }
+    if let Some(l) = flag(a, "locked") {
+        r.locked = l;
+    }
+}
+
+fn refimg_row(ed: &Editor, k: usize) -> Value {
+    let r = &ed.refimgs.list[k];
+    json!({ "index": k + 1, "name": r.name, "centre": { "x": r.pos.x / 20.0, "y": -r.pos.y / 8.0, "z": r.pos.z / 20.0 }, "w_studs": r.size[0] / 20.0, "h_studs": r.size[1] / 20.0, "facing": r.facing.name(), "opacity": r.opacity, "hidden": r.hidden, "locked": r.locked })
+}
+
+fn page_arg(a: &Value) -> Result<usize, String> {
+    let p = num(a, "page").ok_or("page is required (1 = the first page)")?;
+    if p < 1.0 {
+        return Err("pages count from 1".into());
+    }
+    Ok(p as usize - 1)
+}
+
+fn hex_colour(s: Option<&str>) -> [u8; 3] {
+    let h = s.unwrap_or("#000000").trim_start_matches('#');
+    let v = u32::from_str_radix(h, 16).unwrap_or(0);
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+fn page_list(ed: &Editor) -> Result<Vec<Value>, String> {
+    use crate::ins::{ItemKind, SlotKind};
+    let steps = crate::ins::flat_steps(&ed.doc);
+    let setup = ed.ins.setup();
+    let r4 = |r: [f32; 4]| json!({ "x": (r[0] * 10.0).round() / 10.0, "y": (r[1] * 10.0).round() / 10.0, "w": (r[2] * 10.0).round() / 10.0, "h": (r[3] * 10.0).round() / 10.0 });
+    let pages: Vec<Value> = ed
+        .pages()
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let slots: Vec<Value> = p
+                .slots
+                .iter()
+                .map(|s| match &s.kind {
+                    SlotKind::Step(Some(k)) => {
+                        let b = crate::ins::step_boxes(s, &steps[*k]);
+                        json!({ "step": k + 1, "picture": b.picture.map(r4), "parts": b.parts.map(r4), "callout": b.callout.map(r4), "number": b.number.map(r4) })
+                    }
+                    SlotKind::Step(None) => json!({ "step": null }),
+                    SlotKind::Bom => json!({ "parts_list_page": true }),
+                    SlotKind::Cover => json!({ "cover": true }),
+                    SlotKind::Free => json!({ "free": true }),
+                })
+                .collect();
+            let items: Vec<Value> = p
+                .items
+                .iter()
+                .map(|it| {
+                    let (kind, extra) = match &it.kind {
+                        ItemKind::Text { text, .. } => ("text", json!(text)),
+                        ItemKind::Arrow { pts, .. } => ("arrow", json!(pts)),
+                        ItemKind::Image { path } => ("picture", json!(path)),
+                        ItemKind::SizeGuide { part, label, len, .. } => ("size_guide", json!({ "part": part, "studs": label, "length_mm": len })),
+                        ItemKind::Flip => ("flip", Value::Null),
+                        ItemKind::ColorGuide { colours } => ("color_guide", json!(colours.iter().map(|c| &c.1).collect::<Vec<_>>())),
+                    };
+                    json!({ "id": it.id, "kind": kind, "box": r4(it.rect), "content": extra })
+                })
+                .collect();
+            json!({ "page": i + 1, "template": p.template, "made_by_brickcraft": p.generated, "locked": p.locked, "own_style": p.own_style, "style": p.style.to_json(), "slots": slots, "items": items })
+        })
+        .collect();
+    ok(json!({ "paper": setup.paper, "w_mm": setup.w, "h_mm": setup.h, "margins_mm": setup.margins, "edited": ed.ins.edited, "pages": pages }))
+}
+
+/// A part's connectors in world space (LDU).
+fn part_conns(ed: &mut Editor, line: usize) -> Result<Vec<Conn>, String> {
+    let inst = ed.instances.iter().find(|i| i.line == line).cloned().ok_or_else(|| format!("{line} is not a part index (see list_parts)"))?;
+    Ok(world_conns(&mut ed.lib, &inst))
+}
+
+fn need_selection(ed: &Editor) -> Result<usize, String> {
+    let n = ed.selection.iter().filter(|l| ed.doc.part(**l).is_some()).count();
+    if n == 0 { Err("nothing is selected (use select)".into()) } else { Ok(n) }
+}
+
+fn model_info(ed: &mut Editor) -> Result<Vec<Value>, String> {
+    let mut bb = Aabb::empty();
+    for i in ed.instances.clone() {
+        let b = ed.lib.part(&i.name).body().transformed(&i.m);
+        bb.add(b.min);
+        bb.add(b.max);
+    }
+    let size = if bb.is_empty() { json!(null) } else { json!({ "w_studs": (bb.max.x - bb.min.x) / 20.0, "d_studs": (bb.max.z - bb.min.z) / 20.0, "h_plates": (bb.max.y - bb.min.y) / 8.0 }) };
+    let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+    for w in &ed.warnings {
+        *kinds.entry(w.kind).or_default() += 1;
+    }
+    let sm = ed.sm();
+    ok(json!({
+        "title": ed.title,
+        "path": ed.path,
+        "unsaved_changes": ed.dirty,
+        "parts": ed.instances.len(),
+        "part_lines": ed.doc.parts_with_steps(&sm).len(),
+        "steps": ed.step_count(),
+        "current_step": ed.step + 1,
+        "all_steps": ed.all_steps,
+        "editing": if sm.name.is_empty() { "Main Model".to_string() } else { sm.name.clone() },
+        "submodels": ed.doc.submodels().len(),
+        "selection": ed.selection,
+        "size": size,
+        "warnings": kinds,
+        "current_color": ed.cur_color,
+        "library": ed.lib.root.as_ref().map(|r| r.display().to_string()).unwrap_or_else(|| "built-in starter parts".into()),
+    }))
+}
+
+fn elem_row(ed: &Editor, i: usize) -> Value {
+    let e = &ed.creator.elems[i];
+    let s = e.size();
+    json!({
+        "index": i,
+        "component": e.label(),
+        "kind": format!("{:?}", e.kind),
+        "corner": { "x": e.min.x / 20.0, "z": e.min.z / 20.0, "y": -e.max.y / 8.0 },
+        "size": { "w_studs": s.x / 20.0, "d_studs": s.z / 20.0, "h_plates": s.y / 8.0 },
+    })
+}
+
+fn creator_list(ed: &Editor) -> Result<Vec<Value>, String> {
+    let rows: Vec<Value> = (0..ed.creator.elems.len()).map(|i| elem_row(ed, i)).collect();
+    ok(json!({ "components": rows }))
+}
+
+/// One click of the current Brick Creator tool on a face, as the mouse would.
+fn creator_click(ed: &mut Editor, a: &Value, drag: bool) -> Result<Vec<Value>, String> {
+    let (x, y, z) = (num(a, "x").unwrap_or(0.0) * 20.0, -num(a, "y").unwrap_or(0.0) * 8.0, num(a, "z").unwrap_or(0.0) * 20.0);
+    let face = text(a, "face").unwrap_or("top");
+    let n = match face {
+        "top" => Vec3::NEG_Y,
+        "bottom" => Vec3::Y,
+        "front" => Vec3::NEG_Z,
+        "back" => Vec3::Z,
+        "left" => Vec3::NEG_X,
+        "right" => Vec3::X,
+        f => return Err(format!("unknown face {f}")),
+    };
+    let ax = if n.x != 0.0 { 0 } else if n.y != 0.0 { 1 } else { 2 };
+    let p = Vec3::new(x, y, z);
+    // The component: the one asked for, else one whose face holds the point.
+    let inside = |e: &crate::creator::Elem| (0..3).all(|k| k == ax || (p[k] >= e.min[k] - 1e-3 && p[k] <= e.max[k] + 1e-3));
+    let hit = match a.get("element").and_then(Value::as_u64) {
+        Some(i) if (i as usize) < ed.creator.elems.len() => Some(i as usize),
+        Some(i) => return Err(format!("there is no component {i}")),
+        None => ed.creator.elems.iter().enumerate().rev().find(|(_, e)| matches!(e.kind, Kind::Body { .. } | Kind::Import(_)) && inside(e)).map(|(i, _)| i),
+    };
+    let mut at = p;
+    match hit {
+        Some(i) => {
+            let e = &ed.creator.elems[i];
+            at[ax] = if n[ax] < 0.0 { e.min[ax] } else { e.max[ax] };
+        }
+        None if face == "top" => at.y = 0.0,
+        None => return Err(format!("no component has a {face} face at that point (see creator_list)")),
+    }
+    let start = ed.cr_anchor(at, n);
+    let i = ed.cr_draw_at(start, n, hit, drag).ok_or("the tool made nothing there")?;
+    ok(elem_row(ed, i))
+}
+
+fn render_view(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
+    let w = a.get("width").and_then(Value::as_u64).unwrap_or(800).clamp(16, 4096) as u32;
+    let h = a.get("height").and_then(Value::as_u64).unwrap_or(600).clamp(16, 4096) as u32;
+    let saved = (ed.cam, ed.step, ed.all_steps, ed.view_rect);
+    let view = text(a, "view").unwrap_or("iso");
+    let preset = match view {
+        "front" => Some(ViewPreset::Front),
+        "back" => Some(ViewPreset::Back),
+        "left" => Some(ViewPreset::Left),
+        "right" => Some(ViewPreset::Right),
+        "top" => Some(ViewPreset::Top),
+        "bottom" => Some(ViewPreset::Bottom),
+        "current" => None,
+        _ => Some(ViewPreset::Iso),
+    };
+    if let Some(v) = preset {
+        ed.set_view(v);
+    }
+    if let Some(y) = num(a, "yaw") {
+        ed.cam.yaw = y.to_radians();
+    }
+    if let Some(p) = num(a, "pitch") {
+        ed.cam.pitch = p.to_radians().clamp(-1.55, 1.55);
+    }
+    match a.get("step").and_then(Value::as_u64) {
+        Some(s) => {
+            ed.all_steps = false;
+            ed.step = (s.max(1) as usize - 1).min(ed.step_count().saturating_sub(1));
+        }
+        None => ed.all_steps = true,
+    }
+    ed.view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+    if flag(a, "fit").unwrap_or(true) {
+        ed.fit_view();
+    }
+    let drawn = ed.instances.iter().filter(|i| ed.visible(i)).count();
+    let mut renderer_device = String::new();
+    let (img, how) = if flag(a, "photoreal") == Some(true) {
+        let mut set = crate::pathtrace::settings_from(a, w, h);
+        let surround = match text(a, "surroundings") {
+            Some("showroom") => crate::pathtrace::env::Surround::Showroom,
+            Some(p) if p.to_lowercase().ends_with(".obj") => crate::pathtrace::env::Surround::Custom(p.into(), num(a, "surroundings_size").unwrap_or(1.0)),
+            _ => crate::pathtrace::env::Surround::None,
+        };
+        if let Some(f) = num(a, "focus") {
+            set.focus = Some(f);
+        }
+        let (img, device) = ed.photoreal_in(set, &surround);
+        renderer_device = device;
+        (img, "photoreal")
+    } else {
+        ed.picture(w, h, [237, 240, 245, 255])
+    };
+    (ed.cam, ed.step, ed.all_steps, ed.view_rect) = saved;
+    ed.mesh_dirty = true;
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let mut note = json!({ "width": img.width(), "height": img.height(), "renderer": how, "parts_drawn": drawn });
+    if !renderer_device.is_empty() {
+        note["device"] = json!(renderer_device);
+    }
+    if let Some(p) = text(a, "path") {
+        std::fs::write(p, &png).map_err(|e| e.to_string())?;
+        note["saved"] = json!(p);
+    }
+    Ok(vec![json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }), json!({ "type": "text", "text": note.to_string() })])
+}
+
+pub fn base64(b: &[u8]) -> String {
+    crate::b64::encode(b)
+}
+
+// ------------------------------------------------------------ JSON-RPC
+
+pub(crate) fn tool_call(ed: &mut Editor, params: &Value) -> Value {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(ed, name, &args)));
+    let (content, err) = match r {
+        Ok(Ok(c)) => (c, false),
+        Ok(Err(e)) => (vec![json!({ "type": "text", "text": e })], true),
+        Err(p) => {
+            let m = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            (vec![json!({ "type": "text", "text": format!("BrickCraft hit an internal error in {name}: {m}") })], true)
+        }
+    };
+    json!({ "content": content, "isError": err })
+}
+
+/// One JSON-RPC message in, its reply out (none for notifications).
+pub fn handle(ed: &mut Editor, msg: &Value) -> Option<Value> {
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = msg.get("params").cloned().unwrap_or(json!({}));
+    let result: Result<Value, (i64, String)> = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "brickcraft", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": format!("BrickCraft builds brick models and designs custom parts. {UNITS} Use search_palette to find parts, place_part to add them, list_parts and model_info to look, render_view to see the model, save_model to keep it. creator_* tools design a new part; creator_export makes it placeable."),
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tool_list() })),
+        "tools/call" => Ok(tool_call(ed, &params)),
+        m if msg.get("id").is_none() || m.starts_with("notifications/") => return None,
+        m => Err((-32601, format!("method not found: {m}"))),
+    };
+    let id = msg.get("id")?.clone();
+    Some(match result {
+        Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+        Err((code, m)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": m } }),
+    })
+}
+
+fn parse_error(e: serde_json::Error) -> Value {
+    json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } })
+}
+
+fn write_line(out: &mut impl Write, v: &Value) -> bool {
+    writeln!(out, "{v}").and_then(|_| out.flush()).is_ok()
+}
+
+/// `--mcp`: serve on stdin / stdout until stdin closes.
+pub fn serve(mut ed: Editor) {
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => handle(&mut ed, &msg),
+            Err(e) => Some(parse_error(e)),
+        };
+        if let Some(r) = reply {
+            if !write_line(&mut out, &r) {
+                break;
+            }
+        }
+    }
+}
+
+/// A message from the stdin thread and where its reply goes.
+pub type Request = (Value, mpsc::Sender<Option<Value>>);
+
+/// `--mcp --window`: a thread reads stdin and hands each message to the window's frame loop,
+/// which answers it with `handle` on the window's own Editor.
+pub fn listen(ctx: egui::Context) -> mpsc::Receiver<Request> {
+    let (tx, rx) = mpsc::channel::<Request>();
+    std::thread::spawn(move || {
+        let mut out = std::io::stdout().lock();
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(msg) => {
+                    let (rtx, rrx) = mpsc::channel();
+                    if tx.send((msg, rtx)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                    rrx.recv().ok().flatten()
+                }
+                Err(e) => Some(parse_error(e)),
+            };
+            if let Some(r) = reply {
+                if !write_line(&mut out, &r) {
+                    break;
+                }
+            }
+        }
+    });
+    rx
+}
+
+// ------------------------------------------------------------ in-window HTTP server
+//
+// `--mcp` needs its client to launch BrickCraft (the client owns stdin/stdout). The GUI's
+// Help > Connect AI Assistants starts this instead: a Streamable-HTTP MCP endpoint on
+// 127.0.0.1 that the running window answers, so a client can attach and detach without a
+// restart. Every request still goes through `handle`, on the window's own Editor.
+
+/// The server started from the window. One JSON-RPC message per `POST /mcp`; replies are
+/// JSON (no server-sent events), which the MCP Streamable-HTTP clients accept.
+pub struct HttpServer {
+    pub port: u16,
+    pub url: String,
+    rx: mpsc::Receiver<Request>,
+    stop: Arc<AtomicBool>,
+    wake: SocketAddr,
+}
+
+impl HttpServer {
+    /// Messages waiting for the frame loop (it answers them with `handle`).
+    pub fn try_requests(&self) -> Vec<Request> {
+        self.rx.try_iter().collect()
+    }
+
+    /// Stops accepting. Requests already handed to the window finish normally.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // The accept loop is inside `incoming`; one connection wakes it to see the flag.
+        let _ = TcpStream::connect(self.wake);
+    }
+}
+
+impl Drop for HttpServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Starts the in-window MCP server on 127.0.0.1:`port` (0 picks a free port).
+pub fn http_listen(port: u16, ctx: egui::Context) -> Result<HttpServer, String> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e}"))?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let (tx, rx) = mpsc::channel::<Request>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let session = format!("brickcraft-{}", std::process::id());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            if stop2.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(stream) = conn else { continue };
+            let (tx, ctx, session) = (tx.clone(), ctx.clone(), session.clone());
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+                serve_http(stream, tx, &ctx, &session);
+            });
+        }
+    });
+    Ok(HttpServer { port: addr.port(), url: format!("http://127.0.0.1:{}/mcp", addr.port()), rx, stop, wake: addr })
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    body: Vec<u8>,
+    /// `Origin` and `Host` headers, kept so a web page (or a rebound DNS name) cannot drive the window.
+    origin: Option<String>,
+    host: Option<String>,
+}
+
+/// Whether `host` (a bare host name or `host:port`) is this computer's loopback.
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim();
+    let name = if let Some(rest) = h.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        h.rsplit_once(':').map_or(h, |(n, _)| n)
+    };
+    matches!(name.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1")
+}
+
+/// Whether an `Origin` header names a page served from this computer (`null` and other sites are refused).
+fn is_loopback_origin(origin: &str) -> bool {
+    let o = origin.trim();
+    let rest = o.strip_prefix("http://").or_else(|| o.strip_prefix("https://"));
+    rest.is_some_and(|r| is_loopback_host(r.split('/').next().unwrap_or("")))
+}
+
+/// A request is accepted when its Host is loopback and any Origin it carries is loopback too.
+/// Programs that are not browsers (opencode, Claude Code, mcp-remote) send no Origin.
+fn request_allowed(req: &HttpRequest) -> bool {
+    req.host.as_deref().is_some_and(is_loopback_host) && req.origin.as_deref().map_or(true, is_loopback_origin)
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// One HTTP/1.1 request (headers and Content-Length body). The server closes after the reply.
+fn read_http(s: &mut TcpStream) -> Option<HttpRequest> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let head_end = loop {
+        if let Some(i) = find_bytes(&buf, b"\r\n\r\n") {
+            break i;
+        }
+        if buf.len() > 64 * 1024 {
+            return None;
+        }
+        let n = s.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]);
+    let mut lines = head.split("\r\n");
+    let mut request = lines.next()?.split_whitespace();
+    let method = request.next()?.to_string();
+    let path = request.next()?.to_string();
+    let mut length = 0usize;
+    let (mut origin, mut host) = (None, None);
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let k = k.trim();
+            if k.eq_ignore_ascii_case("content-length") {
+                length = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("host") {
+                host = Some(v.trim().to_string());
+            }
+        }
+    }
+    if length > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < length {
+        let n = s.read(&mut tmp).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(length);
+    Some(HttpRequest { method, path, body, origin, host })
+}
+
+fn http_reply(s: &mut TcpStream, status: &str, ctype: &str, body: &[u8], session: &str) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nMcp-Session-Id: {session}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(body);
+    let _ = s.flush();
+    let _ = s.shutdown(std::net::Shutdown::Both);
+}
+
+fn serve_http(mut s: TcpStream, tx: mpsc::Sender<Request>, ctx: &egui::Context, session: &str) {
+    let Some(req) = read_http(&mut s) else { return };
+    // No CORS headers are sent, and a request from another site or a rebound name is refused,
+    // so a web page the owner visits cannot call the window's tools.
+    if !request_allowed(&req) {
+        http_reply(&mut s, "403 Forbidden", "text/plain", b"BrickCraft MCP only answers this computer", session);
+        return;
+    }
+    let path = req.path.split('?').next().unwrap_or("");
+    match (req.method.as_str(), path) {
+        ("OPTIONS", _) => http_reply(&mut s, "405 Method Not Allowed", "text/plain", b"", session),
+        ("GET", "/health") => http_reply(&mut s, "200 OK", "text/plain", b"ok", session),
+        ("GET" | "DELETE", "/mcp") => http_reply(&mut s, "405 Method Not Allowed", "text/plain", b"POST JSON-RPC to /mcp", session),
+        ("POST", "/mcp") => {
+            let Ok(msg) = serde_json::from_slice::<Value>(&req.body) else {
+                let e = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "parse error" } });
+                http_reply(&mut s, "400 Bad Request", "application/json", e.to_string().as_bytes(), session);
+                return;
+            };
+            let batch = msg.is_array();
+            let msgs = match msg {
+                Value::Array(v) => v,
+                one => vec![one],
+            };
+            let mut out = Vec::new();
+            for m in msgs {
+                let (rtx, rrx) = mpsc::channel();
+                if tx.send((m, rtx)).is_err() {
+                    http_reply(&mut s, "503 Service Unavailable", "text/plain", b"BrickCraft is closing", session);
+                    return;
+                }
+                ctx.request_repaint();
+                match rrx.recv_timeout(Duration::from_secs(120)) {
+                    Ok(Some(v)) => out.push(v),
+                    Ok(None) => {}
+                    Err(_) => {
+                        http_reply(&mut s, "504 Gateway Timeout", "text/plain", b"the window did not answer", session);
+                        return;
+                    }
+                }
+            }
+            // Notifications only: 202 with no body, as Streamable HTTP asks.
+            if out.is_empty() {
+                http_reply(&mut s, "202 Accepted", "text/plain", b"", session);
+            } else if batch {
+                let body = Value::Array(out).to_string();
+                http_reply(&mut s, "200 OK", "application/json", body.as_bytes(), session);
+            } else {
+                let body = out[0].to_string();
+                http_reply(&mut s, "200 OK", "application/json", body.as_bytes(), session);
+            }
+        }
+        _ => http_reply(&mut s, "404 Not Found", "text/plain", b"BrickCraft MCP is at /mcp", session),
+    }
+}
+
+// ------------------------------------------------------------ client setup text
+
+/// One ready-to-paste setup shown in Help > Connect AI Assistants.
+pub struct ClientSetup {
+    pub client: &'static str,
+    pub transport: &'static str,
+    pub hint: &'static str,
+    pub text: String,
+}
+
+/// The setup text for the clients BrickCraft knows: opencode, Claude Code and Claude Desktop,
+/// each over stdio (`--mcp --window`) and, when `http_url` is given, over the in-window server.
+pub fn client_setups(exe: &Path, http_url: Option<&str>) -> Vec<ClientSetup> {
+    let exe = exe.to_string_lossy().to_string();
+    let local = json!({
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": { "brickcraft": { "type": "local", "command": [exe, "--mcp", "--window"], "enabled": true } }
+    });
+    let mut out = vec![ClientSetup {
+        client: "opencode",
+        transport: "stdio",
+        hint: "Put this in opencode.json (the project's, or ~/.config/opencode/opencode.json). Each session opens its own BrickCraft window.",
+        text: serde_json::to_string_pretty(&local).unwrap_or_default(),
+    }];
+    if let Some(url) = http_url {
+        let remote = json!({
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": { "brickcraft": { "type": "remote", "url": url, "enabled": true } }
+        });
+        out.push(ClientSetup {
+            client: "opencode",
+            transport: "HTTP",
+            hint: "Put this in opencode.json while the in-app server runs: it drives the window you have open.",
+            text: serde_json::to_string_pretty(&remote).unwrap_or_default(),
+        });
+    }
+    out.push(ClientSetup {
+        client: "Claude Code",
+        transport: "stdio",
+        hint: "Run in a terminal, then use /mcp in Claude Code. Every session opens its own BrickCraft window.",
+        text: format!("claude mcp add brickcraft -- \"{exe}\" --mcp --window"),
+    });
+    if let Some(url) = http_url {
+        out.push(ClientSetup {
+            client: "Claude Code",
+            transport: "HTTP",
+            hint: "Run in a terminal, then use /mcp in Claude Code: it drives this window.",
+            text: format!("claude mcp add --transport http brickcraft {url}"),
+        });
+    }
+    let desktop = json!({
+        "mcpServers": { "brickcraft": { "command": exe, "args": ["--mcp", "--window"] } }
+    });
+    out.push(ClientSetup {
+        client: "Claude Desktop",
+        transport: "stdio",
+        hint: "Merge into %APPDATA%\\Claude\\claude_desktop_config.json, then restart Claude Desktop.",
+        text: serde_json::to_string_pretty(&desktop).unwrap_or_default(),
+    });
+    if let Some(url) = http_url {
+        let bridge = json!({
+            "mcpServers": { "brickcraft": { "command": "npx", "args": ["-y", "mcp-remote", url] } }
+        });
+        out.push(ClientSetup {
+            client: "Claude Desktop",
+            transport: "HTTP",
+            hint: "Needs Node.js: mcp-remote bridges the in-app server into Claude Desktop.",
+            text: serde_json::to_string_pretty(&bridge).unwrap_or_default(),
+        });
+    }
+    out
+}
+
+/// `--headless script.json`: runs `[{"tool": ..., "args": {...}}, ...]` in order and prints each
+/// result; the exit code is 1 at the first failing step.
+pub fn run_script(path: &Path) -> i32 {
+    let steps: Value = match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return 2;
+        }
+    };
+    let Some(steps) = steps.as_array() else {
+        eprintln!("{}: expected a list of {{\"tool\": ..., \"args\": {{...}}}}", path.display());
+        return 2;
+    };
+    let mut ed = Editor::headless();
+    for (k, s) in steps.iter().enumerate() {
+        let name = s.get("tool").and_then(Value::as_str).unwrap_or("");
+        let args = s.get("args").cloned().unwrap_or(json!({}));
+        let r = tool_call(&mut ed, &json!({ "name": name, "arguments": args }));
+        for c in r["content"].as_array().into_iter().flatten() {
+            match c["type"].as_str() {
+                Some("image") => println!("[{}] {name}: picture ({} bytes of base64 PNG)", k + 1, c["data"].as_str().map(str::len).unwrap_or(0)),
+                _ => println!("[{}] {name}: {}", k + 1, c["text"].as_str().unwrap_or("")),
+            }
+        }
+        if r["isError"] == json!(true) {
+            eprintln!("step {} ({name}) failed", k + 1);
+            return 1;
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard_alphabet() {
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(base64(b""), "");
+    }
+
+    #[test]
+    fn tool_names_and_schemas_follow_the_protocol() {
+        let re_ok = |n: &str| !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        for t in tool_list() {
+            assert!(re_ok(t["name"].as_str().unwrap()), "{}", t["name"]);
+            assert_eq!(t["inputSchema"]["type"], "object");
+        }
+    }
+
+    /// Every finished or partly finished command of the original is reachable over MCP:
+    /// through run_command (and it really runs without a window), or a named tool, or it is a
+    /// window-only dialog listed with its reason.
+    #[test]
+    fn every_done_command_maps_to_mcp() {
+        use crate::commands::{Status, COMMANDS, WINDOW_ONLY};
+        let names: Vec<String> = tool_list().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        for w in WINDOW_ONLY {
+            assert!(w.1 == "window" || names.iter().any(|n| n == w.1), "{} maps to unknown tool {}", w.0, w.1);
+        }
+        let runnable = command_handlers();
+        for c in COMMANDS.iter().filter(|c| matches!(c.status, Status::Done | Status::Partial) && c.handler != "-") {
+            let listed = WINDOW_ONLY.iter().any(|w| w.0 == c.handler);
+            assert!(listed || runnable.contains(&c.handler), "{} ({}) is not reachable over MCP", c.label, c.handler);
+            if !listed {
+                let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+                ed.load_demo();
+                assert!(ed.exec(c.handler), "{} ({}) is offered to run_command but needs the window", c.label, c.handler);
+            }
+        }
+    }
+
+    #[test]
+    fn notifications_get_no_reply_and_unknown_methods_an_error() {
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        assert!(handle(&mut ed, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+        let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 7, "method": "nope" })).unwrap();
+        assert_eq!(r["error"]["code"], -32601);
+        let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "place_part", "arguments": { "part": "no-such-part" } } })).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+    }
+
+    /// The in-window HTTP transport really speaks MCP: initialize and tools/list over TCP, on
+    /// the same `handle` the window uses.
+    #[test]
+    fn http_transport_answers_mcp_requests() {
+        use std::io::{Read, Write};
+        let srv = http_listen(0, egui::Context::default()).expect("listen");
+        let port = srv.port;
+        let responder = std::thread::spawn(move || {
+            let mut ed = Editor::new(crate::ldraw::Library::new(None), None, crate::creator::Creator::new(None, None));
+            for _ in 0..2 {
+                let Ok((msg, reply)) = srv.rx.recv_timeout(Duration::from_secs(15)) else { return };
+                let _ = reply.send(handle(&mut ed, &msg));
+            }
+        });
+        let post = |body: Value| -> Value {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let text = body.to_string();
+            write!(
+                s,
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                text.len(),
+                text
+            )
+            .unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+            assert!(out.to_ascii_lowercase().contains("mcp-session-id: brickcraft-"), "{out}");
+            let (_, body) = out.split_once("\r\n\r\n").unwrap();
+            serde_json::from_str(body).unwrap()
+        };
+        let r = post(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } }));
+        assert_eq!(r["result"]["serverInfo"]["name"], "brickcraft");
+        let r = post(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+        assert!(r["result"]["tools"].as_array().unwrap().len() > 10);
+        responder.join().unwrap();
+    }
+
+    /// A web page (foreign Origin) or a rebound DNS name (foreign Host) must not reach the window.
+    #[test]
+    fn http_transport_refuses_web_pages_and_rebound_hosts() {
+        use std::io::{Read, Write};
+        let req = |host: Option<&str>, origin: Option<&str>| HttpRequest {
+            method: "POST".into(),
+            path: "/mcp".into(),
+            body: Vec::new(),
+            origin: origin.map(String::from),
+            host: host.map(String::from),
+        };
+        assert!(request_allowed(&req(Some("127.0.0.1:8765"), None)));
+        assert!(request_allowed(&req(Some("localhost:8765"), Some("http://localhost:3000"))));
+        assert!(request_allowed(&req(Some("[::1]:8765"), Some("http://[::1]:8765"))));
+        assert!(!request_allowed(&req(Some("127.0.0.1:8765"), Some("https://evil.example"))));
+        assert!(!request_allowed(&req(Some("127.0.0.1:8765"), Some("null"))));
+        assert!(!request_allowed(&req(Some("127.0.0.1:8765"), Some("http://127.0.0.1.evil.example"))));
+        assert!(!request_allowed(&req(Some("evil.example:8765"), None)));
+        assert!(!request_allowed(&req(None, None)));
+
+        let srv = http_listen(0, egui::Context::default()).expect("listen");
+        for (host, origin) in [("127.0.0.1", Some("https://evil.example")), ("rebind.evil.example", None)] {
+            let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+            let origin_line = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+            write!(s, "POST /mcp HTTP/1.1\r\nHost: {host}\r\n{origin_line}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+            assert!(!out.to_ascii_lowercase().contains("access-control-allow-origin"), "{out}");
+        }
+        assert!(srv.try_requests().is_empty(), "a refused request reached the window");
+    }
+
+    #[test]
+    fn client_setups_are_valid_json_and_cover_every_client() {
+        for (url, n) in [(None, 3), (Some("http://127.0.0.1:8765/mcp"), 6)] {
+            let setups = client_setups(Path::new(r"C:\Apps\brickcraft.exe"), url);
+            assert_eq!(setups.len(), n);
+            for s in &setups {
+                if s.text.trim_start().starts_with('{') {
+                    serde_json::from_str::<Value>(&s.text).unwrap_or_else(|e| panic!("{} {}: {e}", s.client, s.transport));
+                }
+            }
+            assert!(setups.iter().any(|s| s.client == "opencode"));
+            assert!(setups.iter().any(|s| s.client == "Claude Code"));
+            assert!(setups.iter().any(|s| s.client == "Claude Desktop"));
+        }
+    }
+}

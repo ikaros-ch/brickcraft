@@ -1,0 +1,2578 @@
+//! BrickCraft: an open-source common-bricks CAD and building-instructions editor.
+
+mod b64;
+mod builtin;
+mod clutch;
+mod colorcheck;
+mod commands;
+mod creator;
+mod export;
+mod designer;
+mod editor;
+mod features;
+mod iofile;
+mod ins;
+mod insextra;
+mod lxf;
+mod mcp;
+mod measure;
+mod pagedesign;
+mod palette;
+mod pathtrace;
+mod ldraw;
+mod refimg;
+mod render;
+mod roundtrip;
+mod sculpt;
+mod selftest;
+mod splitmerge;
+mod splittable;
+mod steplist;
+mod studiopal;
+mod tools;
+mod tutorial;
+mod icons;
+mod setup;
+mod update;
+mod welcome;
+mod xml;
+
+use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Vec2 as EVec2};
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use iofile::IoFile;
+use ldraw::*;
+use render::{Gpu, Look};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+
+pub const APP_NAME: &str = "BrickCraft";
+const BG: [f32; 3] = [0.93, 0.94, 0.96];
+const BG_DARK: [f32; 3] = [0.165, 0.172, 0.188];
+pub const STUD: f32 = 20.0;
+pub const PLATE: f32 = 8.0;
+pub const BRICK: f32 = 24.0;
+pub const SNAP_RADIUS_PX: f32 = 28.0;
+/// A dragged pin/axle (or hole) is turned onto a hole's (or shaft's) axis when the two axes are
+/// within 45.57° of each other, either way round: cos 45.57°. The angle is the one Studio uses.
+pub const SHAFT_TURN_COS: f32 = 0.6999;
+pub const ORBIT_RAD_PER_PX: f32 = 0.008;
+pub const ZOOM_PER_SCROLL: f32 = 0.0015;
+pub const UNDO_LIMIT: usize = 200;
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Mode {
+    Build,
+    Instructions,
+    /// The part-making workspace (like PartDesigner).
+    Creator,
+}
+
+pub struct Drag {
+    line: usize,
+    start_doc: Document,
+    start: Vec<(usize, Mat4)>,
+    grab_local: Vec3,
+    moved: bool,
+}
+
+#[derive(Default)]
+pub struct HudSeen {
+    pub steps_panel: bool,
+    pub parts_rows: usize,
+    pub warnings_panel: bool,
+    pub palette_items: usize,
+    pub status_bar: bool,
+    pub viewport: bool,
+}
+
+pub struct App {
+    /// The window-free editing core: everything the window and the MCP server both drive.
+    pub ed: editor::Editor,
+    gpu: Option<Gpu>,
+    scans: Vec<mpsc::Receiver<(Vec<Entry>, bool)>>,
+    /// How many parts each open group shows (grows with "Show more").
+    cat_limit: HashMap<String, usize>,
+    search: String,
+    /// The palette's chosen palette, tab and category (Studio's layout).
+    pub pal: PalView,
+    thumbs: HashMap<(String, u32), egui::TextureHandle>,
+    thumb_budget: u32,
+    drag: Option<Drag>,
+    pub frames: u64,
+    shot: Option<PathBuf>,
+    shot_img: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
+    shot_sent: bool,
+    pub selftest: Option<selftest::SelfTest>,
+    pub hud: HudSeen,
+    confirm_close: bool,
+    allow_close: bool,
+    show_help: bool,
+    show_about: bool,
+    show_debug: bool,
+    /// Help > Check for Updates.
+    pub upd: update::UpdateUi,
+    /// File > Render Image, Photo Realistic.
+    pub photo: pathtrace::PhotoUi,
+    /// File > Import > 3D model: the chosen file and the options being set.
+    pub sculpt_dlg: Option<(PathBuf, sculpt::Opts)>,
+    logo: Option<egui::TextureHandle>,
+    splash: Option<Splash>,
+    /// Ground, panels, full screen (View menu).
+    pub view: commands::ViewFlags,
+    /// The palette shows colours instead of parts (its Colors tab).
+    pub palette_colors: bool,
+    /// Dark theme (default) or light; remembered in settings.
+    pub dark: bool,
+    /// The Step List's folded-open steps, search and picked steps.
+    pub steplist: steplist::StepListState,
+    /// The Instruction Maker's page designer (selected page and box, the page picture).
+    pub pd: pagedesign::PageDesign,
+    /// The welcome screen (at start and Help > Welcome to BrickCraft).
+    pub welcome: welcome::Welcome,
+    /// Reference image pictures, by name and size.
+    pub refimg_tex: HashMap<String, egui::TextureHandle>,
+    /// Extra 3D views beside the main one (View > Add Viewport), and the mesh they all draw.
+    pub views: Vec<ExtraView>,
+    /// Model > Add Selected Bricks to Palette Folder: the folder name being typed.
+    folder_prompt: Option<String>,
+    /// View > Expand or Collapse All Buckets: applied to every palette group next frame.
+    buckets: Option<bool>,
+    buckets_open: bool,
+    last_mesh: Option<Arc<render::Mesh>>,
+    mesh_gen: u64,
+    /// `--mcp --window`: tool calls arriving from stdin, answered in the frame loop.
+    mcp: Option<mpsc::Receiver<mcp::Request>>,
+    /// Help > Connect AI Assistants: the in-window Streamable-HTTP MCP server and client setup.
+    show_mcp: bool,
+    mcp_http: Option<mcp::HttpServer>,
+    mcp_port: u16,
+    mcp_port_text: String,
+    mcp_tab: usize,
+}
+
+/// Whether a palette entry matches a search: every word of the query is in its file name,
+/// description or category, ignoring case and spaces ("2x4" finds "Brick 2 x 4").
+pub fn catalogue_match(e: &Entry, q: &str) -> bool {
+    let hay = format!("{} {} {}", e.0, e.1, e.2).to_lowercase();
+    let squeezed: String = hay.chars().filter(|c| !c.is_whitespace()).collect();
+    q.split_whitespace().all(|w| hay.contains(&w.to_lowercase()) || squeezed.contains(&w.to_lowercase()))
+}
+
+/// What the part palette shows: which palette, BL Categories or Shapes, the picked category
+/// (and sub category), the categories folded open in its list, and the grouped tiles.
+#[derive(Default)]
+pub struct PalView {
+    pub name: String,
+    pub bl: bool,
+    pub cat: Option<(String, Option<String>)>,
+    pub open: HashSet<String>,
+    cache: Option<(String, Arc<Vec<studiopal::Group>>)>,
+}
+
+/// What a click on a category row hit.
+enum RowClick {
+    Arrow,
+    Row,
+}
+
+/// A palette entry: (file name, description, category).
+pub type Entry = (String, String, String);
+
+/// `BRICKCRAFT_DATA_DIR` moves settings and Brick Creator parts elsewhere (tests and scripted
+/// runs use it so they never touch the person's own).
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("BRICKCRAFT_DATA_DIR").map(PathBuf::from)
+}
+
+fn settings_path() -> Option<PathBuf> {
+    if let Some(d) = data_dir() {
+        return Some(d.join("settings.json"));
+    }
+    std::env::var("APPDATA").or_else(|_| std::env::var("HOME")).ok().map(|d| Path::new(&d).join("brickcraft").join("settings.json"))
+}
+
+fn load_settings() -> serde_json::Value {
+    settings_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::json!({}))
+}
+
+fn save_settings(v: &serde_json::Value) {
+    if let Some(p) = settings_path() {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, serde_json::to_vec_pretty(v).unwrap_or_default());
+    }
+}
+
+/// Part list of an LDraw-style folder (parts/ and UnOfficial/parts/): (file name, description).
+/// Read where it is, never copied. The list is cached in the settings folder, keyed by the
+/// folder and its modification times, so later starts fill the palette at once.
+fn scan_library(root: PathBuf) -> Vec<Entry> {
+    let dirs: Vec<PathBuf> = ["parts", "UnOfficial/parts", "unofficial/parts"].iter().map(|d| root.join(d)).filter(|d| d.is_dir()).collect();
+    let stamp: String = dirs
+        .iter()
+        .map(|d| std::fs::metadata(d).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("|");
+    let index = settings_path().map(|p| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        root.to_string_lossy().to_lowercase().hash(&mut h);
+        p.with_file_name(format!("parts-index2-{:016x}.json", h.finish()))
+    });
+    if let Some(cached) = index.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+        if cached["stamp"].as_str() == Some(stamp.as_str()) {
+            if let Ok(v) = serde_json::from_value::<Vec<Entry>>(cached["parts"].clone()) {
+                return v;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for dir in &dirs {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if !name.ends_with(".dat") || !seen.insert(name.clone()) {
+                continue;
+            }
+            // Only the header is needed; some custom parts are megabytes long.
+            let mut head = Vec::new();
+            if let Ok(f) = std::fs::File::open(e.path()) {
+                use std::io::Read;
+                let _ = f.take(8192).read_to_end(&mut head);
+            }
+            let (desc, cat) = part_header(&String::from_utf8_lossy(&head), &name);
+            if desc.starts_with('~') || desc.starts_with('=') || desc.starts_with('_') || desc.starts_with("Moved") {
+                continue;
+            }
+            out.push((name, desc, cat));
+        }
+    }
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    if let Some(p) = index {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, serde_json::to_vec(&serde_json::json!({"stamp": stamp, "parts": out})).unwrap_or_default());
+    }
+    out
+}
+
+/// Description and category from an LDraw part header: the first plain `0` comment (skipping
+/// `0 FILE`, `0 Name:` and the like), and `0 !CATEGORY` if present, else the description's
+/// first word (the LDraw library's own rule).
+pub fn part_header(text: &str, name: &str) -> (String, String) {
+    let mut desc = String::new();
+    let mut cat = None;
+    for l in text.lines().take(60) {
+        let t = l.trim_start_matches('\u{feff}').trim();
+        let Some(rest) = t.strip_prefix('0') else {
+            if t.is_empty() {
+                continue;
+            }
+            break;
+        };
+        let rest = rest.trim();
+        if let Some(c) = rest.strip_prefix("!CATEGORY") {
+            cat = Some(c.trim().to_string());
+        } else if desc.is_empty()
+            && !rest.is_empty()
+            && !rest.starts_with('!')
+            && !rest.starts_with("//")
+            && !["FILE", "Name:", "Author:", "BFC", "NOFILE"].iter().any(|k| rest.starts_with(k))
+        {
+            desc = rest.to_string();
+        }
+    }
+    if desc.is_empty() {
+        desc = name.trim_end_matches(".dat").to_string();
+    }
+    let cat = cat.unwrap_or_else(|| desc.trim_start_matches(['~', '_', '|', '=']).split_whitespace().next().unwrap_or("Other").to_string());
+    (desc, cat)
+}
+
+/// Scan a parts folder in the background; `custom` lists go under the Custom category.
+fn spawn_scan(ctx: &egui::Context, root: PathBuf, custom: bool) -> mpsc::Receiver<(Vec<Entry>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send((scan_library(root), custom));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// Dark theme close to Studio's look: near-black panels, light grey text, one blue accent.
+pub fn apply_theme(ctx: &egui::Context, dark: bool) {
+    if !dark {
+        ctx.set_visuals(egui::Visuals::light());
+        return;
+    }
+    let mut v = egui::Visuals::dark();
+    let accent = Color32::from_rgb(47, 133, 255);
+    v.panel_fill = Color32::from_rgb(30, 31, 34);
+    v.window_fill = Color32::from_rgb(36, 37, 41);
+    v.extreme_bg_color = Color32::from_rgb(22, 23, 25);
+    v.faint_bg_color = Color32::from_rgb(40, 41, 45);
+    v.override_text_color = Some(Color32::from_rgb(212, 214, 218));
+    v.selection.bg_fill = accent;
+    v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+    v.hyperlink_color = Color32::from_rgb(110, 170, 255);
+    v.widgets.noninteractive.bg_fill = Color32::from_rgb(30, 31, 34);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 45, 50);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(44, 45, 50);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(58, 60, 66);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(58, 60, 66);
+    v.widgets.active.weak_bg_fill = accent;
+    v.widgets.active.bg_fill = accent;
+    ctx.set_visuals(v);
+}
+
+fn rgba(c: Colour) -> Color32 {
+    Color32::from_rgb(c.rgba[0], c.rgba[1], c.rgba[2])
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>, shot: Option<PathBuf>, selftest: Option<PathBuf>, splash: bool, mcp: bool) -> App {
+        // The splash never runs in the automated modes, so their pictures and results don't change.
+        let splash = (splash && shot.is_none() && selftest.is_none()).then(|| Splash::start(&cc.egui_ctx));
+        let settings = load_settings();
+        let dark = settings.get("theme").and_then(|v| v.as_str()) != Some("light");
+        let mcp_port = settings.get("mcp_port").and_then(|v| v.as_u64()).filter(|p| (1024..=65535).contains(p)).unwrap_or(8765) as u16;
+        apply_theme(&cc.egui_ctx, dark);
+        let configured = settings.get("ldraw").and_then(|v| v.as_str()).map(PathBuf::from);
+        let configured_custom = settings.get("custom_parts").and_then(|v| v.as_str()).map(PathBuf::from);
+        // Studio's bundled library and the person's Stud.io custom parts are fallbacks for
+        // real sessions only; automated checks (screenshot, self-test) never look in them.
+        let allow_pc = shot.is_none() && selftest.is_none();
+        let welcome_now = allow_pc && !mcp && file.is_none() && welcome::on_start();
+        let root = find_ldraw_dir(configured.as_deref(), allow_pc);
+        let custom_root = find_custom_parts_dir(configured_custom.as_deref(), allow_pc);
+        let mut scans = Vec::new();
+        if let Some(r) = root.clone() {
+            scans.push(spawn_scan(&cc.egui_ctx, r, false));
+        }
+        if let Some(r) = custom_root.clone() {
+            scans.push(spawn_scan(&cc.egui_ctx, r, true));
+        }
+        let mut lib = Library::new(root);
+        lib.set_custom_root(custom_root);
+        // Parts made in the Brick Creator. Automated checks start without the person's folder
+        // (the self-test points it at a temporary one).
+        let designer_root = if allow_pc { designer::default_designer_dir() } else { None };
+        lib.designer_root = designer_root.clone();
+        let mut app = App {
+            ed: editor::Editor::new(lib, designer_root.clone(), creator::Creator::new(allow_pc.then(creator::find_pd_root).flatten(), find_custom_parts_dir(None, allow_pc))),
+            gpu: None,
+            scans,
+            cat_limit: HashMap::new(),
+            search: String::new(),
+            pal: PalView { name: studiopal::MAIN.into(), ..Default::default() },
+            thumbs: HashMap::new(),
+            thumb_budget: 6,
+            drag: None,
+            frames: 0,
+            shot,
+            shot_img: Arc::new(Mutex::new(None)),
+            shot_sent: false,
+            selftest: selftest.map(selftest::SelfTest::new),
+            hud: HudSeen::default(),
+            confirm_close: false,
+            allow_close: false,
+            show_help: false,
+            show_about: false,
+            show_debug: false,
+            upd: Default::default(),
+            photo: Default::default(),
+            sculpt_dlg: None,
+            logo: None,
+            splash,
+            // PartDesigner's primitives and Studio's custom parts folder: real sessions only.
+            view: commands::ViewFlags::default(),
+            palette_colors: false,
+            dark,
+            steplist: Default::default(),
+            pd: Default::default(),
+            welcome: welcome::Welcome::start(welcome_now),
+            refimg_tex: HashMap::new(),
+            views: Vec::new(),
+            folder_prompt: None,
+            buckets: None,
+            buckets_open: true,
+            last_mesh: None,
+            mesh_gen: 0,
+            mcp: mcp.then(|| mcp::listen(cc.egui_ctx.clone())),
+            show_mcp: false,
+            mcp_http: None,
+            mcp_port,
+            mcp_port_text: mcp_port.to_string(),
+            mcp_tab: 0,
+        };
+        app.refresh_designer_entries();
+        if allow_pc {
+            app.ed.load_palette_lists();
+            // Remembered from Help > Connect AI Assistants. Never in screenshot/self-test runs,
+            // and not on top of a stdio server the client already started.
+            if !mcp && settings.get("mcp_server").and_then(|v| v.as_bool()).unwrap_or(false) {
+                app.mcp_start(&cc.egui_ctx);
+            }
+        }
+        match file {
+            Some(f) => app.open(&f),
+            None => app.load_demo(),
+        }
+        if app.lib.root.is_none() {
+            app.status = "No parts library found: using the built-in starter parts. Choose one in Edit > Preferences.".into();
+        }
+        app
+    }
+
+
+
+
+    // ------------------------------------------------------------ document state
+
+
+
+
+
+
+
+
+
+
+
+
+    // ------------------------------------------------------------ files
+
+    pub fn open(&mut self, path: &Path) {
+        match self.load_file(path) {
+            Ok(()) => {
+                self.remember_recent(path);
+                self.status = format!("Opened {}", path.display());
+            }
+            Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
+        }
+    }
+
+
+
+
+    fn save(&mut self, save_as: bool) {
+        let target = match (&self.path, save_as) {
+            (Some(p), false) => Some(p.clone()),
+            _ => rfd::FileDialog::new()
+                .set_file_name(format!("{}.io", self.title))
+                .add_filter("BrickCraft model (.io)", &["io"])
+                .add_filter("LDraw model", &["ldr", "mpd"])
+                .save_file(),
+        };
+        if let Some(p) = target {
+            self.status = match self.save_to(&p) {
+                Ok(()) => {
+                    self.remember_recent(&p);
+                    format!("Saved {}", p.display())
+                }
+                Err(e) => format!("Could not save: {e}"),
+            };
+        }
+    }
+
+    fn open_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("Models", &["io", "ldr", "mpd", "dat", "lxf", "lxfml", "mo"])
+            .add_filter("BrickCraft model (.io)", &["io"])
+            .add_filter("LDraw model", &["ldr", "mpd", "dat"])
+            .pick_file()
+        {
+            self.open(&p);
+        }
+    }
+
+    fn export_pdf(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().set_file_name(format!("{} instructions.pdf", self.title)).add_filter("PDF", &["pdf"]).save_file() {
+            let ed = &mut self.ed;
+            ed.status = match export::export_instructions(&mut ed.lib, &ed.doc, &ed.ins, &ed.title, &p) {
+                Ok(n) => format!("Exported {n} pages to {}", p.display()),
+                Err(e) => format!("PDF export failed: {e}"),
+            };
+        }
+    }
+
+    // ------------------------------------------------------------ editing
+
+
+
+
+
+
+
+
+
+
+
+
+    // ------------------------------------------------------------ picking & snapping
+
+
+
+
+
+
+
+    // ------------------------------------------------------------ viewport
+
+
+    fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        let rect = ui.available_rect_before_wrap();
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.view_rect = rect;
+        self.hud.viewport = true;
+        let editing = self.mode == Mode::Build;
+
+        // Camera: right-drag orbit (the model turns with the mouse), middle-drag (or
+        // shift+right) pan, wheel zoom.
+        let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        if resp.dragged_by(egui::PointerButton::Secondary) && !shift {
+            let d = resp.drag_delta();
+            self.orbit(d.x, d.y);
+        }
+        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) && shift {
+            let d = resp.drag_delta();
+            self.cam.pan(d.x, d.y, rect.height());
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.cam.dist = (self.cam.dist * (1.0 - scroll * ZOOM_PER_SCROLL)).clamp(20.0, 20000.0);
+            }
+        }
+
+        let hover = resp.hover_pos();
+        if editing {
+            self.view_input(&resp, hover, shift, ctrl);
+            // Right click (not a drag): select what's under the mouse, then the original's menu.
+            if resp.secondary_clicked() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let (o, d) = self.ray_at(p);
+                    let hit = self.pick(o, d);
+                    self.features.menu_at = hit.map(|h| h.2).or_else(|| (d.y.abs() > 1e-6).then(|| o + d * (-o.y / d.y)));
+                    if let Some((line, _, _)) = hit {
+                        if !self.selection.contains(&line) {
+                            self.selection = vec![line];
+                            self.mesh_dirty = true;
+                        }
+                    }
+                }
+            }
+            resp.context_menu(|ui| self.viewport_menu(ui));
+        }
+
+        // Render
+        let items = if self.mesh_dirty { Some(self.view_items()) } else { None };
+        if let Some(rs) = frame.wgpu_render_state() {
+            if let Some(items) = items {
+                let mut mesh = render::build_mesh(&mut self.lib, &items, true);
+                if self.view.ground {
+                    render::add_ground_grid(&mut mesh, 24, if self.dark { [0.27, 0.28, 0.31, 1.0] } else { [0.78, 0.80, 0.84, 1.0] });
+                }
+                self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload(rs, &mesh);
+                self.mesh_dirty = false;
+                if !self.views.is_empty() {
+                    self.last_mesh = Some(Arc::new(mesh));
+                    self.mesh_gen += 1;
+                }
+            }
+            let ppp = ui.ctx().pixels_per_point();
+            let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
+            let vp = self.cam.view_proj(self.aspect());
+            let gpu = self.gpu.get_or_insert_with(|| Gpu::new(rs));
+            let id = gpu.render(rs, size, vp, if self.dark { BG_DARK } else { BG });
+            ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        self.draw_reference_images(ui, rect);
+
+        // Overlays
+        let painter = ui.painter_at(rect);
+        if self.mode == Mode::Instructions {
+            self.instruction_overlay(ui, rect);
+        } else {
+            let text = ui.visuals().text_color();
+            let n = self.step_count();
+            let label = if self.all_steps { format!("All {n} steps") } else { format!("Step {} / {}", self.step + 1, n.max(self.step + 1)) };
+            painter.text(rect.left_top() + EVec2::new(12.0, 10.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(18.0), text);
+            let hint = if self.placing.is_some() {
+                "Click to place  |  R / T rotate  |  right-click or Esc to stop"
+            } else {
+                "Left: select / drag to move  |  Drag on empty space: box select  |  Right-click: menu  |  Right-drag: orbit  |  Middle-drag: pan  |  Wheel: zoom  |  Arrows, PgUp/PgDn: move  |  R / T: rotate"
+            };
+            painter.text(rect.left_bottom() + EVec2::new(12.0, -10.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(12.0), text.gamma_multiply(0.75));
+            self.draw_tipping(&painter);
+            self.draw_handles(&painter);
+            self.draw_measure(&painter);
+            if let (Some(a), Some(b)) = (self.tools.box_start, hover) {
+                let r = Rect::from_two_pos(a, b);
+                let accent = ui.visuals().selection.bg_fill;
+                painter.rect_filled(r, 0.0, accent.gamma_multiply(0.15));
+                painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+            }
+            if self.tools.tool == tools::Tool::Connect {
+                let first = self.tools.connect_first.map(|f| f.1.pos);
+                for (_, c) in self.visible_connectors() {
+                    if let Some((sp, _)) = self.to_screen(c.pos) {
+                        let col = match c.kind {
+                            ConnKind::Stud => Color32::from_rgb(250, 200, 20),
+                            ConnKind::AntiStud => Color32::from_rgb(60, 150, 255),
+                            ConnKind::Pin | ConnKind::Axle | ConnKind::Bar => Color32::from_rgb(70, 210, 90),
+                            ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip => Color32::from_rgb(190, 90, 230),
+                            ConnKind::Hinge | ConnKind::Joint(..) => Color32::from_rgb(240, 120, 40),
+                        };
+                        painter.circle_filled(sp, 3.5, col);
+                        if first.is_some_and(|f| f.distance(c.pos) < 0.01) {
+                            painter.circle_stroke(sp, 8.0, egui::Stroke::new(2.0, Color32::WHITE));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn instruction_overlay(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let painter = ui.painter_at(rect);
+        let text = ui.visuals().text_color();
+        painter.text(rect.left_top() + EVec2::new(16.0, 8.0), egui::Align2::LEFT_TOP, format!("{}", self.step + 1), egui::FontId::proportional(44.0), text);
+        let mut new: BTreeMap<(String, u32), usize> = BTreeMap::new();
+        for i in self.instances.iter().filter(|i| i.step == self.step) {
+            *new.entry((i.name.clone(), i.color)).or_default() += 1;
+        }
+        let n = new.len().clamp(1, 8);
+        let rows = new.len().div_ceil(8).max(1);
+        let box_rect = Rect::from_min_size(rect.left_top() + EVec2::new(80.0, 14.0), EVec2::new(n as f32 * 70.0 + 10.0, rows as f32 * 80.0 + 6.0));
+        let (fill, edge) = if self.dark { (Color32::from_rgb(44, 45, 50), Color32::from_rgb(90, 95, 105)) } else { (Color32::from_rgb(237, 242, 252), Color32::from_rgb(150, 165, 190)) };
+        painter.rect_filled(box_rect, 6.0, fill);
+        painter.rect_stroke(box_rect, 6.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        let ctx = ui.ctx().clone();
+        for (k, ((name, color), count)) in new.iter().enumerate() {
+            let (r, c) = (k / 8, k % 8);
+            let at = box_rect.min + EVec2::new(8.0 + c as f32 * 70.0, 4.0 + r as f32 * 80.0);
+            if let Some(t) = self.thumb(&ctx, name, *color) {
+                painter.image(t.id(), Rect::from_min_size(at, EVec2::splat(60.0)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            painter.text(at + EVec2::new(2.0, 62.0), egui::Align2::LEFT_TOP, format!("{count}x"), egui::FontId::proportional(13.0), text);
+        }
+    }
+
+    fn thumb(&mut self, ctx: &egui::Context, name: &str, color: u32) -> Option<egui::TextureHandle> {
+        for n in std::mem::take(&mut self.ed.stale_thumbs) {
+            self.thumbs.retain(|k, _| k.0 != n);
+        }
+        let key = (name.to_lowercase(), color);
+        if let Some(t) = self.thumbs.get(&key) {
+            return Some(t.clone());
+        }
+        // A few new pictures per frame keeps scrolling a big library smooth.
+        if self.thumb_budget == 0 {
+            ctx.request_repaint();
+            return None;
+        }
+        self.thumb_budget -= 1;
+        let img = export::part_picture(&mut self.ed.lib, name, color, 72, if self.dark { [44, 45, 50] } else { [246, 247, 250] });
+        let ci = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
+        let t = ctx.load_texture(format!("thumb-{}-{}", key.0, color), ci, egui::TextureOptions::LINEAR);
+        self.thumbs.insert(key, t.clone());
+        Some(t)
+    }
+
+    // ------------------------------------------------------------ panels
+
+    /// The logo (embedded icon256.png) as an egui texture, loaded once.
+    fn logo_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+        self.logo
+            .get_or_insert_with(|| {
+                let i = icon_data();
+                let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+                ctx.load_texture("logo", img, egui::TextureOptions::LINEAR)
+            })
+            .clone()
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        self.studio_menus(ui);
+        self.toolbar(ui);
+        ui.separator();
+        ui.horizontal(|ui| {
+            let logo = self.logo_texture(ui.ctx());
+            if ui.add(egui::Image::new(&logo).fit_to_exact_size(EVec2::splat(24.0)).sense(Sense::click())).on_hover_text("About").clicked() {
+                self.show_about = true;
+            }
+            ui.selectable_value(&mut self.mode, Mode::Build, egui::RichText::new("Build").size(15.0));
+            ui.selectable_value(&mut self.mode, Mode::Instructions, egui::RichText::new("Instructions").size(15.0));
+            ui.selectable_value(&mut self.mode, Mode::Creator, egui::RichText::new("Brick Creator").size(15.0)).on_hover_text("Make your own parts (like PartDesigner)");
+            ui.separator();
+            let n = self.step_count();
+            if ui.button("|<").on_hover_text("First step").clicked() {
+                self.all_steps = false;
+                self.step = 0;
+                self.mesh_dirty = true;
+            }
+            if ui.button("<").on_hover_text("Previous step").clicked() {
+                if self.all_steps {
+                    self.step = n - 1;
+                }
+                self.all_steps = false;
+                self.step = self.step.saturating_sub(1);
+                self.mesh_dirty = true;
+            }
+            ui.label(if self.all_steps && self.mode == Mode::Build { format!("All steps ({n})") } else { format!("Step {} / {}", self.step + 1, n.max(self.step + 1)) });
+            if ui.button(">").on_hover_text("Next step").clicked() {
+                self.all_steps = false;
+                self.step = (self.step + 1).min(n.max(self.step + 1) - 1);
+                self.mesh_dirty = true;
+            }
+            if ui.button(">|").on_hover_text("Last step").clicked() {
+                self.all_steps = false;
+                self.step = n - 1;
+                self.mesh_dirty = true;
+            }
+            if self.mode == Mode::Build && ui.button("+ New step").clicked() {
+                self.new_step();
+            }
+            self.play_button(ui);
+            ui.separator();
+            let subs = self.doc.submodels();
+            if subs.len() > 1 {
+                let cur = subs[self.model.min(subs.len() - 1)].name.clone();
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("submodel").selected_text(format!("Model: {cur}")).show_ui(ui, |ui| {
+                    for (k, s) in subs.iter().enumerate() {
+                        if ui.selectable_label(k == self.model, if s.name.is_empty() { "(main)" } else { &s.name }).clicked() {
+                            pick = Some(k);
+                        }
+                    }
+                });
+                if let Some(k) = pick {
+                    self.model = k;
+                    self.selection.clear();
+                    self.refresh();
+                    self.step = self.step_count() - 1;
+                    self.fit_view();
+                }
+                ui.separator();
+            }
+            if self.mode == Mode::Instructions && ui.button("Export PDF…").clicked() {
+                self.export_pdf();
+            }
+        });
+    }
+
+    /// Fixed-size part tiles that wrap to the panel width (they never widen the panel): the
+    /// picture in the tile's colour (or the current one), the name under it and, for set
+    /// palettes, how many the set has ("4x").
+    fn part_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, items: &[studiopal::Item]) {
+        let accent = ui.visuals().selection.bg_fill;
+        let tile_bg = ui.visuals().widgets.inactive.weak_bg_fill;
+        let hover_bg = ui.visuals().widgets.hovered.weak_bg_fill;
+        let text = ui.visuals().text_color();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = EVec2::splat(4.0);
+            for it in items {
+                let (name, desc) = (&it.part, &it.desc);
+                let (tile, resp) = ui.allocate_exact_size(EVec2::new(76.0, 88.0), Sense::click());
+                let rect = Rect::from_min_size(tile.min + EVec2::new(6.0, 2.0), EVec2::splat(64.0));
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let colour = it.colour.unwrap_or(self.cur_color);
+                let selected = self.placing.as_deref() == Some(name.as_str()) && it.colour.is_none_or(|c| c == self.cur_color);
+                let bg = if selected { accent } else if resp.hovered() { hover_bg } else { tile_bg };
+                ui.painter().rect_filled(tile, 4.0, bg);
+                let short: String = if desc.chars().count() > 12 { desc.chars().take(11).collect::<String>() + "…" } else { desc.clone() };
+                ui.painter().text(Pos2::new(tile.center().x, tile.bottom() - 10.0), egui::Align2::CENTER_CENTER, short, egui::FontId::proportional(10.5), if selected { Color32::WHITE } else { text });
+                match self.thumb(ctx, name, colour) {
+                    Some(t) => {
+                        ui.painter().image(t.id(), rect.shrink(3.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        let label: String = name.trim_end_matches(".dat").chars().take(9).collect();
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.0), text);
+                    }
+                }
+                if let Some(q) = it.qty {
+                    ui.painter().text(tile.right_top() + EVec2::new(-4.0, 3.0), egui::Align2::RIGHT_TOP, format!("{q}x"), egui::FontId::proportional(11.0), text);
+                }
+                let tip = match it.colour {
+                    Some(c) => format!("{desc}\n{name}\n{}", self.lib.colours.name(c)),
+                    None => format!("{desc}\n{name}"),
+                };
+                if resp.on_hover_text(tip).clicked() {
+                    if let Some(c) = it.colour {
+                        self.cur_color = c;
+                    }
+                    if self.tools.replace_mode {
+                        self.replace_selection(name);
+                        continue;
+                    }
+                    self.placing = Some(name.clone());
+                    self.mode = Mode::Build;
+                    self.selection.clear();
+                    self.mesh_dirty = true;
+                    self.status = format!("Placing {desc}: click in the scene, Esc to stop");
+                }
+            }
+        });
+    }
+
+    /// The part palette, laid out like Studio's: INSERT / REPLACE, the palette dropdown
+    /// (Main, New Parts, Custom Parts, contest and set palettes, palette folders), the tabs
+    /// Shapes / BL Categories / Colors, the category list, the search box, then the tiles
+    /// under one heading per category.
+    fn palette(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let insert = !self.tools.replace_mode;
+            if ui.selectable_label(insert, egui::RichText::new("INSERT").strong()).on_hover_text("Click a part to place it").clicked() {
+                self.tools.replace_mode = false;
+            }
+            if ui.selectable_label(!insert, egui::RichText::new("REPLACE").strong()).on_hover_text("Click a part to put it in place of the selected parts").clicked() {
+                self.tools.replace_mode = true;
+                self.status = if self.selection.is_empty() { "Replace: select parts in the model, then click the new part here".into() } else { "Replace: click the new part".into() };
+            }
+        });
+        // The palette dropdown.
+        let names = self.ed.palette_names();
+        if !names.iter().any(|n| n.0 == self.pal.name) {
+            self.pal.name = studiopal::MAIN.into();
+        }
+        ui.horizontal(|ui| {
+            let folder = self.pal.name.strip_prefix(studiopal::FOLDER).map(String::from);
+            let w = (ui.available_width() - if folder.is_some() { 64.0 } else { 8.0 }).max(80.0);
+            let mut pick = None;
+            egui::ComboBox::from_id_salt("palette-choice").width(w).truncate().selected_text(&self.pal.name).show_ui(ui, |ui| {
+                let mut section = 0;
+                for (n, s) in &names {
+                    if *s != section {
+                        ui.separator();
+                        section = *s;
+                    }
+                    if ui.selectable_label(*n == self.pal.name, n).clicked() {
+                        pick = Some(n.clone());
+                    }
+                }
+                ui.separator();
+                if ui.selectable_label(false, "+ Add Palette…").on_hover_text("A palette folder with the selected bricks").clicked() {
+                    self.folder_prompt = Some(String::new());
+                }
+            });
+            if let Some(p) = pick {
+                self.pal.name = p;
+                self.pal.cat = None;
+            }
+            if let Some(f) = folder {
+                if ui.small_button("Delete").on_hover_text("Delete this palette folder").clicked() {
+                    let _ = self.ed.remove_from_folder(&f, None);
+                    self.pal.name = studiopal::MAIN.into();
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let (shapes, bl) = (!self.palette_colors && !self.pal.bl, !self.palette_colors && self.pal.bl);
+            if ui.selectable_label(shapes, "Shapes").clicked() && !shapes {
+                (self.palette_colors, self.pal.bl, self.pal.cat) = (false, false, None);
+            }
+            if ui.selectable_label(bl, "BL Categories").clicked() && !bl {
+                (self.palette_colors, self.pal.bl, self.pal.cat) = (false, true, None);
+            }
+            if ui.selectable_label(self.palette_colors, "Colors").clicked() {
+                self.palette_colors = true;
+            }
+        });
+        ui.separator();
+        if self.palette_colors {
+            self.colour_grid(ui);
+            self.hud.palette_items = self.catalogue.len();
+            return;
+        }
+        // The palette's tiles under their headings, worked out again only when something changes.
+        let q = self.search.to_lowercase();
+        let key = format!("{}|{}|{}|{}|{q}", self.pal.name, self.pal.bl, self.catalogue.len(), self.palette_folders.iter().map(|f| f.1.len() + 1).sum::<usize>());
+        if self.pal.cache.as_ref().is_none_or(|c| c.0 != key) {
+            let mut items = self.ed.palette_items(&self.pal.name).unwrap_or_default();
+            if !q.is_empty() {
+                items.retain(|it| catalogue_match(&(it.part.clone(), it.desc.clone(), String::new()), &q));
+            }
+            let groups = self.ed.group_palette(&items, self.pal.bl);
+            self.pal.cache = Some((key, Arc::new(groups)));
+        }
+        let groups = self.pal.cache.as_ref().unwrap().1.clone();
+        if self.pal.cat.as_ref().is_some_and(|c| !groups.iter().any(|g| g.name == c.0)) {
+            self.pal.cat = None;
+        }
+        let ctx = ui.ctx().clone();
+        self.category_list(ui, &ctx, &groups);
+        ui.separator();
+        ui.horizontal(|ui| {
+            // Exact sizes: anything sized "to fit" the panel can push it wider every frame.
+            let w = (ui.available_width() - 64.0).max(60.0);
+            ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.search).hint_text("Search parts (name or number)"));
+            if ui.small_button("Clear").clicked() {
+                self.search.clear();
+            }
+        });
+        let shown: Vec<&studiopal::Group> = groups.iter().filter(|g| self.pal.cat.as_ref().is_none_or(|c| c.0 == g.name)).collect();
+        self.hud.palette_items = shown.iter().map(|g| g.items.len()).sum();
+        if groups.is_empty() {
+            ui.label(if q.is_empty() { "This palette is empty." } else { "No parts found." });
+        }
+        egui::ScrollArea::vertical().id_salt("palette").auto_shrink([false, false]).show(ui, |ui| {
+            let force = self.buckets.take();
+            // Recently used parts first on the Main palette, like the original's Recent bucket.
+            if self.pal.name == studiopal::MAIN && q.is_empty() && self.pal.cat.is_none() && self.view.recent && !self.ed.recent_parts.is_empty() {
+                let items: Vec<studiopal::Item> = self.ed.recent_parts.clone().into_iter().map(|n| studiopal::Item { desc: self.ed.lib.description(&n), part: n, colour: None, qty: None }).collect();
+                egui::CollapsingHeader::new(format!("Recent ({})", items.len())).id_salt("palette-recent").default_open(true).open(force).show(ui, |ui| self.part_grid(ui, &ctx, &items));
+            }
+            let picked = self.pal.cat.is_some();
+            for g in shown {
+                let sub = self.pal.cat.as_ref().and_then(|c| c.1.clone());
+                let items: Vec<studiopal::Item> = g.items.iter().filter(|(_, s)| sub.as_ref().is_none_or(|x| x == s)).map(|(it, _)| it.clone()).collect();
+                let title = sub.clone().unwrap_or_else(|| g.name.clone());
+                // A whole library shows a few of each until a category is picked.
+                let limit = if picked { *self.cat_limit.get(&title).unwrap_or(&240) } else { 24 };
+                egui::CollapsingHeader::new(egui::RichText::new(format!("{title} ({})", items.len())).strong()).id_salt(("palette-group", title.as_str())).default_open(true).open(force).show(ui, |ui| {
+                    self.part_grid(ui, &ctx, &items[..items.len().min(limit)]);
+                    if items.len() > limit {
+                        if picked {
+                            if ui.button(format!("Show more ({} more)", items.len() - limit)).clicked() {
+                                self.cat_limit.insert(title.clone(), limit + 480);
+                            }
+                        } else if ui.button(format!("Show all {}", items.len())).clicked() {
+                            self.pal.cat = Some((g.name.clone(), None));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// The palette's category list (Studio's upper half): a picture and name per category,
+    /// an arrow to fold its sub categories open; clicking one shows only its parts.
+    fn category_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, groups: &[studiopal::Group]) {
+        let text = ui.visuals().text_color();
+        let accent = ui.visuals().selection.bg_fill;
+        let hover = ui.visuals().widgets.hovered.weak_bg_fill;
+        egui::ScrollArea::vertical().id_salt("palette-cats").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for g in groups {
+                let has_subs = g.subs.len() > 1 || g.subs.first().is_some_and(|s| s.0 != g.name);
+                let open = has_subs && self.pal.open.contains(&g.name);
+                let first = g.items.first().map(|i| i.0.part.clone());
+                if let Some(c) = self.category_row(ui, ctx, 0.0, &g.name, first.as_deref(), self.pal.cat.as_ref().is_some_and(|c| c.0 == g.name && c.1.is_none()), has_subs.then_some(open), (text, accent, hover)) {
+                    match c {
+                        RowClick::Arrow if open => {
+                            self.pal.open.remove(&g.name);
+                        }
+                        RowClick::Arrow => {
+                            self.pal.open.insert(g.name.clone());
+                        }
+                        RowClick::Row => self.pal.cat = if self.pal.cat.as_ref().is_some_and(|c| c.0 == g.name && c.1.is_none()) { None } else { Some((g.name.clone(), None)) },
+                    }
+                }
+                if open {
+                    for (s, _, _) in &g.subs {
+                        let first = g.items.iter().find(|i| &i.1 == s).map(|i| i.0.part.clone());
+                        let me = Some((g.name.clone(), Some(s.clone())));
+                        if self.category_row(ui, ctx, 18.0, s, first.as_deref(), self.pal.cat == me, None, (text, accent, hover)).is_some() {
+                            self.pal.cat = if self.pal.cat == me { None } else { me };
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// One row of the category list; `arrow` is Some(open) when it has sub categories.
+    #[allow(clippy::too_many_arguments)]
+    fn category_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, indent: f32, name: &str, icon: Option<&str>, selected: bool, arrow: Option<bool>, (text, accent, hover): (Color32, Color32, Color32)) -> Option<RowClick> {
+        let (rect, resp) = ui.allocate_exact_size(EVec2::new(ui.available_width(), 26.0), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return None;
+        }
+        if selected {
+            ui.painter().rect_filled(rect, 3.0, accent);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, 3.0, hover);
+        }
+        let x = rect.left() + indent;
+        if let Some(open) = arrow {
+            let c = Pos2::new(x + 6.0, rect.center().y);
+            let pts = if open { vec![c + EVec2::new(-4.0, -2.0), c + EVec2::new(4.0, -2.0), c + EVec2::new(0.0, 3.0)] } else { vec![c + EVec2::new(-2.0, -4.0), c + EVec2::new(3.0, 0.0), c + EVec2::new(-2.0, 4.0)] };
+            ui.painter().add(egui::Shape::convex_polygon(pts, text, egui::Stroke::NONE));
+        }
+        if let Some(t) = icon.and_then(|p| self.thumb(ctx, p, 71)) {
+            ui.painter().image(t.id(), Rect::from_min_size(Pos2::new(x + 14.0, rect.top() + 1.0), EVec2::splat(24.0)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        ui.painter().text(Pos2::new(x + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), if selected { Color32::WHITE } else { text });
+        if !resp.clicked() {
+            return None;
+        }
+        let on_arrow = arrow.is_some() && resp.interact_pointer_pos().is_some_and(|p| p.x < x + 14.0);
+        Some(if on_arrow { RowClick::Arrow } else { RowClick::Row })
+    }
+
+    fn colour_grid(&mut self, ui: &mut egui::Ui) {
+        let cname = self.lib.colours.name(self.cur_color);
+        ui.label(format!("Current: {cname} ({})", self.cur_color));
+        egui::ScrollArea::vertical().id_salt("colours").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = EVec2::splat(3.0);
+                for code in self.lib.colours.palette() {
+                    let col = self.lib.colours.get(code);
+                    let (r, resp) = ui.allocate_exact_size(EVec2::splat(22.0), Sense::click());
+                    ui.painter().rect_filled(r, 3.0, rgba(col));
+                    if code == self.cur_color {
+                        ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(2.5, Color32::from_rgb(255, 140, 25)), egui::StrokeKind::Outside);
+                    }
+                    let name = self.lib.colours.name(code);
+                    if resp.on_hover_text(format!("{name} ({code})")).clicked() {
+                        self.set_selection_color(code);
+                    }
+                }
+            });
+        });
+    }
+
+    fn side(&mut self, ui: &mut egui::Ui) {
+        // Long names are cut with "…" rather than pushing the panel wider than the window
+        // has room for (in a smaller window it would slide under the 3D view).
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        self.colour_panel(ui);
+        ui.separator();
+        // Selection
+        let sel = self.selected_parts();
+        if let Some(&l) = sel.first() {
+            let p = self.doc.part(l).unwrap().clone();
+            let d = self.lib.description(&p.name);
+            ui.group(|ui| {
+                ui.strong(if sel.len() > 1 { format!("{} parts selected", sel.len()) } else { d });
+                ui.label(format!("{}  ·  {}", p.name, self.lib.colours.name(p.color)));
+                let t = p.m.w_axis;
+                ui.label(format!("Position  x {}  y {}  z {}", fmt_num(t.x), fmt_num(t.y), fmt_num(t.z)));
+            });
+        }
+        ui.separator();
+        self.step_list(ui);
+        ui.separator();
+        self.reference_panel(ui);
+        egui::CollapsingHeader::new(egui::RichText::new(format!("Parts list ({})", self.instances.len())).strong()).default_open(true).show(ui, |ui| {
+            let mut bom: BTreeMap<(String, u32), usize> = BTreeMap::new();
+            for i in &self.instances {
+                *bom.entry((i.name.to_lowercase(), i.color)).or_default() += 1;
+            }
+            self.hud.parts_rows = bom.len();
+            let ctx = ui.ctx().clone();
+            egui::ScrollArea::vertical().id_salt("bom").max_height(240.0).show(ui, |ui| {
+                for ((name, color), n) in bom {
+                    ui.horizontal(|ui| {
+                        if let Some(t) = self.thumb(&ctx, &name, color) {
+                            ui.add(egui::Image::new(&t).fit_to_exact_size(EVec2::splat(34.0)));
+                        }
+                        ui.strong(format!("{n}x"));
+                        let d = self.lib.description(&name);
+                        ui.vertical(|ui| {
+                            ui.label(d);
+                            ui.label(format!("{} · {}", name.trim_end_matches(".dat"), self.lib.colours.name(color)));
+                        });
+                    });
+                }
+            });
+        });
+        // Collision off: those warnings are left out of the list (and not drawn red).
+        let shown: Vec<Warning> = self.warnings.iter().filter(|w| self.tools.collisions_on || w.kind != "Collision").cloned().collect();
+        let nw = shown.len();
+        let title = if nw == 0 { "Warnings".to_string() } else { format!("Warnings ({nw})") };
+        egui::CollapsingHeader::new(egui::RichText::new(title).strong()).default_open(true).show(ui, |ui| {
+            self.hud.warnings_panel = true;
+            if shown.is_empty() {
+                ui.label(if self.tools.collisions_on { "OK: every part is connected; nothing overlaps." } else { "OK: every part is connected (collision checks are off)." });
+            }
+            let mut pick = None;
+            egui::ScrollArea::vertical().id_salt("warn").max_height(200.0).show(ui, |ui| {
+                if shown.len() > 300 {
+                    ui.label(format!("Showing the first 300 of {} warnings", shown.len()));
+                }
+                for w in shown.iter().take(300) {
+                    let col = if w.kind == "Collision" { Color32::from_rgb(200, 60, 30) } else { Color32::from_rgb(190, 130, 0) };
+                    if ui.add(egui::Button::new(egui::RichText::new(format!("! {}: {}", w.kind, w.text)).color(col)).frame(false)).on_hover_text("Click to select").clicked() {
+                        pick = Some(w.lines.clone());
+                    }
+                }
+            });
+            if let Some(l) = pick {
+                self.selection = l;
+                self.mesh_dirty = true;
+            }
+        });
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        if self.mode == Mode::Creator {
+            self.creator_keys(ctx);
+            return;
+        }
+        if self.mode == Mode::Instructions && self.page_keys(ctx) {
+            return;
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
+        let fire = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        if fire(sc(Modifiers::COMMAND, Key::Z)) {
+            self.undo();
+        }
+        if fire(sc(Modifiers::COMMAND, Key::Y)) || fire(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) {
+            self.redo();
+        }
+        if fire(sc(Modifiers::COMMAND, Key::S)) {
+            self.save(false);
+        }
+        if fire(sc(Modifiers::COMMAND, Key::O)) {
+            self.open_dialog();
+        }
+        if fire(sc(Modifiers::COMMAND, Key::C)) {
+            self.copy();
+        }
+        if fire(sc(Modifiers::COMMAND, Key::V)) {
+            self.paste();
+        }
+        // The original's Model menu keys.
+        if fire(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::L)) {
+            self.run_command(ctx, "HandleShowAll");
+        }
+        for (k, h) in [(Key::N, "HandleNew"), (Key::X, "HandleCut"), (Key::T, "HandleAddStep"), (Key::G, "HandleCreateIntoSubmodel"), (Key::U, "HandleReleaseSubmodel"), (Key::L, "HandleHideOrShow"), (Key::I, "InvertSelection")] {
+            if fire(sc(Modifiers::COMMAND, k)) {
+                self.run_command(ctx, h);
+            }
+        }
+        if fire(sc(Modifiers::COMMAND, Key::A)) {
+            self.selection = self.instances.iter().map(|i| i.line).collect::<HashSet<_>>().into_iter().collect();
+            self.mesh_dirty = true;
+        }
+        if self.mode != Mode::Build {
+            if fire(sc(Modifiers::NONE, Key::ArrowRight)) || fire(sc(Modifiers::NONE, Key::PageDown)) {
+                self.step = (self.step + 1).min(self.step_count() - 1);
+                self.mesh_dirty = true;
+            }
+            if fire(sc(Modifiers::NONE, Key::ArrowLeft)) || fire(sc(Modifiers::NONE, Key::PageUp)) {
+                self.step = self.step.saturating_sub(1);
+                self.mesh_dirty = true;
+            }
+            return;
+        }
+        if fire(sc(Modifiers::NONE, Key::Delete)) || fire(sc(Modifiers::NONE, Key::Backspace)) {
+            self.delete_selection();
+        }
+        if fire(sc(Modifiers::NONE, Key::Escape)) {
+            if self.tools.replace_mode || self.tools.connect_first.is_some() {
+                self.tools.replace_mode = false;
+                self.tools.connect_first = None;
+            } else if self.placing.is_some() {
+                self.placing = None;
+                self.ghost = None;
+            } else if matches!(self.tools.tool, tools::Tool::Paint | tools::Tool::Eyedrop) {
+                self.set_tool(tools::Tool::Select);
+            } else {
+                self.selection.clear();
+            }
+            self.mesh_dirty = true;
+        }
+        // R: 90° clockwise seen from above (LDraw Y points down, so that is +angle about +Y);
+        // Shift+R: counter-clockwise. T / Shift+T: tilt about the horizontal axis facing you.
+        let q = std::f32::consts::FRAC_PI_2;
+        if fire(sc(Modifiers::SHIFT, Key::R)) {
+            self.rotate_selection(Vec3::Y, -q);
+        } else if fire(sc(Modifiers::NONE, Key::R)) {
+            self.rotate_selection(Vec3::Y, q);
+        }
+        let d = self.cam.dir();
+        let right = Vec3::new(-d.z, 0.0, d.x);
+        let tilt = if right.x.abs() > right.z.abs() { Vec3::X * right.x.signum() } else { Vec3::Z * right.z.signum() };
+        if fire(sc(Modifiers::SHIFT, Key::T)) {
+            self.rotate_selection(tilt, -q);
+        } else if fire(sc(Modifiers::NONE, Key::T)) {
+            self.rotate_selection(tilt, q);
+        }
+        if fire(sc(Modifiers::COMMAND, Key::D)) {
+            self.clone_selected();
+        }
+        // Move tool: arrows move along its axis by its offset. Hinge tool: arrows turn by
+        // 90° (Shift 45°) about its axis.
+        if self.tools.tool == tools::Tool::Move {
+            let off = self.tools.move_offset;
+            for (k, sgn) in [(Key::ArrowLeft, -1.0), (Key::ArrowDown, -1.0), (Key::ArrowRight, 1.0), (Key::ArrowUp, 1.0)] {
+                if fire(sc(Modifiers::NONE, k)) {
+                    self.ed.move_along(self.ed.tools.axis, sgn * off);
+                }
+            }
+        }
+        if self.tools.tool == tools::Tool::Hinge {
+            for (m, deg) in [(Modifiers::NONE, 90.0), (Modifiers::SHIFT, 45.0)] {
+                if fire(sc(m, Key::ArrowLeft)) {
+                    self.hinge(-deg);
+                }
+                if fire(sc(m, Key::ArrowRight)) {
+                    self.hinge(deg);
+                }
+            }
+        }
+        if fire(sc(Modifiers::NONE, Key::F)) {
+            self.fit_view();
+        }
+        if fire(sc(Modifiers::NONE, Key::Z)) {
+            self.zoom_to_selection();
+        }
+        for (k, r, f) in [(Key::ArrowLeft, -1, 0), (Key::ArrowRight, 1, 0), (Key::ArrowUp, 0, 1), (Key::ArrowDown, 0, -1)] {
+            if fire(sc(Modifiers::NONE, k)) {
+                self.move_selection(r, f, 0, false);
+            }
+        }
+        for (m, tall) in [(Modifiers::NONE, false), (Modifiers::SHIFT, true)] {
+            if fire(sc(m, Key::PageUp)) {
+                self.move_selection(0, 0, 1, tall);
+            }
+            if fire(sc(m, Key::PageDown)) {
+                self.move_selection(0, 0, -1, tall);
+            }
+        }
+        if self.placing.is_some() {
+            self.mesh_dirty = true;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.frames += 1;
+        // Tool calls from the MCP client run here, on the same Editor the window shows.
+        if let Some(rx) = &self.mcp {
+            let calls: Vec<mcp::Request> = rx.try_iter().collect();
+            for (msg, reply) in calls {
+                let r = mcp::handle(&mut self.ed, &msg);
+                let _ = reply.send(r);
+            }
+        }
+        if let Some(server) = &self.mcp_http {
+            let calls: Vec<mcp::Request> = server.try_requests();
+            for (msg, reply) in calls {
+                let r = mcp::handle(&mut self.ed, &msg);
+                let _ = reply.send(r);
+            }
+        }
+        // No thumbnail rendering while the intro plays: it would make it stutter.
+        self.thumb_budget = if self.splash.is_some() { 0 } else { 6 };
+        let mut got = Vec::new();
+        self.scans.retain(|rx| match rx.try_recv() {
+            Ok(list) => {
+                got.push(list);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (list, custom) in got {
+            if custom {
+                self.custom_names = list.iter().map(|e| e.0.clone()).collect();
+                self.custom_entries = list.into_iter().map(|(n, d, _)| (n, d, "Custom".to_string())).collect();
+            } else {
+                self.lib_entries = list;
+            }
+            self.rebuild_catalogue();
+        }
+        // While the splash is up, keys only dismiss it.
+        if self.splash.is_some() {
+            Splash::frame(&mut self.splash, &ctx);
+        } else {
+            self.keys(&ctx);
+        }
+
+        // Unsaved-changes guard on close.
+        if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.allow_close && self.shot.is_none() && self.selftest.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        if self.confirm_close {
+            egui::Window::new("Unsaved changes").collapsible(false).resizable(false).show(&ctx, |ui| {
+                ui.label(format!("Save changes to \"{}\" before closing?", self.title));
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        self.save(false);
+                        if !self.dirty {
+                            self.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        self.confirm_close = false;
+                    }
+                    if ui.button("Don't save").clicked() {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_close = false;
+                    }
+                });
+            });
+        }
+        if self.splash.is_none() {
+            self.welcome_window(&ctx);
+        }
+        if let Some(mut name) = self.folder_prompt.take() {
+            let mut keep = true;
+            egui::Window::new("Add Selected Bricks to Palette Folder").collapsible(false).resizable(false).show(&ctx, |ui| {
+                ui.label("Folder");
+                ui.text_edit_singleline(&mut name);
+                for (f, _) in self.ed.palette_folders.clone() {
+                    if ui.selectable_label(f == name, &f).clicked() {
+                        name = f;
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Add").clicked() {
+                        let parts = self.ed.selected_part_names();
+                        self.ed.status = match self.ed.add_to_folder(&name, &parts) {
+                            Ok(n) => format!("Added {n} part(s) to the folder {}", name.trim()),
+                            Err(e) => e,
+                        };
+                        keep = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        keep = false;
+                    }
+                });
+            });
+            if keep {
+                self.folder_prompt = Some(name);
+            }
+        }
+        if self.show_about {
+            let logo = self.logo_texture(&ctx);
+            let mut open = true;
+            egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(&ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Image::new(&logo).fit_to_exact_size(EVec2::splat(96.0)));
+                    ui.heading(APP_NAME);
+                    ui.label(format!("Version {}", crate::update::shown()));
+                    ui.label("Open-source common-bricks CAD and building-instructions editor.");
+                });
+            });
+            self.show_about = open;
+        }
+        if self.show_debug {
+            let text = self.debug_info();
+            let mut open = true;
+            egui::Window::new("Debug Info").open(&mut open).collapsible(false).show(&ctx, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&text).monospace()));
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+            });
+            self.show_debug = open;
+        }
+        self.sculpt_window(&ctx);
+        self.tutorial_window(&ctx);
+        if self.show_help {
+            let mut open = true;
+            egui::Window::new("Controls").open(&mut open).show(&ctx, |ui| {
+                for (k, v) in [
+                    ("Left click", "select a part (Shift or Ctrl+click adds / removes; see the Select mode)"),
+                    ("Left drag on empty space", "box select"),
+                    ("Left drag on a part", "move it; with Snap on it snaps to studs, pin and axle holes"),
+                    ("Handles on the selection", "centre cube: drag freely; arrows: drag along X / Y / Z; curved arrows: click to turn 90° (Shift 45°)"),
+                    ("Right drag", "orbit: the model turns with the mouse"),
+                    ("Middle drag / Shift+right drag", "pan"),
+                    ("Mouse wheel", "zoom"),
+                    ("Arrow keys", "move one stud (camera-relative)"),
+                    ("Page Up / Page Down", "move one plate up / down (Shift: one brick)"),
+                    ("R / Shift+R", "turn 90° clockwise / counter-clockwise seen from above"),
+                    ("T / Shift+T", "tilt 90° toward / away from you"),
+                    ("Ctrl+D", "clone the selection"),
+                    ("Move tool: arrows", "move along the chosen axis by the typed offset"),
+                    ("Hinge tool: arrows", "turn about the chosen axis 90° (Shift 45°)"),
+                    ("Del", "delete"),
+                    ("Ctrl+C / Ctrl+V", "copy / paste"),
+                    ("Ctrl+Z / Ctrl+Y", "undo / redo"),
+                    ("F", "fit the model in view"),
+                    ("Esc", "stop placing / clear selection"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.strong(k);
+                        ui.label(v);
+                    });
+                }
+            });
+            self.show_help = open;
+        }
+
+        self.tick_play(&ctx);
+        self.stats_window(&ctx);
+        self.designer_window(&ctx);
+        self.prefs_windows(&ctx);
+        self.update_window(&ctx);
+        self.render_window(&ctx);
+        self.photo_window(&ctx);
+        self.mcp_window(&ctx);
+        if self.mode == Mode::Creator {
+            self.creator_ui(ui, frame);
+        } else {
+            self.main_panels(ui, frame, &ctx);
+        }
+
+        if self.selftest.is_some() {
+            selftest::tick(self, &ctx);
+        }
+        if let Some(path) = self.shot.clone() {
+            ctx.request_repaint();
+            if self.frames >= 120 && !self.shot_sent {
+                self.shot_sent = true;
+                let slot = self.shot_img.clone();
+                let c2 = ctx.clone();
+                ctx.request_screenshot(move |img| {
+                    *slot.lock().unwrap() = Some(img);
+                    c2.request_repaint();
+                });
+            }
+            if let Some(img) = self.shot_img.lock().unwrap().take() {
+                let [w, h] = img.size;
+                let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, px) {
+                    if let Some(d) = path.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                    let _ = buf.save(&path);
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+impl App {
+    fn main_panels(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, ctx: &egui::Context) {
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        egui::Panel::bottom("status").show(ui, |ui| {
+            self.hud.status_bar = true;
+            self.selection_status(ui);
+            ui.horizontal(|ui| {
+                let name = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| self.title.clone());
+                ui.label(format!("{}{}", name, if self.dirty { " •" } else { "" }));
+                ui.separator();
+                ui.label(format!("{} parts", self.instances.len()));
+                if let Some(io) = &self.io {
+                    ui.separator();
+                    ui.label(if io.encrypted { ".io file (older, password-protected)" } else { ".io file" });
+                }
+                ui.separator();
+                ui.label(&self.status);
+            });
+        });
+        // Size limits keep the 3D view on screen whatever the panels hold.
+        let w = ctx.content_rect().width();
+        if self.mode == Mode::Instructions {
+            // The Instruction Maker: pages (Navigator), the page, the selection (Inspector).
+            if self.view.ins_nav {
+                egui::Panel::left("ins-nav").default_size(270.0).size_range(200.0..=(w * 0.35).max(240.0)).show(ui, |ui| self.page_navigator(ui));
+            }
+            if self.view.ins_insp {
+                egui::Panel::right("ins-insp").default_size(250.0).size_range(180.0..=(w * 0.3).max(220.0)).show(ui, |ui| self.page_inspector(ui));
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.page_designer(ui));
+            return;
+        }
+        if self.view.palette {
+            // Expanded (View > Expand Building Palette): about half the window.
+            let range = if self.view.palette_wide { (w * 0.45)..=(w * 0.6) } else { 200.0..=(w * 0.4).max(240.0) };
+            egui::Panel::left(if self.view.palette_wide { "palette-wide" } else { "palette" }).default_size(if self.view.palette_wide { w * 0.5 } else { 300.0 }).size_range(range).show(ui, |ui| self.palette(ui));
+        }
+        if self.view.side {
+            egui::Panel::right("side").default_size(300.0).size_range(200.0..=(w * 0.3).max(240.0)).show(ui, |ui| self.side(ui));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            if self.views.is_empty() {
+                self.viewport(ui, frame);
+                return;
+            }
+            // Split view: the main view on the left, the others stacked on the right.
+            let r = ui.available_rect_before_wrap();
+            let split = r.left() + r.width() * 0.6;
+            let main = Rect::from_min_max(r.min, Pos2::new(split - 1.0, r.max.y));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(main), |ui| self.viewport(ui, frame));
+            let n = self.views.len();
+            for k in 0..n {
+                let h = r.height() / n as f32;
+                let cell = Rect::from_min_max(Pos2::new(split + 1.0, r.top() + h * k as f32 + if k > 0 { 1.0 } else { 0.0 }), Pos2::new(r.right(), r.top() + h * (k + 1) as f32));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(cell), |ui| self.extra_view(ui, frame, k));
+            }
+        });
+    }
+}
+
+/// One extra 3D view (View > Add Viewport): its own camera over the same model.
+pub struct ExtraView {
+    pub cam: render::Camera,
+    pub name: &'static str,
+    gpu: Option<Gpu>,
+    uploaded: u64,
+}
+
+impl App {
+    /// View > Add Viewport: up to three more views, starting as Top, Front and Right.
+    pub fn add_viewport(&mut self) -> bool {
+        use features::ViewPreset;
+        let k = self.views.len();
+        if k >= 3 {
+            return false;
+        }
+        let (preset, name) = [(ViewPreset::Top, "Top"), (ViewPreset::Front, "Front"), (ViewPreset::Right, "Right")][k];
+        let (yaw, pitch) = preset.angles();
+        let cam = render::Camera { yaw, pitch, ..self.cam };
+        self.views.push(ExtraView { cam, name, gpu: None, uploaded: 0 });
+        self.mesh_dirty = true;
+        true
+    }
+
+    /// One extra view: orbit (right drag), pan (middle drag), zoom (wheel), click to select.
+    fn extra_view(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, k: usize) {
+        let rect = ui.available_rect_before_wrap();
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let shift = ui.input(|i| i.modifiers.shift);
+        let mut cam = self.views[k].cam;
+        if resp.dragged_by(egui::PointerButton::Secondary) && !shift {
+            let d = resp.drag_delta();
+            cam.yaw += d.x * ORBIT_RAD_PER_PX;
+            cam.pitch = (cam.pitch + d.y * ORBIT_RAD_PER_PX).clamp(-1.55, 1.55);
+        }
+        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) && shift {
+            let d = resp.drag_delta();
+            cam.pan(d.x, d.y, rect.height());
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                cam.dist = (cam.dist * (1.0 - scroll * ZOOM_PER_SCROLL)).clamp(20.0, 20000.0);
+            }
+        }
+        let aspect = rect.width() / rect.height().max(1.0);
+        if resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let ndc = Vec2::new((p.x - rect.min.x) / rect.width() * 2.0 - 1.0, 1.0 - (p.y - rect.min.y) / rect.height() * 2.0);
+                let (o, d) = cam.ray(ndc, aspect);
+                let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                match self.pick(o, d) {
+                    Some((line, _, _)) if add => {
+                        if !self.selection.contains(&line) {
+                            self.selection.push(line);
+                        }
+                    }
+                    Some((line, _, _)) => self.selection = vec![line],
+                    None if !add => self.selection.clear(),
+                    None => {}
+                }
+                self.mesh_dirty = true;
+            }
+        }
+        self.views[k].cam = cam;
+        if let Some(rs) = frame.wgpu_render_state() {
+            let (now, mesh) = (self.mesh_gen, self.last_mesh.clone());
+            let v = &mut self.views[k];
+            let gpu = v.gpu.get_or_insert_with(|| Gpu::new(rs));
+            if v.uploaded != now {
+                if let Some(m) = mesh {
+                    gpu.upload(rs, &m);
+                }
+                v.uploaded = now;
+            }
+            let ppp = ui.ctx().pixels_per_point();
+            let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
+            let id = gpu.render(rs, size, cam.view_proj(aspect), if self.dark { BG_DARK } else { BG });
+            ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        let text = ui.visuals().text_color();
+        ui.painter().text(rect.left_top() + EVec2::new(10.0, 8.0), egui::Align2::LEFT_TOP, self.views[k].name, egui::FontId::proportional(14.0), text);
+        let close = Rect::from_min_size(Pos2::new(rect.right() - 26.0, rect.top() + 6.0), EVec2::splat(20.0));
+        if ui.put(close, egui::Button::new("x").small()).on_hover_text("Delete this viewport").clicked() {
+            self.views.remove(k.min(self.views.len() - 1));
+        }
+    }
+}
+
+/// The startup animation. This is the only place it is loaded: replace assets/splash.gif
+/// and rebuild to change it.
+const SPLASH_GIF: &[u8] = include_bytes!("../assets/splash.gif");
+/// The whole intro lasts exactly SPLASH_ANIM + SPLASH_HOLD + SPLASH_FADE = 1.0 s from its
+/// first frame, whatever the GIF's own timing (its frames are stretched or squeezed).
+pub const SPLASH_ANIM: f32 = 0.75;
+pub const SPLASH_HOLD: f32 = 0.05;
+pub const SPLASH_FADE: f32 = 0.2;
+/// Frames are shrunk to at most this many pixels a side while decoding (speed, memory).
+const SPLASH_MAX_SIDE: u32 = 400;
+
+/// Frame delays (seconds) read from the GIF's block structure without decoding pixels, so
+/// the timeline is known before the first frame is ready.
+fn gif_delays(b: &[u8]) -> Vec<f32> {
+    let mut out = Vec::new();
+    if b.len() < 13 || &b[..3] != b"GIF" {
+        return out;
+    }
+    let skip_blocks = |mut i: usize| -> usize {
+        while i < b.len() {
+            let n = b[i] as usize;
+            i += 1;
+            if n == 0 {
+                break;
+            }
+            i += n;
+        }
+        i
+    };
+    let mut i = 13;
+    if b[10] & 0x80 != 0 {
+        i += 3 * (1usize << ((b[10] & 7) + 1));
+    }
+    let mut pending = 0.1f32;
+    while i < b.len() {
+        match b[i] {
+            0x21 => {
+                if b.get(i + 1) == Some(&0xF9) && i + 5 < b.len() {
+                    pending = u16::from_le_bytes([b[i + 4], b[i + 5]]) as f32 / 100.0;
+                }
+                i = skip_blocks(i + 2);
+            }
+            0x2C => {
+                if i + 10 > b.len() {
+                    break;
+                }
+                let flags = b[i + 9];
+                i += 10;
+                if flags & 0x80 != 0 {
+                    i += 3 * (1usize << ((flags & 7) + 1));
+                }
+                i = skip_blocks(i + 1);
+                out.push(pending.max(0.02));
+                pending = 0.1;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// The bundled intro's frame timing (for the self-test).
+pub fn gif_delays_for_test() -> Vec<f32> {
+    gif_delays(SPLASH_GIF)
+}
+
+/// Where the intro is `t` seconds after its first frame: (frame index, opacity, finished).
+/// Playback follows the clock only; it never waits for decoding.
+pub fn splash_at(t: f32, delays: &[f32]) -> (usize, f32, bool) {
+    let n = delays.len().max(1);
+    let total: f32 = delays.iter().sum::<f32>().max(1e-3);
+    let anim_t = (t / SPLASH_ANIM).clamp(0.0, 1.0) * total;
+    let mut idx = n - 1;
+    let mut acc = 0.0;
+    for (k, d) in delays.iter().enumerate() {
+        acc += d;
+        if anim_t < acc {
+            idx = k;
+            break;
+        }
+    }
+    let end = SPLASH_ANIM + SPLASH_HOLD + SPLASH_FADE;
+    (idx, ((end - t) / SPLASH_FADE).clamp(0.0, 1.0), t >= end)
+}
+
+/// Decodes a GIF frame by frame (shrunk to `max_side`), calling `emit` with each frame.
+fn decode_splash(gif: &[u8], max_side: u32, mut emit: impl FnMut(egui::ColorImage)) -> Result<usize, String> {
+    use image::AnimationDecoder;
+    let dec = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(gif)).map_err(|e| e.to_string())?;
+    let mut n = 0;
+    for f in dec.into_frames() {
+        let mut img = f.map_err(|e| e.to_string())?.into_buffer();
+        if img.width().max(img.height()) > max_side {
+            img = image::imageops::resize(&img, max_side, max_side * img.height() / img.width().max(1), image::imageops::FilterType::Triangle);
+        }
+        let size = [img.width() as usize, img.height() as usize];
+        emit(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()));
+        n += 1;
+    }
+    if n == 0 { Err("no frames".into()) } else { Ok(n) }
+}
+
+/// Startup animation: the GIF on its own backdrop, 1.0 s in all, then it fades into the
+/// main window. Frames stream in while decoding; a late frame is skipped, never waited for.
+pub struct Splash {
+    rx: mpsc::Receiver<egui::ColorImage>,
+    frames: Vec<egui::TextureHandle>,
+    delays: Vec<f32>,
+    start: Option<f64>,
+    /// Backdrop: the GIF's own corner colour (white until the first frame arrives).
+    bg: Color32,
+}
+
+impl Splash {
+    fn start(ctx: &egui::Context) -> Splash {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = decode_splash(SPLASH_GIF, SPLASH_MAX_SIDE, |img| {
+                let _ = tx.send(img);
+                ctx.request_repaint();
+            });
+            ctx.request_repaint();
+        });
+        Splash { rx, frames: Vec::new(), delays: gif_delays(SPLASH_GIF), start: None, bg: Color32::WHITE }
+    }
+
+    /// Draws one frame on top of everything; clears `slot` when finished or skipped.
+    fn frame(slot: &mut Option<Splash>, ctx: &egui::Context) {
+        let Some(s) = slot.as_mut() else { return };
+        ctx.request_repaint();
+        let now = ctx.input(|i| i.time);
+        let skip = ctx.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. }))
+        });
+        while let Ok(img) = s.rx.try_recv() {
+            if s.frames.is_empty() {
+                s.bg = img.pixels.first().map(|c| Color32::from_rgb(c.r(), c.g(), c.b())).unwrap_or(Color32::WHITE);
+            }
+            let tex = ctx.load_texture(format!("splash-{}", s.frames.len()), img, egui::TextureOptions::LINEAR);
+            s.frames.push(tex);
+        }
+        // Give up quietly if no frame is ready within half a second (or decoding failed).
+        if skip || s.frames.is_empty() && now > 0.5 {
+            *slot = None;
+            return;
+        }
+        let t = if s.frames.is_empty() { 0.0 } else { (now - *s.start.get_or_insert(now)) as f32 };
+        let delays = if s.delays.is_empty() { vec![0.1; s.frames.len().max(1)] } else { s.delays.clone() };
+        let (idx, fade, done) = splash_at(t, &delays);
+        if done {
+            *slot = None;
+            return;
+        }
+        let current = s.frames.get(idx.min(s.frames.len().saturating_sub(1))).cloned();
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("splash"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                // Covers the window so a click dismisses the splash instead of editing.
+                ui.allocate_rect(screen, Sense::click());
+                ui.painter().rect_filled(screen, 0.0, s.bg.gamma_multiply(fade));
+                if let Some(tex) = current {
+                    let size = tex.size_vec2();
+                    let scale = (screen.width() / size.x).min(screen.height() / size.y);
+                    let r = Rect::from_center_size(screen.center(), size * scale);
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                    ui.painter().image(tex.id(), r, uv, Color32::WHITE.gamma_multiply(fade));
+                }
+            });
+    }
+}
+
+
+impl crate::editor::Editor {
+    /// Palette = custom parts, then the library, then built-in parts the library lacks.
+    /// Groups: Custom first, then the categories alphabetically, like Studio's part palette.
+    fn rebuild_catalogue(&mut self) {
+        let mut names: HashSet<String> = HashSet::new();
+        let mut all = Vec::new();
+        let builtin = builtin::catalogue().into_iter().map(|(n, d)| {
+            let c = d.split_whitespace().next().unwrap_or("Other").to_string();
+            (n, d, c)
+        });
+        for e in self.designer.entries.iter().chain(&self.custom_entries).chain(&self.lib_entries).cloned().chain(builtin) {
+            if names.insert(e.0.clone()) {
+                all.push(e);
+            }
+        }
+        self.catalogue = all;
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for e in &self.catalogue {
+            *counts.entry(e.2.clone()).or_default() += 1;
+        }
+        let custom = counts.remove("Custom");
+        self.categories = custom.map(|n| ("Custom".to_string(), n)).into_iter().chain(counts).collect();
+    }
+
+    /// Record an edit whose "before" state was saved earlier (drags).
+    pub fn push_undo_doc(&mut self, before: Document) {
+        self.undo.push(before);
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn load_demo(&mut self) {
+        self.set_doc(Document::parse(builtin::demo_model().as_bytes()), None, None, "Example House".into());
+    }
+
+    pub fn sm(&self) -> SubModel {
+        let subs = self.doc.submodels();
+        subs[self.model.min(subs.len() - 1)].clone()
+    }
+
+    pub fn step_count(&self) -> usize {
+        self.doc.step_count(&self.sm())
+    }
+
+    pub fn set_doc(&mut self, doc: Document, path: Option<PathBuf>, io: Option<IoFile>, title: String) {
+        self.ins = match &io {
+            Some(io) => ins::Ins::from_io(io),
+            None => Default::default(),
+        };
+        self.refimgs = io.as_ref().map(refimg::RefImages::from_io).unwrap_or_default();
+        self.doc = doc;
+        self.path = path;
+        self.io = io;
+        self.title = title;
+        self.dirty = false;
+        self.model = 0;
+        self.selection.clear();
+        self.undo.clear();
+        self.redo.clear();
+        self.placing = None;
+        self.all_steps = true;
+        // Tool state refers to the old file's lines.
+        self.tools.unstable = None;
+        self.tools.clutch = None;
+        self.tools.tipping = None;
+        self.tools.connect_first = None;
+        self.tools.replace_mode = false;
+        self.tools.handle_drag = None;
+        self.tools.box_start = None;
+        self.features.measure.clear();
+        self.features.playing = None;
+        self.refresh();
+        self.step = self.step_count() - 1;
+        self.fit_view();
+    }
+
+    pub fn refresh(&mut self) {
+        let sm = self.sm();
+        self.instances = collect_instances(&self.doc, &sm);
+        self.warnings = analyse(&mut self.lib, &self.instances);
+        self.selection.retain(|l| self.doc.part(*l).is_some());
+        self.mesh_dirty = true;
+    }
+
+    pub fn changed(&mut self) {
+        self.dirty = true;
+        // Stability marks describe the model as it was; run the check again after edits.
+        self.tools.unstable = None;
+        self.tools.clutch = None;
+        self.tools.tipping = None;
+        self.refresh();
+    }
+
+    pub fn push_undo(&mut self) {
+        self.undo.push(self.doc.clone());
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(d) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.doc, d));
+            self.selection.clear();
+            self.changed();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(d) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.doc, d));
+            self.selection.clear();
+            self.changed();
+        }
+    }
+
+    pub fn visible(&self, i: &Instance) -> bool {
+        (self.all_steps && self.mode == Mode::Build || i.step <= self.step) && !self.doc.part(i.line).is_some_and(|p| p.hidden)
+    }
+
+    /// Right-drag orbit: the model turns with the mouse (drag right, its front moves right;
+    /// drag down, it tips toward you).
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.cam.yaw += dx * ORBIT_RAD_PER_PX;
+        self.cam.pitch = (self.cam.pitch + dy * ORBIT_RAD_PER_PX).clamp(-1.55, 1.55);
+        self.mesh_dirty = true;
+    }
+
+    pub fn fit_view(&mut self) {
+        let mut bb = Aabb::empty();
+        for i in &self.instances {
+            let b = self.lib.part(&i.name).bbox().transformed(&i.m);
+            bb.add(b.min);
+            bb.add(b.max);
+        }
+        if bb.is_empty() {
+            bb = Aabb { min: Vec3::new(-80.0, -48.0, -80.0), max: Vec3::new(80.0, 0.0, 80.0) };
+        }
+        self.cam.fit(bb);
+        self.mesh_dirty = true;
+    }
+
+    pub fn load_file(&mut self, path: &Path) -> Result<(), String> {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        if ext == "lxf" || ext == "lxfml" {
+            // LDD files become LDraw models; saving asks for an .io or LDraw file.
+            let map = lxf::Mapping::find(self.lib.root.as_deref());
+            let (doc, unmapped) = lxf::import(&lxf::read_lxfml(path)?, &title, &map)?;
+            self.lib.set_custom(HashMap::new());
+            self.set_doc(doc, None, None, title);
+            self.status = match (&map.source, unmapped) {
+                (None, _) => "Opened without LDD's part table (ldraw.xml not found): parts may sit off their places".into(),
+                (_, 0) => format!("Opened {} LDD parts", self.instances.len()),
+                (_, n) => format!("Opened; {n} part(s) are not in LDD's table and may sit off their places"),
+            };
+            return Ok(());
+        }
+        // .mo: Studio's File > Export As > Mosaic writes the model with its normal saver.
+        if ext == "io" || ext == "mo" {
+            let io = IoFile::read(path)?;
+            let primary = io.primary_ldraw().ok_or("the file has no model.ldr inside")?;
+            let doc = Document::parse(io.get(primary).unwrap());
+            self.lib.set_custom(io.custom_parts());
+            self.set_doc(doc, Some(path.to_path_buf()), Some(io), title);
+        } else {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            self.lib.set_custom(HashMap::new());
+            self.set_doc(Document::parse(&bytes), Some(path.to_path_buf()), None, title);
+        }
+        Ok(())
+    }
+
+    /// Bytes of the model as a Studio .io container (entries we don't regenerate stay as they were).
+    /// The model as a Studio .io. Entries we don't regenerate stay as they were; the instruction
+    /// layout (model.ins) and its pictures are written only when the layout was edited.
+    pub fn io_bytes(&mut self, encrypted: Option<bool>) -> IoFile {
+        let mut io = roundtrip::io_for_save(&mut self.lib, &self.doc, self.io.clone(), encrypted);
+        if self.ins.edited {
+            for (name, bytes) in self.ins.entries() {
+                io.set_entry(&name, bytes);
+            }
+        }
+        if self.refimgs.edited {
+            self.refimgs.write_into(&mut io);
+        }
+        io
+    }
+
+    pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext == "io" {
+            let io = self.io_bytes(None);
+            io.write(path)?;
+            self.io = Some(io);
+        } else {
+            std::fs::write(path, self.doc.serialize()).map_err(|e| e.to_string())?;
+        }
+        self.path = Some(path.to_path_buf());
+        self.title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn selected_parts(&self) -> Vec<usize> {
+        self.selection.iter().copied().filter(|l| self.doc.part(*l).is_some()).collect()
+    }
+
+    pub fn add_part(&mut self, name: &str, m: Mat4, color: u32) -> usize {
+        self.push_undo();
+        let sm = self.sm();
+        let step = if self.all_steps && self.mode == Mode::Build { self.step_count() - 1 } else { self.step };
+        let step = step.max(self.step);
+        let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow: None });
+        for s in self.selection.iter_mut() {
+            if *s >= idx {
+                *s += n;
+            }
+        }
+        self.selection = vec![idx];
+        self.changed();
+        self.note_recent(&[name.to_string()]);
+        idx
+    }
+
+    pub fn delete_selection(&mut self) {
+        let mut sel = self.selected_parts();
+        if sel.is_empty() {
+            return;
+        }
+        self.push_undo();
+        sel.sort_unstable_by(|a, b| b.cmp(a));
+        for l in sel {
+            self.doc.lines.remove(l);
+        }
+        self.selection.clear();
+        self.changed();
+    }
+
+    /// Apply a world transform to every selected part (one undo step).
+    pub fn transform_selection(&mut self, t: Mat4) {
+        let sel = self.selected_parts();
+        if sel.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for l in sel {
+            if let Some(p) = self.doc.part_mut(l) {
+                p.m = t * p.m;
+            }
+        }
+        self.changed();
+    }
+
+    /// Move one stud (or plate) in the camera-relative direction given by the arrow keys.
+    pub fn move_selection(&mut self, right: i32, fwd: i32, up: i32, tall: bool) {
+        let d = self.cam.dir();
+        let (fx, fz) = if d.x.abs() > d.z.abs() { (-d.x.signum(), 0.0) } else { (0.0, -d.z.signum()) };
+        let (rx, rz) = (-fz, fx);
+        let (gx, gy) = self.grid_steps();
+        let step_y = if tall { BRICK } else { gy };
+        let v = Vec3::new(
+            (right as f32 * rx + fwd as f32 * fx) * gx,
+            -(up as f32) * step_y,
+            (right as f32 * rz + fwd as f32 * fz) * gx,
+        );
+        if self.placing.is_none() {
+            self.transform_selection(Mat4::from_translation(v));
+        }
+    }
+
+    fn pivot(&mut self) -> Vec3 {
+        let sel = self.selected_parts();
+        let mut bb = Aabb::empty();
+        for l in &sel {
+            let p = self.doc.part(*l).unwrap().clone();
+            let b = self.lib.part(&p.name).body().transformed(&p.m);
+            bb.add(b.min);
+            bb.add(b.max);
+        }
+        if bb.is_empty() { Vec3::ZERO } else { bb.center() }
+    }
+
+    pub fn rotate_selection(&mut self, axis: Vec3, angle: f32) {
+        let r = Mat4::from_axis_angle(axis, angle);
+        if self.placing.is_some() {
+            self.place_rot = r * self.place_rot;
+            return;
+        }
+        // Turn about the selection's own centre...
+        let c = self.pivot();
+        let mut t = Mat4::from_translation(c) * r * Mat4::from_translation(-c);
+        // ...then, for whole quarter turns, snap back so its studs sit on the stud grid.
+        let quarter = (angle / std::f32::consts::FRAC_PI_2).round();
+        if (angle / std::f32::consts::FRAC_PI_2 - quarter).abs() < 1e-3 {
+            if let Some(p) = self.selected_parts().first().and_then(|l| self.doc.part(*l)).cloned() {
+                let g = self.lib.part(&p.name);
+                let after = t * p.m;
+                let shift = match g.conns.iter().find(|k| matches!(k.kind, ConnKind::Stud | ConnKind::AntiStud)) {
+                    Some(k) => {
+                        let w = after.transform_point3(k.pos);
+                        let on = |v: f32| ((v - 10.0) / STUD).round() * STUD + 10.0 - v;
+                        Vec3::new(on(w.x), (w.y / PLATE).round() * PLATE - w.y, on(w.z))
+                    }
+                    None => {
+                        let w = after.w_axis.truncate();
+                        let on = |v: f32, g: f32| (v / g).round() * g - v;
+                        Vec3::new(on(w.x, 10.0), on(w.y, 4.0), on(w.z, 10.0))
+                    }
+                };
+                t = Mat4::from_translation(shift) * t;
+            }
+        }
+        self.transform_selection(t);
+    }
+
+    pub fn set_selection_color(&mut self, c: u32) {
+        self.cur_color = c;
+        let sel = self.selected_parts();
+        if sel.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for l in sel {
+            if let Some(p) = self.doc.part_mut(l) {
+                p.color = c;
+            }
+        }
+        self.changed();
+    }
+
+    fn copy(&mut self) {
+        self.clipboard = self.selected_parts().iter().filter_map(|l| self.doc.part(*l).cloned()).collect();
+    }
+
+    fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        self.push_undo();
+        let sm = self.sm();
+        let step = self.step;
+        let mut new_sel = Vec::new();
+        for mut p in self.clipboard.clone() {
+            p.orig = None;
+            p.m = Mat4::from_translation(Vec3::new(STUD, 0.0, 0.0)) * p.m;
+            let (idx, n) = self.doc.insert_part(&sm, step, p);
+            for s in new_sel.iter_mut() {
+                if *s >= idx {
+                    *s += n;
+                }
+            }
+            new_sel.push(idx);
+        }
+        self.selection = new_sel;
+        self.changed();
+    }
+
+    pub fn new_step(&mut self) {
+        self.all_steps = false;
+        self.step = self.step_count();
+        self.mesh_dirty = true;
+    }
+
+    pub fn aspect(&self) -> f32 {
+        self.view_rect.width() / self.view_rect.height().max(1.0)
+    }
+
+    pub fn ray_at(&self, p: Pos2) -> (Vec3, Vec3) {
+        let r = self.view_rect;
+        let ndc = Vec2::new((p.x - r.min.x) / r.width() * 2.0 - 1.0, 1.0 - (p.y - r.min.y) / r.height() * 2.0);
+        self.cam.ray(ndc, self.aspect())
+    }
+
+    pub fn to_screen(&self, p: Vec3) -> Option<(Pos2, f32)> {
+        let c = self.cam.view_proj(self.aspect()) * Vec4::new(p.x, p.y, p.z, 1.0);
+        if c.w <= 0.0 {
+            return None;
+        }
+        let r = self.view_rect;
+        Some((Pos2::new(r.min.x + (c.x / c.w + 1.0) * 0.5 * r.width(), r.min.y + (1.0 - c.y / c.w) * 0.5 * r.height()), c.w))
+    }
+
+    /// Nearest visible part under the ray: (line, distance along ray, local hit point).
+    pub fn pick(&mut self, o: Vec3, d: Vec3) -> Option<(usize, f32, Vec3)> {
+        let mut best: Option<(usize, f32, Vec3)> = None;
+        for i in self.instances.clone() {
+            if !self.visible(&i) {
+                continue;
+            }
+            let inv = i.m.inverse();
+            let (lo, ld) = (inv.transform_point3(o), inv.transform_vector3(d));
+            let b = self.lib.part(&i.name).bbox();
+            let (mut t0, mut t1) = (0.0f32, f32::MAX);
+            let mut hit = true;
+            for k in 0..3 {
+                if ld[k].abs() < 1e-9 {
+                    if lo[k] < b.min[k] || lo[k] > b.max[k] {
+                        hit = false;
+                    }
+                    continue;
+                }
+                let (a, c) = ((b.min[k] - lo[k]) / ld[k], (b.max[k] - lo[k]) / ld[k]);
+                t0 = t0.max(a.min(c));
+                t1 = t1.min(a.max(c));
+            }
+            if hit && t0 <= t1 && best.as_ref().map(|b| t0 < b.1).unwrap_or(true) {
+                best = Some((i.line, t0, lo + ld * t0));
+            }
+        }
+        best
+    }
+
+    /// Where a part with rotation `rot` lands for the mouse at `mouse`: the nearest matching
+    /// connection point (stud/anti-stud, pin/hole, axle/hole) on screen, else the ground grid.
+    pub fn snap(&mut self, name: &str, rot: Mat4, mouse: Pos2, grab_local: Option<Vec3>, exclude: &[usize]) -> Option<Mat4> {
+        let g = self.lib.part(name);
+        let grab = rot.transform_point3(grab_local.unwrap_or(g.body().center()));
+        let own: Vec<Conn> = g
+            .conns
+            .iter()
+            .map(|c| Conn { pos: rot.transform_point3(c.pos), axis: rot.transform_vector3(c.axis).normalize_or_zero(), ..*c })
+            .collect();
+        let mut best: Option<(f32, Conn)> = None;
+        // Snap off: skip the connectors and go straight to the ground grid.
+        let candidates = if self.tools.snap_on { self.instances.clone() } else { Vec::new() };
+        for i in candidates {
+            if exclude.contains(&i.line) || !self.visible(&i) {
+                continue;
+            }
+            for t in world_conns(&mut self.lib, &i) {
+                if !own.iter().any(|o| o.kind.mates(t.kind)) {
+                    continue;
+                }
+                if let Some((sp, depth)) = self.to_screen(t.pos) {
+                    let px = sp.distance(mouse);
+                    let score = px + depth * 0.002;
+                    if px < SNAP_RADIUS_PX && best.as_ref().map(|b| score < b.0).unwrap_or(true) {
+                        best = Some((score, t));
+                    }
+                }
+            }
+        }
+        if let Some((_, t)) = best {
+            let o = own
+                .iter()
+                .filter(|o| {
+                    let d = o.axis.dot(t.axis).abs();
+                    o.kind.mates(t.kind) && if o.kind.axial() { d >= SHAFT_TURN_COS } else { d > 0.9 }
+                })
+                .min_by(|a, b| a.pos.distance(grab).total_cmp(&b.pos.distance(grab)));
+            if let Some(o) = o {
+                // Pins, axles and holes up to ~45° off the other's axis are turned onto it, by the
+                // smaller turn (either end first), about the connection point.
+                let turn = if o.kind.axial() {
+                    let want = if o.axis.dot(t.axis) >= 0.0 { t.axis } else { -t.axis };
+                    let q = glam::Quat::from_rotation_arc(o.axis.normalize(), want.normalize());
+                    Mat4::from_translation(o.pos) * Mat4::from_quat(q) * Mat4::from_translation(-o.pos)
+                } else {
+                    Mat4::IDENTITY
+                };
+                let shift = t.pos - o.pos;
+                // A shaft whose end only touches the hole's face is pushed through it.
+                let slide = if o.kind.axial() {
+                    let placed: Vec<Conn> = own
+                        .iter()
+                        .map(|c| Conn { pos: turn.transform_point3(c.pos) + shift, axis: turn.transform_vector3(c.axis).normalize_or_zero(), ..*c })
+                        .collect();
+                    let at = Conn { pos: t.pos, axis: turn.transform_vector3(o.axis).normalize_or_zero(), ..*o };
+                    insertion_slide(&placed, &at, &t)
+                } else {
+                    Vec3::ZERO
+                };
+                return Some(Mat4::from_translation(shift + slide) * turn * rot);
+            }
+        }
+        // Ground: anti-studs sit on the stud grid at y = 0.
+        let (ro, rd) = self.ray_at(mouse);
+        if rd.y.abs() < 1e-6 {
+            return None;
+        }
+        let t = -ro.y / rd.y;
+        if t <= 0.0 {
+            return None;
+        }
+        let p = ro + rd * t;
+        let body = g.body().transformed(&rot);
+        let anti = own
+            .iter()
+            .filter(|o| o.kind == ConnKind::AntiStud && o.axis.y > 0.9)
+            .min_by(|a, b| a.pos.distance(grab).total_cmp(&b.pos.distance(grab)));
+        let tr = match anti {
+            Some(a) => {
+                let want = p + (a.pos - grab) * Vec3::new(1.0, 0.0, 1.0);
+                // Grid on: anti-studs land on grid points (stud centres for the stud grid).
+                let (gx, gz) = if self.tools.grid_on {
+                    let g = self.grid_steps().0;
+                    (((want.x - 10.0) / g).round() * g + 10.0, ((want.z - 10.0) / g).round() * g + 10.0)
+                } else {
+                    (want.x, want.z)
+                };
+                Vec3::new(gx - a.pos.x, -a.pos.y, gz - a.pos.z)
+            }
+            None => {
+                let want = p - grab * Vec3::new(1.0, 0.0, 1.0);
+                let g = if self.tools.grid_on { self.grid_steps().0 / 2.0 } else { 0.0 };
+                let r = |v: f32| if g > 0.0 { (v / g).round() * g } else { v };
+                Vec3::new(r(want.x), -body.max.y, r(want.z))
+            }
+        };
+        Some(Mat4::from_translation(tr) * rot)
+    }
+
+    pub fn place_ghost(&mut self) -> Option<usize> {
+        let (name, m) = (self.placing.clone()?, self.ghost?);
+        let c = self.cur_color;
+        let idx = self.add_part(&name, m, c);
+        self.status = format!("Placed {}", self.lib.description(&name));
+        Some(idx)
+    }
+
+    fn view_items(&mut self) -> Vec<(Instance, Look)> {
+        let sel: HashSet<usize> = self.selection.iter().copied().collect();
+        let colliding = self.colliding_lines();
+        let mut items: Vec<(Instance, Look)> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| self.visible(i))
+            .map(|(k, i)| {
+                let look = match (self.look_at(k, &sel, &colliding), self.doc.part(i.line).and_then(|p| p.glow)) {
+                    (Look::Normal, Some(g)) => Look::Glow(g.color),
+                    (l, _) => l,
+                };
+                (i.clone(), look)
+            })
+            .collect();
+        if let (Some(name), Some(m)) = (&self.placing, self.ghost) {
+            items.push((Instance { line: usize::MAX, step: 0, m, color: self.cur_color, name: name.clone() }, Look::Ghost));
+        }
+        items
+    }
+}
+
+#[cfg(test)]
+mod splash_tests {
+    use super::*;
+
+    #[test]
+    fn splash_lasts_one_second_and_never_stalls() {
+        let delays = gif_delays(SPLASH_GIF);
+        let mut decoded = 0;
+        let t0 = std::time::Instant::now();
+        let mut first_ms = None;
+        decode_splash(SPLASH_GIF, SPLASH_MAX_SIDE, |img| {
+            first_ms.get_or_insert(t0.elapsed().as_millis());
+            assert!(img.size[0] as u32 <= SPLASH_MAX_SIDE);
+            decoded += 1;
+        })
+        .unwrap();
+        assert_eq!(delays.len(), decoded, "frame count read from the GIF structure");
+        let mut last = 0;
+        let mut finished_at = None;
+        for k in 0..=120 {
+            let t = k as f32 / 100.0;
+            let (idx, alpha, done) = splash_at(t, &delays);
+            assert!(idx >= last && idx < decoded && (0.0..=1.0).contains(&alpha));
+            last = idx;
+            if t <= SPLASH_ANIM * 0.98 {
+                assert!(idx <= ((t / SPLASH_ANIM) * decoded as f32).ceil() as usize + 1);
+            }
+            if done && finished_at.is_none() {
+                finished_at = Some(t);
+            }
+        }
+        assert_eq!(last, decoded - 1, "plays through to the last frame");
+        assert!(finished_at.is_some_and(|t| (t - 1.0).abs() < 0.011), "ends at 1.0 s: {finished_at:?}");
+        println!("{decoded} frames; first frame decoded after {first_ms:?} ms, all in {} ms", t0.elapsed().as_millis());
+    }
+}
+
+/// The app icon, built into the program.
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon256.png");
+
+fn icon_data() -> egui::IconData {
+    let img = image::load_from_memory(ICON_PNG).expect("embedded icon is a valid PNG").into_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData { rgba: img.into_raw(), width, height }
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    // BrickCraft-Setup.exe / --setup, --install, --download-library, --uninstall.
+    if let Some(code) = setup::from_args(&args) {
+        std::process::exit(code);
+    }
+    let (mut shot, mut test, mut file) = (None, None, None);
+    let mut no_splash = false;
+    // `--creator`: start in the Brick Creator workspace (with a sample part when taking a screenshot).
+    let mut start_creator = false;
+    // `--instructions`: start in the Instruction Maker's page designer.
+    let mut start_ins = false;
+    // `--welcome`: open the welcome screen even in a screenshot run.
+    let mut start_welcome = false;
+    // `--viewports`: start with the split view (main view and three more).
+    let mut start_views = false;
+    // `--palette <name>`: start with that palette chosen in the parts palette.
+    let mut start_palette: Option<String> = None;
+    let mut start_updates = false;
+    let mut window_size: Option<[f32; 2]> = None;
+    let mut start_validator = false;
+    let mut start_select = false;
+    let mut start_photo = false;
+    let mut start_showroom = false;
+    // `--mcp`: an MCP server on stdin/stdout with no window; with `--window`, the window opens
+    // and the person watches each tool call change the model.
+    let (mut mcp_mode, mut mcp_window) = (false, false);
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--screenshot" if i + 1 < args.len() => {
+                shot = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--self-test" if i + 1 < args.len() => {
+                test = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--no-splash" => no_splash = true,
+            "--mcp" => mcp_mode = true,
+            "--window" => mcp_window = true,
+            "--headless" if i + 1 < args.len() => {
+                std::process::exit(mcp::run_script(Path::new(&args[i + 1])));
+            }
+            "--creator" => start_creator = true,
+            "--instructions" => start_ins = true,
+            "--welcome" => start_welcome = true,
+            "--viewports" => start_views = true,
+            // `--updates`: open Help > Check for Updates at start.
+            "--updates" => start_updates = true,
+            // `--window-size 1100x800`: start with that window size (checks of smaller windows).
+            "--window-size" if i + 1 < args.len() => {
+                window_size = args[i + 1].split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]));
+                i += 1;
+            }
+            // `--color-validator`: start on the Color Validator tab.
+            "--color-validator" => start_validator = true,
+            // `--select-all`: start with every part selected (pictures of the handles).
+            "--select-all" => start_select = true,
+            // `--photoreal`: open the Render tool and start a draft photo-real render.
+            "--photoreal" => start_photo = true,
+            // `--render-showroom`: the render window with the showroom around the model.
+            "--render-showroom" => start_showroom = true,
+            "--palette" if i + 1 < args.len() => {
+                start_palette = Some(args[i + 1].clone());
+                i += 1;
+            }
+            a => file = Some(PathBuf::from(a)),
+        }
+        i += 1;
+    }
+    // `--measure-mechanics [mechanics.json]`: measure what the build does against the mechanics sheet.
+    // `--test-connections`: snap simple pairs of every kind of connection and check them.
+    if args.iter().any(|a| a == "--test-connections") {
+        std::process::exit(measure::test_connections());
+    }
+    if let Some(k) = args.iter().position(|a| a == "--measure-mechanics") {
+        std::process::exit(measure::run(&args[k + 1..]));
+    }
+    // `--roundtrip <file or folder>...`: open each model, save it unedited to a temporary
+    // copy, reopen it and compare; originals are never written.
+    if let Some(k) = args.iter().position(|a| a == "--roundtrip") {
+        let failed = roundtrip::run(&args[k + 1..]);
+        std::process::exit(if failed == 0 { 0 } else { 1 });
+    }
+    // `--compare-collisions <model>...`: BrickCraft's own collision test against Studio's boxes.
+    if let Some(k) = args.iter().position(|a| a == "--compare-collisions") {
+        let mut lib = Library::new(find_ldraw_dir(load_settings().get("ldraw").and_then(|v| v.as_str()).map(Path::new), true));
+        let files: Vec<PathBuf> = args[k + 1..].iter().map(PathBuf::from).collect();
+        roundtrip::compare_collisions(&files, &mut lib);
+        std::process::exit(0);
+    }
+    // `--check <model>...`: print connectivity / collision warnings headlessly.
+    if let Some(k) = args.iter().position(|a| a == "--check") {
+        let mut lib = Library::new(find_ldraw_dir(load_settings().get("ldraw").and_then(|v| v.as_str()).map(Path::new), true));
+        lib.set_custom_root(find_custom_parts_dir(load_settings().get("custom_parts").and_then(|v| v.as_str()).map(Path::new), true));
+        for m in &args[k + 1..] {
+            if let Err(e) = roundtrip::check_model(Path::new(m), &mut lib) {
+                eprintln!("{m}: {e}");
+            }
+        }
+        std::process::exit(0);
+    }
+    // `--export-pdf out.pdf [model]`: write the instruction booklet without opening a window.
+    if let Some(k) = args.iter().position(|a| a == "--export-pdf") {
+        let out = PathBuf::from(args.get(k + 1).cloned().unwrap_or_else(|| "instructions.pdf".into()));
+        let model = args.iter().skip(1).find(|a| !a.starts_with("--") && Some(*a) != args.get(k + 1));
+        // The same Editor and export as the window and MCP use.
+        let mut ed = editor::Editor::headless();
+        match model {
+            Some(m) => {
+                if let Err(e) = ed.load_file(Path::new(m)) {
+                    eprintln!("{m}: {e}");
+                    std::process::exit(1);
+                }
+            }
+            None => ed.load_demo(),
+        }
+        match export::export_instructions(&mut ed.lib, &ed.doc, &ed.ins, &ed.title, &out) {
+            Ok(n) => println!("Wrote {n} pages to {}", out.display()),
+            Err(e) => eprintln!("PDF export failed: {e}"),
+        }
+        return Ok(());
+    }
+    if mcp_mode && !mcp_window {
+        mcp::serve(editor::Editor::headless());
+        return Ok(());
+    }
+    let mut vb = egui::ViewportBuilder::default().with_inner_size(window_size.unwrap_or([1440.0, 880.0])).with_title(APP_NAME).with_icon(Arc::new(icon_data()));
+    if shot.is_some() || test.is_some() {
+        vb = vb.with_active(false);
+        #[cfg(windows)]
+        {
+            vb = vb.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+    }
+    let opts = eframe::NativeOptions { viewport: vb, ..Default::default() };
+    let result = eframe::run_native(
+        APP_NAME,
+        opts,
+        Box::new(move |cc| {
+            // A .part file opens in the Brick Creator.
+            let part = file.clone().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("part")));
+            let mut app = App::new(cc, if part.is_some() { None } else { file }, shot, test, !no_splash && !mcp_mode, mcp_mode);
+            if let Some(p) = part {
+                app.mode = Mode::Creator;
+                app.creator.show_welcome = false;
+                if let Err(e) = app.cr_open(&p) {
+                    app.creator.status = format!("Could not open: {e}");
+                }
+            }
+            if start_welcome {
+                app.welcome.open = true;
+            }
+            if start_views {
+                while app.add_viewport() {}
+            }
+            if app.shot.is_none() && app.selftest.is_none() && !mcp_mode && data_dir().is_none() {
+                app.startup_update_check();
+            }
+            if start_validator {
+                app.steplist.validator_tab = true;
+            }
+            if start_photo || start_showroom {
+                app.set_tool(tools::Tool::Render);
+                app.open_render_window();
+                if start_showroom {
+                    app.photo.ui.surround = Some(pathtrace::env::Surround::Showroom);
+                }
+            }
+            if start_select {
+                app.selection = app.instances.iter().map(|i| i.line).collect();
+            }
+            if start_updates {
+                app.upd.open = true;
+                app.upd.check_now = true;
+            }
+            if let Some(p) = start_palette.take() {
+                app.pal.name = p;
+            }
+            if start_ins {
+                app.run_command(&cc.egui_ctx, "HandleInstMaker");
+            } else if start_creator {
+                app.mode = Mode::Creator;
+                if app.shot.is_some() {
+                    app.creator_demo();
+                }
+            }
+            Ok(Box::new(app))
+        }),
+    );
+    // Help > Check for Updates > Restart now.
+    update::restart_if_asked();
+    result
+}
+
+#[cfg(test)]
+mod palette_tests {
+    #[test]
+    fn part_header_reads_name_and_category() {
+        let custom = "0 FILE m74022ba7_20241125_033054.dat\r\n0 Nezha Motor Block\r\n0 Name: m74022ba7.dat\r\n0 !CATEGORY Electric\r\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 box.dat\r\n";
+        assert_eq!(super::part_header(custom, "m74022ba7.dat"), ("Nezha Motor Block".to_string(), "Electric".to_string()));
+        let plain = "0 Brick  2 x  4\n0 Name: 3001.dat\n0 Author: x\n";
+        assert_eq!(super::part_header(plain, "3001.dat"), ("Brick  2 x  4".to_string(), "Brick".to_string()));
+        assert_eq!(super::part_header("", "x.dat").0, "x");
+    }
+}

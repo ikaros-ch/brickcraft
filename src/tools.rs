@@ -366,7 +366,7 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
 /// A toolbar button like the original's: the icon with the tool's name under it (the name is
 /// the tooltip's first words, before the colon).
 fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
-    let label = tip.split(':').next().unwrap_or("").trim();
+    let label = crate::i18n::t(tip.split(':').next().unwrap_or("").trim());
     let width = (label.chars().count() as f32 * 6.6 + 12.0).max(44.0);
     let (full, resp) = ui.allocate_exact_size(EVec2::new(width, 46.0), Sense::click());
     let r = Rect::from_center_size(Pos2::new(full.center().x, full.top() + 16.0), EVec2::splat(28.0));

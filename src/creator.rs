@@ -2231,9 +2231,9 @@ impl App {
     fn cr_main_bar(&mut self, ui: &mut egui::Ui) {
         self.creator.hud.mode_tabs = true;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.mode, Mode::Build, egui::RichText::new("Build").size(15.0));
-            ui.selectable_value(&mut self.mode, Mode::Instructions, egui::RichText::new("Instructions").size(15.0));
-            ui.selectable_value(&mut self.mode, Mode::Creator, egui::RichText::new("Brick Creator").size(15.0));
+            ui.selectable_value(&mut self.mode, Mode::Build, egui::RichText::new(crate::i18n::t("Build")).size(15.0));
+            ui.selectable_value(&mut self.mode, Mode::Instructions, egui::RichText::new(crate::i18n::t("Instructions")).size(15.0));
+            ui.selectable_value(&mut self.mode, Mode::Creator, egui::RichText::new(crate::i18n::t("Brick Creator")).size(15.0));
             ui.separator();
             if self.cr_text_icon_button(ui, "main-import", "Import") {
                 self.creator.show_import = true;

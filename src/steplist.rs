@@ -112,14 +112,14 @@ impl App {
     /// Colors and Content Colors.
     pub fn colour_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong("COLOR PALETTE");
+            ui.strong(crate::i18n::t("COLOR PALETTE"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 use crate::tools::Tool;
                 let t = self.tools.tool;
-                if ui.selectable_label(t == Tool::Eyedrop, "Eyedropper").on_hover_text("Eyedropper: click a part to take its colour").clicked() {
+                if ui.selectable_label(t == Tool::Eyedrop, crate::i18n::t("Eyedropper")).on_hover_text("Eyedropper: click a part to take its colour").clicked() {
                     self.set_tool(if t == Tool::Eyedrop { Tool::Select } else { Tool::Eyedrop });
                 }
-                if ui.selectable_label(t == Tool::Paint, "Paint").on_hover_text("Paint bucket: click parts to give them the current colour").clicked() {
+                if ui.selectable_label(t == Tool::Paint, crate::i18n::t("Paint")).on_hover_text("Paint bucket: click parts to give them the current colour").clicked() {
                     self.set_tool(if t == Tool::Paint { Tool::Select } else { Tool::Paint });
                 }
             });
@@ -232,7 +232,7 @@ impl App {
         if let Some(c) = chosen {
             self.set_selection_color(c);
         }
-        egui::CollapsingHeader::new("Favorite Colors").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(crate::i18n::t("Favorite Colors")).default_open(true).show(ui, |ui| {
             let mut favs = self.favourite_colours();
             let mut changed = false;
             ui.horizontal_wrapped(|ui| {
@@ -262,7 +262,7 @@ impl App {
                 self.set_favourite_colours(&favs);
             }
         });
-        egui::CollapsingHeader::new("Content Colors").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(crate::i18n::t("Content Colors")).default_open(true).show(ui, |ui| {
             let mut used: Vec<u32> = self.instances.iter().map(|i| i.color).collect::<HashSet<_>>().into_iter().collect();
             used.sort();
             ui.horizontal_wrapped(|ui| {
@@ -364,17 +364,17 @@ impl App {
             self.steplist.expanded.insert(0);
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.steplist.validator_tab, false, egui::RichText::new("STEP LIST").strong());
-            ui.selectable_value(&mut self.steplist.validator_tab, true, egui::RichText::new("COLOR VALIDATOR").strong())
+            ui.selectable_value(&mut self.steplist.validator_tab, false, egui::RichText::new(crate::i18n::t("STEP LIST")).strong());
+            ui.selectable_value(&mut self.steplist.validator_tab, true, egui::RichText::new(crate::i18n::t("COLOR VALIDATOR")).strong())
                 .on_hover_text("Parts in colours LEGO doesn't make them in, with colours they are made in");
         });
         // Model chooser.
         let subs = self.doc.submodels();
-        let cur = subs.get(self.model).map(|s| if s.name.is_empty() || self.model == 0 { "Main Model".to_string() } else { s.name.clone() }).unwrap_or_else(|| "Main Model".into());
+        let cur = subs.get(self.model).map(|s| if s.name.is_empty() || self.model == 0 { crate::i18n::t("Main Model").to_string() } else { s.name.clone() }).unwrap_or_else(|| crate::i18n::t("Main Model").into());
         let mut pick = None;
         egui::ComboBox::from_id_salt("steplist-model").width(ui.available_width() - 8.0).selected_text(cur).show_ui(ui, |ui| {
             for (k, s) in subs.iter().enumerate() {
-                let label = if k == 0 { "Main Model".to_string() } else { s.name.clone() };
+                let label = if k == 0 { crate::i18n::t("Main Model").to_string() } else { s.name.clone() };
                 if ui.selectable_label(k == self.model, label).clicked() {
                     pick = Some(k);
                 }
@@ -395,7 +395,7 @@ impl App {
             let w = (ui.available_width() - 70.0).max(60.0);
             ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.steplist.search).hint_text("Search..."));
             let by_step = !self.all_steps;
-            if ui.selectable_label(by_step, "By step").on_hover_text("Show by step: the view shows the model only up to the current step").clicked() {
+            if ui.selectable_label(by_step, crate::i18n::t("By step")).on_hover_text("Show by step: the view shows the model only up to the current step").clicked() {
                 self.all_steps = by_step;
                 self.mesh_dirty = true;
             }
@@ -437,7 +437,7 @@ impl App {
                 }
                 let fg = if current { Color32::WHITE } else { text };
                 glyph(ui.painter(), row.left_center() + EVec2::new(11.0, 0.0), if open { Glyph::Open } else { Glyph::Folded }, fg);
-                ui.painter().text(row.left_center() + EVec2::new(24.0, 0.0), egui::Align2::LEFT_CENTER, format!("Step {}", s + 1), egui::FontId::proportional(13.5), fg);
+                ui.painter().text(row.left_center() + EVec2::new(24.0, 0.0), egui::Align2::LEFT_CENTER, format!("{} {}", crate::i18n::t("Step"), s + 1), egui::FontId::proportional(13.5), fg);
                 ui.painter().text(row.left_center() + EVec2::new(84.0, 0.0), egui::Align2::LEFT_CENTER, format!("{} part{}", parts.len(), if parts.len() == 1 { "" } else { "s" }), egui::FontId::proportional(11.0), fg.gamma_multiply(0.7));
                 let trash = Rect::from_center_size(Pos2::new(row.right() - 14.0, row.center().y), EVec2::splat(18.0));
                 let edit = Rect::from_center_size(Pos2::new(row.right() - 36.0, row.center().y), EVec2::splat(18.0));
@@ -535,7 +535,7 @@ impl App {
                         ui.menu_button("Move to Step", |ui| {
                             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                                 for t in 0..n {
-                                    if t != s && ui.button(format!("Step {}", t + 1)).clicked() {
+                                    if t != s && ui.button(format!("{} {}", crate::i18n::t("Step"), t + 1)).clicked() {
                                         let lines: Vec<usize> = if sel.contains(&line) { sel.iter().copied().collect() } else { vec![line] };
                                         actions.push(Box::new(move |app: &mut App| {
                                             let k = app.move_parts_to_step(&lines, t);
@@ -578,10 +578,10 @@ impl App {
         // second row in a narrow panel rather than cutting its buttons short).
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            if ui.small_button("Collapse all").on_hover_text("Collapse all steps").clicked() {
+            if ui.small_button(crate::i18n::t("Collapse all")).on_hover_text("Collapse all steps").clicked() {
                 self.steplist.expanded.clear();
             }
-            if ui.small_button("Expand all").on_hover_text("Expand all steps").clicked() {
+            if ui.small_button(crate::i18n::t("Expand all")).on_hover_text("Expand all steps").clicked() {
                 self.steplist.expanded = (0..n).collect();
             }
             if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Hide").small()).on_hover_text("Hide the selected parts").clicked() {

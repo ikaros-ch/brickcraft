@@ -265,7 +265,7 @@ impl App {
     /// Reference images in the right panel: place, size, fade, hide, remove.
     pub fn reference_panel(&mut self, ui: &mut egui::Ui) {
         let n = self.ed.refimgs.list.len();
-        egui::CollapsingHeader::new(egui::RichText::new(format!("Reference images ({n})")).strong()).default_open(n > 0).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(format!("{} ({n})", crate::i18n::t("Reference images"))).strong()).default_open(n > 0).show(ui, |ui| {
             if ui.button("Add reference image…").clicked() {
                 self.add_reference_image_dialog();
             }

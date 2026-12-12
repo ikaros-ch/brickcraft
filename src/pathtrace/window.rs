@@ -264,7 +264,7 @@ impl crate::App {
         let mut start_anim: Option<PathBuf> = None;
         let mut quick = false;
         let screen = ctx.content_rect();
-        egui::Window::new("Render Image").open(&mut open).default_pos(screen.min + egui::vec2(30.0, 40.0)).default_size([(screen.width() - 60.0).min(1180.0), (screen.height() - 80.0).min(760.0)]).constrain(true).resizable(true).collapsible(false).show(ctx, |ui| {
+        egui::Window::new(crate::i18n::t("Render Image")).open(&mut open).default_pos(screen.min + egui::vec2(30.0, 40.0)).default_size([(screen.width() - 60.0).min(1180.0), (screen.height() - 80.0).min(760.0)]).constrain(true).resizable(true).collapsible(false).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 let right_w = 380.0;
                 let left_w = (ui.available_width() - right_w - 16.0).max(320.0);
@@ -276,8 +276,8 @@ impl crate::App {
                 ui.vertical(|ui| {
                     ui.set_width(right_w);
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.photo.ui.tab, 0, egui::RichText::new("PHOTOREAL").strong());
-                        ui.selectable_value(&mut self.photo.ui.tab, 1, egui::RichText::new("ANIMATION").strong());
+                        ui.selectable_value(&mut self.photo.ui.tab, 0, egui::RichText::new(crate::i18n::t("PHOTOREAL")).strong());
+                        ui.selectable_value(&mut self.photo.ui.tab, 1, egui::RichText::new(crate::i18n::t("ANIMATION")).strong());
                     });
                     ui.separator();
                     egui::ScrollArea::vertical().id_salt("render-settings").max_height(ui.available_height() - 44.0).show(ui, |ui| {
@@ -288,7 +288,7 @@ impl crate::App {
                     });
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label("FORMAT");
+                        ui.label(crate::i18n::t("FORMAT"));
                         let names = [".png", ".jpg", ".bmp"];
                         egui::ComboBox::from_id_salt("render-format").selected_text(if self.photo.ui.tab == 1 { ".gif" } else { names[self.photo.ui.format.min(2)] }).show_ui(ui, |ui| {
                             for (k, n) in names.iter().enumerate() {
@@ -296,14 +296,14 @@ impl crate::App {
                             }
                         });
                         let busy = self.photo.job.as_ref().is_some_and(|j| !j.progress.lock().unwrap().done);
-                        if self.photo.ui.tab == 0 && ui.button("Quick picture…").on_hover_text("The quick view at the image size, saved at once (no path tracing)").clicked() {
+                        if self.photo.ui.tab == 0 && ui.button(crate::i18n::t("Quick picture…")).on_hover_text("The quick view at the image size, saved at once (no path tracing)").clicked() {
                             quick = true;
                         }
                         if self.photo.ui.tab == 1 {
-                            if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new("Render Animation").strong())).clicked() {
+                            if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new(crate::i18n::t("Render Animation")).strong())).clicked() {
                                 start_anim = rfd::FileDialog::new().set_file_name(format!("{} animation.gif", self.title)).add_filter("GIF", &["gif"]).save_file();
                             }
-                        } else if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new("Render").strong())).on_hover_text("The full-size picture, in its own window").clicked() {
+                        } else if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new(crate::i18n::t("Render")).strong())).on_hover_text("The full-size picture, in its own window").clicked() {
                             start_final = true;
                         }
                     });
@@ -343,13 +343,13 @@ impl crate::App {
     /// The preview with its tools, and the image size under it.
     fn preview_column(&mut self, ui: &mut egui::Ui, width: f32) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("PREVIEW").strong());
+            ui.label(egui::RichText::new(crate::i18n::t("PREVIEW")).strong());
             let m = &mut self.photo.ui.mode;
-            ui.selectable_value(m, Mode::Camera, "Camera").on_hover_text("Drag to turn, right-drag to pan, wheel to zoom");
+            ui.selectable_value(m, Mode::Camera, crate::i18n::t("Camera")).on_hover_text("Drag to turn, right-drag to pan, wheel to zoom");
             ui.add_enabled_ui(!self.photo.ui.models.is_empty(), |ui| {
-                ui.selectable_value(m, Mode::MoveModel, "Move model").on_hover_text("Drag the chosen model on the floor; right-drag turns it");
+                ui.selectable_value(m, Mode::MoveModel, crate::i18n::t("Move model")).on_hover_text("Drag the chosen model on the floor; right-drag turns it");
             });
-            ui.selectable_value(m, Mode::Focus, "Pick focus").on_hover_text("Click the point that should be sharp (depth of field)");
+            ui.selectable_value(m, Mode::Focus, crate::i18n::t("Pick focus")).on_hover_text("Click the point that should be sharp (depth of field)");
         });
         let (w, h) = self.render_size();
         let pw = width.min(900.0);
@@ -384,7 +384,7 @@ impl crate::App {
             ui.colored_label(egui::Color32::from_rgb(220, 90, 60), e);
         }
         ui.add_space(6.0);
-        ui.label("Image size");
+        ui.label(crate::i18n::t("Image size"));
         ui.horizontal(|ui| {
             let r = &mut self.photo.ui;
             egui::ComboBox::from_id_salt("size-kind").width(80.0).selected_text(if r.custom_size { "Custom" } else { "Preset" }).show_ui(ui, |ui| {
@@ -504,7 +504,7 @@ impl crate::App {
 
     /// The PHOTOREAL settings.
     fn photo_settings(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(egui::RichText::new("RENDER QUALITY").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("RENDER QUALITY")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             ui.horizontal(|ui| {
                 for (k, (name, n)) in QUALITIES.iter().enumerate() {
@@ -525,7 +525,7 @@ impl crate::App {
             });
             ui.checkbox(&mut r.set.denoise, "Denoise");
         });
-        egui::CollapsingHeader::new(egui::RichText::new("BACKGROUND & LIGHT").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("BACKGROUND & LIGHT")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             ui.horizontal(|ui| {
                 if ui.selectable_label(matches!(r.set.background, Background::Colour(_)), "Solid Color").clicked() {
@@ -567,7 +567,7 @@ impl crate::App {
             ui.add(egui::Slider::new(&mut r.set.light_strength, 0.0..=3.0).text("Intensity"));
             ui.add(egui::Slider::new(&mut r.set.exposure, 0.3..=3.0).text("Exposure"));
         });
-        egui::CollapsingHeader::new(egui::RichText::new("SURROUNDINGS").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("SURROUNDINGS")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             let cur = r.surround.clone().unwrap_or(Surround::None);
             ui.horizontal(|ui| {
@@ -594,7 +594,7 @@ impl crate::App {
                 }
             }
         });
-        egui::CollapsingHeader::new(egui::RichText::new("MODELS IN THE SCENE").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("MODELS IN THE SCENE")).strong()).default_open(true).show(ui, |ui| {
             ui.label(format!("This model ({})", self.title));
             let mut remove = None;
             for (k, m) in self.photo.ui.models.iter().enumerate() {
@@ -648,7 +648,7 @@ impl crate::App {
                 ui.weak("Or drag it in the preview (Move model); right-drag turns it.");
             }
         });
-        egui::CollapsingHeader::new(egui::RichText::new("DEVICE").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("DEVICE")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             ui.horizontal(|ui| {
                 ui.label("Render using");
@@ -656,7 +656,7 @@ impl crate::App {
                 ui.selectable_value(&mut r.set.gpu, true, "GPU");
             });
         });
-        egui::CollapsingHeader::new(egui::RichText::new("CAMERA SETUP").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("CAMERA SETUP")).strong()).default_open(true).show(ui, |ui| {
             let build_cam = self.ed.cam;
             let r = &mut self.photo.ui;
             let mut cam = r.cam.unwrap_or(build_cam);
@@ -699,7 +699,7 @@ impl crate::App {
             }
             r.cam = Some(cam);
         });
-        egui::CollapsingHeader::new(egui::RichText::new("DEPTH OF FIELD").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("DEPTH OF FIELD")).strong()).default_open(true).show(ui, |ui| {
             let cam = self.photo.ui.cam.unwrap_or(self.ed.cam);
             let r = &mut self.photo.ui;
             ui.checkbox(&mut r.dof, "Depth of field");
@@ -727,7 +727,7 @@ impl crate::App {
         if p.anim_frames == 0 {
             (p.anim_frames, p.anim_fps, p.anim_kind) = (36, 12, Some(anim::AnimKind::Turntable));
         }
-        egui::CollapsingHeader::new(egui::RichText::new("ANIMATION").strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("ANIMATION")).strong()).default_open(true).show(ui, |ui| {
             let kind = p.anim_kind.unwrap_or(anim::AnimKind::Turntable);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut p.anim_kind, Some(anim::AnimKind::Turntable), "Revolve").on_hover_text("The camera goes once round the model");

@@ -31,6 +31,7 @@ mod steplist;
 mod studiopal;
 mod tools;
 mod tutorial;
+mod i18n;
 mod icons;
 mod setup;
 mod update;
@@ -597,7 +598,7 @@ impl App {
         } else {
             let text = ui.visuals().text_color();
             let n = self.step_count();
-            let label = if self.all_steps { format!("All {n} steps") } else { format!("Step {} / {}", self.step + 1, n.max(self.step + 1)) };
+            let label = if self.all_steps { format!("{} ({n})", crate::i18n::t("All steps")) } else { format!("{} {} / {}", crate::i18n::t("Step"), self.step + 1, n.max(self.step + 1)) };
             painter.text(rect.left_top() + EVec2::new(12.0, 10.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(18.0), text);
             let hint = if self.placing.is_some() {
                 "Click to place  |  R / T rotate  |  right-click or Esc to stop"
@@ -703,9 +704,9 @@ impl App {
             if ui.add(egui::Image::new(&logo).fit_to_exact_size(EVec2::splat(24.0)).sense(Sense::click())).on_hover_text("About").clicked() {
                 self.show_about = true;
             }
-            ui.selectable_value(&mut self.mode, Mode::Build, egui::RichText::new("Build").size(15.0));
-            ui.selectable_value(&mut self.mode, Mode::Instructions, egui::RichText::new("Instructions").size(15.0));
-            ui.selectable_value(&mut self.mode, Mode::Creator, egui::RichText::new("Brick Creator").size(15.0)).on_hover_text("Make your own parts (like PartDesigner)");
+            ui.selectable_value(&mut self.mode, Mode::Build, egui::RichText::new(crate::i18n::t("Build")).size(15.0));
+            ui.selectable_value(&mut self.mode, Mode::Instructions, egui::RichText::new(crate::i18n::t("Instructions")).size(15.0));
+            ui.selectable_value(&mut self.mode, Mode::Creator, egui::RichText::new(crate::i18n::t("Brick Creator")).size(15.0)).on_hover_text("Make your own parts (like PartDesigner)");
             ui.separator();
             let n = self.step_count();
             if ui.button("|<").on_hover_text("First step").clicked() {
@@ -721,7 +722,7 @@ impl App {
                 self.step = self.step.saturating_sub(1);
                 self.mesh_dirty = true;
             }
-            ui.label(if self.all_steps && self.mode == Mode::Build { format!("All steps ({n})") } else { format!("Step {} / {}", self.step + 1, n.max(self.step + 1)) });
+            ui.label(if self.all_steps && self.mode == Mode::Build { format!("{} ({n})", crate::i18n::t("All steps")) } else { format!("Step {} / {}", self.step + 1, n.max(self.step + 1)) });
             if ui.button(">").on_hover_text("Next step").clicked() {
                 self.all_steps = false;
                 self.step = (self.step + 1).min(n.max(self.step + 1) - 1);
@@ -732,7 +733,7 @@ impl App {
                 self.step = n - 1;
                 self.mesh_dirty = true;
             }
-            if self.mode == Mode::Build && ui.button("+ New step").clicked() {
+            if self.mode == Mode::Build && ui.button(crate::i18n::t("+ New step")).clicked() {
                 self.new_step();
             }
             self.play_button(ui);
@@ -827,10 +828,10 @@ impl App {
     fn palette(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let insert = !self.tools.replace_mode;
-            if ui.selectable_label(insert, egui::RichText::new("INSERT").strong()).on_hover_text("Click a part to place it").clicked() {
+            if ui.selectable_label(insert, egui::RichText::new(crate::i18n::t("INSERT")).strong()).on_hover_text("Click a part to place it").clicked() {
                 self.tools.replace_mode = false;
             }
-            if ui.selectable_label(!insert, egui::RichText::new("REPLACE").strong()).on_hover_text("Click a part to put it in place of the selected parts").clicked() {
+            if ui.selectable_label(!insert, egui::RichText::new(crate::i18n::t("REPLACE")).strong()).on_hover_text("Click a part to put it in place of the selected parts").clicked() {
                 self.tools.replace_mode = true;
                 self.status = if self.selection.is_empty() { "Replace: select parts in the model, then click the new part here".into() } else { "Replace: click the new part".into() };
             }
@@ -873,13 +874,13 @@ impl App {
         });
         ui.horizontal(|ui| {
             let (shapes, bl) = (!self.palette_colors && !self.pal.bl, !self.palette_colors && self.pal.bl);
-            if ui.selectable_label(shapes, "Shapes").clicked() && !shapes {
+            if ui.selectable_label(shapes, crate::i18n::t("Shapes")).clicked() && !shapes {
                 (self.palette_colors, self.pal.bl, self.pal.cat) = (false, false, None);
             }
-            if ui.selectable_label(bl, "BL Categories").clicked() && !bl {
+            if ui.selectable_label(bl, crate::i18n::t("BL Categories")).clicked() && !bl {
                 (self.palette_colors, self.pal.bl, self.pal.cat) = (false, true, None);
             }
-            if ui.selectable_label(self.palette_colors, "Colors").clicked() {
+            if ui.selectable_label(self.palette_colors, crate::i18n::t("Colors")).clicked() {
                 self.palette_colors = true;
             }
         });
@@ -910,8 +911,8 @@ impl App {
         ui.horizontal(|ui| {
             // Exact sizes: anything sized "to fit" the panel can push it wider every frame.
             let w = (ui.available_width() - 64.0).max(60.0);
-            ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.search).hint_text("Search parts (name or number)"));
-            if ui.small_button("Clear").clicked() {
+            ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.search).hint_text(crate::i18n::t("Search parts (name or number)")));
+            if ui.small_button(crate::i18n::t("Clear")).clicked() {
                 self.search.clear();
             }
         });
@@ -1059,7 +1060,7 @@ impl App {
         self.step_list(ui);
         ui.separator();
         self.reference_panel(ui);
-        egui::CollapsingHeader::new(egui::RichText::new(format!("Parts list ({})", self.instances.len())).strong()).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new(format!("{} ({})", crate::i18n::t("Parts list"), self.instances.len())).strong()).default_open(true).show(ui, |ui| {
             let mut bom: BTreeMap<(String, u32), usize> = BTreeMap::new();
             for i in &self.instances {
                 *bom.entry((i.name.to_lowercase(), i.color)).or_default() += 1;
@@ -2372,6 +2373,7 @@ fn icon_data() -> egui::IconData {
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     // BrickCraft-Setup.exe / --setup, --install, --download-library, --uninstall.
+    i18n::load();
     if let Some(code) = setup::from_args(&args) {
         std::process::exit(code);
     }

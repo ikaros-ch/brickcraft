@@ -254,7 +254,7 @@ impl App {
     }
 
     pub fn play_button(&mut self, ui: &mut egui::Ui) {
-        let label = if self.features.playing.is_some() { "Stop" } else { "Play steps" };
+        let label = crate::i18n::t(if self.features.playing.is_some() { "Stop" } else { "Play steps" });
         if ui.button(label).on_hover_text("Show the build step by step").clicked() {
             let now = ui.input(|i| i.time);
             self.toggle_play(now);

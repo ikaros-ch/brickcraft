@@ -392,7 +392,7 @@ impl App {
             for top in MENUS {
                 // A menu whose commands are all left out (BrickLink) isn't shown.
                 if COMMANDS.iter().any(|c| c.menu.split('/').next() == Some(top) && c.handler != "-" && c.status != Online) {
-                    ui.menu_button(top, |ui| self.menu_items(ui, top));
+                    ui.menu_button(crate::i18n::t(top), |ui| self.menu_items(ui, top));
                 }
             }
         });
@@ -405,7 +405,7 @@ impl App {
                 Some(sub) => {
                     if !subs_done.contains(&sub) && COMMANDS.iter().any(|c2| c2.menu == cmd.menu && c2.status != Online) {
                         subs_done.push(sub);
-                        ui.menu_button(sub, |ui| {
+                        ui.menu_button(crate::i18n::t(sub), |ui| {
                             for c2 in COMMANDS.iter().filter(|c2| c2.menu == cmd.menu) {
                                 self.menu_item(ui, c2);
                             }
@@ -426,10 +426,10 @@ impl App {
             return;
         }
         if cmd.handler == "bc:OpenRecent" {
-            ui.menu_button("Open Recent", |ui| {
+            ui.menu_button(crate::i18n::t("Open Recent"), |ui| {
                 let recent = recent_files();
                 if recent.is_empty() {
-                    ui.label("No recent models");
+                    ui.label(crate::i18n::t("No recent models"));
                 }
                 for p in recent {
                     if ui.button(p.display().to_string()).clicked() {
@@ -440,7 +440,7 @@ impl App {
             return;
         }
         if cmd.handler == "HandleSetCameraOrientation" {
-            ui.menu_button(cmd.label, |ui| {
+            ui.menu_button(crate::i18n::t(cmd.label), |ui| {
                 for v in crate::features::ViewPreset::ALL {
                     if ui.button(format!("{v:?}")).clicked() {
                         self.set_view(v);
@@ -449,7 +449,8 @@ impl App {
             });
             return;
         }
-        let text = if cmd.key.is_empty() { cmd.label.to_string() } else { format!("{}    {}", cmd.label, cmd.key) };
+        let label = crate::i18n::t(cmd.label);
+        let text = if cmd.key.is_empty() { label.to_string() } else { format!("{label}    {}", cmd.key) };
         match cmd.status {
             Done | Partial => {
                 let resp = ui.add_enabled(self.cmd_enabled(cmd.handler), egui::Button::new(text));
@@ -813,20 +814,20 @@ impl App {
         let mut open = true;
         let mut tab = self.view.settings_tab;
         let mut pick_library = false;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new(crate::i18n::t("Settings")).open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (k, name) in ["General", "Parts & Studio", "Updates", "AI assistants", "Privacy"].iter().enumerate() {
-                    ui.selectable_value(&mut tab, k as u8, *name);
+                    ui.selectable_value(&mut tab, k as u8, crate::i18n::t(name));
                 }
             });
             ui.separator();
             match tab {
                 0 => {
                     ui.horizontal(|ui| {
-                        ui.label("Theme");
+                        ui.label(crate::i18n::t("Theme"));
                         let before = self.dark;
-                        ui.selectable_value(&mut self.dark, true, "Dark");
-                        ui.selectable_value(&mut self.dark, false, "Light");
+                        ui.selectable_value(&mut self.dark, true, crate::i18n::t("Dark"));
+                        ui.selectable_value(&mut self.dark, false, crate::i18n::t("Light"));
                         if before != self.dark {
                             apply_theme(ui.ctx(), self.dark);
                             let mut s = load_settings();
@@ -836,18 +837,34 @@ impl App {
                             self.mesh_dirty = true;
                         }
                     });
-                    setting_check(ui, "welcome_on_start", true, "Show the welcome screen when BrickCraft starts");
+                    ui.horizontal(|ui| {
+                        ui.label(crate::i18n::t("Language"));
+                        let mut el = crate::i18n::greek();
+                        let before = el;
+                        ui.selectable_value(&mut el, false, "English");
+                        ui.selectable_value(&mut el, true, "Ελληνικά (σε εξέλιξη)");
+                        if el != before {
+                            crate::i18n::set_greek(el);
+                            let mut s = load_settings();
+                            s["language"] = serde_json::Value::String(if el { "el" } else { "en" }.into());
+                            save_settings(&s);
+                        }
+                    });
+                    if crate::i18n::greek() {
+                        ui.small("Η ελληνική μετάφραση είναι σε εξέλιξη: μενού, εργαλεία, πάνελ, οθόνη υποδοχής, ρυθμίσεις και απόδοση είναι μεταφρασμένα, τα υπόλοιπα είναι ακόμη στα αγγλικά. (Greek is a work in progress.)");
+                    }
+                    setting_check(ui, "welcome_on_start", true, crate::i18n::t("Show the welcome screen when BrickCraft starts"));
                 }
                 1 => {
-                    ui.strong("Parts library");
+                    ui.strong(crate::i18n::t("Parts library"));
                     ui.label(match &self.lib.root {
                         Some(r) => r.display().to_string(),
                         None => "Not found: the built-in starter parts are used".into(),
                     });
                     let busy = LIB_DL.lock().unwrap().as_ref().map(|d| d.0.clone());
                     ui.horizontal(|ui| {
-                        pick_library = ui.button("Choose folder…").clicked();
-                        if ui.add_enabled(busy.is_none(), egui::Button::new("Download the official LDraw library")).on_hover_text(format!("About 137 MB from library.ldraw.org (free, CC BY 4.0), into {}", crate::setup::default_library().display())).clicked() {
+                        pick_library = ui.button(crate::i18n::t("Choose folder…")).clicked();
+                        if ui.add_enabled(busy.is_none(), egui::Button::new(crate::i18n::t("Download the official LDraw library"))).on_hover_text(format!("About 137 MB from library.ldraw.org (free, CC BY 4.0), into {}", crate::setup::default_library().display())).clicked() {
                             *LIB_DL.lock().unwrap() = Some(("Starting the download".into(), None));
                             let ctx = ui.ctx().clone();
                             std::thread::spawn(move || {
@@ -878,7 +895,7 @@ impl App {
                         Some(d) => drop(ui.label(format!("{} — its connection and collision data is used", d.display()))),
                         None => drop(ui.label("Not found. Without it, connections and collisions come from the parts' own shapes.")),
                     }
-                    if ui.button("Choose Studio's folder…").on_hover_text("The folder with ldraw inside; used from the next start").clicked() {
+                    if ui.button(crate::i18n::t("Choose Studio's folder…")).on_hover_text("The folder with ldraw inside; used from the next start").clicked() {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             if crate::ldraw::is_studio(&dir) {
                                 let mut s = load_settings();
@@ -891,7 +908,7 @@ impl App {
                         }
                     }
                     ui.add_space(8.0);
-                    ui.strong("Custom parts");
+                    ui.strong(crate::i18n::t("Custom parts"));
                     ui.label(match &self.designer.root {
                         Some(r) => format!("Made in the Brick Creator: {}", r.display()),
                         None => "Made in the Brick Creator: none yet".into(),
@@ -900,7 +917,7 @@ impl App {
                         Some(r) => format!("Also read: {}", r.display()),
                         None => "Also read: none".into(),
                     });
-                    if ui.button("Choose another custom parts folder…").clicked() {
+                    if ui.button(crate::i18n::t("Choose another custom parts folder…")).clicked() {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             let mut s = load_settings();
                             s["custom_parts"] = serde_json::Value::String(dir.to_string_lossy().to_string());
@@ -915,17 +932,17 @@ impl App {
                 }
                 2 => {
                     ui.label(format!("You have BrickCraft {}.", crate::update::current()));
-                    setting_check(ui, "update_check", true, "Check for updates when BrickCraft starts");
-                    setting_check(ui, "update_auto", false, "Install updates automatically (used from the next start)");
-                    if ui.button("Check now").clicked() {
+                    setting_check(ui, "update_check", true, crate::i18n::t("Check for updates when BrickCraft starts"));
+                    setting_check(ui, "update_auto", false, crate::i18n::t("Install updates automatically (used from the next start)"));
+                    if ui.button(crate::i18n::t("Check now")).clicked() {
                         self.upd.open = true;
                         self.upd.check_now = true;
                     }
                     ui.small("Updates come from BrickCraft's GitHub releases.");
                 }
                 3 => {
-                    setting_check(ui, "mcp_server", false, "Start the AI assistant (MCP) server when BrickCraft opens");
-                    if ui.button("Connect an assistant…").on_hover_text("Start the server now and copy the setup for opencode, Claude Code or Claude Desktop").clicked() {
+                    setting_check(ui, "mcp_server", false, crate::i18n::t("Start the AI assistant (MCP) server when BrickCraft opens"));
+                    if ui.button(crate::i18n::t("Connect an assistant…")).on_hover_text("Start the server now and copy the setup for opencode, Claude Code or Claude Desktop").clicked() {
                         self.show_mcp = true;
                     }
                 }

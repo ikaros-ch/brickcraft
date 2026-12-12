@@ -60,7 +60,7 @@ impl App {
         let mut open = true;
         let mut pick: Option<PathBuf> = None;
         let mut action: Option<&str> = None;
-        egui::Window::new("Welcome to BrickCraft")
+        egui::Window::new(crate::i18n::t("Welcome to BrickCraft"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -70,17 +70,17 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(200.0);
-                        ui.heading("Start");
+                        ui.heading(crate::i18n::t("Start"));
                         ui.add_space(6.0);
                         for (label, what) in [("Create new model", "new"), ("Open a file…", "open"), ("Open the example house", "example"), ("Brick Creator", "creator")] {
-                            if ui.add_sized([190.0, 34.0], egui::Button::new(egui::RichText::new(label).size(15.0))).clicked() {
+                            if ui.add_sized([190.0, 34.0], egui::Button::new(egui::RichText::new(crate::i18n::t(label)).size(15.0))).clicked() {
                                 action = Some(what);
                             }
                         }
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.heading("Recent files");
+                        ui.heading(crate::i18n::t("Recent files"));
                         if recent.is_empty() {
                             ui.label("Models you open or save appear here.");
                         }
@@ -117,7 +117,7 @@ impl App {
                 });
                 ui.separator();
                 let mut show = on_start();
-                if ui.checkbox(&mut show, "Display welcome screen on start").changed() && self.shot.is_none() && self.selftest.is_none() {
+                if ui.checkbox(&mut show, crate::i18n::t("Display welcome screen on start")).changed() && self.shot.is_none() && self.selftest.is_none() {
                     let mut s = load_settings();
                     s["welcome_on_start"] = serde_json::json!(show);
                     save_settings(&s);

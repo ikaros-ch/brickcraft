@@ -49,6 +49,13 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.0.0
+
+- **Greek (Ελληνικά) — work in progress:** choose it in Edit > Settings > General > Language.
+  The menus, toolbar, tabs, side panels, welcome screen, Settings and the render window are in
+  Greek; other windows and messages are still in English while the translation continues.
+  Η ελληνική μετάφραση είναι σε εξέλιξη: ό,τι δεν έχει μεταφραστεί ακόμη εμφανίζεται στα αγγλικά.
+- First public release.
 ## What's new in 0.3.11
 
 - **Ready to be public:** BrickCraft now has no files from BrickLink Studio or PartDesigner

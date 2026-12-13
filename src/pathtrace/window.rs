@@ -265,7 +265,7 @@ impl crate::App {
         let mut start_anim: Option<PathBuf> = None;
         let mut quick = false;
         let screen = ctx.content_rect();
-        egui::Window::new(crate::i18n::t("Render Image")).open(&mut open).default_pos(screen.min + egui::vec2(30.0, 40.0)).default_size([(screen.width() - 60.0).min(1180.0), (screen.height() - 80.0).min(760.0)]).constrain(true).resizable(true).collapsible(false).show(ctx, |ui| {
+        egui::Window::new(crate::i18n::t("Render Image")).open(&mut open).default_pos(screen.min + egui::vec2(30.0, 40.0)).default_size([(screen.width() - 60.0).min(1180.0), (screen.height() - 80.0).min(760.0)]).constrain(true).resizable(true).collapsible(false).show(ctx, |ui| crate::fixed_area(ui, |ui| {
             ui.horizontal_top(|ui| {
                 let right_w = 380.0;
                 let left_w = (ui.available_width() - right_w - 16.0).max(320.0);
@@ -310,7 +310,7 @@ impl crate::App {
                     });
                 });
             });
-        });
+        }));
         if start_final {
             let sc = self.render_scene_now();
             let set = self.render_settings();

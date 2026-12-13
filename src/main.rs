@@ -915,13 +915,13 @@ impl App {
         let ctx = ui.ctx().clone();
         self.category_list(ui, &ctx, &groups);
         ui.separator();
-        ui.horizontal(|ui| {
-            // Exact sizes: anything sized "to fit" the panel can push it wider every frame.
-            let w = (ui.available_width() - 64.0).max(60.0);
-            ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.search).hint_text(crate::i18n::t("Search parts (name or number)")));
+        // The button first, from the right; the search box takes what is left, whatever the
+        // button's word is in the chosen language.
+        ui.allocate_ui_with_layout(EVec2::new(ui.available_width(), 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button(crate::i18n::t("Clear")).clicked() {
                 self.search.clear();
             }
+            ui.add_sized([ui.available_width().max(60.0), 20.0], egui::TextEdit::singleline(&mut self.search).hint_text(crate::i18n::t("Search parts (name or number)")));
         });
         let shown: Vec<&studiopal::Group> = groups.iter().filter(|g| self.pal.cat.as_ref().is_none_or(|c| c.0 == g.name)).collect();
         self.hud.palette_items = shown.iter().map(|g| g.items.len()).sum();
@@ -1496,10 +1496,10 @@ impl App {
         if self.view.palette {
             // Expanded (View > Expand Building Palette): about half the window.
             let range = if self.view.palette_wide { (w * 0.45)..=(w * 0.6) } else { 200.0..=(w * 0.4).max(240.0) };
-            egui::Panel::left(if self.view.palette_wide { "palette-wide" } else { "palette" }).default_size(if self.view.palette_wide { w * 0.5 } else { 300.0 }).size_range(range).show(ui, |ui| self.palette(ui));
+            egui::Panel::left(if self.view.palette_wide { "palette-wide" } else { "palette" }).default_size(if self.view.palette_wide { w * 0.5 } else { 300.0 }).size_range(range).show(ui, |ui| fixed_area(ui, |ui| self.palette(ui)));
         }
         if self.view.side {
-            egui::Panel::right("side").default_size(300.0).size_range(200.0..=(w * 0.3).max(240.0)).show(ui, |ui| self.side(ui));
+            egui::Panel::right("side").default_size(300.0).size_range(200.0..=(w * 0.3).max(240.0)).show(ui, |ui| fixed_area(ui, |ui| self.side(ui)));
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             if self.views.is_empty() {
@@ -2367,6 +2367,18 @@ mod splash_tests {
         assert!(finished_at.is_some_and(|t| (t - 1.0).abs() < 0.011), "ends at 1.0 s: {finished_at:?}");
         println!("{decoded} frames; first frame decoded after {first_ms:?} ms, all in {} ms", t0.elapsed().as_millis());
     }
+}
+
+/// Draws `add` in exactly the space left in `ui`, clipped to it, so nothing it draws can make the
+/// panel or window around it grow: content sized from "the space left" that comes out a few
+/// pixels too big would otherwise push it wider every frame until it fills the main window.
+pub fn fixed_area<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let r = add(&mut child);
+    ui.advance_cursor_after_rect(rect);
+    r
 }
 
 /// The app icon, built into the program.

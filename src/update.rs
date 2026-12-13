@@ -317,7 +317,7 @@ impl crate::App {
         }
         let mut open = true;
         let mut action: Option<&str> = None;
-        egui::Window::new("Check for Updates").open(&mut open).collapsible(false).resizable(false).default_width(380.0).show(ctx, |ui| {
+        egui::Window::new("Check for Updates").open(&mut open).collapsible(false).resizable(true).default_width(380.0).show(ctx, |ui| {
             ui.label(format!("You have BrickCraft {}.", current()));
             if let Some(what) = self.upd.busy {
                 ui.horizontal(|ui| {

@@ -2391,7 +2391,7 @@ impl App {
         if self.creator.show_wizard {
             let mut open = true;
             let mut chosen = None;
-            egui::Window::new("Create New").collapsible(false).resizable(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, EVec2::ZERO).show(ctx, |ui| {
+            egui::Window::new("Create New").collapsible(false).resizable(true).open(&mut open).anchor(egui::Align2::CENTER_CENTER, EVec2::ZERO).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for (title, sub, enabled) in [("Minifig", "Printed minifig parts (with decals: next update)", false), ("Parts", "Start from a part of the library", true), ("Start from scratch", "An empty workspace", true)] {
                         ui.vertical(|ui| {
@@ -2464,7 +2464,7 @@ impl App {
         let samples: Vec<PathBuf> = self.creator.pd_root.as_ref().map(|r| (1..=4).map(|k| r.join("Sample").join(format!("sample{k}.part"))).filter(|p| p.is_file()).collect()).unwrap_or_default();
         let mut action: Option<&str> = None;
         let mut open_sample: Option<PathBuf> = None;
-        egui::Window::new("Brick Creator").collapsible(false).resizable(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, EVec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Brick Creator").collapsible(false).resizable(true).open(&mut open).anchor(egui::Align2::CENTER_CENTER, EVec2::ZERO).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);
@@ -2614,7 +2614,7 @@ impl App {
         let mut open = true;
         let mut go = false;
         let studio = self.creator.studio_custom.clone();
-        egui::Window::new("Export to BrickCraft").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Export to BrickCraft").collapsible(false).resizable(true).open(&mut open).show(ctx, |ui| {
             let f = &mut self.creator.export;
             egui::Grid::new("pd-export").num_columns(2).spacing(EVec2::new(10.0, 8.0)).show(ui, |ui| {
                 ui.label("Part name");

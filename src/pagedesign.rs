@@ -329,7 +329,7 @@ impl App {
         let Some(mut list) = self.pd.size_dialog.take() else { return };
         let mut open = true;
         let mut create = false;
-        egui::Window::new("Create Size Guide").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Create Size Guide").collapsible(false).resizable(true).open(&mut open).show(ctx, |ui| {
             if list.is_empty() {
                 ui.label("No parts on this page can have a size guide.");
                 ui.weak("(Technic axles, beams and pins, bars, tiles, plates and bricks at least 2 studs long)");

@@ -263,7 +263,7 @@ pub fn from_args(args: &[String]) -> Option<i32> {
     let named_setup = std::env::current_exe().ok().and_then(|e| e.file_stem().map(|s| s.to_string_lossy().to_lowercase())).is_some_and(|s| s.contains("setup"));
     if has("--setup") || named_setup {
         let opts = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([620.0, 640.0]).with_resizable(false).with_title("BrickCraft Setup").with_icon(Arc::new(crate::icon_data())),
+            viewport: egui::ViewportBuilder::default().with_inner_size([620.0, 640.0]).with_resizable(true).with_title("BrickCraft Setup").with_icon(Arc::new(crate::icon_data())),
             ..Default::default()
         };
         let _ = eframe::run_native("BrickCraft Setup", opts, Box::new(|_| Ok(Box::new(SetupApp::new()))));

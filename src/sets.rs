@@ -299,7 +299,7 @@ impl crate::App {
             }
         }
         let (mut open, mut go, mut from_model) = (true, false, false);
-        egui::Window::new("Add Set Palette").open(&mut open).collapsible(false).resizable(false).default_width(380.0).show(ctx, |ui| {
+        egui::Window::new("Add Set Palette").open(&mut open).collapsible(false).resizable(true).default_width(380.0).show(ctx, |ui| {
             ui.label("A LEGO set's parts as a palette, by the set's number (for example 45300 for the WeDo 2.0 Core Set).");
             ui.horizontal(|ui| {
                 ui.label("Set number");

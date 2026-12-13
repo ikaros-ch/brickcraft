@@ -642,10 +642,10 @@ impl App {
         let (mut next, mut prev, mut close) = (false, false, false);
         egui::Window::new("Tutorial")
             .title_bar(false)
-            .resizable(false)
+            .resizable(true)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0])
-            .fixed_size([380.0, 0.0])
+            .default_width(380.0)
             .show(ctx, |ui| {
                 if stage > 1 && stage < FINISH {
                     ui.add(egui::ProgressBar::new(st.progress).desired_height(6.0));
@@ -694,7 +694,7 @@ impl App {
         let Some((path, mut o)) = self.sculpt_dlg.take() else { return };
         let (mut open, mut go, mut cancel) = (true, false, false);
         let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-        egui::Window::new("Import 3D model as bricks").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Import 3D model as bricks").open(&mut open).collapsible(false).resizable(true).show(ctx, |ui| {
             ui.label(&name);
             egui::Grid::new("sculpt").num_columns(2).show(ui, |ui| {
                 ui.label("Size (studs)");

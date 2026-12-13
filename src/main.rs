@@ -1306,7 +1306,7 @@ impl eframe::App for App {
             self.confirm_close = true;
         }
         if self.confirm_close {
-            egui::Window::new("Unsaved changes").collapsible(false).resizable(false).show(&ctx, |ui| {
+            egui::Window::new("Unsaved changes").collapsible(false).resizable(true).show(&ctx, |ui| {
                 ui.label(format!("Save changes to \"{}\" before closing?", self.title));
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
@@ -1333,7 +1333,7 @@ impl eframe::App for App {
         self.set_palette_window(&ctx);
         if let Some(mut name) = self.folder_prompt.take() {
             let mut keep = true;
-            egui::Window::new("Add Selected Bricks to Palette Folder").collapsible(false).resizable(false).show(&ctx, |ui| {
+            egui::Window::new("Add Selected Bricks to Palette Folder").collapsible(false).resizable(true).show(&ctx, |ui| {
                 ui.label("Folder");
                 ui.text_edit_singleline(&mut name);
                 for (f, _) in self.ed.palette_folders.clone() {
@@ -1362,7 +1362,7 @@ impl eframe::App for App {
         if self.show_about {
             let logo = self.logo_texture(&ctx);
             let mut open = true;
-            egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(&ctx, |ui| {
+            egui::Window::new("About").open(&mut open).collapsible(false).resizable(true).show(&ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add(egui::Image::new(&logo).fit_to_exact_size(EVec2::splat(96.0)));
                     ui.heading(APP_NAME);

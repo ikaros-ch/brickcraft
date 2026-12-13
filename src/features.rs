@@ -224,7 +224,7 @@ impl App {
         }
         let rows = self.stats_lines();
         let mut open = true;
-        egui::Window::new("Model statistics").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Model statistics").open(&mut open).resizable(true).show(ctx, |ui| {
             egui::Grid::new("stats").striped(true).show(ui, |ui| {
                 for (k, v) in rows {
                     ui.label(k);

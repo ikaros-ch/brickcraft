@@ -63,11 +63,14 @@ impl App {
         egui::Window::new(crate::i18n::t("Welcome to BrickCraft"))
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .fixed_size(EVec2::new(760.0, 440.0))
+            .resizable(true)
+            .default_size(EVec2::new(760.0, 440.0))
             .anchor(egui::Align2::CENTER_CENTER, EVec2::ZERO)
-            .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
+            .show(ctx, |ui| crate::fixed_area(ui, |ui| {
+                // The lists take the window's height less the checkbox row, so the window keeps
+                // the size it is given (or dragged to).
+                let top = (ui.available_height() - 34.0).max(120.0);
+                ui.allocate_ui(EVec2::new(ui.available_width(), top), |ui| ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(200.0);
                         ui.heading(crate::i18n::t("Start"));
@@ -84,7 +87,7 @@ impl App {
                         if recent.is_empty() {
                             ui.label("Models you open or save appear here.");
                         }
-                        egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = EVec2::splat(10.0);
                                 for p in recent.iter().take(8) {
@@ -114,7 +117,7 @@ impl App {
                             });
                         });
                     });
-                });
+                }));
                 ui.separator();
                 let mut show = on_start();
                 if ui.checkbox(&mut show, crate::i18n::t("Display welcome screen on start")).changed() && self.shot.is_none() && self.selftest.is_none() {
@@ -122,7 +125,7 @@ impl App {
                     s["welcome_on_start"] = serde_json::json!(show);
                     save_settings(&s);
                 }
-            });
+            }));
         if let Some(p) = pick {
             self.open(&p);
             open = false;

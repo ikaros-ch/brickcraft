@@ -142,7 +142,8 @@ impl crate::App {
     fn scene_key(&self) -> String {
         let r = &self.photo.ui;
         format!(
-            "{}/{}/{}/{}|{:?}|{}",
+            "{}|{}/{}/{}/{}|{:?}|{}",
+            crate::render::seams_on(),
             self.ed.undo.len(),
             self.ed.redo.len(),
             self.ed.doc.lines.len(),

@@ -2374,6 +2374,7 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     // BrickCraft-Setup.exe / --setup, --install, --download-library, --uninstall.
     i18n::load();
+    render::SEAMS.store(load_settings().get("seams").and_then(|v| v.as_bool()).unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
     if let Some(code) = setup::from_args(&args) {
         std::process::exit(code);
     }

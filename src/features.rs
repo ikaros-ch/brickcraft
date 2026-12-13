@@ -99,7 +99,7 @@ pub fn bricklink_xml(lib: &mut Library, doc: &Document) -> String {
 pub(crate) fn model_mesh(lib: &mut Library, doc: &Document) -> render::Mesh {
     let sm = doc.submodels()[0].clone();
     let items: Vec<(Instance, Look)> = collect_instances(doc, &sm).into_iter().map(|i| (i, Look::Normal)).collect();
-    render::build_mesh(lib, &items, false)
+    render::build_mesh_exact(lib, &items, false)
 }
 
 /// Wavefront OBJ (+ MTL text) in millimetres, Y up (a 180° turn about X; LDraw Y points down).

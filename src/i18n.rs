@@ -55,7 +55,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Replace Colour of Selection Everywhere", "Αντικατάσταση του χρώματος της επιλογής παντού"), ("Stability Test", "Έλεγχος σταθερότητας"), ("Model Info…", "Πληροφορίες μοντέλου…"),
     ("Zoom In", "Μεγέθυνση"), ("Zoom Out", "Σμίκρυνση"), ("Zoom to Fit", "Προσαρμογή στην οθόνη"), ("Zoom to Selection", "Εστίαση στην επιλογή"),
     ("Perspective", "Προοπτική"), ("Camera Orientation", "Προσανατολισμός κάμερας"), ("Hide Ground", "Απόκρυψη εδάφους"), ("Show Ground", "Εμφάνιση εδάφους"),
-    ("Show All Steps", "Όλα τα βήματα"), ("Add Viewport", "Προσθήκη προβολής"), ("Delete Viewport", "Διαγραφή προβολής"), ("Hide All Panels", "Απόκρυψη όλων των πάνελ"),
+    ("Show All Steps", "Όλα τα βήματα"), ("Seams Between Bricks", "Ραφές ανάμεσα στα τουβλάκια"), ("Show seams between bricks", "Εμφάνιση ραφών ανάμεσα στα τουβλάκια"), ("Add Viewport", "Προσθήκη προβολής"), ("Delete Viewport", "Διαγραφή προβολής"), ("Hide All Panels", "Απόκρυψη όλων των πάνελ"),
     ("Show All Panels", "Εμφάνιση όλων των πάνελ"), ("Show / Hide Side Panel", "Εμφάνιση / απόκρυψη πλαϊνού πάνελ"), ("Expand Building Palette", "Επέκταση παλέτας"),
     ("Collapse Building Palette", "Σύμπτυξη παλέτας"), ("Expand or Collapse All Buckets", "Άνοιγμα ή κλείσιμο όλων των ομάδων"), ("Recently Used Parts", "Πρόσφατα κομμάτια"),
     ("Enter Full Screen", "Πλήρης οθόνη"), ("Exit Full Screen", "Έξοδος από πλήρη οθόνη"),

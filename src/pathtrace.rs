@@ -183,6 +183,8 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
         // Tyres, rubber bands and belts are matte rubber whatever their colour is called.
         let desc = lib.description(&inst.name).to_lowercase();
         let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
+        // Seams between bricks, as in the build view.
+        let pm = crate::render::seam_matrix(&inst.m, g.body());
         for (v, c) in &g.tris {
             let code = if *c == 16 { inst.color } else { *c };
             let key = (code, glow.map(|g| [g.color[0] as u32, g.color[1] as u32, g.color[2] as u32, g.strength.to_bits()]), rubber);
@@ -199,7 +201,7 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
                 mats.push(m);
                 (mats.len() - 1) as u32
             });
-            let p = v.map(|p| inst.m.transform_point3(p));
+            let p = v.map(|p| pm.transform_point3(p));
             let n = (p[1] - p[0]).cross(p[2] - p[0]);
             if n.length_squared() < 1e-12 {
                 continue;

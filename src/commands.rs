@@ -193,6 +193,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("View", "Hide Ground", "HandleHideGround", "", Done, ""),
     c("View", "Show Ground", "HandleShowGround", "", Done, ""),
     c("View", "Show All Steps", "bc:AllSteps", "", Done, "A BrickCraft extra"),
+    c("View", "Seams Between Bricks", "bc:Seams", "", Done, "Each brick drawn a hair smaller and a shade lighter or darker, so bricks that touch don't look like one block (also in renders); Edit > Settings > General"),
     sep("View"),
     c("View", "Add Viewport", "HandleAddViewport", "", Done, "Up to three more views beside the main one (Top, Front, Right), each with its own camera"),
     c("View", "Delete Viewport", "HandleDeleteViewport", "", Done, ""),
@@ -776,6 +777,16 @@ impl App {
         save_settings(&s);
     }
 
+    /// Turns seams between bricks on or off (remembered), and redraws.
+    pub fn set_seams(&mut self, on: bool) {
+        crate::render::SEAMS.store(on, std::sync::atomic::Ordering::Relaxed);
+        let mut s = load_settings();
+        s["seams"] = serde_json::json!(on);
+        save_settings(&s);
+        self.mesh_dirty = true;
+        self.status = if on { "Seams between bricks: on".into() } else { "Seams between bricks: off".into() };
+    }
+
     /// Uses `dir` as the parts library from now on (and remembers it).
     fn use_library(&mut self, ctx: &egui::Context, dir: PathBuf) {
         let mut s = load_settings();
@@ -852,6 +863,10 @@ impl App {
                     });
                     if crate::i18n::greek() {
                         ui.small("Η ελληνική μετάφραση είναι σε εξέλιξη: μενού, εργαλεία, πάνελ, οθόνη υποδοχής, ρυθμίσεις και απόδοση είναι μεταφρασμένα, τα υπόλοιπα είναι ακόμη στα αγγλικά. (Greek is a work in progress.)");
+                    }
+                    let mut seams = crate::render::seams_on();
+                    if ui.checkbox(&mut seams, crate::i18n::t("Show seams between bricks")).on_hover_text("Each brick drawn a hair smaller and a shade lighter or darker, so bricks that touch don't look like one block (also in renders)").changed() {
+                        self.set_seams(seams);
                     }
                     setting_check(ui, "welcome_on_start", true, crate::i18n::t("Show the welcome screen when BrickCraft starts"));
                 }
@@ -1577,6 +1592,15 @@ impl crate::editor::Editor {
             "bc:AllSteps" => {
                 self.all_steps = !self.all_steps;
                 self.mesh_dirty = true;
+            }
+            "bc:Seams" => {
+                let on = !crate::render::seams_on();
+                crate::render::SEAMS.store(on, std::sync::atomic::Ordering::Relaxed);
+                let mut s = crate::load_settings();
+                s["seams"] = serde_json::json!(on);
+                crate::save_settings(&s);
+                self.mesh_dirty = true;
+                self.status = format!("Seams between bricks: {}", if on { "on" } else { "off" });
             }
             "HandleInstMaker" | "HandleInstMaker2" => self.set_tool(crate::tools::Tool::Instruction),
             "HandleExitInstMaker" => self.mode = Mode::Build,

@@ -43,11 +43,53 @@ pub const HIGHLIGHT: [f32; 3] = [0.18, 0.52, 1.0];
 pub const COLLIDE: [f32; 3] = [0.95, 0.12, 0.12];
 pub const UNSTABLE: [f32; 3] = [1.0, 0.72, 0.0];
 
+/// Seams between bricks (setting `seams`, on unless turned off): each part is drawn `SEAM` LDU
+/// smaller on every side and a shade lighter or darker than its neighbour, so bricks that touch
+/// show where one ends instead of looking like one block. Only the picture changes; snapping,
+/// connections and collisions use the real sizes.
+pub static SEAMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub const SEAM: f32 = 0.35;
+
+pub fn seams_on() -> bool {
+    SEAMS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `m` with the part pulled in by `SEAM` on each side of its body box `body` (as it is when
+/// seams are off). Sides thinner than a few seams stay as they are.
+pub fn seam_matrix(m: &Mat4, body: Aabb) -> Mat4 {
+    if !seams_on() || body.is_empty() {
+        return *m;
+    }
+    let (c, e) = (body.center(), body.max - body.min);
+    let f = |d: f32| if d > 4.0 * SEAM { 1.0 - 2.0 * SEAM / d } else { 1.0 };
+    *m * Mat4::from_translation(c) * Mat4::from_scale(Vec3::new(f(e.x), f(e.y), f(e.z))) * Mat4::from_translation(-c)
+}
+
+/// How much lighter (> 1) or darker (< 1) part `line` is drawn, up to 6 %, the same each time.
+pub fn seam_shade(line: usize) -> f32 {
+    if !seams_on() {
+        return 1.0;
+    }
+    let h = (line as u32).wrapping_mul(2_654_435_761) >> 24;
+    0.94 + 0.12 * h as f32 / 255.0
+}
+
 pub fn build_mesh(lib: &mut Library, items: &[(Instance, Look)], edges: bool) -> Mesh {
+    mesh_of(lib, items, edges, seams_on())
+}
+
+/// The mesh at the parts' real sizes, with no seams (3D files for other programs and printing).
+pub fn build_mesh_exact(lib: &mut Library, items: &[(Instance, Look)], edges: bool) -> Mesh {
+    mesh_of(lib, items, edges, false)
+}
+
+fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bool) -> Mesh {
     let mut mesh = Mesh::default();
     let mut bb = Aabb::empty();
     for (inst, look) in items {
         let g = lib.part(&inst.name);
+        let m = if seams { seam_matrix(&inst.m, g.body()) } else { inst.m };
+        let shade = if seams && matches!(look, Look::Normal | Look::Paint(_)) { seam_shade(inst.line) } else { 1.0 };
         for (v, c) in &g.tris {
             let code = match look {
                 Look::Paint(p) => *p,
@@ -80,7 +122,10 @@ pub fn build_mesh(lib: &mut Library, items: &[(Instance, Look)], edges: bool) ->
                 }
                 Look::Normal | Look::Paint(_) => {}
             }
-            let p = v.map(|p| inst.m.transform_point3(p));
+            for k in 0..3 {
+                col[k] = (col[k] * shade).min(1.0);
+            }
+            let p = v.map(|p| m.transform_point3(p));
             let mut n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
             // A normal twice as long tells the shader the face gives off light.
             if matches!(look, Look::Glow(_)) {
@@ -104,7 +149,7 @@ pub fn build_mesh(lib: &mut Library, items: &[(Instance, Look)], edges: bool) ->
             };
             for e in &g.edges {
                 for p in e {
-                    let q = inst.m.transform_point3(*p);
+                    let q = m.transform_point3(*p);
                     mesh.lines.push(Vertex { pos: q.into(), nrm: [0.0; 3], col: ec });
                 }
             }

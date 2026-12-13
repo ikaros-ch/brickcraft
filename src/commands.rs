@@ -113,10 +113,10 @@ pub const COMMANDS: &[Cmd] = &[
     c("File", "Open Recent", "bc:OpenRecent", "", Done, ""),
     c("File/Open as", ".io model…", "HandleOpenIO", "", Done, ""),
     c("File/Open as", "LDraw model (.ldr, .mpd)…", "HandleOpenLDraw", "", Done, ""),
-    c("File/Open as", "LDD model (.lxf, .lxfml)…", "HandleOpenLDD", "", Done, "Uses LDD's part table (ldraw.xml) from the Studio or LDD install; 96% of parts land where Studio puts them"),
     c("File", "Save", "HandleSaveModel", "Ctrl+S", Done, ""),
     c("File", "Save As…", "HandleSaveAsModel", "", Done, ""),
     sep("File"),
+    c("File/Import", "LDD model (.lxf, .lxfml)…", "HandleOpenLDD", "", Done, "Uses LDD's part table (ldraw.xml) from the Studio or LDD install; 96% of parts land where Studio puts them"),
     c("File/Import", "Model into this one…", "HandleImportModel", "", Partial, "Adds the main model's parts at the current step; multi-part files are opened instead"),
     c("File/Import", "3D model (OBJ, STL) as bricks…", "HandleImport3DModel", "", Partial, "Studio's sculpture: same grid, walls, base, bricks, colours and steps; bricks are merged by BrickCraft's own rule"),
     c("File/Import", "Picture as mosaic…", "HandleImportMosaic", "", Partial, "Opens the Mosaic tool: flat mosaics from a picture"),
@@ -126,6 +126,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("File/Export As", "Collada (.dae)…", "HandleExportAsCollada", "", Done, ""),
     c("File/Export As", "OBJ…", "HandleExportAsObj", "", Done, ""),
     c("File/Export As", "POV-Ray scene (.pov)…", "HandleExportAsPovRay", "", Partial, "Writes the scene file; render it with POV-Ray"),
+    c("File/Export As", "Instructions (PDF)…", "bc:ExportPdf", "", Done, "The instruction booklet as a PDF"),
     c("File/Export As", "Mosaic…", "HandleExportAsMosick", "", Done, "Saves the model as a .mo file, which is Studio's normal model file under another name; File > Open reads .mo"),
     c("File/Export As", "Parts list (.csv)…", "HandleExportAsCSV", "", Done, ""),
     c("File/Export As", "BrickLink wanted list (.xml)…", "HandleExportAsWantedListXML", "", Done, ""),
@@ -133,8 +134,6 @@ pub const COMMANDS: &[Cmd] = &[
     c("File/Export As", "Sketchfab…", "HandleExportToSketchFab", "", Online, ""),
     c("File/Export As", "Sketchfab (model only)…", "ExportModelToSketchfab", "", Online, ""),
     c("File", "Render Image…", "HandleRenderImage_Eyesight", "", Done, "Photo-real path-traced render like the original's (quality Draft to Ultra, image sizes to 4K, studio / daylight / dark lighting, surroundings, colour or transparent background, floor shadow, depth of field, denoise, exposure, live progress, on the graphics card when there is one), turntable and build-step animations as GIF and PNG frames, parts that give off light (right-click > Emit Light), plus a quick PNG of the view"),
-    c("File", "Export instructions as PDF…", "bc:ExportPdf", "", Done, "A BrickCraft extra"),
-    c("File", "Open example model", "bc:OpenExample", "", Done, "A BrickCraft extra"),
     sep("File"),
     c("File", "Exit", "HandleExit", "", Done, ""),
     // ---- Edit
@@ -175,10 +174,10 @@ pub const COMMANDS: &[Cmd] = &[
     c("Model", "Set as Origin", "HandleSetAsOrigin", "", Done, "Moves the model so the selection's centre is at the origin"),
     c("Model", "Add Reference Image…", "HandleAddReferenceImage", "", Done, "Placed, sized, faded, hidden or locked in Reference images (right panel); kept in the .io like Studio's"),
     c("Model", "Add Reference Image from File…", "HandleAddReferenceImageFromFile", "", Done, "Same as Add Reference Image"),
-    c("Model", "Add Selected Bricks to Palette Folder", "HandleAddSelectedBricksToFolder", "", Done, "Folders show at the top of the parts palette; right-click one to delete it"),
-    c("Model", "Add Selected Bricks to Recent", "HandleAddSelectedBricksToRecent", "", Done, "Placed parts join the Recent group by themselves too"),
-    c("Model", "Add Set Palette…", "bc:SetPalette", "", Done, "A LEGO set's parts as a palette by its number (Rebrickable's free lists), or a model file's parts; shown with Studio's set palettes"),
-    c("Model", "Add Selected Bricks to Submodel Folder", "HandleAddSelectedBricksToSubmodelFolder", "", Done, "A palette folder named after the model being edited"),
+    c("Model/Palette", "Add Selected Bricks to Palette Folder", "HandleAddSelectedBricksToFolder", "", Done, "Folders show at the top of the parts palette; right-click one to delete it"),
+    c("Model/Palette", "Add Selected Bricks to Recent", "HandleAddSelectedBricksToRecent", "", Done, "Placed parts join the Recent group by themselves too"),
+    c("Model/Palette", "Add Set Palette…", "bc:SetPalette", "", Done, "A LEGO set's parts as a palette by its number (Rebrickable's free lists), or a model file's parts; shown with Studio's set palettes"),
+    c("Model/Palette", "Add Selected Bricks to Submodel Folder", "HandleAddSelectedBricksToSubmodelFolder", "", Done, "A palette folder named after the model being edited"),
     sep("Model"),
     c("Model", "Pick Colour from Selection", "bc:PickColour", "", Done, "A BrickCraft extra"),
     c("Model", "Replace Colour of Selection Everywhere", "bc:ReplaceColour", "", Done, "A BrickCraft extra: every part in the selection's colour gets the current colour"),
@@ -200,20 +199,20 @@ pub const COMMANDS: &[Cmd] = &[
     c("View", "Add Viewport", "HandleAddViewport", "", Done, "Up to three more views beside the main one (Top, Front, Right), each with its own camera"),
     c("View", "Delete Viewport", "HandleDeleteViewport", "", Done, ""),
     sep("View"),
-    c("View", "Hide All Panels", "HandleHideAllPanels", "", Done, ""),
-    c("View", "Show All Panels", "HandleShowAllPanels", "", Done, ""),
-    c("View", "Show / Hide Side Panel", "HandleShowHideSidePanelPanels", "", Done, ""),
-    c("View", "Expand Building Palette", "HandleExpandBuildingPalette", "", Done, ""),
-    c("View", "Collapse Building Palette", "HandleCollapseBuildingPalette", "", Done, ""),
-    c("View", "Expand or Collapse All Buckets", "HandleExpandOrCollapseAllBuckets", "", Done, "Opens or closes every group of the parts palette"),
-    c("View", "Recently Used Parts", "HandleSetRecentWidget", "", Done, "Shows or hides the Recent group of the parts palette"),
+    c("View/Panels", "Hide All Panels", "HandleHideAllPanels", "", Done, ""),
+    c("View/Panels", "Show All Panels", "HandleShowAllPanels", "", Done, ""),
+    c("View/Panels", "Show / Hide Side Panel", "HandleShowHideSidePanelPanels", "", Done, ""),
+    c("View/Panels", "Expand Building Palette", "HandleExpandBuildingPalette", "", Done, ""),
+    c("View/Panels", "Collapse Building Palette", "HandleCollapseBuildingPalette", "", Done, ""),
+    c("View/Panels", "Expand or Collapse All Buckets", "HandleExpandOrCollapseAllBuckets", "", Done, "Opens or closes every group of the parts palette"),
+    c("View/Panels", "Recently Used Parts", "HandleSetRecentWidget", "", Done, "Shows or hides the Recent group of the parts palette"),
     sep("View"),
     c("View", "Enter Full Screen", "HandleEnterFullScreen", "", Done, ""),
     c("View", "Exit Full Screen", "HandleExitFullScreen", "", Done, ""),
     // ---- Tool
     c("Tool", "Instruction Maker", "HandleInstMaker", "", Done, "Page designer: pages holding several steps, step boxes moved and sized by hand, submodel callouts, text, arrows, pictures, page setup; PDF and PNG; kept in the .io's model.ins"),
     c("Tool", "Instruction Maker (new)", "HandleInstMaker2", "", Done, "Same as Instruction Maker"),
-    c("Tool", "Brick Creator (Part Designer)", "HandlePartDesigner", "", Done, ""),
+    c("Tool", "Brick Creator", "HandlePartDesigner", "", Done, ""),
     c("Tool", "Quick Block Maker…", "bc:QuickBlock", "", Done, "A BrickCraft extra"),
     c("Tool", "Combine Selection into One Part…", "bc:Combine", "", Done, "A BrickCraft extra"),
     c("Tool", "True Mirror of Selection", "bc:TrueMirror", "", Done, "A BrickCraft extra"),
@@ -234,6 +233,7 @@ pub const COMMANDS: &[Cmd] = &[
     // ---- Help
     c("Help", "Welcome to BrickCraft", "HandleWelcomeToStudio", "", Done, "New, open, the example and recent files with their pictures and part counts"),
     c("Help", "Start Tutorial", "HandleStartTutorial", "", Done, "A guided tour: camera, picking, turning, placing, search, several parts at once, colour and the Hinge tool while building a small snail; your model is put aside and comes back"),
+    c("Help", "Open Example Model", "bc:OpenExample", "", Done, "The example house"),
     c("Help", "Controls", "HandleHelp", "", Partial, "The keys and mouse controls; there is no online help"),
     sep("Help"),
     c("Help", "Connect AI Assistants (MCP)…", "bc:MCP", "", Done, "Start BrickCraft's MCP server in this window and copy the setup for opencode, Claude Code or Claude Desktop"),
@@ -406,7 +406,7 @@ impl App {
         for cmd in COMMANDS.iter().filter(|c| c.menu.split('/').next() == Some(top)) {
             match submenu(cmd.menu) {
                 Some(sub) => {
-                    if !subs_done.contains(&sub) && COMMANDS.iter().any(|c2| c2.menu == cmd.menu && c2.status != Online) {
+                    if !subs_done.contains(&sub) && COMMANDS.iter().any(|c2| c2.menu == cmd.menu && c2.status != Online && self.cmd_visible(c2.handler)) {
                         subs_done.push(sub);
                         ui.menu_button(crate::i18n::t(sub), |ui| {
                             for c2 in COMMANDS.iter().filter(|c2| c2.menu == cmd.menu) {
@@ -472,7 +472,8 @@ impl App {
     /// Items shown only in the state they apply to (Studio swaps them the same way).
     fn cmd_visible(&self, h: &str) -> bool {
         match h {
-            "HandleAnalyticsTrackingConsent" => false,
+            // Duplicates of other entries, left out of the menus (still commands for MCP).
+            "HandleAnalyticsTrackingConsent" | "HandleOpenIO" | "HandleOpenLDraw" | "HandleExportAsMosick" | "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReturnToUpperModel" | "HandleAddReferenceImageFromFile" | "HandleInstMaker2" => false,
             "HandleHideGround" => self.view.ground,
             "HandleShowGround" => !self.view.ground,
             "HandleEnterFullScreen" => !self.view.fullscreen,

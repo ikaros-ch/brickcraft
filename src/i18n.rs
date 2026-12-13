@@ -33,7 +33,7 @@ pub fn t(s: &str) -> &str {
 const GREEK_TEXT: &[(&str, &str)] = &[
     // Menus
     ("File", "Αρχείο"), ("Edit", "Επεξεργασία"), ("Model", "Μοντέλο"), ("View", "Προβολή"), ("Tool", "Εργαλεία"), ("Help", "Βοήθεια"),
-    ("Open as", "Άνοιγμα ως"), ("Import", "Εισαγωγή"), ("Export As", "Εξαγωγή ως"), ("Instruction Maker", "Δημιουργός οδηγιών"),
+    ("Open as", "Άνοιγμα ως"), ("Palette", "Παλέτα"), ("Panels", "Πάνελ"), ("Instructions (PDF)…", "Οδηγίες (PDF)…"), ("Open Example Model", "Άνοιγμα παραδείγματος"), ("Add Set Palette…", "Προσθήκη παλέτας σετ…"), ("Import", "Εισαγωγή"), ("Export As", "Εξαγωγή ως"), ("Instruction Maker", "Δημιουργός οδηγιών"),
     ("New", "Νέο"), ("Open…", "Άνοιγμα…"), ("Open Recent", "Πρόσφατα"), ("No recent models", "Κανένα πρόσφατο μοντέλο"),
     (".io model…", "Μοντέλο .io…"), ("LDraw model (.ldr, .mpd)…", "Μοντέλο LDraw (.ldr, .mpd)…"), ("LDD model (.lxf, .lxfml)…", "Μοντέλο LDD (.lxf, .lxfml)…"),
     ("Save", "Αποθήκευση"), ("Save As…", "Αποθήκευση ως…"), ("Model into this one…", "Μοντέλο μέσα σε αυτό…"),

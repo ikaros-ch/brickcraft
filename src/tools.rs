@@ -254,7 +254,6 @@ enum Icon {
     Grid,
     Render,
     Stability,
-    Instruction,
     Mosaic,
     Measure,
 }
@@ -334,12 +333,6 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.rect_stroke(Rect::from_min_max(at(-0.55, -0.15), at(0.55, 0.5)), 1.0, st, egui::StrokeKind::Middle);
             p.rect_stroke(Rect::from_min_max(at(-0.3, -0.8), at(0.3, -0.15)), 1.0, st, egui::StrokeKind::Middle);
             p.line_segment([at(-0.9, 0.75), at(0.9, 0.75)], Stroke::new(2.0, col));
-        }
-        Icon::Instruction => {
-            p.rect_stroke(Rect::from_min_max(at(-0.65, -0.85), at(0.65, 0.85)), 1.5, st, egui::StrokeKind::Middle);
-            for y in [-0.45, -0.05, 0.35] {
-                p.line_segment([at(-0.4, y), at(0.4, y)], Stroke::new(1.2, col));
-            }
         }
         Icon::Measure => {
             p.rect_stroke(Rect::from_min_max(at(-0.95, -0.35), at(0.95, 0.35)), 1.0, st, egui::StrokeKind::Middle);
@@ -427,9 +420,12 @@ impl App {
                 }
             }).response.on_hover_text("Grid size");
             ui.separator();
-            chosen = chosen.or(pick(ui, Icon::Render, Tool::Render, "Render: export a picture of the current view", &mut n));
+            // Render opens the render window, which holds every render setting.
+            n += 1;
+            if icon_button(ui, Icon::Render, self.photo.ui.open, "Render: open the render window (photo-real pictures and animations)").clicked() {
+                self.open_render_window();
+            }
             chosen = chosen.or(pick(ui, Icon::Stability, Tool::Stability, "Stability: mark parts that aren't attached to the main build", &mut n));
-            chosen = chosen.or(pick(ui, Icon::Instruction, Tool::Instruction, "Instruction: step-by-step view and PDF export", &mut n));
             ui.separator();
             chosen = chosen.or(pick(ui, Icon::Mosaic, Tool::Mosaic, "Mosaic: turn a picture into a flat plate mosaic", &mut n));
             chosen = chosen.or(pick(ui, Icon::Measure, Tool::Measure, "Measure: click two points (studs, holes or surfaces) to see the distance", &mut n));

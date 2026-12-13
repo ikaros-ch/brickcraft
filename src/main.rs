@@ -705,9 +705,7 @@ impl App {
         ui.separator();
         ui.horizontal(|ui| {
             let logo = self.logo_texture(ui.ctx());
-            if ui.add(egui::Image::new(&logo).fit_to_exact_size(EVec2::splat(24.0)).sense(Sense::click())).on_hover_text("About").clicked() {
-                self.show_about = true;
-            }
+            ui.add(egui::Image::new(&logo).fit_to_exact_size(EVec2::splat(24.0)));
             ui.selectable_value(&mut self.mode, Mode::Build, egui::RichText::new(crate::i18n::t("Build")).size(15.0));
             ui.selectable_value(&mut self.mode, Mode::Instructions, egui::RichText::new(crate::i18n::t("Instructions")).size(15.0));
             ui.selectable_value(&mut self.mode, Mode::Creator, egui::RichText::new(crate::i18n::t("Brick Creator")).size(15.0)).on_hover_text("Make your own parts (like PartDesigner)");

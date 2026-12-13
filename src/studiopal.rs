@@ -216,7 +216,13 @@ impl crate::editor::Editor {
 
     fn studio_palette_list(&mut self) -> &Vec<Palette> {
         let root = self.lib.root.clone();
-        self.studio_palettes.get_or_insert_with(|| load_palettes(crate::clutch::studio_data_dir(root.as_deref()).as_deref(), studio_user_dir().as_deref()))
+        self.studio_palettes.get_or_insert_with(|| {
+            let mut v = load_palettes(crate::clutch::studio_data_dir(root.as_deref()).as_deref(), studio_user_dir().as_deref());
+            // BrickCraft's own set palettes (Rebrickable downloads, palettes from models), after Studio's.
+            let have: Vec<String> = v.iter().map(|p| p.name.to_lowercase()).collect();
+            v.extend(read_dir_palettes(&crate::sets::dir(), Kind::Set).into_iter().filter(|p| !have.contains(&p.name.to_lowercase())));
+            v
+        })
     }
 
     /// The palette dropdown, in Studio's order: Main, New Parts, Custom Parts, contest

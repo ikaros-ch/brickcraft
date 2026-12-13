@@ -39,6 +39,7 @@ pub struct Cmd {
 /// Finished commands that need the window, with the MCP tool that does the same job instead
 /// ("window" when it is only about the window: dialogs, panels, help).
 pub const WINDOW_ONLY: &[(&str, &str)] = &[
+    ("bc:SetPalette", "add_set_palette"),
     ("HandleOpen", "open_model"),
     ("HandleOpenIO", "open_model"),
     ("HandleOpenLDraw", "open_model"),
@@ -176,6 +177,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("Model", "Add Reference Image from File…", "HandleAddReferenceImageFromFile", "", Done, "Same as Add Reference Image"),
     c("Model", "Add Selected Bricks to Palette Folder", "HandleAddSelectedBricksToFolder", "", Done, "Folders show at the top of the parts palette; right-click one to delete it"),
     c("Model", "Add Selected Bricks to Recent", "HandleAddSelectedBricksToRecent", "", Done, "Placed parts join the Recent group by themselves too"),
+    c("Model", "Add Set Palette…", "bc:SetPalette", "", Done, "A LEGO set's parts as a palette by its number (Rebrickable's free lists), or a model file's parts; shown with Studio's set palettes"),
     c("Model", "Add Selected Bricks to Submodel Folder", "HandleAddSelectedBricksToSubmodelFolder", "", Done, "A palette folder named after the model being edited"),
     sep("Model"),
     c("Model", "Pick Colour from Selection", "bc:PickColour", "", Done, "A BrickCraft extra"),
@@ -556,6 +558,7 @@ impl App {
                 }
             }
             "HandleAddSelectedBricksToFolder" => self.folder_prompt = Some(String::new()),
+            "bc:SetPalette" => self.set_prompt = Some((String::new(), None)),
             "HandleSetRecentWidget" => self.view.recent = !self.view.recent,
             "HandleExpandOrCollapseAllBuckets" => {
                 self.buckets_open = !self.buckets_open;

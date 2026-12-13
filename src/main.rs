@@ -33,6 +33,7 @@ mod tools;
 mod tutorial;
 mod i18n;
 mod icons;
+mod sets;
 mod setup;
 mod update;
 mod welcome;
@@ -137,6 +138,8 @@ pub struct App {
     pub views: Vec<ExtraView>,
     /// Model > Add Selected Bricks to Palette Folder: the folder name being typed.
     folder_prompt: Option<String>,
+    /// File > Add Set Palette: the set number typed, and the download running.
+    set_prompt: Option<(String, Option<std::sync::Arc<std::sync::Mutex<(String, Option<Result<sets::SetParts, String>>)>>>)>,
     /// View > Expand or Collapse All Buckets: applied to every palette group next frame.
     buckets: Option<bool>,
     buckets_open: bool,
@@ -396,6 +399,7 @@ impl App {
             refimg_tex: HashMap::new(),
             views: Vec::new(),
             folder_prompt: None,
+            set_prompt: None,
             buckets: None,
             buckets_open: true,
             last_mesh: None,
@@ -860,6 +864,9 @@ impl App {
                 if ui.selectable_label(false, "+ Add Palette…").on_hover_text("A palette folder with the selected bricks").clicked() {
                     self.folder_prompt = Some(String::new());
                 }
+                if ui.selectable_label(false, "+ Add Set Palette…").on_hover_text("The parts of a LEGO set by its number (from Rebrickable's free lists), or of a model file").clicked() {
+                    self.set_prompt = Some((String::new(), None));
+                }
             });
             if let Some(p) = pick {
                 self.pal.name = p;
@@ -1323,6 +1330,7 @@ impl eframe::App for App {
         if self.splash.is_none() {
             self.welcome_window(&ctx);
         }
+        self.set_palette_window(&ctx);
         if let Some(mut name) = self.folder_prompt.take() {
             let mut keep = true;
             egui::Window::new("Add Selected Bricks to Palette Folder").collapsible(false).resizable(false).show(&ctx, |ui| {

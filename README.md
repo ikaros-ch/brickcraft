@@ -49,6 +49,15 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## Not released yet
+
+- **Set palettes without Studio:** Model > Add Set Palette (or "+ Add Set Palette…" in the palette
+  list) makes a palette of a LEGO set's parts from its number, e.g. 45300 (WeDo 2.0) or 9686
+  (Simple Machines), using Rebrickable's free lists (about 15 MB the first time); minifigures and
+  sets packed inside count too, spare parts don't. It can also make a palette from a model file.
+  MCP `add_set_palette` / `palette_from_model`.
+- **Seams between bricks** (View menu, Settings): touching bricks no longer look like one block.
+
 ## What's new in 4.0.0
 
 - **Greek (Ελληνικά) — work in progress:** choose it in Edit > Settings > General > Language.

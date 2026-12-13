@@ -444,6 +444,13 @@ impl ColourTable {
         self.map.get(&code).map(|c| c.1).unwrap_or(Colour { rgba: [0xA0, 0xA5, 0xA9, 255], edge: [0x33; 3] })
     }
 
+    /// The colour called `name` (any case, spaces or underscores, grey or gray).
+    pub fn code_by_name(&self, name: &str) -> Option<u32> {
+        let norm = |s: &str| s.to_lowercase().replace(['_', '-'], " ").replace("grey", "gray").split_whitespace().collect::<Vec<_>>().join(" ");
+        let want = norm(name);
+        self.map.iter().filter(|(_, (n, _))| norm(n) == want).map(|(c, _)| *c).min()
+    }
+
     pub fn name(&self, code: u32) -> String {
         if code >= 0x0200_0000 {
             return format!("#{:06X}", code & 0xFFFFFF);

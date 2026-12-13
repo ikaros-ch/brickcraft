@@ -30,6 +30,12 @@ The LDraw parts library is made by the LDraw.org community and published under t
 Creative Commons Attribution licence (CCAL / CC BY). LDraw™ is a trademark of the Estate of
 James Jessiman.
 
+## Set part lists
+
+Model > Add Set Palette downloads Rebrickable's free database files (sets, inventories, inventory
+parts, minifigures, sets in sets, colours, part relationships) from rebrickable.com when asked,
+and keeps them in BrickCraft's folder. They are not part of this program.
+
 ## Software
 
 Rust crates: eframe / egui and wgpu (UI and 3D), weldr (LDraw parsing), zip, flate2, image,

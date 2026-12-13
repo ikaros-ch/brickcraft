@@ -134,6 +134,8 @@ pub fn tool_list() -> Vec<Value> {
         tool("add_bom_page", "Insert > Bill of Materials: a parts-list page after page `after` (default: at the end).", json!({ "after": { "type": "integer" } }), &[]),
         tool("render_animation", "Render an animation like Studio's: kind turntable (frames, default 36, once round the model from the current view) or steps (one frame per build step); photo-real (default; quality, lighting, background, floor, gpu as in render_view) or quick: true for the view's own pictures. Writes path (a looping GIF at fps, default 12) and the frames as PNGs in \"<name> frames\" beside it.", json!({ "path": { "type": "string" }, "kind": { "type": "string", "enum": ["turntable", "steps"] }, "frames": { "type": "integer" }, "fps": { "type": "integer" }, "quick": { "type": "boolean" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "quality": { "type": "string" }, "samples": { "type": "integer" }, "lighting": { "type": "string" }, "background": { "type": "string" }, "floor": { "type": "boolean" }, "gpu": { "type": "boolean" } }), &["path"]),
         tool("set_light", "Emit Light (right-click menu): the parts at indices (default: the selection) give off light of color [r,g,b] (default warm white) at strength (default 4; 1 soft, 10 a lamp), shown bright in the view and lighting the photo-real render; off: true removes it. Saved in the file as a 0 !BRICKCRAFT LIGHT line.", json!({ "indices": indices("Part indices"), "color": { "type": "array" }, "strength": { "type": "number" }, "off": { "type": "boolean" } }), &[]),
+        tool("add_set_palette", "Model > Add Set Palette: a LEGO set's parts (spares and minifigures left out) as a palette, by its number (\"45300\" or \"45300-1\"), from Rebrickable's free database downloads (about 15 MB the first time, kept 30 days). Shown with Studio's set palettes.", json!({ "set": { "type": "string" } }), &["set"]),
+        tool("palette_from_model", "A palette of every part of a model file (.io, .ldr, .mpd), each in its colour with how many.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("palettes", "The parts palette's dropdown, in Studio's order: Main (the whole library), New Parts, Custom Parts, Studio's contest and set palettes (read from the person's Stud.io folder), then palette folders (\"Folder: <name>\"), each with its tile count.", json!({}), &[]),
         tool("palette_parts", "One palette's tiles under Studio's headings: tab shapes (default; Studio's Shapes categories with sub categories) or bl (BrickLink categories). category limits it to one heading, search filters by name or number. Each tile: part, description, colour and quantity (set palettes), sub category. limit = tiles per heading (default 200).", json!({ "palette": { "type": "string" }, "tab": { "type": "string", "enum": ["shapes", "bl"] }, "category": { "type": "string" }, "search": { "type": "string" }, "limit": { "type": "integer" } }), &[]),
         tool("palette_folder_add", "Add parts (default: the selected ones) to a palette folder, made when new.", json!({ "folder": { "type": "string" }, "parts": { "type": "array", "items": { "type": "string" } } }), &["folder"]),
@@ -761,6 +763,14 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             };
             let n = ed.set_glow(&lines.iter().map(|l| (*l, glow)).collect::<Vec<_>>());
             ok(json!({ "parts": n, "light": glow.map(|g| json!({ "color": g.color, "strength": g.strength })) }))
+        }
+        "add_set_palette" => {
+            let (name, n, missing) = ed.add_set_palette(need(a, "set")?)?;
+            ok(json!({ "palette": name, "kinds": n, "not_in_library": missing }))
+        }
+        "palette_from_model" => {
+            let (name, n) = ed.palette_from_model(Path::new(need(a, "path")?))?;
+            ok(json!({ "palette": name, "kinds": n }))
         }
         "palettes" => {
             const SECTIONS: [&str; 4] = ["built-in", "contest", "set", "folder"];

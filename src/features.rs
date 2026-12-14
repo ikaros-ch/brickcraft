@@ -102,60 +102,53 @@ pub(crate) fn model_mesh(lib: &mut Library, doc: &Document) -> render::Mesh {
     render::build_mesh_exact(lib, &items, false)
 }
 
-/// Wavefront OBJ (+ MTL text) in millimetres, Y up (a 180° turn about X; LDraw Y points down).
-pub fn obj_export(lib: &mut Library, doc: &Document, mtl_name: &str) -> (String, String) {
-    let mesh = model_mesh(lib, doc);
-    let mut obj = format!("# BrickCraft export, millimetres\nmtllib {mtl_name}\n");
-    let mut mtl = String::new();
-    let mut mats: Vec<[u8; 4]> = Vec::new();
-    let mut faces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let mut nv = 0;
-    for tri in mesh.opaque.chunks_exact(3).chain(mesh.trans.chunks_exact(3)) {
-        let key = tri[0].col.map(|v| (v * 255.0).round() as u8);
-        let m = match mats.iter().position(|c| *c == key) {
-            Some(k) => k,
-            None => {
-                mats.push(key);
-                mats.len() - 1
-            }
-        };
-        for v in tri {
-            let _ = writeln!(obj, "v {:.3} {:.3} {:.3}", v.pos[0] * MM_PER_LDU, -v.pos[1] * MM_PER_LDU, -v.pos[2] * MM_PER_LDU);
-        }
-        faces.entry(m).or_default().push(nv);
-        nv += 3;
+/// What the 3D exports (OBJ, STL) write.
+#[derive(Clone, Debug)]
+pub struct ExportOpts {
+    /// Only these lines of the model (the selected parts); None = every visible part.
+    pub only: Option<Vec<usize>>,
+    pub simplify: crate::meshsimplify::Level,
+    /// STL: per-triangle colour in the attribute bytes.
+    pub stl_colour: bool,
+}
+
+impl Default for ExportOpts {
+    fn default() -> Self {
+        ExportOpts { only: None, simplify: crate::meshsimplify::Level::Off, stl_colour: true }
     }
-    for (m, list) in faces {
-        let _ = writeln!(obj, "usemtl c{m}");
-        for f in list {
-            let _ = writeln!(obj, "f {} {} {}", f + 1, f + 2, f + 3);
-        }
-    }
-    for (k, c) in mats.iter().enumerate() {
-        let _ = writeln!(mtl, "newmtl c{k}\nKd {:.3} {:.3} {:.3}\nd {:.3}\n", c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0);
-    }
-    (obj, mtl)
+}
+
+/// The exact-size triangles of the visible parts (hidden parts stay out), simplified as asked:
+/// (result, triangle count before simplifying).
+pub fn export_tris(lib: &mut Library, doc: &Document, o: &ExportOpts) -> (Vec<crate::meshsimplify::Tri>, usize) {
+    let sm = doc.submodels()[0].clone();
+    let items: Vec<(Instance, Look)> = collect_instances(doc, &sm)
+        .into_iter()
+        .filter(|i| !doc.part(i.line).is_some_and(|p| p.hidden) && o.only.as_ref().is_none_or(|s| s.contains(&i.line)))
+        .map(|i| (i, Look::Normal))
+        .collect();
+    let mesh = render::build_mesh_exact(lib, &items, false);
+    let tris: Vec<_> = mesh
+        .opaque
+        .chunks_exact(3)
+        .chain(mesh.trans.chunks_exact(3))
+        .map(|t| crate::meshsimplify::Tri { p: [0, 1, 2].map(|k| Vec3::from(t[k].pos)), col: t[0].col.map(|v| (v * 255.0).round() as u8) })
+        .collect();
+    let before = tris.len();
+    (crate::meshsimplify::simplify(tris, o.simplify), before)
+}
+
+/// Wavefront OBJ (+ MTL text) in millimetres, Y up; the counts are (triangles before, after).
+pub fn obj_export(lib: &mut Library, doc: &Document, mtl_name: &str, o: &ExportOpts) -> (String, String, (usize, usize)) {
+    let (tris, before) = export_tris(lib, doc, o);
+    let (obj, mtl) = crate::meshsimplify::obj_text(&tris, mtl_name, o.simplify != crate::meshsimplify::Level::Off);
+    (obj, mtl, (before, tris.len()))
 }
 
 /// Binary STL in millimetres with Z up, ready for a slicer.
-pub fn stl_export(lib: &mut Library, doc: &Document) -> Vec<u8> {
-    let mesh = model_mesh(lib, doc);
-    // LDraw (x, y down, z) → (x, z, -y): a proper rotation, so nothing is mirrored.
-    let conv = |p: [f32; 3]| Vec3::new(p[0], p[2], -p[1]) * MM_PER_LDU;
-    let tris: Vec<[Vec3; 3]> = mesh.opaque.chunks_exact(3).chain(mesh.trans.chunks_exact(3)).map(|t| [conv(t[0].pos), conv(t[1].pos), conv(t[2].pos)]).collect();
-    let mut out = vec![0u8; 80];
-    out[..24].copy_from_slice(b"BrickCraft STL export mm");
-    out.extend_from_slice(&(tris.len() as u32).to_le_bytes());
-    for t in tris {
-        let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
-        for v in [n, t[0], t[1], t[2]] {
-            for k in 0..3 {
-                out.extend_from_slice(&v[k].to_le_bytes());
-            }
-        }
-        out.extend_from_slice(&[0, 0]);
-    }
-    out
+pub fn stl_export(lib: &mut Library, doc: &Document, o: &ExportOpts) -> (Vec<u8>, (usize, usize)) {
+    let (tris, before) = export_tris(lib, doc, o);
+    (crate::meshsimplify::stl_bytes(&tris, o.stl_colour), (before, tris.len()))
 }
 
 pub struct Features {
@@ -239,6 +232,45 @@ impl App {
     // ------------------------------------------------------------ export dialogs
 
     pub fn export_dialog(&mut self, kind: &str) {
+        if kind == "obj" || kind == "stl" {
+            self.export_dlg = Some((kind.to_string(), ExportOpts::default(), false));
+            return;
+        }
+        self.export_pick(kind, &ExportOpts::default());
+    }
+
+    /// OBJ / STL options: which parts, simplify level, STL colour.
+    pub fn export_window(&mut self, ctx: &egui::Context) {
+        use crate::meshsimplify::Level;
+        let Some((kind, mut o, mut sel)) = self.export_dlg.take() else { return };
+        let (mut open, mut go) = (true, false);
+        let nsel = self.selection.len();
+        egui::Window::new(format!("Export {}", kind.to_uppercase())).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.add_enabled_ui(nsel > 0, |ui| {
+                ui.checkbox(&mut sel, format!("Selected parts only ({nsel} selected)")).on_hover_text("Otherwise every visible part; hidden parts are never exported");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Simplify");
+                for l in Level::ALL {
+                    ui.selectable_value(&mut o.simplify, l, l.label());
+                }
+            });
+            ui.weak("Normal removes faces nobody can see (between touching parts, inside) and joins equal corners. Aggressive also drops tiny, almost covered triangles and slivers.");
+            if kind == "stl" {
+                ui.checkbox(&mut o.stl_colour, "Colours in the file").on_hover_text("Written the way VisCAM / SolidView / MeshLab read it. Slicers and many other programs ignore it.");
+                ui.weak("Some programs ignore STL colours; OBJ keeps them in a .mtl file.");
+            }
+            go = ui.button("Export...").clicked();
+        });
+        if go {
+            o.only = (sel && nsel > 0).then(|| self.selection.clone());
+            self.export_pick(&kind, &o);
+        } else if open {
+            self.export_dlg = Some((kind, o, sel));
+        }
+    }
+
+    fn export_pick(&mut self, kind: &str, o: &ExportOpts) {
         let (filter, ext) = match kind {
             "csv" => ("Parts list (CSV)", "csv"),
             "xml" => ("BrickLink wanted list (XML)", "xml"),
@@ -246,9 +278,9 @@ impl App {
             _ => ("3D print (STL)", "stl"),
         };
         let Some(p) = rfd::FileDialog::new().set_file_name(format!("{}.{ext}", self.title)).add_filter(filter, &[ext]).save_file() else { return };
-        let r = self.write_export(kind, &p);
-        self.status = match r {
-            Ok(()) => format!("Exported {}", p.display()),
+        self.status = match self.write_export_with(kind, &p, o) {
+            Ok(Some((a, b))) => format!("Exported {}: {a} triangles, {b} written", p.display()),
+            Ok(None) => format!("Exported {}", p.display()),
             Err(e) => format!("Export failed: {e}"),
         };
     }

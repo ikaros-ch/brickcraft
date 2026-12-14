@@ -1447,23 +1447,38 @@ impl crate::editor::Editor {
     /// Writes the model as `kind` (ldraw, ldr, mpd, io, dae, pov, obj, stl, csv, xml/wantedlist,
     /// pdf). The export menus and MCP's export tool both come here.
     pub fn write_export(&mut self, kind: &str, p: &Path) -> Result<(), String> {
+        self.write_export_with(kind, p, &Default::default()).map(|_| ())
+    }
+
+    /// Like `write_export`, with the 3D options (obj, stl); returns their triangle counts
+    /// (before, after simplifying).
+    pub fn write_export_with(&mut self, kind: &str, p: &Path, o: &crate::features::ExportOpts) -> Result<Option<(usize, usize)>, String> {
         use crate::features::{bricklink_xml, obj_export, parts_csv, stl_export};
+        let mut counts = None;
+        if o.only.as_ref().is_some_and(|s| s.is_empty()) {
+            return Err("nothing is selected".into());
+        }
         let bytes = match kind {
             "ldraw" | "ldr" | "mpd" => self.doc.serialize(),
             "dae" => collada_export(&mut self.lib, &self.doc).into_bytes(),
             "pov" => povray_export(&mut self.lib, &self.doc).into_bytes(),
             "csv" => parts_csv(&mut self.lib, &self.doc).into(),
             "xml" | "wantedlist" => bricklink_xml(&mut self.lib, &self.doc).into(),
-            "stl" => stl_export(&mut self.lib, &self.doc).into(),
+            "stl" => {
+                let (b, c) = stl_export(&mut self.lib, &self.doc, o);
+                counts = Some(c);
+                b
+            }
             "obj" => {
                 let mtl = p.with_extension("mtl");
                 let mtl_name = mtl.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                let (obj, mtl_text) = obj_export(&mut self.lib, &self.doc, &mtl_name);
+                let (obj, mtl_text, c) = obj_export(&mut self.lib, &self.doc, &mtl_name, o);
+                counts = Some(c);
                 std::fs::write(&mtl, mtl_text).map_err(|e| e.to_string())?;
                 obj.into()
             }
             // Studio's Mosaic export (.mo) is its normal model save under another extension.
-            "io" | "mo" => return self.io_bytes(None).write(p),
+            "io" | "mo" => return self.io_bytes(None).write(p).map(|_| None),
             "lxf" | "lxfml" => {
                 let map = crate::lxf::Mapping::find(self.lib.root.as_deref());
                 let inst = collect_instances(&self.doc, &self.doc.submodels()[0]);
@@ -1477,12 +1492,13 @@ impl crate::editor::Editor {
                     crate::lxf::lxf_zip(&text, &png)
                 }
             }
-            "pdf" => return crate::export::export_instructions(&mut self.lib, &self.doc, &self.ins, &self.title, p).map(|_| ()),
+            "pdf" => return crate::export::export_instructions(&mut self.lib, &self.doc, &self.ins, &self.title, p).map(|_| None),
             // `p` is a folder: page-001.png, page-002.png ...
-            "png" => return crate::export::pages_png(&mut self.lib, &self.doc, &self.ins, &self.title, p, 150.0).map(|_| ()),
+            "png" => return crate::export::pages_png(&mut self.lib, &self.doc, &self.ins, &self.title, p, 150.0).map(|_| None),
             k => return Err(format!("unknown export format {k}")),
         };
-        std::fs::write(p, bytes).map_err(|e| e.to_string())
+        std::fs::write(p, bytes).map_err(|e| e.to_string())?;
+        Ok(counts)
     }
 }
 

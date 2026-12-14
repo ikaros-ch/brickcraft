@@ -14,6 +14,7 @@ mod iofile;
 mod ins;
 mod insextra;
 mod lxf;
+mod meshsimplify;
 mod mcp;
 mod measure;
 mod pagedesign;
@@ -118,6 +119,8 @@ pub struct App {
     pub photo: pathtrace::PhotoUi,
     /// File > Import > 3D model: the chosen file and the options being set.
     pub sculpt_dlg: Option<(PathBuf, sculpt::Opts)>,
+    /// The OBJ / STL export options window: (format, options, selected parts only).
+    pub export_dlg: Option<(String, features::ExportOpts, bool)>,
     logo: Option<egui::TextureHandle>,
     splash: Option<Splash>,
     /// Ground, panels, full screen (View menu).
@@ -387,6 +390,7 @@ impl App {
             upd: Default::default(),
             photo: Default::default(),
             sculpt_dlg: None,
+            export_dlg: None,
             logo: None,
             splash,
             // PartDesigner's primitives and Studio's custom parts folder: real sessions only.
@@ -1382,6 +1386,7 @@ impl eframe::App for App {
             self.show_debug = open;
         }
         self.sculpt_window(&ctx);
+        self.export_window(&ctx);
         self.tutorial_window(&ctx);
         if self.show_help {
             let mut open = true;

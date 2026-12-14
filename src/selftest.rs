@@ -1342,8 +1342,8 @@ pub fn run_features(app: &mut App, st: &mut SelfTest) {
     let bom = f::bill_of_materials(&app.doc);
     let csv = f::parts_csv(&mut app.ed.lib, &app.ed.doc);
     let xml = f::bricklink_xml(&mut app.ed.lib, &app.ed.doc);
-    let (obj, mtl) = f::obj_export(&mut app.ed.lib, &app.ed.doc, "m.mtl");
-    let stl = f::stl_export(&mut app.ed.lib, &app.ed.doc);
+    let (obj, mtl, _) = f::obj_export(&mut app.ed.lib, &app.ed.doc, "m.mtl", &Default::default());
+    let (stl, _) = f::stl_export(&mut app.ed.lib, &app.ed.doc, &Default::default());
     let tris = u32::from_le_bytes([stl[80], stl[81], stl[82], stl[83]]) as usize;
     let v_lines = obj.lines().filter(|l| l.starts_with("v ")).count();
     let f_lines = obj.lines().filter(|l| l.starts_with("f ")).count();
@@ -1366,6 +1366,25 @@ pub fn run_features(app: &mut App, st: &mut SelfTest) {
             && (max_z - 60.0 * f::MM_PER_LDU).abs() < 0.01,
         format!("CSV {} rows, BrickLink XML lists 4 red 3001 (BrickLink colour 5), OBJ {v_lines} vertices / {f_lines} faces, STL {tris} triangles, top at {max_z:.1} mm (Z up)", csv.lines().count() - 1),
     );
+
+    // --- Simplified export: same outline, never more triangles, no more surface
+    {
+        use crate::meshsimplify::{surface_area, Level};
+        let mut o = f::ExportOpts::default();
+        let (raw, n0) = f::export_tris(&mut app.ed.lib, &app.ed.doc, &o);
+        o.simplify = Level::Normal;
+        let (simp, _) = f::export_tris(&mut app.ed.lib, &app.ed.doc, &o);
+        let (a0, a1) = (surface_area(&raw), surface_area(&simp));
+        let top = |t: &[crate::meshsimplify::Tri]| t.iter().flat_map(|x| x.p).map(|p| p.y).fold(f32::MAX, f32::min);
+        // Seen from the 6 axis directions, the outside must look the same (<= 0.1 % of pixels).
+        let res = 400;
+        let diff = crate::meshsimplify::view_diff(&raw, &simp, res);
+        st.add(
+            "export simplify",
+            simp.len() <= n0 && a1 <= a0 * 1.001 && a1 > a0 * 0.5 && (top(&raw) - top(&simp)).abs() < 0.01 && diff * 1000 <= 6 * res * res,
+            format!("{n0} -> {} triangles, surface {a0:.0} -> {a1:.0}, {diff} of {} view pixels differ", simp.len(), 6 * res * res),
+        );
+    }
 
     // --- Brick Creator: block maker (into a temporary folder, not the person's)
     fresh(app);

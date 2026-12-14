@@ -160,6 +160,8 @@ pub struct Slot {
     pub boxes: Boxes,
     /// The step picture's own camera (Step Editor's view); the default angle when None.
     pub view: Option<StepView>,
+    /// Studio's Step Components switches turned off for this step: number, parts list, submodel box.
+    pub hide: [bool; 3],
 }
 
 /// How a step's picture looks at the model: turn and tilt in degrees (the default is about
@@ -175,6 +177,25 @@ impl Default for StepView {
     fn default() -> StepView {
         StepView { yaw: crate::export::VIEW_YAW.to_degrees(), pitch: crate::export::VIEW_PITCH.to_degrees(), zoom: 1.0 }
     }
+}
+
+/// Which way Studio's model turn (`modelAngle` y) goes in BrickCraft's yaw. ponytail: unverified sign, see tests.
+const STUDIO_TURN_SIGN: f32 = 1.0;
+
+/// Studio's own step camera (`StepPreview`: `cameraAngle` pitch/yaw, `modelAngle` turn about Y; the
+/// names may carry a `DefaultCameraControlInfo_` prefix) as a view. None for Studio's default
+/// (pitch -30, yaw 45, no turn), so untouched steps keep BrickCraft's default look.
+fn studio_view(st: &El) -> Option<StepView> {
+    let sp = st.child("StepPreview")?;
+    let get = |k: &str| sp.get(k).or_else(|| sp.get(&format!("DefaultCameraControlInfo_{k}"))).map(floats);
+    let cam = get("cameraAngle").filter(|v| v.len() == 2)?;
+    let turn = get("modelAngle").filter(|v| v.len() == 3).map_or(0.0, |v| v[1].to_degrees().rem_euclid(360.0));
+    let (pitch, yaw) = (-cam[0].to_degrees() - 30.0, cam[1].to_degrees() - 45.0);
+    if pitch.abs() < 0.5 && yaw.abs() < 0.5 && !(0.5..359.5).contains(&turn) {
+        return None;
+    }
+    let d = StepView::default();
+    Some(StepView { yaw: d.yaw + yaw + STUDIO_TURN_SIGN * turn, pitch: (d.pitch + pitch).clamp(-89.0, 89.0), zoom: 1.0 })
 }
 
 impl StepView {
@@ -600,15 +621,18 @@ impl Ins {
                                 page.items.push(Item { id, slot: si, rect: r, kind });
                             }
                         }
-                        let view = se.child("Step").and_then(|st| st.get("BcView")).and_then(StepView::parse);
-                        page.slots.push(Slot { rect, kind, boxes: boxes.unwrap_or_default(), view });
+                        let step = se.child("Step");
+                        let view = step.and_then(|st| st.get("BcView").and_then(StepView::parse).or_else(|| studio_view(st)));
+                        let off = |a: &str| step.is_some_and(|st| st.get(a) == Some("False"));
+                        let hide = [off("IsVisibleStepNumber"), off("IsVisiblePartsList"), off("IsVisibleSubModelPreview")];
+                        page.slots.push(Slot { rect, kind, boxes: boxes.unwrap_or_default(), view, hide });
                     }
                     pages.push(page);
                 }
             }
         }
         let fresh = self.doc.is_none();
-        let one = |kind: SlotKind| Page { template: "OneByOne".into(), slots: vec![Slot { rect: content, kind, boxes: Boxes::default(), view: None }], items: Vec::new(), generated: true, locked: false, style: global, own_style: false };
+        let one = |kind: SlotKind| Page { template: "OneByOne".into(), slots: vec![Slot { rect: content, kind, boxes: Boxes::default(), view: None, hide: [false; 3] }], items: Vec::new(), generated: true, locked: false, style: global, own_style: false };
         if fresh {
             pages.push(one(SlotKind::Cover));
         }
@@ -948,6 +972,22 @@ impl Ins {
             Some(v) => st.set("BcView", format!("{} {} {}", fmt(v.yaw), fmt(v.pitch.clamp(-89.0, 89.0)), fmt(v.zoom.clamp(0.1, 10.0)))),
             None => st.unset("BcView"),
         }
+        Ok(())
+    }
+
+    /// Studio's Step Components switch: shows or hides a step's number, parts list or submodel box
+    /// (`IsVisibleStepNumber` / `IsVisiblePartsList` / `IsVisibleSubModelPreview`).
+    pub fn set_step_component(&mut self, steps: usize, page: usize, slot: usize, component: &str, visible: bool) -> Result<(), String> {
+        let attr = match component {
+            "number" => "IsVisibleStepNumber",
+            "parts" => "IsVisiblePartsList",
+            "submodel" => "IsVisibleSubModelPreview",
+            _ => return Err("component is number, parts or submodel".into()),
+        };
+        let pe = self.page_el(steps, page)?;
+        let se = pe.elements_mut().filter(|e| e.tag == "Slot").nth(slot).ok_or_else(|| format!("page {} has no slot {}", page + 1, slot + 1))?;
+        let st = se.child_mut("Step").ok_or("that slot holds no step")?;
+        st.set(attr, if visible { "True" } else { "False" });
         Ok(())
     }
 
@@ -1324,8 +1364,10 @@ pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], 
                 let b = step_boxes(slot, st);
                 out.push(Shape::Pic { r: b.picture.unwrap(), pic: Pic::Step(*k, slot.view) });
                 let nb = b.number.unwrap();
-                out.push(Shape::Text { x: nb[0], y: nb[1], size: nb[3], bold: true, color: black, text: format!("{}", k + 1) });
-                if let Some(p) = b.parts {
+                if !slot.hide[0] {
+                    out.push(Shape::Text { x: nb[0], y: nb[1], size: nb[3], bold: true, color: black, text: format!("{}", k + 1) });
+                }
+                if let Some(p) = b.parts.filter(|_| !slot.hide[1]) {
                     out.push(Shape::Rect { r: p, fill: Some(PARTS_BG), stroke: Some((black, BORDER)) });
                     let per_row = (((p[2] - 2.0 * PAD) / CELL).floor() as usize).max(1);
                     for (i, (name, color, n)) in st.parts.iter().enumerate() {
@@ -1335,7 +1377,7 @@ pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], 
                         out.push(Shape::Text { x: x + 1.0, y: y + CELL - 1.5, size: 3.6, bold: true, color: black, text: format!("{n}x") });
                     }
                 }
-                if let Some(c) = b.callout {
+                if let Some(c) = b.callout.filter(|_| !slot.hide[2]) {
                     out.push(Shape::Rect { r: c, fill: Some(CALLOUT_BG), stroke: Some((black, BORDER)) });
                     let (j, n) = st.subs[0];
                     out.push(Shape::Pic { r: [c[0] + 2.0, c[1] + 2.0, c[2] - 4.0, c[3] - 4.0], pic: Pic::Sub(j) });
@@ -1430,6 +1472,24 @@ pub fn pic_instances(pic: &Pic, doc: &Document, steps: &[FlatStep]) -> Vec<Insta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_camera_and_component_switches_are_read() {
+        let step = |sp: &str, extra: &str| format!(r#"<Instruction><Pages><Page template="OneByOne"><Slot><Step SerializedIndex="0" {extra}>{sp}</Step></Slot></Page></Pages></Instruction>"#);
+        let slot0 = |x: String| Ins { doc: Some(Doc::parse(&x).unwrap()), ..Default::default() }.pages(1).remove(0).slots.remove(0);
+        // Studio's default camera: BrickCraft's own default look.
+        let d = slot0(step(r#"<StepPreview cameraAngle="-0.5235988 0.7853982" modelAngle="0 0 0" />"#, ""));
+        assert_eq!(d.view, None);
+        // A quarter turn (either spelling of the names) is read; yaw moves by that much.
+        let t = slot0(step(r#"<StepPreview DefaultCameraControlInfo_cameraAngle="-0.5235988 0.7853982" DefaultCameraControlInfo_modelAngle="0 1.570797 0" />"#, ""));
+        assert!((t.view.unwrap().yaw - StepView::default().yaw - 90.0).abs() < 0.1);
+        // Switches: only an explicit False hides.
+        let h = slot0(step("", r#"IsVisibleStepNumber="False" IsVisiblePartsList="True""#));
+        assert_eq!(h.hide, [true, false, false]);
+        let mut ins = Ins { doc: Some(Doc::parse(&step("", "")).unwrap()), ..Default::default() };
+        ins.set_step_component(1, 0, 0, "parts", false).unwrap();
+        assert_eq!(ins.pages(1)[0].slots[0].hide, [false, true, false]);
+    }
 
     #[test]
     fn studio_layout_reads_templates_steps_and_items() {

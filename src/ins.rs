@@ -1310,7 +1310,8 @@ pub fn step_boxes(slot: &Slot, st: &FlatStep) -> Boxes {
             let per_row = (((r[2] * 0.62) / CELL).floor() as usize).max(1);
             let cols = n.min(per_row);
             let rows = n.div_ceil(per_row);
-            [number[0] + number[2] + PAD, r[1] + PAD, cols as f32 * CELL + 2.0 * PAD, rows as f32 * (CELL + 4.0) + 2.0 * PAD]
+            let x = if slot.hide[0] { number[0] } else { number[0] + number[2] + PAD };
+            [x, r[1] + PAD, cols as f32 * CELL + 2.0 * PAD, rows as f32 * (CELL + 4.0) + 2.0 * PAD]
         }))
     };
     let callout = if st.subs.is_empty() { None } else { Some(slot.boxes.callout.unwrap_or([r[0] + r[2] - PAD - 46.0, r[1] + PAD, 46.0, 36.0])) };
@@ -1485,6 +1486,9 @@ mod tests {
         // Switches: only an explicit False hides.
         let h = slot0(step("", r#"IsVisibleStepNumber="False" IsVisiblePartsList="True""#));
         assert_eq!(h.hide, [true, false, false]);
+        let fs = FlatStep { model: 0, step: 0, parts: vec![("3001.dat".into(), 4, 1)], subs: vec![] };
+        let shown = Slot { hide: [false; 3], ..h.clone() };
+        assert!(step_boxes(&h, &fs).parts.unwrap()[0] < step_boxes(&shown, &fs).parts.unwrap()[0], "parts box takes the number's corner");
         let mut ins = Ins { doc: Some(Doc::parse(&step("", "")).unwrap()), ..Default::default() };
         ins.set_step_component(1, 0, 0, "parts", false).unwrap();
         assert_eq!(ins.pages(1)[0].slots[0].hide, [false, true, false]);

@@ -49,6 +49,24 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.1.0
+
+- **Cartoon renderer:** a new CARTOON tab in the render window: flat bands of light, dark outlines
+  around shapes and sharp edges, with sliders for every setting (bands, outline width and colour,
+  light direction, colour strength) and a live preview. Also over MCP (`render_cartoon`).
+- **3D export with colours and smaller files:** File > Export OBJ / STL now opens an options
+  window: selected parts only, colours (OBJ with an .mtl file; STL with per-triangle colour,
+  which some programs ignore) and Simplify (Off / Normal / Aggressive), which joins corners and
+  removes faces that can't be seen, such as faces between touching parts. Hidden parts are left
+  out. Simplify takes a while on big models. MCP `export` has the same options.
+- **Render window:** File > Render Image opens the window directly. Adding another model no
+  longer takes the mouse away from the camera (hold Shift to turn the camera while moving a
+  model). Animations get their own frame width and samples (small by default, so they finish
+  in minutes) and show the frame being drawn.
+- **Fewer false connection and collision warnings:** studs up to 2 LDU off still connect; parts
+  Studio treats as never colliding are skipped; two axles meeting inside a joiner and parts joined
+  by studs no longer raise false collisions (the WeDo 4WD Car now checks clean).
+
 ## What's new in 4.0.2
 
 - **Windows and panels keep their size:** the render window, the Insert palette and the right

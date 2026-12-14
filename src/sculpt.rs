@@ -505,16 +505,16 @@ pub fn to_lab(c: [f32; 3]) -> [f32; 3] {
 pub fn bricks(g: &Grid, o: &Opts, pal: &[(u32, [f32; 3])]) -> Vec<Placed> {
     let w = g.w;
     let Some(y0) = (0..g.h).find(|&y| (0..w).any(|z| (0..w).any(|x| g.solid(x, y, z)))) else { return Vec::new() };
-    // Each surface cell's colour, matched once; interior cells take any colour.
-    let cell_colour = |x: usize, y: usize, z: usize| -> Option<u32> {
+    // Each painted surface cell's average colour; interior and unpainted cells have none.
+    let cell_colour = |x: usize, y: usize, z: usize| -> Option<[f32; 3]> {
         let at = g.at(x, y, z);
         if g.cells[at] != SURFACE {
             return None;
         }
-        Some(match g.colour.get(&at) {
-            Some((s, n)) if *n > 0 => nearest_colour(pal, [s[0] / *n as f32, s[1] / *n as f32, s[2] / *n as f32]),
-            _ => 15,
-        })
+        match g.colour.get(&at) {
+            Some((s, n)) if *n > 0 => Some([s[0] / *n as f32, s[1] / *n as f32, s[2] / *n as f32]),
+            _ => None,
+        }
     };
     // Bricks to try, biggest first; 3005 always.
     let mut sizes: Vec<usize> = (0..BRICKS.len()).filter(|&b| b == 0 || (o.merge && o.use_brick[b])).collect();
@@ -525,18 +525,19 @@ pub fn bricks(g: &Grid, o: &Opts, pal: &[(u32, [f32; 3])]) -> Vec<Placed> {
     for y in y0..g.h {
         let layer = y - y0;
         // With one colour per layer the surface colours don't matter to merging.
-        let colours: Vec<Option<u32>> = if o.layer_colours { vec![None; w * w] } else { (0..w * w).map(|i| cell_colour(i % w, y, i / w)).collect() };
+        let colours: Vec<Option<[f32; 3]>> = if o.layer_colours { vec![None; w * w] } else { (0..w * w).map(|i| cell_colour(i % w, y, i / w)).collect() };
         // Long side along X on even layers, along Z on odd ones, so seams cross.
         let along_x = layer % 2 == 0;
         // Every placement that fits the layer, best first:
         // 1. bricks below it holds together (0, 1, 2+): a brick on nothing is loose, and a wall
         //    stepping out a cell per layer needs bricks that bridge its columns;
-        // 2. one surface colour only: a brick crosses a colour edge only when that is what
-        //    holds the build together (it then takes its most common colour);
-        // 3. most cells; 4. the layer's long direction; 5. scan order.
-        let mut cands: Vec<((usize, bool, usize, bool), usize, usize, usize, usize, Option<u32>)> = Vec::new();
+        // 2. most cells; 3. the layer's long direction; 4. scan order.
+        // Colour plays no part (as in Studio): a brick takes the nearest colour to the
+        // average of its surface cells.
+        let mut cands: Vec<((usize, usize, bool), usize, usize, usize, usize, Option<[f32; 3]>)> = Vec::new();
         let mut ids: Vec<usize> = Vec::new();
-        let mut cols: Vec<(u32, usize)> = Vec::new();
+        let mut sum = [0f32; 3];
+        let mut cn = 0u32;
         for z in 0..w {
             for x in 0..w {
                 if !g.solid(x, y, z) {
@@ -550,7 +551,8 @@ pub fn bricks(g: &Grid, o: &Opts, pal: &[(u32, [f32; 3])]) -> Vec<Placed> {
                             continue;
                         }
                         ids.clear();
-                        cols.clear();
+                        sum = [0.0; 3];
+                        cn = 0;
                         let fits = (0..sz).all(|dz| {
                             (0..sx).all(|dx| {
                                 let (cx, cz) = (x + dx, z + dz);
@@ -563,18 +565,16 @@ pub fn bricks(g: &Grid, o: &Opts, pal: &[(u32, [f32; 3])]) -> Vec<Placed> {
                                     }
                                 }
                                 if let Some(c) = colours[cz * w + cx] {
-                                    match cols.iter_mut().find(|e| e.0 == c) {
-                                        Some(e) => e.1 += 1,
-                                        None => cols.push((c, 1)),
-                                    }
+                                    (0..3).for_each(|i| sum[i] += c[i]);
+                                    cn += 1;
                                 }
                                 true
                             })
                         });
                         if fits {
                             let pref = sx == sz || (sx > sz) == along_x;
-                            let col = cols.iter().max_by_key(|e| e.1).map(|e| e.0);
-                            cands.push(((ids.len().min(2), cols.len() <= 1, sx * sz, pref), b, x, z, sx * 1000 + sz, col));
+                            let col = (cn > 0).then(|| sum.map(|v| v / cn as f32));
+                            cands.push(((ids.len().min(2), sx * sz, pref), b, x, z, sx * 1000 + sz, col));
                         }
                     }
                 }
@@ -593,7 +593,7 @@ pub fn bricks(g: &Grid, o: &Opts, pal: &[(u32, [f32; 3])]) -> Vec<Placed> {
                     used[(z + dz) * w + x + dx] = Some(out.len());
                 }
             }
-            let colour = if o.layer_colours { LAYER_COLOURS[y % LAYER_COLOURS.len()] } else { col.unwrap_or(15) };
+            let colour = if o.layer_colours { LAYER_COLOURS[y % LAYER_COLOURS.len()] } else { col.map_or(15, |c| nearest_colour(pal, c)) };
             out.push(Placed { brick: b, x, z, y: layer, sx, sz, colour });
         }
         below = used;
@@ -735,6 +735,10 @@ mod tests {
         let pal = lab_palette(&ct);
         let o = Opts { size: 8, skin: 0, base: 0, ..Default::default() };
         let b = bricks(&voxelize(&m, &o), &o, &pal);
+        // Colour doesn't split bricks (as in Studio): one spans the red/blue edge, and the
+        // ends of the model keep their own colour.
+        let mid = 5; // 8 cells + border, split in the middle
+        assert!(b.iter().any(|p| p.x < mid && p.x + p.sx > mid), "{:?}", b.iter().map(|p| (p.x, p.sx)).collect::<Vec<_>>());
         assert!(b.iter().any(|p| p.colour == 4) && b.iter().any(|p| p.colour == 1), "{:?}", b.iter().map(|p| p.colour).collect::<Vec<_>>());
         let lc = bricks(&voxelize(&m, &o), &Opts { layer_colours: true, ..o.clone() }, &pal);
         assert!(lc.iter().all(|p| LAYER_COLOURS.contains(&p.colour)));

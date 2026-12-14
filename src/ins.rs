@@ -179,23 +179,20 @@ impl Default for StepView {
     }
 }
 
-/// Which way Studio's model turn (`modelAngle` y) goes in BrickCraft's yaw. ponytail: unverified sign, see tests.
-const STUDIO_TURN_SIGN: f32 = 1.0;
+/// BrickCraft's yaw for Studio's yaw 0 and no model turn; a positive model turn adds to it. Measured
+/// against Studio on sturdyCar: Studio's default (yaw 45) is BrickCraft yaw 135, and a 270 degree turn
+/// is BrickCraft yaw 45.
+const STUDIO_YAW_BASE: f32 = 90.0;
 
 /// Studio's own step camera (`StepPreview`: `cameraAngle` pitch/yaw, `modelAngle` turn about Y; the
-/// names may carry a `DefaultCameraControlInfo_` prefix) as a view. None for Studio's default
-/// (pitch -30, yaw 45, no turn), so untouched steps keep BrickCraft's default look.
+/// names may carry a `DefaultCameraControlInfo_` prefix) as a view, so a step looks as it does in
+/// Studio. None when the step has no camera (made in BrickCraft). Zoom stays auto-fit.
 fn studio_view(st: &El) -> Option<StepView> {
     let sp = st.child("StepPreview")?;
     let get = |k: &str| sp.get(k).or_else(|| sp.get(&format!("DefaultCameraControlInfo_{k}"))).map(floats);
     let cam = get("cameraAngle").filter(|v| v.len() == 2)?;
-    let turn = get("modelAngle").filter(|v| v.len() == 3).map_or(0.0, |v| v[1].to_degrees().rem_euclid(360.0));
-    let (pitch, yaw) = (-cam[0].to_degrees() - 30.0, cam[1].to_degrees() - 45.0);
-    if pitch.abs() < 0.5 && yaw.abs() < 0.5 && !(0.5..359.5).contains(&turn) {
-        return None;
-    }
-    let d = StepView::default();
-    Some(StepView { yaw: d.yaw + yaw + STUDIO_TURN_SIGN * turn, pitch: (d.pitch + pitch).clamp(-89.0, 89.0), zoom: 1.0 })
+    let turn = get("modelAngle").filter(|v| v.len() == 3).map_or(0.0, |v| v[1].to_degrees());
+    Some(StepView { yaw: STUDIO_YAW_BASE + cam[1].to_degrees() + turn, pitch: (-cam[0].to_degrees()).clamp(-89.0, 89.0), zoom: 1.0 })
 }
 
 impl StepView {
@@ -1477,12 +1474,14 @@ mod tests {
     fn studio_camera_and_component_switches_are_read() {
         let step = |sp: &str, extra: &str| format!(r#"<Instruction><Pages><Page template="OneByOne"><Slot><Step SerializedIndex="0" {extra}>{sp}</Step></Slot></Page></Pages></Instruction>"#);
         let slot0 = |x: String| Ins { doc: Some(Doc::parse(&x).unwrap()), ..Default::default() }.pages(1).remove(0).slots.remove(0);
-        // Studio's default camera: BrickCraft's own default look.
-        let d = slot0(step(r#"<StepPreview cameraAngle="-0.5235988 0.7853982" modelAngle="0 0 0" />"#, ""));
-        assert_eq!(d.view, None);
-        // A quarter turn (either spelling of the names) is read; yaw moves by that much.
+        // Studio's default camera (pitch -30, yaw 45): BrickCraft yaw 135, tilt 30.
+        let d = slot0(step(r#"<StepPreview cameraAngle="-0.5235988 0.7853982" modelAngle="0 0 0" />"#, "")).view.unwrap();
+        assert!((d.yaw - 135.0).abs() < 0.1 && (d.pitch - 30.0).abs() < 0.1);
+        // A quarter turn (either spelling of the names) adds to the yaw.
         let t = slot0(step(r#"<StepPreview DefaultCameraControlInfo_cameraAngle="-0.5235988 0.7853982" DefaultCameraControlInfo_modelAngle="0 1.570797 0" />"#, ""));
-        assert!((t.view.unwrap().yaw - StepView::default().yaw - 90.0).abs() < 0.1);
+        assert!((t.view.unwrap().yaw - 225.0).abs() < 0.1);
+        // No camera in the file: BrickCraft's own default.
+        assert_eq!(slot0(step("", "")).view, None);
         // Switches: only an explicit False hides.
         let h = slot0(step("", r#"IsVisibleStepNumber="False" IsVisiblePartsList="True""#));
         assert_eq!(h.hide, [true, false, false]);

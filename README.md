@@ -49,6 +49,21 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.2.0
+
+- **Instruction pages follow Studio's camera:** a step's picture now uses the camera set in
+  Studio's Step Editor (angle and turn), so pages from Studio files look like they do in Studio.
+  Steps made in BrickCraft keep BrickCraft's default view. Turns about the sideways axes and
+  Studio's zoom are not read yet.
+- **Step Components:** a step's number, parts list and submodel box can be switched off, as in
+  Studio, and the parts list takes the number's corner when the number is off. Over MCP:
+  `page_step_component`.
+- **Apply to following steps:** `page_step_view` takes `following` to give every later step the
+  same camera, and `turn` to add degrees to the yaw.
+- **Sculpture colours:** colour no longer splits bricks when a 3D model is turned into bricks
+  (as in Studio): each brick takes the colour nearest to its surface, which gives about a third
+  fewer bricks on a multi-coloured model.
+
 ## What's new in 4.1.0
 
 - **Cartoon renderer:** a new CARTOON tab in the render window: flat bands of light, dark outlines

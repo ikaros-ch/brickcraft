@@ -1798,6 +1798,17 @@ mod tests {
         }
     }
 
+    /// "following" gives every later step slot the camera (needs a Studio file with several pages; skipped without one).
+    #[test]
+    fn step_view_following_reaches_every_later_step() {
+        let Some(path) = std::env::var_os("BRICKCRAFT_TEST_IO") else { return };
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        call(&mut ed, "open_model", &json!({ "path": path.to_string_lossy() })).unwrap();
+        call(&mut ed, "page_step_view", &json!({ "page": 1, "yaw": 77.0, "following": true })).unwrap();
+        let views: Vec<_> = ed.pages().iter().flat_map(|p| p.slots.iter()).filter(|s| matches!(s.kind, crate::ins::SlotKind::Step(Some(_)))).map(|s| s.view.map(|v| v.yaw)).collect();
+        assert!(views.len() > 1 && views.iter().all(|v| *v == Some(77.0)), "{views:?}");
+    }
+
     #[test]
     fn notifications_get_no_reply_and_unknown_methods_an_error() {
         let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));

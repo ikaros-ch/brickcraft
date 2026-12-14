@@ -835,6 +835,9 @@ pub struct PartGeom {
     /// Studio's collider boxes for the part (centre, half size, axes), when its library has
     /// them: collisions are judged on these, which follow hollow and L-shaped parts closely.
     pub colliders: Vec<(Vec3, Vec3, [Vec3; 3])>,
+    /// Studio's library has an empty collider file for the part: it never collides (gears,
+    /// tyres, stickers...).
+    pub no_collision: bool,
 }
 
 /// Studio's collider file: one box per line, `9 0` then a 3 x 3 rotation, the centre and the
@@ -1071,6 +1074,8 @@ impl Library {
         if !g.missing {
             if let Some(t) = self.side_file(&n, "collider", "col") {
                 g.colliders = studio_colliders(&String::from_utf8_lossy(&t));
+            } else {
+                g.no_collision = studio_ldraw().is_some_and(|r| std::fs::metadata(r.join("collider").join(format!("{}.col", n.trim_end_matches(".dat").trim_end_matches(".ldr")))).is_ok_and(|m| m.len() == 0));
             }
         }
         dedupe_conns(&mut g.conns);
@@ -1343,8 +1348,11 @@ pub fn world_conns(lib: &mut Library, inst: &Instance) -> Vec<Conn> {
         .collect()
 }
 
-fn key(p: Vec3) -> (i32, i32, i32) {
-    (p.x.round() as i32, p.y.round() as i32, p.z.round() as i32)
+/// How far apart (LDU) a stud and its anti-stud (or two hinge halves) may be and still join.
+const POINT_TOLERANCE: f32 = 2.0;
+
+fn point_cell(p: Vec3) -> (i32, i32, i32) {
+    ((p.x / POINT_TOLERANCE).floor() as i32, (p.y / POINT_TOLERANCE).floor() as i32, (p.z / POINT_TOLERANCE).floor() as i32)
 }
 
 /// How far (LDU) a pin or axle may sit off a hole's centre line and still count as in it:
@@ -1421,7 +1429,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     }
     // Studs meet anti-studs at the same point. Pins and axles meet holes on the same axis
     // line: real LDraw puts hole points on the hole faces and the pin point at its middle.
-    let mut points: HashMap<(i32, i32, i32), Vec<(usize, Conn)>> = HashMap::new();
+    let mut points: Vec<(usize, Conn)> = Vec::new();
     // Pins and axles, and holes bucketed by where their point is (cells of HOLE_CELL LDU).
     let mut males: Vec<(usize, Conn)> = Vec::new();
     let mut holes: HashMap<(i32, i32, i32), Vec<(usize, Conn)>> = HashMap::new();
@@ -1435,7 +1443,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             match c.kind {
                 ConnKind::Pin | ConnKind::Axle | ConnKind::Bar => males.push((pi, c)),
                 ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip => holes.entry(hole_cell(c.pos)).or_default().push((pi, c)),
-                _ => points.entry(key(c.pos)).or_default().push((pi, c)),
+                _ => points.push((pi, c)),
             }
         }
     }
@@ -1447,11 +1455,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     // Joints (hinges, minifig arms, ball joints...) often sit at half units (12.5, 9.5), where two
     // copies of one spot can round different ways: they meet by distance instead of by cell.
     let mut joint_pairs: std::collections::HashSet<(usize, usize)> = Default::default();
-    let joints: Vec<(usize, Conn)> = points.values_mut().flat_map(|v| {
-        let (j, rest): (Vec<_>, Vec<_>) = std::mem::take(v).into_iter().partition(|c| matches!(c.1.kind, ConnKind::Joint(..)));
-        *v = rest;
-        j
-    }).collect();
+    let (joints, points): (Vec<(usize, Conn)>, Vec<(usize, Conn)>) = points.into_iter().partition(|c| matches!(c.1.kind, ConnKind::Joint(..)));
     for a in 0..joints.len() {
         for b in a + 1..joints.len() {
             let ((pa, ca), (pb, cb)) = (joints[a], joints[b]);
@@ -1464,19 +1468,31 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             }
         }
     }
-    for v in points.values() {
-        for a in 0..v.len() {
-            for b in a + 1..v.len() {
-                let hinge_off_axis = v[a].1.kind == ConnKind::Hinge && v[a].1.axis.dot(v[b].1.axis).abs() < AXIAL_PARALLEL;
-                if v[a].0 != v[b].0 && v[a].1.kind.mates(v[b].1.kind) && !hinge_off_axis {
-                    join(&mut parent, v[a].0, v[b].0);
-                    let pair = (v[a].0.min(v[b].0), v[a].0.max(v[b].0));
+    // Studs and the like meet when their points are within POINT_TOLERANCE of each other (Studio
+    // lets a model sit a little off the grid), looked up in cells of that width.
+    let flat = points;
+    let mut cells: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+    for (k, (_, c)) in flat.iter().enumerate() {
+        cells.entry(point_cell(c.pos)).or_default().push(k);
+    }
+    for (ka, (pa, ca)) in flat.iter().enumerate() {
+        let (cx, cy, cz) = point_cell(ca.pos);
+        for (dx, dy, dz) in neighbour_cells() {
+            for &kb in cells.get(&(cx + dx, cy + dy, cz + dz)).into_iter().flatten() {
+                let (pb, cb) = &flat[kb];
+                if kb <= ka || pa == pb || ca.pos.distance(cb.pos) >= POINT_TOLERANCE {
+                    continue;
+                }
+                let hinge_off_axis = ca.kind == ConnKind::Hinge && ca.axis.dot(cb.axis).abs() < AXIAL_PARALLEL;
+                if ca.kind.mates(cb.kind) && !hinge_off_axis {
+                    join(&mut parent, *pa, *pb);
+                    let pair = (*pa.min(pb), *pa.max(pb));
                     // A hinge's ball sits in the other part's socket: not a collision.
-                    if v[a].1.kind.pivot() {
+                    if ca.kind.pivot() {
                         pinned.insert(pair);
                     }
-                    if !(v[a].1.kind == ConnKind::Hinge && joint_pairs.contains(&pair)) {
-                        links.entry(pair).or_default().push(clutch_weight(&v[a].1, &v[b].1));
+                    if !(ca.kind == ConnKind::Hinge && joint_pairs.contains(&pair)) {
+                        links.entry(pair).or_default().push(clutch_weight(ca, cb));
                     }
                 }
             }
@@ -1484,6 +1500,8 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     }
     // Pins and axles look for holes on their line (a little sideways), along their whole length
     // and a hole's own length beyond it; the line may point any way, not only along an axis.
+    // Pins and axles end to end in one hole part (an axle joiner): male parts per hole part.
+    let mut through: HashMap<usize, Vec<(usize, Conn)>> = HashMap::new();
     for (pa, x) in &males {
         let (a0, a1) = x.span_along(x.axis);
         let here = x.pos.dot(x.axis);
@@ -1505,6 +1523,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
                     pinned.insert((*pa.min(pb), *pa.max(pb)));
                     links.entry((*pa.min(pb), *pa.max(pb))).or_default().push(clutch_weight(x, y));
                     threaded.push(*pb);
+                    through.entry(*pb).or_default().push((*pa, *x));
                 }
             }
         }
@@ -1512,6 +1531,17 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             for &q in &threaded[k + 1..] {
                 if p != q {
                     nested.insert((p.min(q), p.max(q)), (x.axis, x.pos));
+                }
+            }
+        }
+    }
+    // Two axles meeting inside one joiner touch end to end on one line: not a collision.
+    for ms in through.values() {
+        for (k, (p, x)) in ms.iter().enumerate() {
+            for (q, y) in &ms[k + 1..] {
+                let off = y.pos - x.pos;
+                if p != q && x.axis.dot(y.axis).abs() >= AXIAL_PARALLEL && (off - x.axis * off.dot(x.axis)).length() <= AXIAL_SIDE_TOLERANCE {
+                    pinned.insert((*p.min(q), *p.max(q)));
                 }
             }
         }
@@ -1774,7 +1804,7 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
             if inst[a].line == inst[b].line && inst[a].m == inst[b].m || overlaps.pinned.contains(&(a, b)) {
                 continue;
             }
-            if male(a) && unknown(b) || male(b) && unknown(a) {
+            if male(a) && unknown(b) || male(b) && unknown(a) || geoms[a].no_collision || geoms[b].no_collision {
                 continue;
             }
             let (x, y) = (&boxes[a], &boxes[b]);
@@ -1803,6 +1833,9 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
             // world box than it fills.
             // Where Studio has collider boxes for both parts, they must meet too (Studio's own test).
             let studio = |k: usize| geoms[k].colliders.iter().map(|c| Obb::from_box(c, &inst[k].m, 0.25)).collect::<Vec<_>>();
+            // Parts clicked together (studs in anti-studs) sink into each other by design, and the
+            // library shapes don't always model the recess: Studio's boxes alone judge them.
+            let linked = overlaps.links.contains_key(&(a, b));
             let walls_meet = || {
                 if geoms[a].colliders.is_empty() || geoms[b].colliders.is_empty() {
                     // No Studio boxes: the parts' own surfaces decide, letting them sink in as far
@@ -1815,7 +1848,7 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                 let gear = |k: usize| geoms[k].desc.to_lowercase().contains("gear");
                 // Studio's boxes are thin walls with gaps (springs, piston rods, arm frames):
                 // when they miss, the parts' own surfaces must not cut through each other.
-                pa.iter().any(|x| pb.iter().any(|y| x.overlaps(y))) || !(gear(a) && gear(b)) && surfaces_cross(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, x.min.max(y.min), x.max.min(y.max))
+                pa.iter().any(|x| pb.iter().any(|y| x.overlaps(y))) || !linked && !(gear(a) && gear(b)) && surfaces_cross(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, x.min.max(y.min), x.max.min(y.max))
             };
             if ov.x > 0.0 && ov.y > 0.0 && ov.z > 0.0 && inst[a].line != inst[b].line && !nests && Obb::new(&geoms[a], &inst[a].m, tol).overlaps(&Obb::new(&geoms[b], &inst[b].m, tol)) && walls_meet() {
                 w.push(Warning {
@@ -2001,6 +2034,16 @@ mod tests {
         assert!(ov.pinned.contains(&(7, 9)) && ov.pinned.contains(&(8, 10)));
         let w = analyse(&mut lib, &inst);
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn studs_off_the_grid_still_connect() {
+        // Studio lets a brick sit about 1.5 LDU off its neighbour (the WeDo 4WD car does).
+        let mut lib = Library::new(None);
+        let base = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)), color: 2, name: "3020.dat".into() };
+        let on = |z: f32| Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, z)), color: 4, name: "3001.dat".into() };
+        assert!(!analyse(&mut lib, &[base.clone(), on(1.5)]).iter().any(|w| w.kind == "Not connected"));
+        assert!(analyse(&mut lib, &[base, on(10.0)]).iter().any(|w| w.kind == "Not connected"));
     }
 
     #[test]

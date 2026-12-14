@@ -30,7 +30,8 @@ pub fn check_model(path: &Path, lib: &mut Library) -> Result<Vec<crate::ldraw::W
         count("Missing part")
     );
     for x in &w {
-        println!("  {}: {}", x.kind, x.text);
+        let names: Vec<String> = x.lines.iter().filter_map(|l| inst.iter().find(|i| i.line == *l)).map(|i| format!("{} @{:?}", i.name, i.m.w_axis.truncate())).collect();
+        println!("  {}: {} [{}]", x.kind, x.text, names.join(" | "));
     }
     Ok(w)
 }

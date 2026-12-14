@@ -118,6 +118,12 @@ pub fn start(frames: Vec<(Arc<Scene>, Camera)>, set: Settings, fps: u32, path: P
             let mut dev = String::new();
             let img = render_scene(sc, cam, set, &c, |pr| {
                 dev = pr.device.clone();
+                // The frame coming up shows while it improves.
+                if let (Some(i), Ok(mut g)) = (&pr.image, p.try_lock()) {
+                    g.image = Some(i.clone());
+                    g.seconds = started.elapsed().as_secs_f32();
+                    ctx.request_repaint();
+                }
                 !c.load(Ordering::Relaxed)
             });
             {

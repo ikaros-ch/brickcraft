@@ -1032,6 +1032,9 @@ pub struct PhotoUi {
     pub anim_frames: u32,
     pub anim_fps: u32,
     pub anim_quick: bool,
+    /// Animation frame width (the shape follows the picture's) and samples per frame; 0 = the defaults (480, 16).
+    pub anim_width: u32,
+    pub anim_samples: u32,
     /// The render window (window.rs).
     pub ui: window::RenderUi,
 }

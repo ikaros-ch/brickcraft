@@ -511,7 +511,6 @@ impl App {
             "HandleExportAsWantedListXML" => self.export_dialog("xml"),
             "bc:ExportStl" => self.export_dialog("stl"),
             "HandleRenderImage_Eyesight" => {
-                self.set_tool(crate::tools::Tool::Render);
                 self.open_render_window();
             }
             "bc:ExportPdf" => self.export_pdf(),

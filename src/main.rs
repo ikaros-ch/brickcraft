@@ -2554,7 +2554,6 @@ fn main() -> eframe::Result {
                 app.steplist.validator_tab = true;
             }
             if start_photo || start_showroom {
-                app.set_tool(tools::Tool::Render);
                 app.open_render_window();
                 if start_showroom {
                     app.photo.ui.surround = Some(pathtrace::env::Surround::Showroom);

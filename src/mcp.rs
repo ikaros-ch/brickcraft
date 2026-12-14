@@ -94,6 +94,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("list_submodels", "The model's submodels with their part counts; which one is being edited.", json!({}), &[]),
         tool("check_model", "Connectivity and collision warnings: parts not connected to anything, parts overlapping, missing parts.", json!({}), &[]),
         tool("export", "Write the model to a file: ldr, mpd, io, obj (with .mtl), stl, dae (Collada), pov (POV-Ray), csv (parts list), wantedlist (BrickLink XML), lxf / lxfml (LDD) or pdf (building instructions).", json!({ "format": { "type": "string", "enum": ["ldr", "mpd", "io", "mo", "obj", "stl", "dae", "pov", "csv", "wantedlist", "lxf", "lxfml", "pdf"] }, "path": { "type": "string" } }), &["format", "path"]),
+        tool("render_cartoon", "A cartoon picture of the model: flat bands of light and dark outlines (same camera args as render_view: view, yaw, pitch, step, fit, width, height, path). Optional look: bands (light steps, 3), ambient (darkest tone 0..1, 0.45), outline_width (px, 2; 0 = none), outline_color [r,g,b], light [x,y,z] direction towards the light (y points down), saturation (1.25), background [r,g,b(,a)], crease (0.6; lower = fewer inner lines), depth_edge (0.02), supersample (2).", json!({ "view": { "type": "string" }, "yaw": { "type": "number" }, "pitch": { "type": "number" }, "step": { "type": "integer" }, "fit": { "type": "boolean" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "path": { "type": "string" }, "bands": { "type": "integer" }, "ambient": { "type": "number" }, "outline_width": { "type": "number" }, "outline_color": { "type": "array" }, "light": { "type": "array" }, "saturation": { "type": "number" }, "background": { "type": "array" }, "crease": { "type": "number" }, "depth_edge": { "type": "number" }, "supersample": { "type": "integer" } }), &[]),
         tool("run_command", &format!("Run a menu command of the original by its handler name. Available: {commands}."), json!({ "handler": { "type": "string" } }), &["handler"]),
         tool("render_view", "A picture of the model (PNG), drawn with the GPU and no window, or photoreal: true for the path-traced render (File > Render Image's Photo Realistic: quality Draft/Medium/High/Ultra or samples, lighting studio/daylight/dark, background environment/transparent/#rrggbb, floor shadow, depth_of_field 0-1, denoise, exposure). Optionally saved to path.", json!({ "photoreal": { "type": "boolean" }, "quality": { "type": "string", "enum": ["Draft", "Medium", "High", "Ultra"] }, "samples": { "type": "integer" }, "lighting": { "type": "string", "enum": ["studio", "daylight", "dark"] }, "background": { "type": "string" }, "floor": { "type": "boolean" }, "depth_of_field": { "type": "number" }, "denoise": { "type": "boolean" }, "gpu": { "type": "boolean", "description": "Render on the graphics card (default true; the CPU when there is none)" }, "surroundings": { "type": "string", "description": "showroom, or the path of an OBJ file" }, "surroundings_size": { "type": "number" }, "focus": { "type": "number", "description": "Depth of field: the sharp distance from the camera (LDU)" }, "exposure": { "type": "number" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "view": { "type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom", "current"] }, "yaw": { "type": "number", "description": "Degrees, instead of view" }, "pitch": { "type": "number", "description": "Degrees, instead of view" }, "step": { "type": "integer", "description": "Show the model up to this step (1-based); default all" }, "fit": { "type": "boolean", "description": "Frame the whole model (default true)" }, "path": { "type": "string" } }), &[]),
         tool("page_list", "Instruction pages: paper size, and for each page its template, the steps on it, its boxes (step picture, parts list, submodel callout, step number) and its texts, arrows and pictures. Page positions are mm from the page's top-left corner.", json!({}), &[]),
@@ -532,6 +533,11 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ok(json!({ "ran": h, "status": ed.status }))
         }
         "render_view" => render_view(ed, a),
+        "render_cartoon" => {
+            let mut a = a.clone();
+            a["cartoon"] = json!(true);
+            render_view(ed, &a)
+        }
         "page_list" => page_list(ed),
         "list_connectors" => {
             let l = a.get("index").and_then(Value::as_u64).ok_or("index is required")? as usize;
@@ -1270,6 +1276,8 @@ fn render_view(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         let (img, device) = ed.photoreal_in(set, &surround);
         renderer_device = device;
         (img, "photoreal")
+    } else if flag(a, "cartoon") == Some(true) {
+        (ed.cartoon(w, h, &crate::cartoon::CartoonSettings::from_json(a)), "cartoon")
     } else {
         ed.picture(w, h, [237, 240, 245, 255])
     };

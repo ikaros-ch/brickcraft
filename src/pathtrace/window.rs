@@ -43,6 +43,35 @@ pub enum Mode {
     Focus,
 }
 
+/// The CARTOON tab: one slider per `CartoonSettings` field.
+fn cartoon_settings(ui: &mut egui::Ui, c: &mut crate::cartoon::CartoonSettings) {
+    ui.label("Flat bands of light with dark outlines.");
+    ui.add(egui::Slider::new(&mut c.bands, 1..=8).text("Light bands"));
+    ui.add(egui::Slider::new(&mut c.ambient, 0.0..=1.0).text("Darkest tone"));
+    ui.add(egui::Slider::new(&mut c.saturation, 0.0..=2.5).text("Colour boost"));
+    ui.add(egui::Slider::new(&mut c.outline_width, 0.0..=8.0).text("Outline width"));
+    ui.add(egui::Slider::new(&mut c.crease, -1.0..=1.0).text("Inner lines (low = fewer)"));
+    ui.add(egui::Slider::new(&mut c.depth_edge, 0.002..=0.2).logarithmic(true).text("Edge depth step"));
+    ui.add(egui::Slider::new(&mut c.supersample, 1..=4).text("Smoothing (final picture)"));
+    ui.horizontal(|ui| {
+        ui.color_edit_button_srgb(&mut c.outline_color);
+        ui.label("Outline colour");
+    });
+    ui.horizontal(|ui| {
+        ui.color_edit_button_srgba_unmultiplied(&mut c.background);
+        ui.label("Background (alpha 0 = transparent)");
+    });
+    ui.label("Light direction (towards the light, y down)");
+    ui.horizontal(|ui| {
+        for v in c.light.iter_mut() {
+            ui.add(egui::DragValue::new(v).speed(0.02).range(-1.0..=1.0));
+        }
+    });
+    if ui.button("Reset").clicked() {
+        *c = Default::default();
+    }
+}
+
 /// Everything the render window keeps between frames.
 #[derive(Default)]
 pub struct RenderUi {
@@ -60,6 +89,7 @@ pub struct RenderUi {
     pub tab: usize,
     pub format: usize,
     pub dof: bool,
+    pub cartoon: crate::cartoon::CartoonSettings,
     preview_key: String,
     /// The quick view's mesh and the scene it was made for.
     view_mesh: Option<(String, crate::render::Mesh)>,
@@ -211,6 +241,15 @@ impl crate::App {
         crate::export::raster_view(mesh, w, h, vp, cam.view(), bg)
     }
 
+    /// The cartoon look from `cam` on the same mesh as the quick view (software, so the preview
+    /// passes supersample 1 to stay quick). The window's own background replaces nothing: the
+    /// cartoon settings hold theirs.
+    fn cartoon_view(&mut self, cam: Camera, w: u32, h: u32, supersample: u32) -> image::RgbaImage {
+        self.view_mesh_now();
+        let s = crate::cartoon::CartoonSettings { supersample, ..self.photo.ui.cartoon.clone() };
+        crate::cartoon::render(&self.photo.ui.view_mesh.as_ref().unwrap().1, w, h, cam.view_proj(w as f32 / h.max(1) as f32), cam.view(), &s)
+    }
+
     /// The render scene (path tracer), made again only when the scene changes.
     fn render_scene_now(&mut self) -> Arc<Scene> {
         let key = self.scene_key();
@@ -279,13 +318,18 @@ impl crate::App {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.photo.ui.tab, 0, egui::RichText::new(crate::i18n::t("PHOTOREAL")).strong());
                         ui.selectable_value(&mut self.photo.ui.tab, 1, egui::RichText::new(crate::i18n::t("ANIMATION")).strong());
+                        ui.selectable_value(&mut self.photo.ui.tab, 2, egui::RichText::new(crate::i18n::t("CARTOON")).strong());
                     });
                     ui.separator();
                     egui::ScrollArea::vertical().id_salt("render-settings").max_height(ui.available_height() - 44.0).show(ui, |ui| {
                         if self.photo.ui.tab == 1 {
                             self.animation_settings(ui);
                         }
-                        self.photo_settings(ui);
+                        if self.photo.ui.tab == 2 {
+                            cartoon_settings(ui, &mut self.photo.ui.cartoon);
+                        } else {
+                            self.photo_settings(ui);
+                        }
                     });
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -304,6 +348,8 @@ impl crate::App {
                             if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new(crate::i18n::t("Render Animation")).strong())).clicked() {
                                 start_anim = rfd::FileDialog::new().set_file_name(format!("{} animation.gif", self.title)).add_filter("GIF", &["gif"]).save_file();
                             }
+                        } else if self.photo.ui.tab == 2 {
+                            quick = ui.button(egui::RichText::new(crate::i18n::t("Render")).strong()).on_hover_text("The cartoon picture at the image size, saved at once").clicked();
                         } else if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new(crate::i18n::t("Render")).strong())).on_hover_text("The full-size picture, in its own window").clicked() {
                             start_final = true;
                         }
@@ -325,7 +371,7 @@ impl crate::App {
             if let Some(p) = rfd::FileDialog::new().set_file_name(format!("{}.{ext}", self.title)).add_filter(ext.to_uppercase(), &[ext]).save_file() {
                 let (w, h) = self.render_size();
                 let cam = self.photo.ui.cam.unwrap_or(self.ed.cam);
-                let img = self.quick_view(cam, w, h);
+                let img = if self.photo.ui.tab == 2 { self.cartoon_view(cam, w, h, self.photo.ui.cartoon.supersample) } else { self.quick_view(cam, w, h) };
                 let saved = if ext == "png" { img.save(&p) } else { image::DynamicImage::ImageRgba8(img).to_rgb8().save(&p) };
                 self.status = match saved {
                     Ok(()) => format!("Saved {w} x {h} picture to {}", p.display()),
@@ -371,9 +417,10 @@ impl crate::App {
         // models, the surroundings, the background or the size change.
         let (sw, sh) = ((pw * ui.ctx().pixels_per_point()).round().clamp(64.0, 1600.0) as u32, (ph * ui.ctx().pixels_per_point()).round().clamp(48.0, 1200.0) as u32);
         let cam = self.photo.ui.cam.unwrap_or(self.ed.cam);
-        let key = format!("{}|{:?}|{sw}x{sh}|{:?}", self.scene_key(), (cam.target, cam.yaw, cam.pitch, cam.dist, cam.fov, cam.ortho), self.photo.ui.set.background);
+        let cartoon = self.photo.ui.tab == 2;
+        let key = format!("{}|{:?}|{sw}x{sh}|{:?}|{}", self.scene_key(), (cam.target, cam.yaw, cam.pitch, cam.dist, cam.fov, cam.ortho), self.photo.ui.set.background, if cartoon { format!("{:?}", self.photo.ui.cartoon) } else { String::new() });
         if key != self.photo.ui.preview_key {
-            let img = self.quick_view(cam, sw, sh);
+            let img = if cartoon { self.cartoon_view(cam, sw, sh, 1) } else { self.quick_view(cam, sw, sh) };
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
             self.photo.ui.tex = Some((0, ui.ctx().load_texture("render-preview", ci, egui::TextureOptions::LINEAR)));
             self.photo.ui.preview_key = key;

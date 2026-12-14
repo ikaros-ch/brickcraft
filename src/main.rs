@@ -2,6 +2,7 @@
 
 mod b64;
 mod builtin;
+mod cartoon;
 mod clutch;
 mod colorcheck;
 mod commands;

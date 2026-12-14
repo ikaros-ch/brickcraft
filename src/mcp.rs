@@ -126,7 +126,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("color_check", "Color Validator: parts of the current submodel in a colour LEGO doesn't make them in (from the Studio install's element list), grouped by part and colour, each with its part indices and up to 6 colours it is made in (nearest first); repaint with set_color. Also how many parts couldn't be checked.", json!({}), &[]),
         tool("part_colors", "The LDraw colours a part is made in (Studio's element list).", json!({ "part": { "type": "string" } }), &["part"]),
         tool("page_style", "Instruction page look (Studio's Page Design > Format, or Global Style without page): fill (page background [r,g,b] or null), border ([r,g,b] or null), border_px, radius_px (rounded corners), sep_cols / sep_rows (lines between the step slots), sep_px, sep_color, spacing_mm [across, down] between slots. Give only what changes; reset: true takes a page back to the global style. Returns the page list.", json!({ "page": { "type": "integer" }, "fill": {}, "border": {}, "border_px": { "type": "number" }, "radius_px": { "type": "number" }, "sep_cols": { "type": "boolean" }, "sep_rows": { "type": "boolean" }, "sep_px": { "type": "number" }, "sep_color": { "type": "array" }, "spacing_mm": { "type": "array" }, "reset": { "type": "boolean" } }), &[]),
-        tool("page_step_view", "The camera of a step's picture on an instruction page (Studio's Step Editor view): yaw (turn, degrees), turn (degrees added to the yaw: 90 turns the model a quarter), pitch (tilt, -89..89), zoom (1 fills the box); only what is given changes. A step Studio has turned is read from its file. slot = the step's slot on the page (from page_list, 1-based, default 1); reset: true goes back to the default angle.", json!({ "page": { "type": "integer" }, "slot": { "type": "integer" }, "yaw": { "type": "number" }, "turn": { "type": "number" }, "pitch": { "type": "number" }, "zoom": { "type": "number" }, "reset": { "type": "boolean" } }), &["page"]),
+        tool("page_step_view", "The camera of a step's picture on an instruction page (Studio's Step Editor view): yaw (turn, degrees), turn (degrees added to the yaw: 90 turns the model a quarter), pitch (tilt, -89..89), zoom (1 fills the box); only what is given changes. A step Studio has turned is read from its file. slot = the step's slot on the page (from page_list, 1-based, default 1); reset: true goes back to the default angle; following: true gives every later step the same camera (Studio's apply to following steps).", json!({ "page": { "type": "integer" }, "following": { "type": "boolean" }, "slot": { "type": "integer" }, "yaw": { "type": "number" }, "turn": { "type": "number" }, "pitch": { "type": "number" }, "zoom": { "type": "number" }, "reset": { "type": "boolean" } }), &["page"]),
         tool("page_step_component", "Studio's Step Components switches for a step on an instruction page: show or hide its number, parts list or submodel box.", json!({ "page": { "type": "integer" }, "slot": { "type": "integer" }, "component": { "type": "string", "enum": ["number", "parts", "submodel"] }, "visible": { "type": "boolean" } }), &["page", "component", "visible"]),
         tool("page_lock", "Lock Page: a locked instruction page's boxes and items can't be changed (Studio's IsLocked).", json!({ "page": { "type": "integer" }, "locked": { "type": "boolean" } }), &["page", "locked"]),
         tool("size_guide_candidates", "Parts on an instruction page a Size Guide can show (axles, beams, liftarms, pins, bars, tiles, plates and bricks at least 2 studs long).", json!({ "page": { "type": "integer" } }), &["page"]),
@@ -713,6 +713,15 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 Some(crate::ins::StepView { yaw: num(a, "yaw").unwrap_or(cur.yaw) + num(a, "turn").unwrap_or(0.0), pitch: num(a, "pitch").unwrap_or(cur.pitch), zoom: num(a, "zoom").unwrap_or(cur.zoom) })
             };
             ed.layout(|ins, n| ins.set_step_view(n, p, slot, view))?;
+            if flag(a, "following") == Some(true) {
+                // Studio's "apply to following steps": every later step slot gets the same camera.
+                let later: Vec<(usize, usize)> = ed.pages().iter().enumerate().flat_map(|(pi, pg)| {
+                    pg.slots.iter().enumerate().filter(|(_, s)| matches!(s.kind, crate::ins::SlotKind::Step(Some(_)))).map(move |(si, _)| (pi, si))
+                }).filter(|&(pi, si)| (pi, si) > (p, slot)).collect();
+                for (pi, si) in later {
+                    ed.layout(|ins, n| ins.set_step_view(n, pi, si, view))?;
+                }
+            }
             page_list(ed)
         }
         "page_step_component" => {

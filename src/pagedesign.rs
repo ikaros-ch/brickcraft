@@ -526,27 +526,27 @@ impl App {
                 self.apply(r);
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("+ Page").on_hover_text("Add a page after this one (steps flow on through the pages)").clicked() {
+        tile_grid(ui, |ui| {
+            if tile(ui, PIcon::AddPage, "Add page", "Add a page after this one (steps flow on through the pages)", true).clicked() {
                 let (at, t) = (self.pd.page + 1, self.pd.new_template.clone());
                 match self.ed.layout(|ins, n| ins.add_page(n, at, &t)) {
                     Ok(k) => self.pd.page = k,
                     Err(e) => self.ed.status = e,
                 }
             }
-            if ui.add_enabled(pages.len() > 1, egui::Button::new("Remove page")).clicked() {
+            if tile(ui, PIcon::RemovePage, "Remove", "Remove this page", pages.len() > 1).clicked() {
                 let p = self.pd.page;
                 let r = self.ed.layout(|ins, n| ins.remove_page(n, p));
                 self.apply(r);
                 self.pd.sel = None;
             }
-            if ui.button("Undo").on_hover_text("Undo the last page change (Ctrl+Z)").clicked() {
+            if tile(ui, PIcon::Undo, "Undo", "Undo the last page change (Ctrl+Z)", true).clicked() {
                 self.ed.ins.undo();
             }
-            if ui.button("Redo").clicked() {
+            if tile(ui, PIcon::Redo, "Redo", "Redo the page change", true).clicked() {
                 self.ed.ins.redo();
             }
-            if ui.button("Reset Layout").on_hover_text("Back to one step per page").clicked() {
+            if tile(ui, PIcon::Reset, "Reset", "Reset Layout: back to one step per page", true).clicked() {
                 self.ed.exec("HandleReset");
                 self.pd.sel = None;
             }
@@ -572,10 +572,10 @@ impl App {
         ui.separator();
         ui.label("Add to this page");
         ui.add(egui::TextEdit::singleline(&mut self.pd.new_text).hint_text("Text"));
-        ui.horizontal_wrapped(|ui| {
+        tile_grid(ui, |ui| {
             let s = self.ed.ins.setup();
             let c = s.content();
-            if ui.add_enabled(!self.pd.new_text.trim().is_empty(), egui::Button::new("Add text")).clicked() {
+            if tile(ui, PIcon::Text, "Text", "Add the typed text to this page", !self.pd.new_text.trim().is_empty()).clicked() {
                 let t = self.pd.new_text.trim().to_string();
                 let size = 24.0;
                 let w = ins::text_width(&t, size / ins::PX_PER_MM).max(10.0);
@@ -587,7 +587,7 @@ impl App {
                 }
                 self.pd.new_text.clear();
             }
-            if ui.button("Add arrow").clicked() {
+            if tile(ui, PIcon::Arrow, "Arrow", "Add an arrow to this page", true).clicked() {
                 let (x, y) = (c[0] + c[2] / 2.0, c[1] + c[3] / 2.0);
                 let p = self.pd.page;
                 let kind = ItemKind::Arrow { pts: vec![[x - 25.0, y - 15.0], [x, y]], width: 4.0, color: [0, 0, 0] };
@@ -596,7 +596,7 @@ impl App {
                     Err(e) => self.ed.status = e,
                 }
             }
-            if ui.button("Add picture…").clicked() {
+            if tile(ui, PIcon::Picture, "Picture", "Add a picture to this page", true).clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file() {
                     match image::open(&f) {
                         Ok(img) => {
@@ -619,11 +619,12 @@ impl App {
                 }
             }
         });
-        ui.horizontal(|ui| {
-            if ui.button("Export PDF…").clicked() {
+        ui.label("Export");
+        tile_grid(ui, |ui| {
+            if tile(ui, PIcon::Pdf, "PDF", "Export every page as one PDF", true).clicked() {
                 self.export_pdf();
             }
-            if ui.button("Export PNG pages…").clicked() {
+            if tile(ui, PIcon::Png, "PNG", "Export every page as a PNG picture", true).clicked() {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     self.ed.status = match self.ed.write_export("png", &dir) {
                         Ok(()) => format!("Wrote {} pages to {}", pages.len(), dir.display()),
@@ -765,5 +766,116 @@ impl App {
             self.run_command(ctx, "HandleSaveModel");
         }
         true
+    }
+}
+
+// ---------------------------------------------------------------- icon buttons
+
+#[derive(Clone, Copy)]
+enum PIcon {
+    AddPage,
+    RemovePage,
+    Undo,
+    Redo,
+    Reset,
+    Text,
+    Arrow,
+    Picture,
+    Pdf,
+    Png,
+}
+
+/// Tiles side by side, wrapping into rows like a grid.
+fn tile_grid(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = EVec2::splat(4.0);
+        add(ui);
+    });
+}
+
+/// A button with a drawn icon and its name under it.
+fn tile(ui: &mut egui::Ui, icon: PIcon, label: &str, tip: &str, enabled: bool) -> egui::Response {
+    let (full, resp) = ui.allocate_exact_size(EVec2::new(56.0, 54.0), if enabled { Sense::click() } else { Sense::hover() });
+    let v = ui.visuals();
+    let bg = if enabled && resp.is_pointer_button_down_on() {
+        v.widgets.active.weak_bg_fill
+    } else if enabled && resp.hovered() {
+        v.widgets.hovered.weak_bg_fill
+    } else {
+        v.widgets.inactive.weak_bg_fill
+    };
+    let col = if enabled { v.text_color() } else { v.weak_text_color() };
+    let p = ui.painter();
+    p.rect_filled(full, 5.0, bg);
+    paint_page_icon(p, Rect::from_center_size(Pos2::new(full.center().x, full.top() + 20.0), EVec2::splat(26.0)), icon, col);
+    p.text(Pos2::new(full.center().x, full.bottom() - 8.0), egui::Align2::CENTER_CENTER, crate::i18n::t(label), egui::FontId::proportional(11.0), col);
+    resp.on_hover_text(tip)
+}
+
+fn paint_page_icon(p: &egui::Painter, r: Rect, icon: PIcon, col: Color32) {
+    use egui::{Shape, Stroke, StrokeKind};
+    let (c, s) = (r.center(), r.width() * 0.5);
+    let st = Stroke::new(1.7, col);
+    let at = |x: f32, y: f32| c + EVec2::new(x * s, y * s);
+    let sheet = |p: &egui::Painter, dx: f32| {
+        p.rect_stroke(Rect::from_min_max(at(-0.55 + dx, -0.9), at(0.55 + dx, 0.9)), 2.0, st, StrokeKind::Middle);
+    };
+    let turn = |p: &egui::Painter, flip: f32| {
+        // Three quarters of a circle with an arrowhead: undo turns left, redo right.
+        let pts: Vec<Pos2> = (0..=14).map(|i| {
+            let a = (-2.9 + 4.4 * i as f32 / 14.0) * flip + if flip < 0.0 { std::f32::consts::PI } else { 0.0 };
+            at(0.0, 0.1) + EVec2::new(a.cos(), a.sin()) * s * 0.7
+        }).collect();
+        let (a, b) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+        p.add(Shape::line(pts, st));
+        let d = (b - a).normalized();
+        let n = EVec2::new(-d.y, d.x);
+        p.add(Shape::convex_polygon(vec![b + d * 3.0, b - d * 4.0 + n * 4.5, b - d * 4.0 - n * 4.5], col, Stroke::NONE));
+    };
+    match icon {
+        PIcon::AddPage | PIcon::RemovePage => {
+            sheet(p, -0.3);
+            let (b, h) = (at(0.65, 0.6), s * 0.38);
+            p.circle_stroke(b, h, st);
+            p.line_segment([b - EVec2::X * h * 0.55, b + EVec2::X * h * 0.55], st);
+            if matches!(icon, PIcon::AddPage) {
+                p.line_segment([b - EVec2::Y * h * 0.55, b + EVec2::Y * h * 0.55], st);
+            }
+        }
+        PIcon::Undo => turn(p, -1.0),
+        PIcon::Redo => turn(p, 1.0),
+        PIcon::Reset => {
+            // A 2x2 grid of boxes: the default layout.
+            for (x, y) in [(-0.85, -0.85), (0.05, -0.85), (-0.85, 0.05), (0.05, 0.05)] {
+                p.rect_stroke(Rect::from_min_size(at(x, y), EVec2::splat(s * 0.8)), 1.5, st, StrokeKind::Middle);
+            }
+        }
+        PIcon::Text => {
+            p.line_segment([at(-0.7, -0.7), at(0.7, -0.7)], Stroke::new(2.4, col));
+            p.line_segment([at(0.0, -0.7), at(0.0, 0.8)], Stroke::new(2.4, col));
+            p.line_segment([at(-0.25, 0.8), at(0.25, 0.8)], Stroke::new(2.4, col));
+        }
+        PIcon::Arrow => {
+            let (a, b) = (at(-0.8, 0.7), at(0.7, -0.7));
+            p.line_segment([a, b], Stroke::new(2.4, col));
+            let d = (b - a).normalized();
+            let n = EVec2::new(-d.y, d.x);
+            p.add(Shape::convex_polygon(vec![b + d * 2.0, b - d * 9.0 + n * 5.0, b - d * 9.0 - n * 5.0], col, Stroke::NONE));
+        }
+        PIcon::Picture => {
+            p.rect_stroke(Rect::from_min_max(at(-0.9, -0.7), at(0.9, 0.7)), 2.0, st, StrokeKind::Middle);
+            p.add(Shape::convex_polygon(vec![at(-0.7, 0.55), at(-0.15, -0.15), at(0.25, 0.55)], col, Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![at(0.0, 0.55), at(0.4, 0.0), at(0.75, 0.55)], col, Stroke::NONE));
+            p.circle_filled(at(0.45, -0.38), s * 0.14, col);
+        }
+        PIcon::Pdf | PIcon::Png => {
+            sheet(p, 0.0);
+            // A tray under the page with a down arrow: saving it out.
+            p.line_segment([at(-0.3, -0.35), at(0.3, -0.35)], Stroke::new(1.4, col));
+            p.line_segment([at(-0.3, -0.05), at(0.3, -0.05)], Stroke::new(1.4, col));
+            let b = at(0.0, 0.75);
+            p.line_segment([at(0.0, 0.2), b], st);
+            p.add(Shape::convex_polygon(vec![b + EVec2::Y * 3.0, b - EVec2::Y * 2.0 - EVec2::X * 5.0, b - EVec2::Y * 2.0 + EVec2::X * 5.0], col, Stroke::NONE));
+        }
     }
 }

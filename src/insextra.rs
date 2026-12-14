@@ -128,15 +128,15 @@ impl Editor {
 mod tests {
     use super::*;
 
-    /// A step's camera is kept in its layout and read back (page 2 holds step 1 by default).
+    /// A step's camera is kept in its layout and read back (page 3 holds step 1 by default).
     #[test]
     fn step_view_kept() {
         let mut ins = ins::Ins::default();
         let v = ins::StepView { yaw: -40.0, pitch: 20.0, zoom: 1.5 };
-        ins.set_step_view(2, 1, 0, Some(v)).unwrap();
-        assert_eq!(ins.pages(2)[1].slots[0].view, Some(v));
-        ins.set_step_view(2, 1, 0, None).unwrap();
-        assert_eq!(ins.pages(2)[1].slots[0].view, None);
+        ins.set_step_view(2, 2, 0, Some(v)).unwrap();
+        assert_eq!(ins.pages(2)[2].slots[0].view, Some(v));
+        ins.set_step_view(2, 2, 0, None).unwrap();
+        assert_eq!(ins.pages(2)[2].slots[0].view, None);
     }
 
     #[test]

@@ -631,15 +631,14 @@ impl Ins {
         let fresh = self.doc.is_none();
         let one = |kind: SlotKind| Page { template: "OneByOne".into(), slots: vec![Slot { rect: content, kind, boxes: Boxes::default(), view: None, hide: [false; 3] }], items: Vec::new(), generated: true, locked: false, style: global, own_style: false };
         if fresh {
+            // The cover (the model) first, then its parts list, then the steps.
             pages.push(one(SlotKind::Cover));
+            pages.push(one(SlotKind::Bom));
         }
         for (k, s) in shown.iter().enumerate() {
             if !s {
                 pages.push(one(SlotKind::Step(Some(k))));
             }
-        }
-        if fresh {
-            pages.push(one(SlotKind::Bom));
         }
         pages
     }
@@ -1515,22 +1514,22 @@ mod tests {
     #[test]
     fn edits_reflow_steps_and_write_back() {
         let mut ins = Ins::default();
-        assert_eq!(ins.pages(4).len(), 6, "cover, four steps, parts list");
-        ins.set_template(4, 1, "TwoByTwo").unwrap();
+        assert_eq!(ins.pages(4).len(), 6, "cover, parts list, four steps");
+        ins.set_template(4, 2, "TwoByTwo").unwrap();
         let pages = ins.pages(4);
-        assert_eq!(pages[1].slots.iter().filter(|s| matches!(s.kind, SlotKind::Step(Some(_)))).count(), 4, "all four steps now on page 2");
-        assert_eq!(pages.len(), 3, "the emptied step pages go: cover, the four steps, parts list");
+        assert_eq!(pages[2].slots.iter().filter(|s| matches!(s.kind, SlotKind::Step(Some(_)))).count(), 4, "all four steps now on page 3");
+        assert_eq!(pages.len(), 3, "the emptied step pages go: cover, parts list, the four steps");
         ins.add_page(4, 3, "OneByOne").unwrap();
         assert_eq!(ins.pages(4).len(), 4, "a page added empty stays");
         ins.undo();
-        let id = ins.add_item(4, 1, ItemKind::Text { text: "Build me".into(), size: 20.0, color: [0, 0, 0], bold: true }, [50.0, 40.0, 60.0, 12.0]).unwrap();
-        ins.set_box(4, 1, 0, "picture", [20.0, 30.0, 100.0, 60.0]).unwrap();
+        let id = ins.add_item(4, 2, ItemKind::Text { text: "Build me".into(), size: 20.0, color: [0, 0, 0], bold: true }, [50.0, 40.0, 60.0, 12.0]).unwrap();
+        ins.set_box(4, 2, 0, "picture", [20.0, 30.0, 100.0, 60.0]).unwrap();
         let written = ins.entries()[0].1.clone();
         let back = Ins { doc: Some(Doc::parse(std::str::from_utf8(&written).unwrap()).unwrap()), ..Default::default() };
         let p = back.pages(4);
-        let item = p[1].items.iter().find(|i| i.id == id).unwrap();
+        let item = p[2].items.iter().find(|i| i.id == id).unwrap();
         assert!((item.rect[0] - 50.0).abs() < 0.01 && (item.rect[1] - 40.0).abs() < 0.01, "{:?}", item.rect);
-        assert_eq!(p[1].slots[0].boxes.picture, Some([20.0, 30.0, 100.0, 60.0]));
+        assert_eq!(p[2].slots[0].boxes.picture, Some([20.0, 30.0, 100.0, 60.0]));
         assert!(String::from_utf8_lossy(&written).contains("TextValue=\"Build%20me\""));
         ins.undo();
         ins.undo();

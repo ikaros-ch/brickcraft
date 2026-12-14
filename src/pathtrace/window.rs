@@ -348,7 +348,7 @@ impl crate::App {
             let m = &mut self.photo.ui.mode;
             ui.selectable_value(m, Mode::Camera, crate::i18n::t("Camera")).on_hover_text("Drag to turn, right-drag to pan, wheel to zoom");
             ui.add_enabled_ui(!self.photo.ui.models.is_empty(), |ui| {
-                ui.selectable_value(m, Mode::MoveModel, crate::i18n::t("Move model")).on_hover_text("Drag the chosen model on the floor; right-drag turns it");
+                ui.selectable_value(m, Mode::MoveModel, crate::i18n::t("Move model")).on_hover_text("Drag the chosen model on the floor; right-drag turns it; hold Shift to move the camera instead");
             });
             ui.selectable_value(m, Mode::Focus, crate::i18n::t("Pick focus")).on_hover_text("Click the point that should be sharp (depth of field)");
         });
@@ -428,7 +428,8 @@ impl crate::App {
         };
         let floor_y = self.photo.ui.view_mesh.as_ref().and_then(|m| m.1.bbox).map(|b| b.max.y).unwrap_or(0.0);
         let on_floor = |o: Vec3, d: Vec3| if d.y.abs() > 1e-5 { let t = (floor_y - o.y) / d.y; (t > 0.0).then(|| o + d * t) } else { None };
-        let mode = self.photo.ui.mode;
+        // Shift turns the camera even while Move model is chosen.
+        let mode = if ui.input(|i| i.modifiers.shift) { Mode::Camera } else { self.photo.ui.mode };
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
@@ -602,7 +603,6 @@ impl crate::App {
                 ui.horizontal(|ui| {
                     if ui.selectable_label(self.photo.ui.sel == Some(k), &m.name).clicked() {
                         self.photo.ui.sel = Some(k);
-                        self.photo.ui.mode = Mode::MoveModel;
                     }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(k);
@@ -623,7 +623,6 @@ impl crate::App {
                                 e.pos = Vec3::new(hi.x + (hi.x - lo.x).max(80.0) * 0.8, hi.y, (lo.z + hi.z) / 2.0).round();
                                 self.photo.ui.models.push(e);
                                 self.photo.ui.sel = Some(self.photo.ui.models.len() - 1);
-                                self.photo.ui.mode = Mode::MoveModel;
                             }
                             Err(e) => self.photo.ui.error = Some(e),
                         }
@@ -727,6 +726,7 @@ impl crate::App {
         let p = &mut self.photo;
         if p.anim_frames == 0 {
             (p.anim_frames, p.anim_fps, p.anim_kind) = (36, 12, Some(anim::AnimKind::Turntable));
+            (p.anim_width, p.anim_samples) = (480, 16);
         }
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("ANIMATION")).strong()).default_open(true).show(ui, |ui| {
             let kind = p.anim_kind.unwrap_or(anim::AnimKind::Turntable);
@@ -738,6 +738,13 @@ impl crate::App {
                 ui.add(egui::DragValue::new(&mut p.anim_frames).range(4..=720).suffix(" frames"));
             }
             ui.add(egui::DragValue::new(&mut p.anim_fps).range(1..=60).suffix(" fps"));
+            ui.horizontal(|ui| {
+                ui.label("Frame width");
+                ui.add(egui::DragValue::new(&mut p.anim_width).range(64..=3840).suffix(" px"));
+                ui.label("Samples");
+                ui.add(egui::DragValue::new(&mut p.anim_samples).range(1..=512));
+            });
+            ui.weak("Small and light by default: every frame is a full render.");
             ui.checkbox(&mut p.anim_quick, "Quick frames").on_hover_text("The view's own pictures instead of photo-real ones");
         });
     }
@@ -745,7 +752,11 @@ impl crate::App {
     fn start_animation_from_window(&mut self, ctx: &egui::Context, path: PathBuf) {
         let kind = self.photo.anim_kind.unwrap_or(anim::AnimKind::Turntable);
         let (count, fps) = (self.photo.anim_frames, self.photo.anim_fps);
-        let set = self.render_settings();
+        let mut set = self.render_settings();
+        // The picture's shape at the animation's own, smaller size and quality.
+        let (aw, asamp) = (self.photo.anim_width.max(64), self.photo.anim_samples.max(1));
+        set.height = ((set.height as f32 * aw as f32 / set.width.max(1) as f32).round() as u32).max(16);
+        (set.width, set.samples) = (aw, asamp);
         if self.photo.anim_quick {
             self.status = match self.ed.render_animation(kind, count, fps, false, set, &path, |_, _| true) {
                 Ok((n, dir)) => format!("Saved {n} frames as {} and in {}", path.display(), dir.display()),

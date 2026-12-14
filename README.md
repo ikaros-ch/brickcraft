@@ -49,6 +49,13 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.2.1
+
+- **Parts list after the cover:** a new instruction layout now puts the parts-list page right
+  after the cover, before the steps, instead of at the end.
+- **Pages panel with icons:** the Instruction Maker's page buttons (Add page, Remove, Undo, Redo,
+  Reset, Text, Arrow, Picture, PDF, PNG) are now icon tiles with their names, in a grid.
+
 ## What's new in 4.2.0
 
 - **Instruction pages follow Studio's camera:** a step's picture now uses the camera set in

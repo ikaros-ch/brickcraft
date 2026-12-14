@@ -300,24 +300,24 @@ fn run_core(app: &mut App, st: &mut SelfTest) {
     // saved in the .io's model.ins and read back the same
     app.load_demo();
     let n = app.pages().len();
-    let r1 = app.layout(|ins, n| ins.set_template(n, 1, "TwoByTwo"));
-    let r2 = app.layout(|ins, n| ins.add_item(n, 1, crate::ins::ItemKind::Text { text: "Build the walls".into(), size: 24.0, color: [0, 0, 0], bold: true }, [120.0, 20.0, 70.0, 9.0]));
-    let r3 = app.layout(|ins, n| ins.add_item(n, 1, crate::ins::ItemKind::Arrow { pts: vec![[60.0, 150.0], [100.0, 120.0]], width: 4.0, color: [200, 0, 0] }, [0.0; 4]));
-    let r4 = app.layout(|ins, n| ins.set_box(n, 1, 0, "picture", [20.0, 40.0, 110.0, 60.0]));
+    let r1 = app.layout(|ins, n| ins.set_template(n, 2, "TwoByTwo"));
+    let r2 = app.layout(|ins, n| ins.add_item(n, 2, crate::ins::ItemKind::Text { text: "Build the walls".into(), size: 24.0, color: [0, 0, 0], bold: true }, [120.0, 20.0, 70.0, 9.0]));
+    let r3 = app.layout(|ins, n| ins.add_item(n, 2, crate::ins::ItemKind::Arrow { pts: vec![[60.0, 150.0], [100.0, 120.0]], width: 4.0, color: [200, 0, 0] }, [0.0; 4]));
+    let r4 = app.layout(|ins, n| ins.set_box(n, 2, 0, "picture", [20.0, 40.0, 110.0, 60.0]));
     let before = app.pages();
     let io = tmp("layout.io");
     let saved = app.save_to(&io).is_ok();
     let reopened = app.load_file(&io).is_ok();
     let after = app.pages();
     let same = before.len() == after.len() && before.iter().zip(&after).all(|(a, b)| a.items.len() == b.items.len() && a.slots.iter().zip(&b.slots).all(|(x, y)| x.kind == y.kind && x.boxes == y.boxes));
-    let text_back = after.get(1).is_some_and(|p| p.items.iter().any(|i| matches!(&i.kind, crate::ins::ItemKind::Text { text, .. } if text == "Build the walls") && (i.rect[0] - 120.0).abs() < 0.01));
+    let text_back = after.get(2).is_some_and(|p| p.items.iter().any(|i| matches!(&i.kind, crate::ins::ItemKind::Text { text, .. } if text == "Build the walls") && (i.rect[0] - 120.0).abs() < 0.01));
     let pdf = export::pages_pdf(&mut app.ed.lib, &app.ed.doc, &app.ed.ins, "Layout test");
     let pdf_pages = export::count_pages(&pdf);
     let _ = std::fs::remove_file(&io);
     st.add(
         "page_designer",
         n == steps + 2 && r1.is_ok() && r2.is_ok() && r3.is_ok() && r4.is_ok() && saved && reopened && same && text_back && after.len() == 3 && pdf_pages == 3,
-        format!("{n} pages by default; four steps on page 2 leaves {} pages; text, arrow and a moved picture box saved in the .io and read back the same {same}; the PDF follows it with {pdf_pages} pages", after.len()),
+        format!("{n} pages by default; four steps on page 3 leaves {} pages; text, arrow and a moved picture box saved in the .io and read back the same {same}; the PDF follows it with {pdf_pages} pages", after.len()),
     );
 
     // --- Reference images: one standing at the front, saved in the .io and read back

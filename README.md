@@ -49,6 +49,17 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.0.2
+
+- **Windows and panels keep their size:** the render window, the Insert palette and the right
+  panel no longer grow by themselves until they fill the main window.
+- **Every window can be resized** from any edge or corner.
+- **Cleaner menus and toolbar:** duplicate entries left out (Open as .io / LDraw, a second Edit
+  Submodel, Return to Upper Model, a second Add Reference Image, a second Instruction Maker, the
+  Mosaic export that was Save As); LDD import is under File > Import, PDF instructions under
+  Export As, the example model under Help; new Model > Palette and View > Panels submenus. The
+  toolbar's Instruction button (the same as the Instructions tab) is gone, and Render opens the
+  render window in one click.
 ## What's new in 4.0.1
 
 - **Set palettes without Studio:** Model > Add Set Palette (or "+ Add Set Palette…" in the palette

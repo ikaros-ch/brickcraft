@@ -49,6 +49,10 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.3.1
+
+- **The chat works with more assistants:** Claude Code, OpenCode and Ollama models. You can pick the model and how hard it thinks, attach pictures, and turn internet access on or off.
+
 ## What's new in 4.3.0
 
 - **Assistant chat inside BrickCraft:** Help > AI Assistant Chat opens a chat window. It looks

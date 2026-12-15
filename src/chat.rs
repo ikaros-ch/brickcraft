@@ -565,19 +565,23 @@ fn brave_key() -> String {
 /// (title, link) pairs from a Brave Search API reply.
 fn parse_results(json: &str) -> Vec<(String, String)> {
     let v: Value = serde_json::from_str(json).unwrap_or_default();
+    if let Some(w) = v["query"]["search"].as_array() {
+        return w.iter().take(8).filter_map(|r| r["title"].as_str()).map(|t| (t.to_string(), format!("https://en.wikipedia.org/wiki/{}", t.replace(' ', "_")))).collect();
+    }
     v["web"]["results"].as_array().into_iter().flatten().take(8).filter_map(|r| Some((r["title"].as_str()?.to_string(), r["url"].as_str()?.to_string()))).collect()
 }
 
 fn web_search(q: &str) -> String {
     let key = brave_key();
-    if key.is_empty() {
-        return "web_search needs a Brave Search key: add it in the chat window (free at brave.com/search/api).".into();
-    }
     let enc: String = q.bytes().map(|c| if c.is_ascii_alphanumeric() { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
     let Some(exe) = which("curl") else { return "web_search failed: curl is not installed".into() };
-    let url = format!("https://api.search.brave.com/res/v1/web/search?count=8&q={enc}");
-    let h = format!("X-Subscription-Token: {key}");
-    match capture(&exe, &["-sL", "--max-time", "20", "-H", "Accept: application/json", "-H", &h, &url], 25) {
+    let (url, h) = if key.is_empty() {
+        // ponytail: no key = Wikipedia only (open API); a Brave key gives the whole web
+        (format!("https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=8&format=json&srsearch={enc}"), "Accept: application/json".to_string())
+    } else {
+        (format!("https://api.search.brave.com/res/v1/web/search?count=8&q={enc}"), format!("X-Subscription-Token: {key}"))
+    };
+    match capture(&exe, &["-sL", "--max-time", "20", "-A", "BrickCraft (brick CAD app)", "-H", "Accept: application/json", "-H", &h, &url], 25) {
         Some(body) => {
             let r = parse_results(&body);
             if r.is_empty() {
@@ -940,7 +944,7 @@ impl Chat {
                     if self.internet && matches!(p.kind, Kind::Local(_)) {
                         ui.horizontal(|ui| {
                             ui.label("Brave Search key");
-                            changed |= ui.add(egui::TextEdit::singleline(&mut self.brave_key).password(true).desired_width(180.0).hint_text("free at brave.com/search/api")).changed();
+                            changed |= ui.add(egui::TextEdit::singleline(&mut self.brave_key).password(true).desired_width(180.0).hint_text("optional; empty = Wikipedia only")).changed();
                         });
                     }
                 }
@@ -1147,6 +1151,7 @@ mod tests {
         let r = parse_results(r#"{"web":{"results":[{"title":"One","url":"https://a.org/"},{"title":"Two","url":"https://b.org/"}]}}"#);
         assert_eq!(r, vec![("One".to_string(), "https://a.org/".to_string()), ("Two".to_string(), "https://b.org/".to_string())]);
         assert!(parse_results("<html>blocked</html>").is_empty());
+        assert_eq!(parse_results(r#"{"query":{"search":[{"title":"Lego Group"}]}}"#)[0].1, "https://en.wikipedia.org/wiki/Lego_Group");
     }
 
     /// A fake OpenAI-style server that asks for a tool, then answers; the loop must call the
@@ -1290,9 +1295,9 @@ mod tests {
         let r = web_search("LEGO Wikipedia");
         println!("SEARCH {}", r.lines().take(4).collect::<Vec<_>>().join(" | "));
         assert!(r.contains("http"), "{r}");
-        let page = web_fetch("https://example.com");
+        let page = web_fetch("https://en.wikipedia.org/wiki/Lego");
         println!("FETCH {}", page.chars().take(80).collect::<String>());
-        assert!(page.contains("Example Domain"), "{page}");
+        assert!(page.contains("Lego"), "{page}");
         let out = live(Kind::Cli(Cli::Claude, which("claude").unwrap()), "haiku", "low", true, Vec::new(), "Use WebFetch to read https://example.com and tell me its main heading in a few words.");
         assert!(out.iter().any(|l| l.starts_with("TOOL WebFetch")), "{out:?}");
         let off = live(Kind::Cli(Cli::Claude, which("claude").unwrap()), "haiku", "low", false, Vec::new(), "Use WebFetch to read https://example.com and tell me its main heading in a few words.");

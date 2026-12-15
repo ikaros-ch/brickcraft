@@ -558,54 +558,38 @@ fn web_fetch(url: &str) -> String {
     }
 }
 
-fn pct_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let (mut out, mut i) = (Vec::new(), 0);
-    while i < b.len() {
-        match (b[i], b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())) {
-            (b'%', Some(v)) => {
-                out.push(v);
-                i += 3;
-            }
-            (b'+', _) => {
-                out.push(b' ');
-                i += 1;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+fn brave_key() -> String {
+    std::env::var("BRAVE_API_KEY").ok().filter(|k| !k.is_empty()).unwrap_or_else(|| crate::load_settings()["chat"]["brave_key"].as_str().unwrap_or("").trim().to_string())
 }
 
-/// Title and address of each result on a DuckDuckGo HTML results page.
-fn parse_results(html: &str) -> Vec<(String, String)> {
-    html.split("result__a")
-        .skip(1)
-        .filter_map(|chunk| {
-            let href = chunk.split("href=\"").nth(1)?.split('"').next()?;
-            let link = href.split("uddg=").nth(1).map_or(href.to_string(), |u| pct_decode(u.split('&').next().unwrap_or("")));
-            let title = strip_tags(chunk.split_once('>')?.1.split("</a").next()?);
-            Some((title, link))
-        })
-        .take(8)
-        .collect()
+/// (title, link) pairs from a Brave Search API reply.
+fn parse_results(json: &str) -> Vec<(String, String)> {
+    let v: Value = serde_json::from_str(json).unwrap_or_default();
+    v["web"]["results"].as_array().into_iter().flatten().take(8).filter_map(|r| Some((r["title"].as_str()?.to_string(), r["url"].as_str()?.to_string()))).collect()
 }
 
 fn web_search(q: &str) -> String {
+    let key = brave_key();
+    if key.is_empty() {
+        return "web_search needs a Brave Search key: add it in the chat window (free at brave.com/search/api).".into();
+    }
     let enc: String = q.bytes().map(|c| if c.is_ascii_alphanumeric() { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
-    match curl(&format!("https://html.duckduckgo.com/html/?q={enc}")) {
-        Ok(h) => {
-            let r = parse_results(&h);
+    let Some(exe) = which("curl") else { return "web_search failed: curl is not installed".into() };
+    let url = format!("https://api.search.brave.com/res/v1/web/search?count=8&q={enc}");
+    let h = format!("X-Subscription-Token: {key}");
+    match capture(&exe, &["-sL", "--max-time", "20", "-H", "Accept: application/json", "-H", &h, &url], 25) {
+        Some(body) => {
+            let r = parse_results(&body);
             if r.is_empty() {
-                "no results".into()
+                format!("no results ({})", body.chars().take(160).collect::<String>())
             } else {
-                r.iter().map(|(t, l)| format!("{t}\n{l}")).collect::<Vec<_>>().join("\n\n")
+                r.iter().map(|(t, l)| format!("{t}
+{l}")).collect::<Vec<_>>().join("
+
+")
             }
         }
-        Err(e) => format!("web_search failed: {e}"),
+        None => "web_search failed: no answer".into(),
     }
 }
 
@@ -726,6 +710,7 @@ pub struct Chat {
     model: String,
     effort: String,
     internet: bool,
+    brave_key: String,
     log: Vec<Entry>,
     input: String,
     pending: Vec<(Img, egui::TextureHandle)>,
@@ -752,7 +737,7 @@ impl Chat {
 
     fn save_choice(&self) {
         let mut s = crate::load_settings();
-        s["chat"] = json!({ "provider": self.providers.get(self.sel).map(|p| p.label.clone()), "model": self.model, "effort": self.effort, "internet": self.internet });
+        s["chat"] = json!({ "provider": self.providers.get(self.sel).map(|p| p.label.clone()), "model": self.model, "effort": self.effort, "internet": self.internet, "brave_key": self.brave_key });
         crate::save_settings(&s);
     }
 
@@ -861,6 +846,7 @@ impl Chat {
                     self.model = saved["model"].as_str().unwrap_or("").to_string();
                     self.effort = saved["effort"].as_str().unwrap_or("").to_string();
                     self.internet = saved["internet"].as_bool().unwrap_or(false);
+                    self.brave_key = saved["brave_key"].as_str().unwrap_or("").to_string();
                 }
             }
         }
@@ -951,6 +937,12 @@ impl Chat {
                         }
                     });
                     changed |= ui.checkbox(&mut self.internet, "Allow internet (web search and fetch)").on_hover_text("Off: the assistant can only use BrickCraft's tools. On: it may also search the web and read pages.").changed();
+                    if self.internet && matches!(p.kind, Kind::Local(_)) {
+                        ui.horizontal(|ui| {
+                            ui.label("Brave Search key");
+                            changed |= ui.add(egui::TextEdit::singleline(&mut self.brave_key).password(true).desired_width(180.0).hint_text("free at brave.com/search/api")).changed();
+                        });
+                    }
                 }
                 ui.weak(&p.note);
             } else if self.scan.is_some() {
@@ -1152,10 +1144,9 @@ mod tests {
     #[test]
     fn web_pages_and_search_results_are_read() {
         assert_eq!(strip_tags("<html><style>p{}</style><body><p>Hello <b>there</b></p><script>x()</script></body></html>"), "Hello there");
-        let html = r#"<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=1">Example <b>One</b></a><a class="result__a" href="https://b.org/">Two</a>"#;
-        let r = parse_results(html);
-        assert_eq!(r[0], ("Example One".to_string(), "https://example.com/a".to_string()));
-        assert_eq!(r[1].1, "https://b.org/");
+        let r = parse_results(r#"{"web":{"results":[{"title":"One","url":"https://a.org/"},{"title":"Two","url":"https://b.org/"}]}}"#);
+        assert_eq!(r, vec![("One".to_string(), "https://a.org/".to_string()), ("Two".to_string(), "https://b.org/".to_string())]);
+        assert!(parse_results("<html>blocked</html>").is_empty());
     }
 
     /// A fake OpenAI-style server that asks for a tool, then answers; the loop must call the

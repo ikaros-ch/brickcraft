@@ -49,6 +49,10 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.3.2
+
+- **Web search in the chat works for Ollama and LM Studio models:** with "Allow internet" on, it searches Wikipedia with no setup. Add a Brave Search key in the chat window if you want the whole web.
+
 ## What's new in 4.3.1
 
 - **The chat works with more assistants:** Claude Code, OpenCode and Ollama models. You can pick the model and how hard it thinks, attach pictures, and turn internet access on or off.

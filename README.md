@@ -49,6 +49,19 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.3.0
+
+- **Assistant chat inside BrickCraft:** Help > AI Assistant Chat opens a chat window. It looks
+  for AI on your computer, the way Craft Anything does, and lists what it finds: **Claude Code**
+  (run with your own sign-in; BrickCraft never sees your account) and models served by **Ollama**
+  or **LM Studio** (they run on your computer and nothing leaves it). Pick one, ask for what you
+  want ("build a small red house", "check my model", "make instruction pages") and it uses
+  BrickCraft's tools to do it on the model you have open, showing each tool it calls. Claude Code
+  only gets BrickCraft's tools, not your files or a shell. Programs found but not connected yet
+  (OpenCode, Gemini CLI, Codex, Copilot CLI) are listed too; they still work through Help >
+  Connect AI Assistants. No setup is needed: the chat starts the tool server itself, on a free
+  port if the usual one is taken. `brickcraft --chat` opens the window at start.
+
 ## What's new in 4.2.1
 
 - **Parts list after the cover:** a new instruction layout now puts the parts-list page right

@@ -63,7 +63,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Combine Selection into One Part…", "Ένωση επιλογής σε ένα κομμάτι…"), ("True Mirror of Selection", "Πραγματικός καθρέφτης της επιλογής"),
     ("Back to Building", "Πίσω στο χτίσιμο"), ("Navigator", "Πλοηγός"), ("Inspector", "Επιθεωρητής"), ("Reset Layout", "Επαναφορά διάταξης"),
     ("Welcome to BrickCraft", "Καλώς ήρθατε στο BrickCraft"), ("Start Tutorial", "Έναρξη εκμάθησης"), ("Controls", "Χειρισμός"),
-    ("Connect AI Assistants (MCP)…", "Σύνδεση βοηθών AI (MCP)…"), ("Check for Updates…", "Έλεγχος για ενημερώσεις…"), ("Debug Info", "Πληροφορίες αποσφαλμάτωσης"),
+    ("AI Assistant Chat…", "Συνομιλία με βοηθό AI…"), ("Connect AI Assistants (MCP)…", "Σύνδεση βοηθών AI (MCP)…"), ("Check for Updates…", "Έλεγχος για ενημερώσεις…"), ("Debug Info", "Πληροφορίες αποσφαλμάτωσης"),
     ("About BrickCraft", "Σχετικά με το BrickCraft"),
     // Toolbar
     ("Select", "Επιλογή"), ("Hinge", "Άρθρωση"), ("Move", "Μετακίνηση"), ("Clone", "Κλώνος"), ("Connect", "Σύνδεση"), ("Collision", "Σύγκρουση"),

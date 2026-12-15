@@ -64,6 +64,7 @@ pub const WINDOW_ONLY: &[(&str, &str)] = &[
     ("HandleExit", "window"),
     ("HandlePreferences", "window"),
     ("bc:MCP", "window"),
+    ("bc:Chat", "window"),
     ("bc:Update", "window"),
     ("HandleHideGround", "window"),
     ("HandleShowGround", "window"),
@@ -236,6 +237,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("Help", "Open Example Model", "bc:OpenExample", "", Done, "The example house"),
     c("Help", "Controls", "HandleHelp", "", Partial, "The keys and mouse controls; there is no online help"),
     sep("Help"),
+    c("Help", "AI Assistant Chat…", "bc:Chat", "", Done, "Chat with an AI found on this computer (Claude Code, Ollama, LM Studio); it uses BrickCraft's tools to build and edit"),
     c("Help", "Connect AI Assistants (MCP)…", "bc:MCP", "", Done, "Start BrickCraft's MCP server in this window and copy the setup for opencode, Claude Code or Claude Desktop"),
     c("Help", "Check for Updates…", "bc:Update", "", Done, "Looks for a newer BrickCraft on GitHub, shows what changed, installs it and restarts; can check at start and install by itself"),
     c("Help", "User Forum", "HandleUserForum", "", Online, ""),
@@ -535,6 +537,7 @@ impl App {
             "bc:QuickBlock" | "bc:Combine" => self.designer.open = true,
             "HandleHelp" => self.show_help = true,
             "bc:MCP" => self.show_mcp = true,
+            "bc:Chat" => self.chat.open = true,
             "bc:Update" => {
                 self.upd.open = true;
                 self.upd.check_now = true;
@@ -982,6 +985,16 @@ impl App {
         self.view.settings_tab = tab;
         self.view.prefs = open;
     }
+    /// Help > AI Assistant Chat: finds the AI on this computer and chats with it, using this window's tools.
+    pub fn chat_window(&mut self, ctx: &egui::Context) {
+        if !self.chat.open {
+            return;
+        }
+        self.mcp_start_with(ctx, false);
+        let url = self.mcp_http.as_ref().map(|s| s.url.clone());
+        self.chat.window(ctx, url.as_deref());
+    }
+
     /// Help > Connect AI Assistants (MCP): the in-window server and ready-to-paste client setup.
     pub fn mcp_window(&mut self, ctx: &egui::Context) {
         if !self.show_mcp {
@@ -1064,19 +1077,28 @@ impl App {
 
     /// Starts the in-window MCP server, remembers the choice and reports problems in the status bar.
     pub fn mcp_start(&mut self, ctx: &egui::Context) {
+        self.mcp_start_with(ctx, true);
+    }
+
+    /// The chat window needs the server too; that start isn't remembered for the next launch.
+    fn mcp_start_with(&mut self, ctx: &egui::Context, remember: bool) {
         if self.mcp_http.is_some() {
             return;
         }
         let port = self.mcp_port_text.trim().parse::<u16>().unwrap_or(self.mcp_port);
-        match crate::mcp::http_listen(port, ctx.clone()) {
+        // The chat only needs some port: another BrickCraft may already hold the usual one.
+        let started = crate::mcp::http_listen(port, ctx.clone()).or_else(|e| if remember { Err(e) } else { crate::mcp::http_listen(0, ctx.clone()) });
+        match started {
             Ok(server) => {
                 self.mcp_port = server.port;
                 self.mcp_port_text = server.port.to_string();
                 self.mcp_http = Some(server);
-                let mut s = load_settings();
-                s["mcp_server"] = serde_json::json!(true);
-                s["mcp_port"] = serde_json::json!(self.mcp_port);
-                save_settings(&s);
+                if remember {
+                    let mut s = load_settings();
+                    s["mcp_server"] = serde_json::json!(true);
+                    s["mcp_port"] = serde_json::json!(self.mcp_port);
+                    save_settings(&s);
+                }
                 self.status = format!("MCP server listening on http://127.0.0.1:{}/mcp", self.mcp_port);
             }
             Err(e) => self.status = format!("MCP server could not start: {e}"),

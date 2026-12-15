@@ -3,6 +3,7 @@
 mod b64;
 mod builtin;
 mod cartoon;
+mod chat;
 mod clutch;
 mod colorcheck;
 mod commands;
@@ -153,6 +154,8 @@ pub struct App {
     mcp: Option<mpsc::Receiver<mcp::Request>>,
     /// Help > Connect AI Assistants: the in-window Streamable-HTTP MCP server and client setup.
     show_mcp: bool,
+    /// Help > AI Assistant Chat: the in-app chat with an AI found on this computer.
+    chat: chat::Chat,
     mcp_http: Option<mcp::HttpServer>,
     mcp_port: u16,
     mcp_port_text: String,
@@ -411,6 +414,7 @@ impl App {
             mesh_gen: 0,
             mcp: mcp.then(|| mcp::listen(cc.egui_ctx.clone())),
             show_mcp: false,
+            chat: chat::Chat::default(),
             mcp_http: None,
             mcp_port,
             mcp_port_text: mcp_port.to_string(),
@@ -1430,6 +1434,7 @@ impl eframe::App for App {
         self.render_window(&ctx);
         self.photo_window(&ctx);
         self.mcp_window(&ctx);
+        self.chat_window(&ctx);
         if self.mode == Mode::Creator {
             self.creator_ui(ui, frame);
         } else {
@@ -2408,6 +2413,7 @@ fn main() -> eframe::Result {
     let mut start_creator = false;
     // `--instructions`: start in the Instruction Maker's page designer.
     let mut start_ins = false;
+    let mut start_chat = false;
     // `--welcome`: open the welcome screen even in a screenshot run.
     let mut start_welcome = false;
     // `--viewports`: start with the split view (main view and three more).
@@ -2442,6 +2448,7 @@ fn main() -> eframe::Result {
             }
             "--creator" => start_creator = true,
             "--instructions" => start_ins = true,
+            "--chat" => start_chat = true,
             "--welcome" => start_welcome = true,
             "--viewports" => start_views = true,
             // `--updates`: open Help > Check for Updates at start.
@@ -2575,6 +2582,7 @@ fn main() -> eframe::Result {
             if let Some(p) = start_palette.take() {
                 app.pal.name = p;
             }
+            app.chat.open = start_chat;
             if start_ins {
                 app.run_command(&cc.egui_ctx, "HandleInstMaker");
             } else if start_creator {

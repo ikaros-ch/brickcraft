@@ -411,7 +411,10 @@ fn opencode_args(t: &Turn) -> Vec<String> {
     for i in &t.imgs {
         a.extend(["-f".into(), i.path.display().to_string()]);
     }
-    a.push(t.text.clone());
+    // OpenCode has no system-prompt switch here: the first message of a chat carries it.
+    a.push(if t.session.is_none() { format!("{SYSTEM}
+
+{}{}", t.recap, t.text) } else { t.text.clone() });
     a
 }
 
@@ -1289,7 +1292,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_opencode() {
-        let out = live(Kind::Cli(Cli::OpenCode, opencode_exe().unwrap()), &std::env::var("OC_MODEL").unwrap_or_default(), "", false, Vec::new(), ASK);
+        let out = live(Kind::Cli(Cli::OpenCode, opencode_exe().unwrap()), &std::env::var("OC_MODEL").unwrap_or_default(), "", false, Vec::new(), &std::env::var("OC_ASK").unwrap_or(ASK.into()));
         assert!(out.iter().any(|l| l.starts_with("TOOL")), "{out:?}");
         assert_eq!(out.last().unwrap(), "DONE");
     }

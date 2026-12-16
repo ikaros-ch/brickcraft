@@ -49,6 +49,11 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.3.5
+
+- **Updates ask for administrator rights** when BrickCraft is installed in a protected folder (such as Program Files), instead of stopping with "Access is denied".
+- **OpenCode in the chat now knows it is working on your BrickCraft model** and uses BrickCraft's tools, so "make instructions for this project" works.
+
 ## What's new in 4.3.4
 
 - **Work plane at the lowest point of the build:** the grid now sits under the lowest brick, and new parts land on it.

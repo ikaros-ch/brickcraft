@@ -1,4 +1,4 @@
-//! The top toolbar (Select, Hinge, Move, Clone, Hide, Connect | Collision, Snap, Grid |
+//! The tools (Select, Hinge, Move, Clone, Hide, Connect | Collision, Snap, Grid |
 //! Render, Stability, Instruction | Mosaic), its options strip, the on-piece handles and the
 //! selected-piece status line. Every edit goes through `push_undo`.
 

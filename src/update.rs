@@ -383,7 +383,7 @@ impl crate::App {
                 action = Some("check");
             }
             ui.separator();
-            ui.small("Checking at start and installing by itself: Edit > Settings > Updates.");
+            ui.small("Checking at start and installing by itself: Settings (the gear at the top) > Updates.");
         });
         self.upd.open = open;
         match action {

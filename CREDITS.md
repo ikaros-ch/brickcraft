@@ -52,3 +52,13 @@ LEGO® is a trademark of the LEGO Group, which does not sponsor or endorse this 
 - Text on PNG instruction pages uses Ubuntu Light, the font egui ships (`epaint_default_fonts`),
   under the Ubuntu Font Licence 1.0. Its outlines are read with `skrifa`. PDFs use the PDF
   standard fonts Helvetica and Helvetica-Bold (nothing is embedded).
+
+## Interface look (5.0.0)
+
+| What | Source | Licence |
+|---|---|---|
+| IBM Plex Sans (`assets/fonts/IBMPlexSans-Variable.ttf`) | IBM Corp., https://github.com/IBM/plex | SIL Open Font License 1.1 (`assets/fonts/IBMPlexSans-OFL.txt`) |
+| Colour values of the dark and light themes (`src/look.rs`) | The design tokens of SolidCraft's themes (https://github.com/tangency-labs/solidcraft) | MIT OR Apache-2.0 |
+
+Only those colour values were taken. The layout code and every icon are BrickCraft's own;
+SolidCraft's name, logo and icon artwork (its separate brand licence) are not used.

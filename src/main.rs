@@ -420,7 +420,7 @@ impl App {
             None => app.load_demo(),
         }
         if app.lib.root.is_none() {
-            app.status = "No parts library found: using the built-in starter parts. Choose one in Edit > Preferences.".into();
+            app.status = "No parts library found: using the built-in starter parts. Choose one in Settings (the gear at the top).".into();
         }
         app
     }

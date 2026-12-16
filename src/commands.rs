@@ -1,6 +1,6 @@
 //! Every command of the original, read from its code (the `MenuHandler` and `Ins_MenuHandler`
-//! classes in Studio), and BrickCraft's menu bar built from that list in the original's
-//! order: File, Edit, Model, View, Tool, BrickLink, Help. Commands BrickCraft can't do yet show
+//! classes in Studio), and BrickCraft's File and Help menus, ribbon and command search built from that list.
+//! The original's menu order was File, Edit, Model, View, Tool, BrickLink, Help. Commands BrickCraft can't do yet show
 //! greyed out with the reason, so nothing is silently missing.
 
 use crate::ldraw::*;
@@ -200,7 +200,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("View", "Hide Ground", "HandleHideGround", "", Done, ""),
     c("View", "Show Ground", "HandleShowGround", "", Done, ""),
     c("View", "Show All Steps", "bc:AllSteps", "", Done, "A BrickCraft extra"),
-    c("View", "Seams Between Bricks", "bc:Seams", "", Done, "Each brick drawn a hair smaller and a shade lighter or darker, so bricks that touch don't look like one block (also in renders); Edit > Settings > General"),
+    c("View", "Seams Between Bricks", "bc:Seams", "", Done, "Each brick drawn a hair smaller and a shade lighter or darker, so bricks that touch don't look like one block (also in renders); Settings (the gear at the top) > General"),
     sep("View"),
     c("View", "Add Viewport", "HandleAddViewport", "", Done, "Up to three more views beside the main one (Top, Front, Right), each with its own camera"),
     c("View", "Delete Viewport", "HandleDeleteViewport", "", Done, ""),

@@ -457,7 +457,7 @@ impl App {
                     if ui.button("Apply angle").clicked() {
                         self.ed.hinge(self.ed.tools.hinge_angle);
                     }
-                    ui.label("Positive turns clockwise as seen from the axis' + side (from above for Y). ← / → keys step 90°, Shift 45°.");
+                    ui.add(egui::Label::new(egui::RichText::new("Positive turns clockwise as seen from the axis' + side (from above for Y). ← / → keys step 90°, Shift 45°.").weak()).truncate());
                 });
             }
             Tool::Move => {

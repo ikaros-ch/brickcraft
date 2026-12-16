@@ -546,6 +546,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                ui.set_min_height(3.0 * SMALL_H + 2.0);
                 add(ui);
             });
             ui.add_space(2.0);

@@ -161,13 +161,17 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     w.hovered.bg_stroke = Stroke::new(1.0, t.accent);
     w.hovered.fg_stroke = Stroke::new(1.5, t.text);
     w.hovered.corner_radius = r;
-    w.active.bg_fill = t.accent;
-    w.active.weak_bg_fill = t.accent;
+    // The pressed state also colours bold text (egui's `strong`), so on a light theme it is a
+    // soft accent with dark ink, never white on white.
+    let (press_fill, press_ink) = if dark { (t.accent, t.on_accent) } else { (t.accent_soft, t.selected_ink) };
+    w.active.bg_fill = press_fill;
+    w.active.weak_bg_fill = press_fill;
     w.active.bg_stroke = Stroke::new(1.0, t.accent);
-    w.active.fg_stroke = Stroke::new(1.5, t.on_accent);
+    w.active.fg_stroke = Stroke::new(1.5, press_ink);
     w.active.corner_radius = r;
-    w.open.bg_fill = t.accent_soft;
-    w.open.weak_bg_fill = t.accent_soft;
+    // Also the title bar of a window: a quiet header, not an accent colour.
+    w.open.bg_fill = t.panel_header;
+    w.open.weak_bg_fill = t.panel_header;
     w.open.bg_stroke = Stroke::new(1.0, t.accent);
     w.open.fg_stroke = Stroke::new(1.0, t.selected_ink);
     w.open.corner_radius = r;

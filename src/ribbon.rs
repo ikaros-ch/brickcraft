@@ -6,7 +6,7 @@
 
 use crate::commands::{Cmd as CmdRow, COMMANDS};
 use crate::look;
-use crate::tools::{paint_icon, GridSize, Icon, SelectMode, Tool as ToolId};
+use crate::tools::{paint_icon, GridSize, Icon, SelectMode, Tool as ToolId, AXIS_COLOURS};
 use crate::{App, Mode};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -255,6 +255,15 @@ pub(crate) fn small_button(ui: &mut egui::Ui, label: &str, width: f32, enabled: 
     }
 }
 
+/// A small button that opens a menu: its label and a little arrow.
+pub(crate) fn small_menu_button(ui: &mut egui::Ui, label: &str, width: f32, tip: &str) -> egui::Response {
+    let r = small_button(ui, label, width, true, tip);
+    let t = look::current(ui.ctx());
+    let c = Pos2::new(r.rect.right() - 11.0, r.rect.center().y);
+    ui.painter().add(egui::Shape::convex_polygon(vec![c + Vec2::new(-3.5, -2.0), c + Vec2::new(3.5, -2.0), c + Vec2::new(0.0, 2.5)], t.text_dim, Stroke::NONE));
+    r
+}
+
 pub(crate) fn text_width(ui: &egui::Ui, s: &str, size: f32) -> f32 {
     ui.painter().layout_no_wrap(s.to_string(), FontId::proportional(size), Color32::WHITE).size().x
 }
@@ -282,7 +291,17 @@ impl App {
         let ctx = ui.ctx().clone();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.visuals_mut().override_text_color = Some(ink);
+            {
+                // Buttons in the bar are ink on the bar's own colour, in either theme.
+                let v = ui.visuals_mut();
+                v.override_text_color = Some(ink);
+                for (w, fill) in [(&mut v.widgets.inactive, Color32::TRANSPARENT), (&mut v.widgets.hovered, Color32::from_white_alpha(28)), (&mut v.widgets.active, Color32::from_white_alpha(40)), (&mut v.widgets.open, Color32::from_white_alpha(40))] {
+                    w.weak_bg_fill = fill;
+                    w.bg_fill = fill;
+                    w.bg_stroke = Stroke::NONE;
+                    w.fg_stroke.color = ink;
+                }
+            }
             let logo = self.logo_texture(&ctx);
             ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(22.0)));
             ui.label(egui::RichText::new(crate::APP_NAME).strong().size(14.0));
@@ -332,7 +351,7 @@ impl App {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let help = ui.menu_button(egui::RichText::new("?").size(15.0).strong(), |ui| if creator { self.cr_help_menu(ui) } else { self.menu_items(ui, "Help") });
+                let help = ui.menu_button(egui::RichText::new("?").size(15.0).strong().color(ink), |ui| if creator { self.cr_help_menu(ui) } else { self.menu_items(ui, "Help") });
                 help.response.on_hover_text("Help");
                 if icon_btn(ui, Icon::Gear, "Settings", true) {
                     self.run_command(&ctx, "HandlePreferences");
@@ -371,7 +390,7 @@ impl App {
             self.rb.search.clear();
             return;
         }
-        egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(resp.rect.left_bottom() + Vec2::new(0.0, 4.0)).show(&ctx, |ui| {
+        egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(resp.rect.right_bottom() + Vec2::new(-330.0 - 16.0, 4.0)).show(&ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(330.0);
                 if matches.is_empty() {
@@ -496,7 +515,8 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let labels: Vec<String> = col.iter().map(|it| this.small_label(it)).collect();
-                            let w = labels.iter().map(|l| text_width(ui, l, 12.0)).fold(70.0, f32::max) + 18.0;
+                            let menu = col.iter().any(|it| matches!(it, SelectMode | GridSize | Orientation));
+                            let w = labels.iter().map(|l| text_width(ui, l, 12.0)).fold(70.0, f32::max) + 18.0 + if menu { 14.0 } else { 0.0 };
                             for (it, label) in col.iter().zip(labels) {
                                 this.small_item(ui, &ctx, it, &label, w);
                             }
@@ -630,12 +650,100 @@ impl App {
         });
     }
 
+    /// Widgets floating over the 3D view: the view toolbar at the bottom centre and the axis
+    /// compass at the top right. `rect` is the view's rectangle.
+    pub fn view_widgets(&mut self, ctx: &egui::Context, rect: Rect) {
+        let t = look::current(ctx);
+        let ground = self.view.ground;
+        let ortho = self.cam.ortho;
+        // The view toolbar.
+        let w = 5.0 * 32.0 + 16.0;
+        let at = Pos2::new(rect.center().x - w / 2.0, rect.bottom() - 52.0);
+        egui::Area::new(egui::Id::NULL.with("view-toolbar")).order(egui::Order::Background).fixed_pos(at).show(ctx, |ui| {
+            egui::Frame::NONE.fill(t.panel.gamma_multiply(0.96)).stroke(Stroke::new(1.0, t.border)).corner_radius(14).inner_margin(egui::Margin::symmetric(8, 4)).shadow(egui::epaint::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(70) }).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let mut run: Option<&str> = None;
+                    let btn = |ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str| -> egui::Response {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                        if on {
+                            ui.painter().rect_filled(r, 8.0, t.accent_soft);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, 8.0, t.hover);
+                        }
+                        paint_icon(ui.painter(), r, icon, if on { t.selected_ink } else { t.text });
+                        resp.on_hover_text(tip)
+                    };
+                    if btn(ui, Icon::Fit, false, "Zoom to fit (F)").clicked() {
+                        run = Some("HandleZoomToFit");
+                    }
+                    if btn(ui, Icon::Home, false, "Isometric view").clicked() {
+                        self.set_view(crate::features::ViewPreset::Iso);
+                    }
+                    let views = btn(ui, Icon::Cube, false, "Standard views");
+                    egui::Popup::menu(&views).show(|ui| {
+                        for v in crate::features::ViewPreset::ALL {
+                            if ui.button(format!("{v:?}")).clicked() {
+                                self.set_view(v);
+                                ui.close();
+                            }
+                        }
+                    });
+                    if btn(ui, Icon::Perspective, !ortho, "Perspective / orthographic").clicked() {
+                        run = Some("HandlePerspective");
+                    }
+                    if btn(ui, Icon::Ground, ground, "Show or hide the ground grid").clicked() {
+                        run = Some(if ground { "HandleHideGround" } else { "HandleShowGround" });
+                    }
+                    if let Some(h) = run {
+                        self.run_command(ui.ctx(), h);
+                    }
+                });
+            });
+        });
+        // The compass: each axis as a coloured ball on the way it points on screen; a click
+        // looks along it.
+        let centre = rect.right_top() + Vec2::new(-56.0, 62.0);
+        let target = self.cam.target;
+        let Some((o, _)) = self.to_screen(target) else { return };
+        let len = 40.0;
+        let axes = [("X", glam::Vec3::X, crate::features::ViewPreset::Right), ("Y", -glam::Vec3::Y, crate::features::ViewPreset::Top), ("Z", glam::Vec3::Z, crate::features::ViewPreset::Back)];
+        let mut balls: Vec<(f32, Pos2, usize)> = Vec::new();
+        for (k, (_, d, _)) in axes.iter().enumerate() {
+            if let Some((p, _)) = self.to_screen(target + *d * 40.0) {
+                let v = p - o;
+                let dir = if v.length() > 0.001 { v.normalized() } else { Vec2::ZERO };
+                let reach = (v.length() / 40.0).min(1.0).max(0.25);
+                let depth = (self.cam.eye() - target).normalize().dot(*d);
+                balls.push((depth, centre + dir * len * reach, k));
+            }
+        }
+        balls.sort_by(|a, b| a.0.total_cmp(&b.0));
+        egui::Area::new(egui::Id::NULL.with("compass")).order(egui::Order::Background).fixed_pos(centre - Vec2::splat(len + 16.0)).interactable(true).show(ctx, |ui| {
+            let (area, _) = ui.allocate_exact_size(Vec2::splat(2.0 * (len + 16.0)), Sense::hover());
+            let c = area.center();
+            ui.painter().circle_filled(c, len + 14.0, t.panel.gamma_multiply(0.55));
+            for (_, pos, k) in &balls {
+                let col = AXIS_COLOURS[*k];
+                let ball = c + (*pos - centre);
+                ui.painter().line_segment([c, ball], Stroke::new(2.0, col.gamma_multiply(0.8)));
+                let hit = Rect::from_center_size(ball, Vec2::splat(22.0));
+                let resp = ui.interact(hit, egui::Id::NULL.with(("compass-axis", *k)), Sense::click());
+                ui.painter().circle_filled(ball, 10.0, if resp.hovered() { col } else { col.gamma_multiply(0.9) });
+                ui.painter().text(ball, Align2::CENTER_CENTER, axes[*k].0, FontId::proportional(11.0), Color32::from_rgb(20, 24, 30));
+                if resp.on_hover_text(format!("Look along {}", axes[*k].0)).clicked() {
+                    self.set_view(axes[*k].2);
+                }
+            }
+        });
+    }
+
     fn small_label(&self, it: &It) -> String {
         match it {
             Cmd(h, short) => {
                 let c = command(h);
                 let l = if short.is_empty() { c.map_or(*h, |c| c.label) } else { short };
-                crate::i18n::t(l.trim_end_matches('…').trim_end_matches("...")).to_string()
+                crate::i18n::t(l).trim_end_matches('…').to_string()
             }
             SelectMode => format!("{}: {}", crate::i18n::t("Select"), self.tools.select_mode.label()),
             GridSize => format!("{}: {:?}", crate::i18n::t("Grid size"), self.tools.grid),
@@ -657,7 +765,7 @@ impl App {
                 }
             }
             SelectMode => {
-                let r = small_button(ui, label, w, true, "Select mode");
+                let r = small_menu_button(ui, label, w, "Select mode");
                 egui::Popup::menu(&r).show(|ui| {
                     for m in SelectMode::ALL {
                         ui.selectable_value(&mut self.tools.select_mode, m, m.label());
@@ -665,7 +773,7 @@ impl App {
                 });
             }
             GridSize => {
-                let r = small_button(ui, label, w, true, "Grid size");
+                let r = small_menu_button(ui, label, w, "Grid size");
                 egui::Popup::menu(&r).show(|ui| {
                     for g in GridSize::ALL {
                         ui.selectable_value(&mut self.tools.grid, g, g.label());
@@ -673,7 +781,7 @@ impl App {
                 });
             }
             Orientation => {
-                let r = small_button(ui, label, w, true, "Look at the model from a standard side");
+                let r = small_menu_button(ui, label, w, "Look at the model from a standard side");
                 egui::Popup::menu(&r).show(|ui| {
                     for v in crate::features::ViewPreset::ALL {
                         if ui.button(format!("{v:?}")).clicked() {

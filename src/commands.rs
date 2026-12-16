@@ -448,10 +448,18 @@ impl App {
             return;
         }
         let label = crate::i18n::t(cmd.label);
-        let text = if cmd.key.is_empty() { label.to_string() } else { format!("{label}    {}", cmd.key) };
+        let button = || {
+            let b = egui::Button::new(label.to_string());
+            if cmd.key.is_empty() {
+                b
+            } else {
+                b.shortcut_text(cmd.key)
+            }
+        };
+        let text = label.to_string();
         match cmd.status {
             Done | Partial => {
-                let resp = ui.add_enabled(self.cmd_enabled(cmd.handler), egui::Button::new(text));
+                let resp = ui.add_enabled(self.cmd_enabled(cmd.handler), button());
                 let resp = if cmd.note.is_empty() { resp } else { resp.on_hover_text(cmd.note) };
                 if resp.clicked() {
                     let ctx = ui.ctx().clone();

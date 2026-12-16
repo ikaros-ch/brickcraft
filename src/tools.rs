@@ -234,7 +234,7 @@ pub fn hinge_axis(a: usize) -> Vec3 {
 }
 
 /// Studio's handle colours: X orange, Y (up) cyan, Z green.
-const AXIS_COLOURS: [Color32; 3] = [Color32::from_rgb(245, 120, 70), Color32::from_rgb(60, 205, 235), Color32::from_rgb(150, 215, 80)];
+pub(crate) const AXIS_COLOURS: [Color32; 3] = [Color32::from_rgb(245, 120, 70), Color32::from_rgb(60, 205, 235), Color32::from_rgb(150, 215, 80)];
 /// The pivot marker: Studio's yellow hexagon.
 const PIVOT_COLOUR: Color32 = Color32::from_rgb(250, 215, 30);
 const AXIS_NAMES: [&str; 3] = ["X", "Y (up)", "Z"];
@@ -260,6 +260,10 @@ pub(crate) enum Icon {
     Undo,
     Redo,
     Gear,
+    Perspective,
+    Ground,
+    Cube,
+    Home,
     Fit,
     Steps,
 }
@@ -368,6 +372,29 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             }
             p.circle_stroke(c, s * 0.62, st);
             p.circle_filled(c, s * 0.2, col);
+        }
+        Icon::Perspective => {
+            p.add(egui::Shape::closed_line(vec![at(-0.9, -0.5), at(0.9, -0.8), at(0.9, 0.8), at(-0.9, 0.5)], st));
+            p.line_segment([at(-0.9, -0.5), at(-0.9, 0.5)], st);
+            p.line_segment([at(0.0, -0.65), at(0.0, 0.65)], Stroke::new(1.2, col));
+        }
+        Icon::Ground => {
+            p.add(egui::Shape::closed_line(vec![at(-0.5, -0.4), at(0.5, -0.4), at(0.95, 0.7), at(-0.95, 0.7)], st));
+            p.line_segment([at(0.0, -0.4), at(0.0, 0.7)], Stroke::new(1.2, col));
+            p.line_segment([at(-0.72, 0.15), at(0.72, 0.15)], Stroke::new(1.2, col));
+        }
+        Icon::Cube => {
+            let top = vec![at(0.0, -0.9), at(0.85, -0.45), at(0.0, 0.0), at(-0.85, -0.45)];
+            p.add(egui::Shape::closed_line(top, st));
+            p.line_segment([at(-0.85, -0.45), at(-0.85, 0.5)], st);
+            p.line_segment([at(0.85, -0.45), at(0.85, 0.5)], st);
+            p.line_segment([at(0.0, 0.0), at(0.0, 0.95)], st);
+            p.line_segment([at(-0.85, 0.5), at(0.0, 0.95)], st);
+            p.line_segment([at(0.85, 0.5), at(0.0, 0.95)], st);
+        }
+        Icon::Home => {
+            p.add(egui::Shape::line(vec![at(-0.9, 0.0), at(0.0, -0.85), at(0.9, 0.0)], st));
+            p.add(egui::Shape::line(vec![at(-0.6, -0.1), at(-0.6, 0.8), at(0.6, 0.8), at(0.6, -0.1)], st));
         }
         Icon::Fit => {
             for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {

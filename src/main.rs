@@ -600,12 +600,12 @@ impl App {
             let n = self.step_count();
             let label = if self.all_steps { format!("{} ({n})", crate::i18n::t("All steps")) } else { format!("{} {} / {}", crate::i18n::t("Step"), self.step + 1, n.max(self.step + 1)) };
             painter.text(rect.left_top() + EVec2::new(12.0, 10.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(18.0), text);
-            let hint = if self.placing.is_some() {
-                "Click to place  |  R / T rotate  |  right-click or Esc to stop"
-            } else {
-                "Left: select / drag to move  |  Drag on empty space: box select  |  Right-click: menu  |  Right-drag: orbit  |  Middle-drag: pan  |  Wheel: zoom  |  Arrows, PgUp/PgDn: move  |  R / T: rotate"
-            };
-            painter.text(rect.left_bottom() + EVec2::new(12.0, -10.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(12.0), text.gamma_multiply(0.75));
+            // The controls are in Help > Controls; the 3D view only says what placing needs.
+            if self.placing.is_some() {
+                painter.text(rect.left_bottom() + EVec2::new(12.0, -10.0), egui::Align2::LEFT_BOTTOM, "Click to place  |  R / T rotate  |  right-click or Esc to stop", egui::FontId::proportional(12.0), text.gamma_multiply(0.75));
+            }
+            let ctx = ui.ctx().clone();
+            self.view_widgets(&ctx, rect);
             self.draw_tipping(&painter);
             self.draw_handles(&painter);
             self.draw_measure(&painter);
@@ -1199,6 +1199,33 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;x,y" clicks those window
+    /// points (or types the text) (one every 20 frames from frame 40), so menus and popups can be photographed.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shot.is_none() {
+            return;
+        }
+        let Ok(spec) = std::env::var("BRICKCRAFT_SHOT_CLICKS") else { return };
+        raw.focused = true;
+        for (k, p) in spec.split(';').enumerate() {
+            if let Some(text) = p.strip_prefix("t:") {
+                if self.frames == 40 + 20 * k as u64 {
+                    raw.events.push(egui::Event::Text(text.to_string()));
+                }
+                continue;
+            }
+            let Some((x, y)) = p.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))) else { continue };
+            let pos = Pos2::new(x, y);
+            let at = 40 + 20 * k as u64;
+            let ev = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            if self.frames == at {
+                raw.events.extend([egui::Event::PointerMoved(pos), ev(true)]);
+            } else if self.frames == at + 2 {
+                raw.events.push(ev(false));
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames += 1;

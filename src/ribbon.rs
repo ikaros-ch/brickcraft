@@ -60,15 +60,15 @@ pub const BUILD: &[Tab] = &[
     Tab {
         name: "Build",
         groups: &[
-            Group { name: "Select", items: &[Tool(self::T::SELECT, Icon::Select, "Select", "Select: click, Shift/Ctrl+click to add, drag on empty space to box-select"), SelectMode] },
+            Group { name: "Select", items: &[Tool(tid::SELECT, Icon::Select, "Select", "Select: click, Shift/Ctrl+click to add, drag on empty space to box-select"), SelectMode] },
             Group {
                 name: "Transform",
                 items: &[
-                    Tool(self::T::HINGE, Icon::Hinge, "Hinge", "Hinge: rotate the selection about an axis by a typed angle or 90°/45° steps"),
-                    Tool(self::T::MOVE, Icon::Move, "Move", "Move: move the selection along an axis (arrow keys or a typed offset)"),
-                    Tool(self::T::CLONE, Icon::Clone, "Clone", "Clone: duplicate the selection with an offset"),
-                    Tool(self::T::HIDE, Icon::Hide, "Hide", "Hide: click parts to hide them; Show all brings them back"),
-                    Tool(self::T::CONNECT, Icon::Connect, "Connect", "Connect: click a connector on one part, then one on another part to join them"),
+                    Tool(tid::HINGE, Icon::Hinge, "Hinge", "Hinge: rotate the selection about an axis by a typed angle or 90°/45° steps"),
+                    Tool(tid::MOVE, Icon::Move, "Move", "Move: move the selection along an axis (arrow keys or a typed offset)"),
+                    Tool(tid::CLONE, Icon::Clone, "Clone", "Clone: duplicate the selection with an offset"),
+                    Tool(tid::HIDE, Icon::Hide, "Hide", "Hide: click parts to hide them; Show all brings them back"),
+                    Tool(tid::CONNECT, Icon::Connect, "Connect", "Connect: click a connector on one part, then one on another part to join them"),
                 ],
             },
             Group {
@@ -83,9 +83,9 @@ pub const BUILD: &[Tab] = &[
             Group { name: "Edit", items: &[Cmd("HandleCut", ""), Cmd("HandleCopy", ""), Cmd("HandlePaste", ""), Cmd("HandleDelete", ""), Cmd("bc:SelectAll", ""), Cmd("InvertSelection", "")] },
             Group {
                 name: "Analyze",
-                items: &[Tool(self::T::STABILITY, Icon::Stability, "Stability", "Stability: mark parts that aren't attached to the main build"), Tool(self::T::MEASURE, Icon::Measure, "Measure", "Measure: click two points (studs, holes or surfaces) to see the distance")],
+                items: &[Tool(tid::STABILITY, Icon::Stability, "Stability", "Stability: mark parts that aren't attached to the main build"), Tool(tid::MEASURE, Icon::Measure, "Measure", "Measure: click two points (studs, holes or surfaces) to see the distance")],
             },
-            Group { name: "Make", items: &[Tool(self::T::MOSAIC, Icon::Mosaic, "Mosaic", "Mosaic: turn a picture into a flat plate mosaic"), Render] },
+            Group { name: "Make", items: &[Tool(tid::MOSAIC, Icon::Mosaic, "Mosaic", "Mosaic: turn a picture into a flat plate mosaic"), Render] },
         ],
     },
     Tab {
@@ -168,7 +168,7 @@ pub const INSTRUCTIONS: &[Tab] = &[
 ];
 
 /// Tool constants under short names, so the table above reads cleanly.
-pub mod T {
+pub mod tid {
     use crate::tools::Tool as ToolId;
     pub const SELECT: ToolId = ToolId::Select;
     pub const HINGE: ToolId = ToolId::Hinge;
@@ -182,19 +182,23 @@ pub mod T {
 }
 
 /// Commands that sit in the app bar, the File and Help menus or the command search only.
+#[cfg(test)]
 fn outside_the_ribbon(c: &CmdRow) -> bool {
     let top = c.menu.split('/').next().unwrap_or("");
     top == "File" || top == "Help" || top == "BrickLink" || matches!(c.handler, "-" | "HandleUndo" | "HandleRedo" | "HandlePreferences")
 }
 
+#[cfg(test)]
 fn handlers(tabs: &'static [Tab]) -> impl Iterator<Item = &'static str> {
     tabs.iter().flat_map(|t| t.groups.iter()).flat_map(|g| g.items.iter()).filter_map(|i| match i {
         Big(h, ..) | Cmd(h, _) => Some(*h),
+        Orientation => Some("HandleSetCameraOrientation"),
         _ => None,
     })
 }
 
 /// The ribbon's commands in the order they appear.
+#[cfg(test)]
 pub fn ribbon_handlers() -> Vec<&'static str> {
     handlers(BUILD).chain(handlers(INSTRUCTIONS)).collect()
 }
@@ -259,6 +263,13 @@ impl App {
             .frame(egui::Frame::NONE.fill(t.toolbar).inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 6 }).stroke(Stroke::new(1.0, t.border)))
             .show_separator_line(false)
             .show(ui, |ui| self.ribbon(ui, &t));
+        // The active tool's options, in a row of their own under the ribbon.
+        if self.mode == Mode::Build && self.tools.tool != ToolId::Select {
+            egui::Panel::top("tool-options")
+                .frame(egui::Frame::NONE.fill(t.panel_header).inner_margin(egui::Margin::symmetric(12, 5)).stroke(Stroke::new(1.0, t.border)))
+                .show_separator_line(false)
+                .show(ui, |ui| self.tool_strip(ui));
+        }
     }
 
     fn app_bar(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
@@ -318,14 +329,14 @@ impl App {
     /// The command search box and its list of matches.
     fn command_search(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
         let ctx = ui.ctx().clone();
-        let id = egui::Id::new("command-search");
+        let id = egui::Id::NULL.with("command-search");
         let edit = egui::TextEdit::singleline(&mut self.rb.search).id(id).desired_width(210.0).hint_text(crate::i18n::t("Search commands")).margin(egui::Margin::symmetric(8, 5));
         let resp = ui.add(edit);
         if std::mem::take(&mut self.rb.focus_search) {
             resp.request_focus();
         }
         let q = self.rb.search.trim().to_lowercase();
-        if q.is_empty() || !resp.has_focus() && !ctx.memory(|m| m.has_focus(egui::Id::new("command-search-list"))) {
+        if q.is_empty() || !resp.has_focus() && !ctx.memory(|m| m.has_focus(egui::Id::NULL.with("command-search-list"))) {
             return;
         }
         let matches: Vec<&'static CmdRow> = COMMANDS
@@ -375,6 +386,7 @@ impl App {
             Mode::Creator => 2,
         };
         let tabs: &'static [Tab] = if ws == 1 { INSTRUCTIONS } else { BUILD };
+        self.tools.buttons_drawn = 0;
         if self.rb.tab[ws] >= tabs.len() {
             self.rb.tab[ws] = 0;
         }
@@ -639,6 +651,7 @@ impl App {
     }
 
     fn big_item(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, it: &It) {
+        self.tools.buttons_drawn += 1;
         match it {
             Tool(tool, icon, label, tip) => {
                 if big_button(ui, *icon, &crate::i18n::t(label), self.tools.tool == *tool, true, tip).clicked() {

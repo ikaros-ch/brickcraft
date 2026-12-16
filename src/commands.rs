@@ -107,6 +107,7 @@ const fn sep(menu: &'static str) -> Cmd {
 
 use Status::*;
 
+#[cfg(test)]
 pub const MENUS: [&str; 7] = ["File", "Edit", "Model", "View", "Tool", "BrickLink", "Help"];
 
 pub const COMMANDS: &[Cmd] = &[
@@ -395,18 +396,6 @@ pub fn povray_export(lib: &mut Library, doc: &Document) -> String {
 // ---------------------------------------------------------------- the App side
 
 impl App {
-    /// The menu bar in the original's order, drawn from `COMMANDS`.
-    pub fn studio_menus(&mut self, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            for top in MENUS {
-                // A menu whose commands are all left out (BrickLink) isn't shown.
-                if COMMANDS.iter().any(|c| c.menu.split('/').next() == Some(top) && c.handler != "-" && c.status != Online) {
-                    ui.menu_button(crate::i18n::t(top), |ui| self.menu_items(ui, top));
-                }
-            }
-        });
-    }
-
     pub(crate) fn menu_items(&mut self, ui: &mut egui::Ui, top: &str) {
         let mut subs_done: Vec<&str> = Vec::new();
         for cmd in COMMANDS.iter().filter(|c| c.menu.split('/').next() == Some(top)) {

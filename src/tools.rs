@@ -5,7 +5,7 @@
 use crate::ldraw::*;
 use crate::render::{self, Look};
 use crate::{export, App, Mode, BRICK, PLATE, STUD};
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2 as EVec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2 as EVec2};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
@@ -259,9 +259,7 @@ pub(crate) enum Icon {
     Save,
     Undo,
     Redo,
-    Search,
     Gear,
-    Help,
     Fit,
     Steps,
 }
@@ -362,10 +360,6 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.add(egui::Shape::line(pts, st));
             arrow_head(p, v, v - u, 5.0, col);
         }
-        Icon::Search => {
-            p.circle_stroke(at(-0.2, -0.2), s * 0.62, st);
-            p.line_segment([at(0.25, 0.25), at(0.85, 0.85)], Stroke::new(2.2, col));
-        }
         Icon::Gear => {
             for k in 0..8 {
                 let a = k as f32 * std::f32::consts::FRAC_PI_4;
@@ -374,10 +368,6 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             }
             p.circle_stroke(c, s * 0.62, st);
             p.circle_filled(c, s * 0.2, col);
-        }
-        Icon::Help => {
-            p.circle_stroke(c, s * 0.95, st);
-            p.text(c, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(s * 1.3), col);
         }
         Icon::Fit => {
             for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -407,90 +397,11 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
     }
 }
 
-/// A toolbar button like the original's: the icon with the tool's name under it (the name is
-/// the tooltip's first words, before the colon).
-fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
-    let label = crate::i18n::t(tip.split(':').next().unwrap_or("").trim());
-    let width = (label.chars().count() as f32 * 6.6 + 12.0).max(44.0);
-    let (full, resp) = ui.allocate_exact_size(EVec2::new(width, 46.0), Sense::click());
-    let r = Rect::from_center_size(Pos2::new(full.center().x, full.top() + 16.0), EVec2::splat(28.0));
-    let accent = ui.visuals().selection.bg_fill;
-    let bg = if on {
-        accent
-    } else if resp.hovered() {
-        ui.visuals().widgets.hovered.weak_bg_fill
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(full, 4.0, bg);
-    let col = if on { Color32::WHITE } else { ui.visuals().text_color() };
-    paint_icon(ui.painter(), r, icon, col);
-    ui.painter().text(Pos2::new(full.center().x, full.bottom() - 7.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), col);
-    resp.on_hover_text(tip)
-}
-
 // ---------------------------------------------------------------- the toolbar
 
 impl App {
-    pub fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let mut n = 0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let t = self.tools.tool;
-            let pick = |ui: &mut egui::Ui, icon, tool, tip: &str, n: &mut usize| {
-                *n += 1;
-                icon_button(ui, icon, t == tool, tip).clicked().then_some(tool)
-            };
-            let mut chosen = None;
-            chosen = chosen.or(pick(ui, Icon::Select, Tool::Select, "Select: click, Shift/Ctrl+click to add, drag on empty space to box-select", &mut n));
-            egui::ComboBox::from_id_salt("select-mode").width(84.0).selected_text(self.tools.select_mode.label()).show_ui(ui, |ui| {
-                for m in SelectMode::ALL {
-                    ui.selectable_value(&mut self.tools.select_mode, m, m.label());
-                }
-            }).response.on_hover_text("Select mode");
-            chosen = chosen.or(pick(ui, Icon::Hinge, Tool::Hinge, "Hinge: rotate the selection about an axis by a typed angle or 90°/45° steps", &mut n));
-            chosen = chosen.or(pick(ui, Icon::Move, Tool::Move, "Move: move the selection along an axis (arrow keys or a typed offset)", &mut n));
-            chosen = chosen.or(pick(ui, Icon::Clone, Tool::Clone, "Clone: duplicate the selection with an offset", &mut n));
-            chosen = chosen.or(pick(ui, Icon::Hide, Tool::Hide, "Hide: click parts to hide them; Show all brings them back", &mut n));
-            chosen = chosen.or(pick(ui, Icon::Connect, Tool::Connect, "Connect: click a connector on one part, then one on another part to join them", &mut n));
-            ui.separator();
-            n += 3;
-            if icon_button(ui, Icon::Collision, self.tools.collisions_on, "Collision: show overlapping parts and collision warnings").clicked() {
-                self.tools.collisions_on = !self.tools.collisions_on;
-                self.mesh_dirty = true;
-            }
-            if icon_button(ui, Icon::Snap, self.tools.snap_on, "Snap: snap parts to studs, pin and axle holes while placing and dragging").clicked() {
-                self.tools.snap_on = !self.tools.snap_on;
-            }
-            if icon_button(ui, Icon::Grid, self.tools.grid_on, "Grid: round positions to the grid").clicked() {
-                self.tools.grid_on = !self.tools.grid_on;
-            }
-            egui::ComboBox::from_id_salt("grid-size").width(70.0).selected_text(format!("{:?}", self.tools.grid)).show_ui(ui, |ui| {
-                for g in GridSize::ALL {
-                    ui.selectable_value(&mut self.tools.grid, g, g.label());
-                }
-            }).response.on_hover_text("Grid size");
-            ui.separator();
-            // Render opens the render window, which holds every render setting.
-            n += 1;
-            if icon_button(ui, Icon::Render, self.photo.ui.open, "Render: open the render window (photo-real pictures and animations)").clicked() {
-                self.open_render_window();
-            }
-            chosen = chosen.or(pick(ui, Icon::Stability, Tool::Stability, "Stability: mark parts that aren't attached to the main build", &mut n));
-            ui.separator();
-            chosen = chosen.or(pick(ui, Icon::Mosaic, Tool::Mosaic, "Mosaic: turn a picture into a flat plate mosaic", &mut n));
-            chosen = chosen.or(pick(ui, Icon::Measure, Tool::Measure, "Measure: click two points (studs, holes or surfaces) to see the distance", &mut n));
-            if let Some(tool) = chosen {
-                self.set_tool(tool);
-            }
-        });
-        self.tools.buttons_drawn = n;
-        self.tool_strip(ui);
-    }
-
-
-    /// Options for the active tool, in one row under the toolbar.
-    fn tool_strip(&mut self, ui: &mut egui::Ui) {
+    /// Options for the active tool, in one row under the ribbon.
+    pub(crate) fn tool_strip(&mut self, ui: &mut egui::Ui) {
         let axis_pick = |ui: &mut egui::Ui, axis: &mut usize| {
             for (k, name) in AXIS_NAMES.iter().enumerate() {
                 ui.selectable_value(axis, k, egui::RichText::new(*name).color(AXIS_COLOURS[k]));

@@ -588,8 +588,9 @@ impl App {
         if let Some(rs) = frame.wgpu_render_state() {
             if let Some(items) = items {
                 let mut mesh = render::build_mesh(&mut self.lib, &items, true);
+                self.ground_y = mesh.bbox.map_or(0.0, |b| b.max.y);
                 if self.view.ground {
-                    render::add_ground_grid(&mut mesh, 24, if self.dark { [0.27, 0.28, 0.31, 1.0] } else { [0.78, 0.80, 0.84, 1.0] });
+                    render::add_ground_grid(&mut mesh, 24, self.ground_y, if self.dark { [0.27, 0.28, 0.31, 1.0] } else { [0.78, 0.80, 0.84, 1.0] });
                 }
                 self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload(rs, &mesh);
                 self.mesh_dirty = false;
@@ -1642,11 +1643,11 @@ impl App {
 /// The startup animation. This is the only place it is loaded: replace assets/splash.gif
 /// and rebuild to change it.
 const SPLASH_GIF: &[u8] = include_bytes!("../assets/splash.gif");
-/// The whole intro lasts exactly SPLASH_ANIM + SPLASH_HOLD + SPLASH_FADE = 1.0 s from its
+/// The whole intro lasts exactly SPLASH_ANIM + SPLASH_HOLD + SPLASH_FADE = 1.7 s from its
 /// first frame, whatever the GIF's own timing (its frames are stretched or squeezed).
-pub const SPLASH_ANIM: f32 = 0.75;
-pub const SPLASH_HOLD: f32 = 0.05;
-pub const SPLASH_FADE: f32 = 0.2;
+pub const SPLASH_ANIM: f32 = 1.3;
+pub const SPLASH_HOLD: f32 = 0.1;
+pub const SPLASH_FADE: f32 = 0.3;
 /// Frames are shrunk to at most this many pixels a side while decoding (speed, memory).
 const SPLASH_MAX_SIDE: u32 = 400;
 
@@ -1741,7 +1742,7 @@ fn decode_splash(gif: &[u8], max_side: u32, mut emit: impl FnMut(egui::ColorImag
     if n == 0 { Err("no frames".into()) } else { Ok(n) }
 }
 
-/// Startup animation: the GIF on its own backdrop, 1.0 s in all, then it fades into the
+/// Startup animation: the GIF on its own backdrop, 1.7 s in all, then it fades into the
 /// main window. Frames stream in while decoding; a late frame is skipped, never waited for.
 pub struct Splash {
     rx: mpsc::Receiver<egui::ColorImage>,
@@ -1801,13 +1802,20 @@ impl Splash {
             .show(ctx, |ui| {
                 // Covers the window so a click dismisses the splash instead of editing.
                 ui.allocate_rect(screen, Sense::click());
-                ui.painter().rect_filled(screen, 0.0, s.bg.gamma_multiply(fade));
+                let bg = s.bg.gamma_multiply(fade);
                 if let Some(tex) = current {
                     let size = tex.size_vec2();
                     let scale = (screen.width() / size.x).min(screen.height() / size.y);
                     let r = Rect::from_center_size(screen.center(), size * scale);
                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                    // The backdrop only around the picture: both fade out as one layer, so the
+                    // picture's square never shows against the rest of the window.
+                    for b in [Rect::from_min_max(screen.min, Pos2::new(screen.max.x, r.min.y)), Rect::from_min_max(Pos2::new(screen.min.x, r.max.y), screen.max), Rect::from_min_max(Pos2::new(screen.min.x, r.min.y), Pos2::new(r.min.x, r.max.y)), Rect::from_min_max(Pos2::new(r.max.x, r.min.y), Pos2::new(screen.max.x, r.max.y))] {
+                        ui.painter().rect_filled(b, 0.0, bg);
+                    }
                     ui.painter().image(tex.id(), r, uv, Color32::WHITE.gamma_multiply(fade));
+                } else {
+                    ui.painter().rect_filled(screen, 0.0, bg);
                 }
             });
     }
@@ -1867,6 +1875,7 @@ impl crate::editor::Editor {
         };
         self.refimgs = io.as_ref().map(refimg::RefImages::from_io).unwrap_or_default();
         self.doc = doc;
+        self.ground_y = 0.0;
         self.path = path;
         self.io = io;
         self.title = title;
@@ -2293,12 +2302,13 @@ impl crate::editor::Editor {
                 return Some(Mat4::from_translation(shift + slide) * turn * rot);
             }
         }
-        // Ground: anti-studs sit on the stud grid at y = 0.
+        // Ground: anti-studs sit on the stud grid, on the work plane (the build's lowest point).
+        let gy = self.ground_y;
         let (ro, rd) = self.ray_at(mouse);
         if rd.y.abs() < 1e-6 {
             return None;
         }
-        let t = -ro.y / rd.y;
+        let t = (gy - ro.y) / rd.y;
         if t <= 0.0 {
             return None;
         }
@@ -2318,13 +2328,13 @@ impl crate::editor::Editor {
                 } else {
                     (want.x, want.z)
                 };
-                Vec3::new(gx - a.pos.x, -a.pos.y, gz - a.pos.z)
+                Vec3::new(gx - a.pos.x, gy - a.pos.y, gz - a.pos.z)
             }
             None => {
                 let want = p - grab * Vec3::new(1.0, 0.0, 1.0);
                 let g = if self.tools.grid_on { self.grid_steps().0 / 2.0 } else { 0.0 };
                 let r = |v: f32| if g > 0.0 { (v / g).round() * g } else { v };
-                Vec3::new(r(want.x), -body.max.y, r(want.z))
+                Vec3::new(r(want.x), gy - body.max.y, r(want.z))
             }
         };
         Some(Mat4::from_translation(tr) * rot)
@@ -2366,7 +2376,7 @@ mod splash_tests {
     use super::*;
 
     #[test]
-    fn splash_lasts_one_second_and_never_stalls() {
+    fn splash_lasts_its_set_length_and_never_stalls() {
         let delays = gif_delays(SPLASH_GIF);
         let mut decoded = 0;
         let t0 = std::time::Instant::now();
@@ -2380,7 +2390,7 @@ mod splash_tests {
         assert_eq!(delays.len(), decoded, "frame count read from the GIF structure");
         let mut last = 0;
         let mut finished_at = None;
-        for k in 0..=120 {
+        for k in 0..=200 {
             let t = k as f32 / 100.0;
             let (idx, alpha, done) = splash_at(t, &delays);
             assert!(idx >= last && idx < decoded && (0.0..=1.0).contains(&alpha));
@@ -2393,7 +2403,7 @@ mod splash_tests {
             }
         }
         assert_eq!(last, decoded - 1, "plays through to the last frame");
-        assert!(finished_at.is_some_and(|t| (t - 1.0).abs() < 0.011), "ends at 1.0 s: {finished_at:?}");
+        assert!(finished_at.is_some_and(|t| (t - (SPLASH_ANIM + SPLASH_HOLD + SPLASH_FADE)).abs() < 0.011), "ends at the set length: {finished_at:?}");
         println!("{decoded} frames; first frame decoded after {first_ms:?} ms, all in {} ms", t0.elapsed().as_millis());
     }
 }

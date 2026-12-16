@@ -161,12 +161,12 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
     mesh
 }
 
-/// Light grey stud grid on the ground (y = 0).
-pub fn add_ground_grid(mesh: &mut Mesh, half: i32, col: [f32; 4]) {
+/// Light grey stud grid on the ground, at height `y` (LDraw y points down; 0 = ground).
+pub fn add_ground_grid(mesh: &mut Mesh, half: i32, y: f32, col: [f32; 4]) {
     let h = (half * 20) as f32;
     for i in -half..=half {
         let t = (i * 20) as f32;
-        for (a, b) in [([t, 0.0, -h], [t, 0.0, h]), ([-h, 0.0, t], [h, 0.0, t])] {
+        for (a, b) in [([t, y, -h], [t, y, h]), ([-h, y, t], [h, y, t])] {
             mesh.lines.push(Vertex { pos: a, nrm: [0.0; 3], col });
             mesh.lines.push(Vertex { pos: b, nrm: [0.0; 3], col });
         }

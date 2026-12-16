@@ -1742,7 +1742,7 @@ impl App {
                 let lib = cr.lib.as_mut().unwrap();
                 let mut mesh = render::build_mesh(lib, &items, true);
                 if cr.show_ground {
-                    render::add_ground_grid(&mut mesh, 16, if dark { [0.33, 0.35, 0.39, 1.0] } else { [0.74, 0.77, 0.82, 1.0] });
+                    render::add_ground_grid(&mut mesh, 16, 0.0, if dark { [0.33, 0.35, 0.39, 1.0] } else { [0.74, 0.77, 0.82, 1.0] });
                 }
                 gpu.upload(rs, &mesh);
             }

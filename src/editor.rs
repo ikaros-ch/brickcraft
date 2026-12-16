@@ -54,6 +54,8 @@ pub struct Editor {
     pub refimgs: crate::refimg::RefImages,
     /// Recently used parts (newest first) and palette folders (name, parts).
     pub recent_parts: Vec<String>,
+    /// Height of the work plane: the lowest point of the build (LDraw y points down), 0 when empty.
+    pub ground_y: f32,
     pub palette_folders: Vec<(String, Vec<String>)>,
     /// Save those lists in settings (real sessions and MCP; never automated checks).
     pub remember: bool,
@@ -116,6 +118,7 @@ impl Editor {
             ins: Default::default(),
             refimgs: Default::default(),
             recent_parts: Vec::new(),
+            ground_y: 0.0,
             palette_folders: Vec::new(),
             remember: false,
             offscreen: None,

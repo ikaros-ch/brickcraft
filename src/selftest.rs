@@ -372,6 +372,7 @@ fn run_core(app: &mut App, st: &mut SelfTest) {
 // ---------------------------------------------------------------- toolbar tools
 
 fn fresh(app: &mut App) {
+    app.ground_y = 0.0;
     app.set_doc(Document::new_empty("Tool test"), None, None, "Tool test".into());
     app.tools = crate::tools::Tools::default();
     app.cam = crate::render::Camera::default();
@@ -1096,16 +1097,17 @@ pub fn run_features(app: &mut App, st: &mut SelfTest) {
     let scratch = tmp("designer");
     let _ = std::fs::remove_dir_all(&scratch);
 
-    // --- Intro: exactly one second, never stalls
+    // --- Intro: fixed length, never stalls
     {
+        const END: f32 = crate::SPLASH_ANIM + crate::SPLASH_HOLD + crate::SPLASH_FADE;
         let delays = crate::gif_delays_for_test();
-        let (_, _, at_099) = crate::splash_at(0.99, &delays);
-        let (last, _, done) = crate::splash_at(1.0, &delays);
-        let (mid, _, _) = crate::splash_at(0.4, &delays);
+        let (_, _, at_099) = crate::splash_at(END - 0.01, &delays);
+        let (last, _, done) = crate::splash_at(END, &delays);
+        let (mid, _, _) = crate::splash_at(0.5, &delays);
         st.add(
-            "intro_1s",
+            "intro_length",
             !at_099 && done && delays.len() > 1 && mid > 0 && mid < delays.len() - 1 && last == delays.len() - 1,
-            format!("{} frames; at 0.4 s frame {mid}, finished at 1.0 s {done} (not before {})", delays.len(), !at_099),
+            format!("{} frames; at 0.5 s frame {mid}, finished at {END} s {done} (not before {})", delays.len(), !at_099),
         );
     }
 

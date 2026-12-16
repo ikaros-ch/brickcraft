@@ -38,6 +38,7 @@ mod tutorial;
 mod i18n;
 mod icons;
 mod look;
+mod ribbon;
 mod sets;
 mod setup;
 mod update;
@@ -119,6 +120,7 @@ pub struct App {
     show_debug: bool,
     /// Help > Check for Updates.
     pub upd: update::UpdateUi,
+    pub rb: ribbon::State,
     /// File > Render Image, Photo Realistic.
     pub photo: pathtrace::PhotoUi,
     /// File > Import > 3D model: the chosen file and the options being set.
@@ -375,6 +377,7 @@ impl App {
             show_about: false,
             show_debug: false,
             upd: Default::default(),
+            rb: Default::default(),
             photo: Default::default(),
             sculpt_dlg: None,
             export_dlg: None,
@@ -1473,32 +1476,17 @@ impl eframe::App for App {
 
 impl App {
     fn main_panels(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, ctx: &egui::Context) {
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
-        egui::Panel::bottom("status").show(ui, |ui| {
-            self.hud.status_bar = true;
-            self.selection_status(ui);
-            ui.horizontal(|ui| {
-                let name = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| self.title.clone());
-                ui.label(format!("{}{}", name, if self.dirty { " •" } else { "" }));
-                ui.separator();
-                ui.label(format!("{} parts", self.instances.len()));
-                if let Some(io) = &self.io {
-                    ui.separator();
-                    ui.label(if io.encrypted { ".io file (older, password-protected)" } else { ".io file" });
-                }
-                ui.separator();
-                ui.label(&self.status);
-            });
-        });
+        self.chrome(ui);
+        self.bottom_bar(ui);
         // Size limits keep the 3D view on screen whatever the panels hold.
         let w = ctx.content_rect().width();
         if self.mode == Mode::Instructions {
             // The Instruction Maker: pages (Navigator), the page, the selection (Inspector).
             if self.view.ins_nav {
-                egui::Panel::left("ins-nav").default_size(270.0).size_range(200.0..=(w * 0.35).max(240.0)).show(ui, |ui| self.page_navigator(ui));
+                egui::Panel::left("ins-nav").frame(Self::float_frame(ctx)).default_size(270.0).size_range(200.0..=(w * 0.35).max(240.0)).show(ui, |ui| Self::card(ui, |ui| self.page_navigator(ui)));
             }
             if self.view.ins_insp {
-                egui::Panel::right("ins-insp").default_size(250.0).size_range(180.0..=(w * 0.3).max(220.0)).show(ui, |ui| self.page_inspector(ui));
+                egui::Panel::right("ins-insp").frame(Self::float_frame(ctx)).default_size(250.0).size_range(180.0..=(w * 0.3).max(220.0)).show(ui, |ui| Self::card(ui, |ui| self.page_inspector(ui)));
             }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.page_designer(ui));
             return;
@@ -1506,10 +1494,10 @@ impl App {
         if self.view.palette {
             // Expanded (View > Expand Building Palette): about half the window.
             let range = if self.view.palette_wide { (w * 0.45)..=(w * 0.6) } else { 200.0..=(w * 0.4).max(240.0) };
-            egui::Panel::left(if self.view.palette_wide { "palette-wide" } else { "palette" }).default_size(if self.view.palette_wide { w * 0.5 } else { 300.0 }).size_range(range).show(ui, |ui| fixed_area(ui, |ui| self.palette(ui)));
+            egui::Panel::left(if self.view.palette_wide { "palette-wide" } else { "palette" }).default_size(if self.view.palette_wide { w * 0.5 } else { 300.0 }).frame(Self::float_frame(ctx)).size_range(range).show(ui, |ui| Self::card(ui, |ui| fixed_area(ui, |ui| self.palette(ui))));
         }
         if self.view.side {
-            egui::Panel::right("side").default_size(300.0).size_range(200.0..=(w * 0.3).max(240.0)).show(ui, |ui| fixed_area(ui, |ui| self.side(ui)));
+            egui::Panel::right("side").frame(Self::float_frame(ctx)).default_size(300.0).size_range(200.0..=(w * 0.3).max(240.0)).show(ui, |ui| Self::card(ui, |ui| fixed_area(ui, |ui| self.side(ui))));
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             if self.views.is_empty() {

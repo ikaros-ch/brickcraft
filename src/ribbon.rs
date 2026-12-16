@@ -1,0 +1,698 @@
+//! The program's chrome, laid out like a modern CAD program's: a slim app bar (logo, File,
+//! Save / Undo / Redo, the model's name, command search, Settings, Help), a ribbon of tabs
+//! and grouped buttons, and a bottom bar with the build steps. The ribbon is a small layout
+//! table over the existing commands (`commands::COMMANDS`) and tools; nothing in it is a new
+//! feature, and every command is also reachable through the command search.
+
+use crate::commands::{Cmd as CmdRow, COMMANDS};
+use crate::look;
+use crate::tools::{paint_icon, GridSize, Icon, SelectMode, Tool as ToolId};
+use crate::{App, Mode};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+
+/// What the ribbon keeps between frames.
+#[derive(Default)]
+pub struct State {
+    /// The chosen tab of each workspace (Build, Instructions, Creator).
+    pub tab: [usize; 3],
+    pub search: String,
+    /// The command search box asked for focus (Ctrl+K).
+    pub focus_search: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum FlagId {
+    Collision,
+    Snap,
+    Grid,
+}
+
+/// One thing in a ribbon group.
+#[derive(Clone, Copy)]
+pub enum It {
+    /// A tool with a big icon button.
+    Tool(ToolId, Icon, &'static str, &'static str),
+    /// A switch with a big icon button.
+    Flag(FlagId, Icon, &'static str, &'static str),
+    /// A command by its handler name with a big icon button: handler, icon, short label.
+    Big(&'static str, Icon, &'static str),
+    /// A command as a small text button: handler, short label (empty = the command's own).
+    Cmd(&'static str, &'static str),
+    SelectMode,
+    GridSize,
+    Orientation,
+    Render,
+}
+
+pub struct Group {
+    pub name: &'static str,
+    pub items: &'static [It],
+}
+
+pub struct Tab {
+    pub name: &'static str,
+    pub groups: &'static [Group],
+}
+
+use It::*;
+
+pub const BUILD: &[Tab] = &[
+    Tab {
+        name: "Build",
+        groups: &[
+            Group { name: "Select", items: &[Tool(self::T::SELECT, Icon::Select, "Select", "Select: click, Shift/Ctrl+click to add, drag on empty space to box-select"), SelectMode] },
+            Group {
+                name: "Transform",
+                items: &[
+                    Tool(self::T::HINGE, Icon::Hinge, "Hinge", "Hinge: rotate the selection about an axis by a typed angle or 90°/45° steps"),
+                    Tool(self::T::MOVE, Icon::Move, "Move", "Move: move the selection along an axis (arrow keys or a typed offset)"),
+                    Tool(self::T::CLONE, Icon::Clone, "Clone", "Clone: duplicate the selection with an offset"),
+                    Tool(self::T::HIDE, Icon::Hide, "Hide", "Hide: click parts to hide them; Show all brings them back"),
+                    Tool(self::T::CONNECT, Icon::Connect, "Connect", "Connect: click a connector on one part, then one on another part to join them"),
+                ],
+            },
+            Group {
+                name: "Assist",
+                items: &[
+                    Flag(FlagId::Collision, Icon::Collision, "Collision", "Collision: show overlapping parts and collision warnings"),
+                    Flag(FlagId::Snap, Icon::Snap, "Snap", "Snap: snap parts to studs, pin and axle holes while placing and dragging"),
+                    Flag(FlagId::Grid, Icon::Grid, "Grid", "Grid: round positions to the grid"),
+                    GridSize,
+                ],
+            },
+            Group { name: "Edit", items: &[Cmd("HandleCut", ""), Cmd("HandleCopy", ""), Cmd("HandlePaste", ""), Cmd("HandleDelete", ""), Cmd("bc:SelectAll", ""), Cmd("InvertSelection", "")] },
+            Group {
+                name: "Analyze",
+                items: &[Tool(self::T::STABILITY, Icon::Stability, "Stability", "Stability: mark parts that aren't attached to the main build"), Tool(self::T::MEASURE, Icon::Measure, "Measure", "Measure: click two points (studs, holes or surfaces) to see the distance")],
+            },
+            Group { name: "Make", items: &[Tool(self::T::MOSAIC, Icon::Mosaic, "Mosaic", "Mosaic: turn a picture into a flat plate mosaic"), Render] },
+        ],
+    },
+    Tab {
+        name: "Steps",
+        groups: &[
+            Group { name: "Steps", items: &[Cmd("HandleAddStep", ""), Cmd("HandleRemoveStep", ""), Cmd("HandleMergeStep", ""), Cmd("HandleFlipSteps", ""), Cmd("bc:StepBack", "Selection to previous step"), Cmd("bc:StepForward", "Selection to next step"), Cmd("bc:RemoveEmptySteps", "")] },
+            Group {
+                name: "Submodels",
+                items: &[Cmd("HandleCreateIntoSubmodel", ""), Cmd("HandleEditSubmodel", ""), Cmd("HandleViewSubmodel", ""), Cmd("HandleReleaseSubmodel", ""), Cmd("HandleUnlinkSubmodel", ""), Cmd("HandleReturnToMainModel", "")],
+            },
+            Group { name: "Visibility", items: &[Cmd("HandleHideOrShow", ""), Cmd("HandleShowAll", ""), Cmd("HandleShowOnlySelectedBricks", "")] },
+        ],
+    },
+    Tab {
+        name: "Model",
+        groups: &[
+            Group { name: "Model", items: &[Cmd("HandleSetAsOrigin", ""), Cmd("HandleAddReferenceImage", ""), Cmd("HandleModelInfo", ""), Cmd("HandleStabilityTest", "")] },
+            Group { name: "Colour", items: &[Cmd("bc:PickColour", ""), Cmd("bc:ReplaceColour", "")] },
+            Group {
+                name: "Palette",
+                items: &[Cmd("HandleAddSelectedBricksToFolder", "Selection to folder"), Cmd("HandleAddSelectedBricksToRecent", "Selection to Recent"), Cmd("bc:SetPalette", ""), Cmd("HandleAddSelectedBricksToSubmodelFolder", "Selection to submodel folder")],
+            },
+        ],
+    },
+    Tab {
+        name: "View",
+        groups: &[
+            Group {
+                name: "Zoom",
+                items: &[Big("HandleZoomToFit", Icon::Fit, "Fit"), Cmd("HandleZoomIn", ""), Cmd("HandleZoomOut", ""), Cmd("bc:ZoomSelection", "")],
+            },
+            Group {
+                name: "Camera",
+                items: &[Cmd("HandlePerspective", ""), Orientation, Cmd("HandleHideGround", ""), Cmd("HandleShowGround", ""), Cmd("bc:AllSteps", ""), Cmd("bc:Seams", "")],
+            },
+            Group { name: "Views", items: &[Cmd("HandleAddViewport", ""), Cmd("HandleDeleteViewport", "")] },
+            Group {
+                name: "Panels",
+                items: &[
+                    Cmd("HandleHideAllPanels", ""),
+                    Cmd("HandleShowAllPanels", ""),
+                    Cmd("HandleShowHideSidePanelPanels", ""),
+                    Cmd("HandleExpandBuildingPalette", ""),
+                    Cmd("HandleCollapseBuildingPalette", ""),
+                    Cmd("HandleExpandOrCollapseAllBuckets", ""),
+                    Cmd("HandleSetRecentWidget", ""),
+                ],
+            },
+            Group { name: "Window", items: &[Cmd("HandleEnterFullScreen", ""), Cmd("HandleExitFullScreen", "")] },
+        ],
+    },
+    Tab {
+        name: "Tools",
+        groups: &[
+            Group { name: "Workspaces", items: &[Cmd("HandleInstMaker", ""), Cmd("HandlePartDesigner", "")] },
+            Group { name: "Parts", items: &[Cmd("bc:QuickBlock", ""), Cmd("bc:Combine", ""), Cmd("bc:TrueMirror", "")] },
+        ],
+    },
+];
+
+pub const INSTRUCTIONS: &[Tab] = &[
+    Tab {
+        name: "Pages",
+        groups: &[
+            Group { name: "Instructions", items: &[Cmd("HandleExitInstMaker", ""), Cmd("bc:ExportPdf", "Export PDF…")] },
+            Group { name: "Panels", items: &[Cmd("HandleToggleNavigatorPanel", ""), Cmd("HandleToggleInspectorPanel", ""), Cmd("HandleReset", "")] },
+        ],
+    },
+    Tab {
+        name: "Steps",
+        groups: &[Group { name: "Steps", items: &[Cmd("HandleAddStep", ""), Cmd("HandleRemoveStep", ""), Cmd("HandleMergeStep", ""), Cmd("HandleFlipSteps", ""), Cmd("bc:RemoveEmptySteps", "")] }],
+    },
+    Tab {
+        name: "View",
+        groups: &[
+            Group { name: "Zoom", items: &[Big("HandleZoomToFit", Icon::Fit, "Fit"), Cmd("HandleZoomIn", ""), Cmd("HandleZoomOut", "")] },
+            Group { name: "Window", items: &[Cmd("HandleEnterFullScreen", ""), Cmd("HandleExitFullScreen", "")] },
+        ],
+    },
+];
+
+/// Tool constants under short names, so the table above reads cleanly.
+pub mod T {
+    use crate::tools::Tool as ToolId;
+    pub const SELECT: ToolId = ToolId::Select;
+    pub const HINGE: ToolId = ToolId::Hinge;
+    pub const MOVE: ToolId = ToolId::Move;
+    pub const CLONE: ToolId = ToolId::Clone;
+    pub const HIDE: ToolId = ToolId::Hide;
+    pub const CONNECT: ToolId = ToolId::Connect;
+    pub const STABILITY: ToolId = ToolId::Stability;
+    pub const MEASURE: ToolId = ToolId::Measure;
+    pub const MOSAIC: ToolId = ToolId::Mosaic;
+}
+
+/// Commands that sit in the app bar, the File and Help menus or the command search only.
+fn outside_the_ribbon(c: &CmdRow) -> bool {
+    let top = c.menu.split('/').next().unwrap_or("");
+    top == "File" || top == "Help" || top == "BrickLink" || matches!(c.handler, "-" | "HandleUndo" | "HandleRedo" | "HandlePreferences")
+}
+
+fn handlers(tabs: &'static [Tab]) -> impl Iterator<Item = &'static str> {
+    tabs.iter().flat_map(|t| t.groups.iter()).flat_map(|g| g.items.iter()).filter_map(|i| match i {
+        Big(h, ..) | Cmd(h, _) => Some(*h),
+        _ => None,
+    })
+}
+
+/// The ribbon's commands in the order they appear.
+pub fn ribbon_handlers() -> Vec<&'static str> {
+    handlers(BUILD).chain(handlers(INSTRUCTIONS)).collect()
+}
+
+fn command(h: &str) -> Option<&'static CmdRow> {
+    COMMANDS.iter().find(|c| c.handler == h)
+}
+
+const APP_BAR_H: f32 = 38.0;
+const TAB_H: f32 = 28.0;
+const GROUP_H: f32 = 84.0;
+const SMALL_H: f32 = 22.0;
+
+/// A big button: an icon over its label. `on` highlights it.
+fn big_button(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, enabled: bool, tip: &str) -> egui::Response {
+    let t = look::current(ui.ctx());
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(11.5), t.text);
+    let w = (galley.size().x + 14.0).max(52.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, GROUP_H - 22.0), if enabled { Sense::click() } else { Sense::hover() });
+    let hovered = resp.hovered() && enabled;
+    if on {
+        ui.painter().rect_filled(rect, 6.0, t.accent_soft);
+    } else if hovered {
+        ui.painter().rect_filled(rect, 6.0, t.hover);
+    }
+    let ink = if !enabled { t.text_dim.gamma_multiply(0.6) } else if on { t.selected_ink } else { t.text };
+    paint_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 21.0), Vec2::splat(32.0)), icon, ink);
+    ui.painter().text(Pos2::new(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), ink);
+    if tip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tip)
+    }
+}
+
+/// A small text button for a ribbon column.
+fn small_button(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool, tip: &str) -> egui::Response {
+    let t = look::current(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, SMALL_H), if enabled { Sense::click() } else { Sense::hover() });
+    if resp.hovered() && enabled {
+        ui.painter().rect_filled(rect, 5.0, t.hover);
+    }
+    let ink = if enabled { t.text } else { t.text_dim.gamma_multiply(0.6) };
+    ui.painter().text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.0), ink);
+    if tip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tip)
+    }
+}
+
+fn text_width(ui: &egui::Ui, s: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(s.to_string(), FontId::proportional(size), Color32::WHITE).size().x
+}
+
+impl App {
+    /// The app bar, the ribbon and (below the 3D view) the bottom bar are drawn from here.
+    pub fn chrome(&mut self, ui: &mut egui::Ui) {
+        let t = look::current(ui.ctx());
+        egui::Panel::top("app-bar").exact_size(APP_BAR_H).frame(egui::Frame::NONE.fill(t.app_bar).inner_margin(egui::Margin::symmetric(10, 0))).show_separator_line(false).show(ui, |ui| self.app_bar(ui, &t));
+        egui::Panel::top("ribbon")
+            .frame(egui::Frame::NONE.fill(t.toolbar).inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 6 }).stroke(Stroke::new(1.0, t.border)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.ribbon(ui, &t));
+    }
+
+    fn app_bar(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
+        let ink = if t.app_bar.r() < 128 { Color32::from_rgb(230, 234, 242) } else { Color32::BLACK };
+        let ctx = ui.ctx().clone();
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.visuals_mut().override_text_color = Some(ink);
+            let logo = self.logo_texture(&ctx);
+            ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(22.0)));
+            ui.label(egui::RichText::new(crate::APP_NAME).strong().size(14.0));
+            ui.add_space(6.0);
+            let file = ui.menu_button(egui::RichText::new(crate::i18n::t("File")).size(13.0), |ui| self.menu_items(ui, "File"));
+            let _ = file;
+            ui.add_space(2.0);
+            let icon_btn = |ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool| -> bool {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), if enabled { Sense::click() } else { Sense::hover() });
+                if resp.hovered() && enabled {
+                    ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(28));
+                }
+                paint_icon(ui.painter(), rect.shrink(0.0), icon, if enabled { ink } else { ink.gamma_multiply(0.4) });
+                resp.on_hover_text(tip).clicked() && enabled
+            };
+            if icon_btn(ui, Icon::Save, "Save (Ctrl+S)", true) {
+                self.run_command(&ctx, "HandleSaveModel");
+            }
+            let (can_undo, can_redo) = (self.cmd_enabled("HandleUndo"), self.cmd_enabled("HandleRedo"));
+            if icon_btn(ui, Icon::Undo, "Undo (Ctrl+Z)", can_undo) {
+                self.run_command(&ctx, "HandleUndo");
+            }
+            if icon_btn(ui, Icon::Redo, "Redo (Ctrl+Y)", can_redo) {
+                self.run_command(&ctx, "HandleRedo");
+            }
+            ui.add_space(8.0);
+            // The model's name, like a document tab.
+            let name = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.title.clone());
+            let label = format!("{name}{}", if self.dirty { " •" } else { "" });
+            let w = (text_width(ui, &label, 13.0) + 28.0).min(280.0);
+            let (tab, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
+            ui.painter().rect_filled(tab, 6.0, if t.app_bar.r() < 128 { Color32::from_rgb(48, 53, 64) } else { Color32::from_white_alpha(30) });
+            ui.painter().with_clip_rect(tab.shrink2(Vec2::new(10.0, 0.0))).text(Pos2::new(tab.left() + 14.0, tab.center().y), Align2::LEFT_CENTER, &label, FontId::proportional(13.0), ink);
+            resp.on_hover_text(self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let help = ui.menu_button(egui::RichText::new("?").size(15.0).strong(), |ui| self.menu_items(ui, "Help"));
+                help.response.on_hover_text("Help");
+                if icon_btn(ui, Icon::Gear, "Settings", true) {
+                    self.run_command(&ctx, "HandlePreferences");
+                }
+                ui.add_space(6.0);
+                self.command_search(ui, t);
+            });
+        });
+    }
+
+    /// The command search box and its list of matches.
+    fn command_search(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
+        let ctx = ui.ctx().clone();
+        let id = egui::Id::new("command-search");
+        let edit = egui::TextEdit::singleline(&mut self.rb.search).id(id).desired_width(210.0).hint_text(crate::i18n::t("Search commands")).margin(egui::Margin::symmetric(8, 5));
+        let resp = ui.add(edit);
+        if std::mem::take(&mut self.rb.focus_search) {
+            resp.request_focus();
+        }
+        let q = self.rb.search.trim().to_lowercase();
+        if q.is_empty() || !resp.has_focus() && !ctx.memory(|m| m.has_focus(egui::Id::new("command-search-list"))) {
+            return;
+        }
+        let matches: Vec<&'static CmdRow> = COMMANDS
+            .iter()
+            .filter(|c| c.handler != "-" && c.status != crate::commands::Status::Online && self.cmd_visible(c.handler) && crate::i18n::t(c.label).to_lowercase().contains(&q) || c.handler != "-" && c.status != crate::commands::Status::Online && self.cmd_visible(c.handler) && c.menu.to_lowercase().contains(&q))
+            .take(12)
+            .collect();
+        let mut run: Option<&'static str> = None;
+        if resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+            run = matches.first().map(|c| c.handler);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.rb.search.clear();
+            return;
+        }
+        egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(resp.rect.left_bottom() + Vec2::new(0.0, 4.0)).show(&ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(330.0);
+                if matches.is_empty() {
+                    ui.label(egui::RichText::new(crate::i18n::t("No command found")).color(t.text_dim));
+                }
+                for c in &matches {
+                    let enabled = self.cmd_enabled(c.handler);
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), if enabled { Sense::click() } else { Sense::hover() });
+                    if r.hovered() && enabled {
+                        ui.painter().rect_filled(rect, 5.0, t.hover);
+                    }
+                    let ink = if enabled { t.text } else { t.text_dim };
+                    ui.painter().text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::t(c.label), FontId::proportional(13.0), ink);
+                    ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, c.menu.replace('/', " › "), FontId::proportional(11.0), t.text_dim);
+                    if r.clicked() && enabled {
+                        run = Some(c.handler);
+                    }
+                }
+            });
+        });
+        if let Some(h) = run {
+            self.rb.search.clear();
+            self.run_command(&ctx, h);
+        }
+    }
+
+    fn ribbon(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
+        let ws = match self.mode {
+            Mode::Build => 0,
+            Mode::Instructions => 1,
+            Mode::Creator => 2,
+        };
+        let tabs: &'static [Tab] = if ws == 1 { INSTRUCTIONS } else { BUILD };
+        if self.rb.tab[ws] >= tabs.len() {
+            self.rb.tab[ws] = 0;
+        }
+        ui.horizontal_top(|ui| {
+            self.workspace_box(ui, t);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                // The tab strip.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (k, tab) in tabs.iter().enumerate() {
+                        let name = crate::i18n::t(tab.name);
+                        let w = text_width(ui, &name, 13.0) + 24.0;
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TAB_H - 4.0), Sense::click());
+                        let on = self.rb.tab[ws] == k;
+                        if on {
+                            ui.painter().rect_filled(rect, 6.0, t.accent_soft);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 6.0, t.hover);
+                        }
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, FontId::proportional(13.0), if on { t.selected_ink } else { t.text });
+                        if resp.clicked() {
+                            self.rb.tab[ws] = k;
+                        }
+                    }
+                });
+                // The groups of the chosen tab.
+                let tab = &tabs[self.rb.tab[ws]];
+                egui::ScrollArea::horizontal().id_salt("ribbon-scroll").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (gi, g) in tab.groups.iter().enumerate() {
+                            if gi > 0 {
+                                let (r, _) = ui.allocate_exact_size(Vec2::new(11.0, GROUP_H - 4.0), Sense::hover());
+                                ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, t.border));
+                            }
+                            self.ribbon_group(ui, g, t);
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    fn workspace_box(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
+        let (icon, name) = match self.mode {
+            Mode::Build => (Icon::Select, "Build"),
+            Mode::Instructions => (Icon::Steps, "Instructions"),
+            Mode::Creator => (Icon::Connect, "Brick Creator"),
+        };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(104.0, TAB_H + GROUP_H - 10.0), Sense::click());
+        ui.painter().rect_filled(rect, 8.0, if resp.hovered() { t.hover } else { t.panel_header });
+        ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(10.0, 0.0), Vec2::new(rect.width() - 20.0, 3.0)), 1.5, t.accent);
+        paint_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 30.0), Vec2::splat(34.0)), icon, t.accent);
+        ui.painter().text(Pos2::new(rect.center().x, rect.top() + 62.0), Align2::CENTER_CENTER, crate::i18n::t(name), FontId::proportional(13.0), t.text);
+        let wl = crate::i18n::t("Workspace");
+        let wg = ui.painter().layout_no_wrap(wl.to_string(), FontId::proportional(10.5), t.text_dim);
+        let x0 = rect.center().x - (wg.size().x + 12.0) / 2.0;
+        ui.painter().galley(Pos2::new(x0, rect.top() + 80.0 - wg.size().y / 2.0), wg.clone(), t.text_dim);
+        let tip = Pos2::new(x0 + wg.size().x + 8.0, rect.top() + 80.0);
+        ui.painter().add(egui::Shape::convex_polygon(vec![tip + Vec2::new(-3.5, -2.0), tip + Vec2::new(3.5, -2.0), tip + Vec2::new(0.0, 2.5)], t.text_dim, Stroke::NONE));
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(170.0);
+            for (m, n, tip) in [(Mode::Build, "Build", "Place, move and connect parts"), (Mode::Instructions, "Instructions", "Pages, step boxes and the booklet"), (Mode::Creator, "Brick Creator", "Make your own parts")] {
+                if ui.selectable_label(self.mode == m, crate::i18n::t(n)).on_hover_text(tip).clicked() {
+                    self.mode = m;
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    fn ribbon_group(&mut self, ui: &mut egui::Ui, g: &'static Group, t: &look::Tokens) {
+        let ctx = ui.ctx().clone();
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                let mut small: Vec<&'static It> = Vec::new();
+                let flush = |this: &mut App, ui: &mut egui::Ui, small: &mut Vec<&'static It>| {
+                    if small.is_empty() {
+                        return;
+                    }
+                    // Columns of three small buttons.
+                    for col in small.chunks(3) {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let labels: Vec<String> = col.iter().map(|it| this.small_label(it)).collect();
+                            let w = labels.iter().map(|l| text_width(ui, l, 12.0)).fold(70.0, f32::max) + 18.0;
+                            for (it, label) in col.iter().zip(labels) {
+                                this.small_item(ui, &ctx, it, &label, w);
+                            }
+                        });
+                    }
+                    small.clear();
+                };
+                for it in g.items {
+                    match it {
+                        Cmd(h, _) if self.cmd_visible(h) => small.push(it),
+                        Cmd(..) => {}
+                        SelectMode | GridSize | Orientation => small.push(it),
+                        _ => {
+                            flush(self, ui, &mut small);
+                            self.big_item(ui, &ctx, it);
+                        }
+                    }
+                }
+                flush(self, ui, &mut small);
+            });
+            ui.add_space(2.0);
+            let w = ui.min_rect().width().max(40.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::new(w, 14.0), Sense::hover());
+            ui.painter().text(Pos2::new(r.center().x, r.center().y), Align2::CENTER_CENTER, crate::i18n::t(g.name), FontId::proportional(10.5), t.text_dim);
+        });
+    }
+
+    /// The bar under the 3D view: the build steps (first, previous, next, last, new, play), the
+    /// submodel picker, then the model's name, part count and the last message.
+    pub fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let t = look::current(ui.ctx());
+        egui::Panel::bottom("steps-bar")
+            .frame(egui::Frame::NONE.fill(t.toolbar).stroke(Stroke::new(1.0, t.border)).inner_margin(egui::Margin::symmetric(10, 6)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                self.hud.status_bar = true;
+                self.selection_status(ui);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(egui::RichText::new(crate::i18n::t("Steps")).strong().color(t.text));
+                    let n = self.step_count();
+                    let nav = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(text).min_size(Vec2::new(28.0, 24.0))).on_hover_text(tip).clicked();
+                    if nav(ui, "|<", "First step") {
+                        self.all_steps = false;
+                        self.step = 0;
+                        self.mesh_dirty = true;
+                    }
+                    if nav(ui, "<", "Previous step") {
+                        if self.all_steps {
+                            self.step = n - 1;
+                        }
+                        self.all_steps = false;
+                        self.step = self.step.saturating_sub(1);
+                        self.mesh_dirty = true;
+                    }
+                    ui.label(if self.all_steps && self.mode == Mode::Build { format!("{} ({n})", crate::i18n::t("All steps")) } else { format!("{} {} / {}", crate::i18n::t("Step"), self.step + 1, n.max(self.step + 1)) });
+                    if nav(ui, ">", "Next step") {
+                        self.all_steps = false;
+                        self.step = (self.step + 1).min(n.max(self.step + 1) - 1);
+                        self.mesh_dirty = true;
+                    }
+                    if nav(ui, ">|", "Last step") {
+                        self.all_steps = false;
+                        self.step = n - 1;
+                        self.mesh_dirty = true;
+                    }
+                    if self.mode == Mode::Build && ui.button(crate::i18n::t("+ New step")).clicked() {
+                        self.new_step();
+                    }
+                    self.play_button(ui);
+                    let subs = self.doc.submodels();
+                    if subs.len() > 1 {
+                        ui.separator();
+                        let cur = subs[self.model.min(subs.len() - 1)].name.clone();
+                        let mut pick = None;
+                        egui::ComboBox::from_id_salt("submodel").selected_text(format!("{}: {cur}", crate::i18n::t("Model"))).show_ui(ui, |ui| {
+                            for (k, s) in subs.iter().enumerate() {
+                                if ui.selectable_label(k == self.model, if s.name.is_empty() { "(main)" } else { &s.name }).clicked() {
+                                    pick = Some(k);
+                                }
+                            }
+                        });
+                        if let Some(k) = pick {
+                            self.model = k;
+                            self.selection.clear();
+                            self.refresh();
+                            self.step = self.step_count() - 1;
+                            self.fit_view();
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let parts = format!("{} {}", self.instances.len(), crate::i18n::t("parts"));
+                        ui.label(egui::RichText::new(parts).color(t.text_dim));
+                        ui.separator();
+                        ui.add(egui::Label::new(egui::RichText::new(&self.status).color(t.text_dim)).truncate());
+                    });
+                });
+            });
+    }
+
+    /// Frame of a side panel: the 3D view's colour around a rounded card, so the card floats.
+    pub fn float_frame(ctx: &egui::Context) -> egui::Frame {
+        egui::Frame::NONE.fill(look::current(ctx).viewport).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 })
+    }
+
+    /// The rounded card inside a floating panel; it fills the panel.
+    pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+        let t = look::current(ui.ctx());
+        let size = ui.available_size();
+        egui::Frame::NONE.fill(t.panel).stroke(Stroke::new(1.0, t.border)).corner_radius(10).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            ui.set_min_size(size - Vec2::splat(18.0));
+            ui.set_max_size(size - Vec2::splat(18.0));
+            add(ui);
+        });
+    }
+
+    fn small_label(&self, it: &It) -> String {
+        match it {
+            Cmd(h, short) => {
+                let c = command(h);
+                let l = if short.is_empty() { c.map_or(*h, |c| c.label) } else { short };
+                crate::i18n::t(l.trim_end_matches('…').trim_end_matches("...")).to_string()
+            }
+            SelectMode => format!("{}: {}", crate::i18n::t("Select"), self.tools.select_mode.label()),
+            GridSize => format!("{}: {:?}", crate::i18n::t("Grid size"), self.tools.grid),
+            Orientation => crate::i18n::t("Camera orientation").to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn small_item(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, it: &It, label: &str, w: f32) {
+        match it {
+            Cmd(h, _) => {
+                let enabled = self.cmd_enabled(h);
+                let tip = command(h).map_or("", |c| c.note);
+                // The long label is the tooltip when the button shows a short one.
+                let full = command(h).map_or("", |c| c.label);
+                let tip = if tip.is_empty() { full.to_string() } else { format!("{full}\n{tip}") };
+                if small_button(ui, label, w, enabled, &tip).clicked() {
+                    self.run_command(ctx, h);
+                }
+            }
+            SelectMode => {
+                let r = small_button(ui, label, w, true, "Select mode");
+                egui::Popup::menu(&r).show(|ui| {
+                    for m in SelectMode::ALL {
+                        ui.selectable_value(&mut self.tools.select_mode, m, m.label());
+                    }
+                });
+            }
+            GridSize => {
+                let r = small_button(ui, label, w, true, "Grid size");
+                egui::Popup::menu(&r).show(|ui| {
+                    for g in GridSize::ALL {
+                        ui.selectable_value(&mut self.tools.grid, g, g.label());
+                    }
+                });
+            }
+            Orientation => {
+                let r = small_button(ui, label, w, true, "Look at the model from a standard side");
+                egui::Popup::menu(&r).show(|ui| {
+                    for v in crate::features::ViewPreset::ALL {
+                        if ui.button(format!("{v:?}")).clicked() {
+                            self.set_view(v);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn big_item(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, it: &It) {
+        match it {
+            Tool(tool, icon, label, tip) => {
+                if big_button(ui, *icon, &crate::i18n::t(label), self.tools.tool == *tool, true, tip).clicked() {
+                    self.set_tool(*tool);
+                }
+            }
+            Flag(flag, icon, label, tip) => {
+                let on = match flag {
+                    FlagId::Collision => self.tools.collisions_on,
+                    FlagId::Snap => self.tools.snap_on,
+                    FlagId::Grid => self.tools.grid_on,
+                };
+                if big_button(ui, *icon, &crate::i18n::t(label), on, true, tip).clicked() {
+                    match flag {
+                        FlagId::Collision => {
+                            self.tools.collisions_on = !self.tools.collisions_on;
+                            self.mesh_dirty = true;
+                        }
+                        FlagId::Snap => self.tools.snap_on = !self.tools.snap_on,
+                        FlagId::Grid => self.tools.grid_on = !self.tools.grid_on,
+                    }
+                }
+            }
+            Big(h, icon, label) => {
+                let enabled = self.cmd_enabled(h);
+                if big_button(ui, *icon, &crate::i18n::t(label), false, enabled, command(h).map_or("", |c| c.label)).clicked() {
+                    self.run_command(ctx, h);
+                }
+            }
+            Render => {
+                if big_button(ui, Icon::Render, &crate::i18n::t("Render"), self.photo.ui.open, true, "Render: open the render window (photo-real pictures and animations)").clicked() {
+                    self.open_render_window();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::Status;
+
+    /// Nothing was lost in the move to a ribbon: every command that isn't in the File or Help
+    /// menu, the app bar or BrickLink's online list sits in a ribbon group.
+    #[test]
+    fn every_command_has_a_place() {
+        let placed = ribbon_handlers();
+        for c in COMMANDS.iter().filter(|c| !outside_the_ribbon(c) && c.status != Status::Online) {
+            assert!(placed.contains(&c.handler) || matches!(c.handler, "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReturnToUpperModel" | "HandleAddReferenceImageFromFile" | "HandleInstMaker2"), "{} ({}) is not in the ribbon", c.label, c.handler);
+        }
+        for h in &placed {
+            assert!(command(h).is_some(), "{h} is not a command");
+        }
+    }
+}

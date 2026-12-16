@@ -407,7 +407,7 @@ impl App {
         });
     }
 
-    fn menu_items(&mut self, ui: &mut egui::Ui, top: &str) {
+    pub(crate) fn menu_items(&mut self, ui: &mut egui::Ui, top: &str) {
         let mut subs_done: Vec<&str> = Vec::new();
         for cmd in COMMANDS.iter().filter(|c| c.menu.split('/').next() == Some(top)) {
             match submenu(cmd.menu) {
@@ -476,7 +476,7 @@ impl App {
     }
 
     /// Items shown only in the state they apply to (Studio swaps them the same way).
-    fn cmd_visible(&self, h: &str) -> bool {
+    pub(crate) fn cmd_visible(&self, h: &str) -> bool {
         match h {
             // Duplicates of other entries, left out of the menus (still commands for MCP).
             "HandleAnalyticsTrackingConsent" | "HandleOpenIO" | "HandleOpenLDraw" | "HandleExportAsMosick" | "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReturnToUpperModel" | "HandleAddReferenceImageFromFile" | "HandleInstMaker2" => false,
@@ -1291,7 +1291,7 @@ pub fn recent_files() -> Vec<PathBuf> {
 
 
 impl crate::editor::Editor {
-    fn cmd_enabled(&self, h: &str) -> bool {
+    pub(crate) fn cmd_enabled(&self, h: &str) -> bool {
         let sel = !self.selection.is_empty();
         match h {
             "HandleUndo" => !self.undo.is_empty(),

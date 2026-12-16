@@ -242,7 +242,7 @@ const AXIS_NAMES: [&str; 3] = ["X", "Y (up)", "Z"];
 // ---------------------------------------------------------------- icons
 
 #[derive(Clone, Copy)]
-enum Icon {
+pub(crate) enum Icon {
     Select,
     Hinge,
     Move,
@@ -256,6 +256,14 @@ enum Icon {
     Stability,
     Mosaic,
     Measure,
+    Save,
+    Undo,
+    Redo,
+    Search,
+    Gear,
+    Help,
+    Fit,
+    Steps,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -271,7 +279,7 @@ fn arrow_head(p: &egui::Painter, tip: Pos2, dir: EVec2, size: f32, col: Color32)
     p.add(egui::Shape::convex_polygon(vec![tip, tip - d * size + n * size * 0.55, tip - d * size - n * size * 0.55], col, Stroke::NONE));
 }
 
-fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
+pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
     let c = r.center();
     let s = r.width() * 0.5 - 5.0;
     let st = Stroke::new(1.7, col);
@@ -339,6 +347,49 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             for (k, x) in [-0.6f32, -0.2, 0.2, 0.6].iter().enumerate() {
                 let len = if k % 2 == 0 { 0.0 } else { 0.15 };
                 p.line_segment([at(*x, -0.35), at(*x, -len)], Stroke::new(1.2, col));
+            }
+        }
+        Icon::Save => {
+            p.rect_stroke(Rect::from_min_max(at(-0.85, -0.85), at(0.85, 0.85)), 2.0, st, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(at(-0.45, -0.85), at(0.45, -0.25)), 1.0, st, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(at(-0.45, 0.2), at(0.45, 0.85)), 1.0, st, egui::StrokeKind::Middle);
+        }
+        Icon::Undo | Icon::Redo => {
+            let f = if matches!(icon, Icon::Undo) { 1.0 } else { -1.0 };
+            let a = |x: f32, y: f32| at(x * f, y);
+            let pts: Vec<Pos2> = arc(a(0.0, 0.2), s * 0.8, -2.6, 0.2, 18).into_iter().map(|q| if f < 0.0 { Pos2::new(2.0 * c.x - q.x, q.y) } else { q }).collect();
+            let (u, v) = (pts[1], pts[0]);
+            p.add(egui::Shape::line(pts, st));
+            arrow_head(p, v, v - u, 5.0, col);
+        }
+        Icon::Search => {
+            p.circle_stroke(at(-0.2, -0.2), s * 0.62, st);
+            p.line_segment([at(0.25, 0.25), at(0.85, 0.85)], Stroke::new(2.2, col));
+        }
+        Icon::Gear => {
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let d = EVec2::new(a.cos(), a.sin());
+                p.line_segment([c + d * s * 0.7, c + d * s * 1.0], Stroke::new(2.6, col));
+            }
+            p.circle_stroke(c, s * 0.62, st);
+            p.circle_filled(c, s * 0.2, col);
+        }
+        Icon::Help => {
+            p.circle_stroke(c, s * 0.95, st);
+            p.text(c, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(s * 1.3), col);
+        }
+        Icon::Fit => {
+            for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                p.line_segment([at(sx * 0.85, sy * 0.85), at(sx * 0.85, sy * 0.4)], st);
+                p.line_segment([at(sx * 0.85, sy * 0.85), at(sx * 0.4, sy * 0.85)], st);
+            }
+            p.rect_stroke(Rect::from_min_max(at(-0.3, -0.3), at(0.3, 0.3)), 1.0, st, egui::StrokeKind::Middle);
+        }
+        Icon::Steps => {
+            for (k, w) in [0.9f32, 0.6, 0.3].iter().enumerate() {
+                let y = -0.6 + k as f32 * 0.6;
+                p.rect_stroke(Rect::from_min_max(at(-w, y - 0.2), at(*w, y + 0.2)), 1.0, st, egui::StrokeKind::Middle);
             }
         }
         Icon::Mosaic => {

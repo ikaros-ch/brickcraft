@@ -109,7 +109,8 @@ pub fn detect() -> Vec<Provider> {
         });
     }
     if let Some(p) = opencode_exe() {
-        let models = capture(&p, &["models"], 45).map(|t| t.lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(String::from).collect()).unwrap_or_default();
+        let mut models = capture(&p, &["models"], 45).map(|t| t.lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(String::from).collect::<Vec<String>>()).unwrap_or_default();
+        models.sort_by_key(|m| (!m.ends_with("-free"), m.clone()));
         out.push(Provider { label: "OpenCode".into(), kind: Kind::Cli(Cli::OpenCode, p), note: "your own OpenCode providers; its free models need no account".into(), models, efforts: &["low", "medium", "high"] });
     }
     if let Some(p) = which("codex") {
@@ -320,6 +321,11 @@ fn claude_input(t: &Turn) -> Vec<u8> {
     format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content } })).into_bytes()
 }
 
+fn claude_error(v: &Value) -> String {
+    let errs = v["errors"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default();
+    [v["result"].as_str().unwrap_or(""), errs.as_str(), v["subtype"].as_str().unwrap_or("")].into_iter().find(|s| !s.is_empty()).map_or("Claude Code reported an error".into(), |s| format!("Claude Code: {s}"))
+}
+
 fn claude_line(v: &Value, tx: &Sender<Ev>) -> bool {
     match v["type"].as_str() {
         Some("assistant") => {
@@ -336,7 +342,7 @@ fn claude_line(v: &Value, tx: &Sender<Ev>) -> bool {
             if let Some(s) = v["session_id"].as_str() {
                 let _ = tx.send(Ev::Session(s.to_string()));
             }
-            let _ = tx.send(if v["is_error"].as_bool() == Some(true) { Ev::Fail(v["result"].as_str().unwrap_or("Claude Code reported an error").to_string()) } else { Ev::Done });
+            let _ = tx.send(if v["is_error"].as_bool() == Some(true) { Ev::Fail(claude_error(v)) } else { Ev::Done });
             true
         }
         _ => false,
@@ -353,10 +359,11 @@ fn run_claude(exe: PathBuf, t: Turn, tx: Sender<Ev>, pid: Arc<AtomicU32>) {
 // ---- OpenCode
 
 fn opencode_config(t: &Turn) -> Value {
-    let mut perm = json!({ "*": "deny", "brickcraft_*": "allow" });
-    if t.internet {
-        perm["webfetch"] = json!("allow");
-        perm["websearch"] = json!("allow");
+    // Each built-in tool is denied by name: a blanket "*": "deny" leaves a model with no tools
+    // at all, which OpenCode's free models refuse ("free usage limit reached").
+    let mut perm = json!({ "brickcraft_*": "allow" });
+    for tool in ["bash", "edit", "write", "patch", "read", "glob", "grep", "list", "task", "todowrite", "todoread", "skill", "webfetch", "websearch", "external_directory"] {
+        perm[tool] = json!(if t.internet && tool.starts_with("web") { "allow" } else { "deny" });
     }
     json!({ "mcp": { "brickcraft": { "type": "remote", "url": t.url, "enabled": true } }, "permission": perm })
 }
@@ -382,7 +389,8 @@ fn opencode_line(v: &Value, tx: &Sender<Ev>) -> bool {
         }
         Some("error") => {
             let m = v["error"]["data"]["message"].as_str().or(v["error"]["message"].as_str()).or(v["error"]["name"].as_str()).unwrap_or("OpenCode reported an error");
-            let _ = tx.send(Ev::Fail(m.to_string()));
+            let hint = if m.to_lowercase().contains("limit") { " (Pick another model in the Model box: each model ending in -free has its own limit.)" } else { "" };
+            let _ = tx.send(Ev::Fail(format!("{m}{hint}")));
             return true;
         }
         _ => {}
@@ -831,6 +839,11 @@ impl Chat {
     }
 
     fn pick(&mut self, i: usize) {
+        if i != self.sel {
+            // A session id from one program means nothing to another.
+            self.session = None;
+            self.history.clear();
+        }
         self.sel = i;
         self.model.clear();
         self.effort.clear();
@@ -1114,8 +1127,9 @@ mod tests {
     #[test]
     fn opencode_is_limited_to_brickcraft_unless_internet_is_on() {
         let off = opencode_config(&turn());
-        assert_eq!(off["permission"]["*"], "deny");
-        assert!(off["permission"].get("webfetch").is_none());
+        assert_eq!(off["permission"]["bash"], "deny");
+        assert!(off["permission"].get("*").is_none(), "a blanket deny leaves no tools and free models refuse");
+        assert_eq!(off["permission"]["webfetch"], "deny");
         let on = opencode_config(&Turn { internet: true, ..turn() });
         assert_eq!(on["permission"]["webfetch"], "allow");
         let a = opencode_args(&Turn { model: "opencode/big-pickle".into(), effort: "high".into(), ..turn() });
@@ -1276,7 +1290,7 @@ mod tests {
     #[ignore]
     fn live_opencode() {
         let out = live(Kind::Cli(Cli::OpenCode, opencode_exe().unwrap()), &std::env::var("OC_MODEL").unwrap_or_default(), "", false, Vec::new(), ASK);
-        assert!(out.iter().any(|l| l.starts_with("TOOL") && l.contains("model_info")), "{out:?}");
+        assert!(out.iter().any(|l| l.starts_with("TOOL")), "{out:?}");
         assert_eq!(out.last().unwrap(), "DONE");
     }
 

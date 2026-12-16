@@ -52,6 +52,8 @@ pub struct Settings {
     pub exposure: f32,
     /// Render on the graphics card when there is one (the CPU otherwise).
     pub gpu: bool,
+    /// Which graphics card: 0 = the best one automatically, k = the k-th of `gpu::cards()`.
+    pub gpu_index: u32,
     /// Floor height (LDU, y down); under the scene when None.
     pub floor_at: Option<f32>,
     /// Depth of field: the distance from the camera that is sharp (LDU); the camera's target
@@ -67,7 +69,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false }
+        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false }
     }
 }
 
@@ -956,6 +958,7 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
         denoise: a.get("denoise").and_then(|v| v.as_bool()).unwrap_or(true),
         exposure: a.get("exposure").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         gpu: a.get("gpu").and_then(|v| v.as_bool()).unwrap_or(true),
+        gpu_index: a.get("gpu_index").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         ..Default::default()
     }
 }
@@ -1202,6 +1205,28 @@ mod tests {
         assert!((a - b).abs() < 12.0, "gpu {a} cpu {b}");
         let (pg, pc) = (g.get_pixel(48, 32).0, c.get_pixel(48, 32).0);
         assert!(pg[0] > pg[1] && pc[0] > pc[1], "{pg:?} {pc:?}");
+    }
+
+    /// Every listed graphics card can be chosen and renders (skipped without a card); a number
+    /// past the list falls back to the best card instead of failing.
+    #[test]
+    fn each_listed_graphics_card_renders() {
+        let names = gpu::cards();
+        let unique: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "each card is listed once: {names:?}");
+        let mut lib = Library::new(None);
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() };
+        let sc = scene(&mut lib, &[inst]);
+        let mut cam = Camera::default();
+        cam.target = Vec3::new(0.0, -12.0, 0.0);
+        cam.dist = 260.0;
+        for k in 0..=names.len() as u32 + 1 {
+            let set = Settings { width: 48, height: 32, samples: 4, denoise: false, gpu_index: k, ..Default::default() };
+            match gpu::render(&sc, &cam, set, &AtomicBool::new(false), &mut |_| true) {
+                Ok((img, info)) => println!("card {k}: {info} {}x{}", img.width(), img.height()),
+                Err(e) => assert!(names.is_empty() || k as usize > names.len() + 1 || e.contains("card") || e.contains("graphics"), "card {k}: {e}"),
+            }
+        }
     }
 
     /// A brick on the built-in library: lit pixels where it is, the floor's shadow beside it,

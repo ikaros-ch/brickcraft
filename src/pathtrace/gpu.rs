@@ -39,14 +39,58 @@ fn read(dev: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer, n: usize) -
     Ok(bytemuck::cast_slice::<u8, [f32; 4]>(&data).to_vec())
 }
 
+/// The graphics cards on this computer, software adapters left out: each card once (by name,
+/// through the backend most likely to work: DirectX 12 before Vulkan, because Vulkan on one
+/// Intel card crashed the program), in a steady order. Index 0 of the render setting
+/// means "the best one automatically", so card k here is setting k + 1.
+/// An instance over the main backends only: the old OpenGL one adds copies of the same cards
+/// and has crashed on some systems while listing them.
+fn primary_instance() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() })
+}
+
+fn card_list(inst: &wgpu::Instance) -> Vec<wgpu::Adapter> {
+    let rank = |b: wgpu::Backend| match b {
+        wgpu::Backend::Vulkan => 1,
+        wgpu::Backend::Dx12 => 0,
+        wgpu::Backend::Metal => 2,
+        _ => 3,
+    };
+    let mut all: Vec<wgpu::Adapter> = block_on(inst.enumerate_adapters(wgpu::Backends::PRIMARY)).into_iter().filter(|a| a.get_info().device_type != wgpu::DeviceType::Cpu).collect();
+    all.sort_by_key(|a| rank(a.get_info().backend));
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|a| seen.insert(a.get_info().name));
+    all.sort_by_key(|a| a.get_info().name);
+    all
+}
+
+/// Names for the card chooser, in the order the render setting counts them.
+pub fn cards() -> Vec<String> {
+    card_list(&primary_instance()).iter().map(|a| {
+        let i = a.get_info();
+        let kind = match i.device_type {
+            wgpu::DeviceType::DiscreteGpu => "discrete",
+            wgpu::DeviceType::IntegratedGpu => "integrated",
+            wgpu::DeviceType::VirtualGpu => "virtual",
+            _ => "other",
+        };
+        format!("{} ({kind})", i.name)
+    }).collect()
+}
+
 /// Renders on the graphics card; Err when there is none, or it can't hold the scene.
 pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, report: &mut dyn FnMut(&Progress) -> bool) -> Result<(image::RgbaImage, String), String> {
     if scene.tris.is_empty() {
         return Err("nothing to draw".into());
     }
     let started = std::time::Instant::now();
-    let inst = wgpu::Instance::default();
-    let adapter = block_on(inst.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, ..Default::default() })).map_err(|e| format!("no graphics card: {e}"))?;
+    let inst = if set.gpu_index > 0 { primary_instance() } else { wgpu::Instance::default() };
+    // The card chosen in the render window; when it has gone away (or none was chosen) the best one.
+    let chosen = (set.gpu_index > 0).then(|| card_list(&inst).into_iter().nth(set.gpu_index as usize - 1)).flatten();
+    let adapter = match chosen {
+        Some(a) => a,
+        None => block_on(inst.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, ..Default::default() })).map_err(|e| format!("no graphics card: {e}"))?,
+    };
     let info = adapter.get_info();
     if info.device_type == wgpu::DeviceType::Cpu {
         return Err("only a software adapter".into());

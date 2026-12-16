@@ -49,6 +49,14 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.0
+
+- **A new look.** A slim top bar (logo, File, Save, Undo/Redo, the model's name, command search, Settings, Help), a ribbon of tabs and grouped buttons in place of the menu bar and toolbar, rounded floating panels, a bottom bar for the build steps, and a view toolbar and axis compass over the 3D view. Every command is still there: in the ribbon, the File menu, or the command search.
+- **Themes:** Dark, Light and Studio (the grey look of earlier versions), with the IBM Plex Sans font.
+- **AI Assist tab** for the chat and the MCP connection.
+- **Choose the graphics card for a render** when the computer has more than one (Render window, Device).
+- The Brick Creator and the Instruction Maker use the same top bar and ribbon.
+
 ## What's new in 4.3.5
 
 - **Updates ask for administrator rights** when BrickCraft is installed in a protected folder (such as Program Files), instead of stopping with "Access is denied".

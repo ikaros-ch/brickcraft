@@ -49,6 +49,11 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.3.3
+
+- **Part palette:** drag the bar under the category list to make it taller or shorter. The categories sit in columns when the bar is wide enough.
+- **New logo** on the project page.
+
 ## What's new in 4.3.2
 
 - **Web search in the chat works for Ollama and LM Studio models:** with "Allow internet" on, it searches Wikipedia with no setup. Add a Brave Search key in the chat window if you want the whole web.

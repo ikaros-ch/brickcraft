@@ -108,7 +108,7 @@ const fn sep(menu: &'static str) -> Cmd {
 use Status::*;
 
 #[cfg(test)]
-pub const MENUS: [&str; 7] = ["File", "Edit", "Model", "View", "Tool", "BrickLink", "Help"];
+pub const MENUS: [&str; 8] = ["File", "Edit", "Model", "View", "Tool", "BrickLink", "Help", "AI Assist"];
 
 pub const COMMANDS: &[Cmd] = &[
     // ---- File
@@ -242,8 +242,8 @@ pub const COMMANDS: &[Cmd] = &[
     c("Help", "Open Example Model", "bc:OpenExample", "", Done, "The example house"),
     c("Help", "Controls", "HandleHelp", "", Partial, "The keys and mouse controls; there is no online help"),
     sep("Help"),
-    c("Help", "AI Assistant Chat…", "bc:Chat", "", Done, "Chat with an AI found on this computer (Claude Code, Ollama, LM Studio); it uses BrickCraft's tools to build and edit"),
-    c("Help", "Connect AI Assistants (MCP)…", "bc:MCP", "", Done, "Start BrickCraft's MCP server in this window and copy the setup for opencode, Claude Code or Claude Desktop"),
+    c("AI Assist", "AI Assistant Chat…", "bc:Chat", "", Done, "Chat with an AI found on this computer (Claude Code, Ollama, LM Studio); it uses BrickCraft's tools to build and edit"),
+    c("AI Assist", "Connect AI Assistants (MCP)…", "bc:MCP", "", Done, "Start BrickCraft's MCP server in this window and copy the setup for opencode, Claude Code or Claude Desktop"),
     c("Help", "Check for Updates…", "bc:Update", "", Done, "Looks for a newer BrickCraft on GitHub, shows what changed, installs it and restarts; can check at start and install by itself"),
     c("Help", "User Forum", "HandleUserForum", "", Online, ""),
     c("Help", "Submit Feedback", "HandleSubmitFeedback", "", Online, ""),

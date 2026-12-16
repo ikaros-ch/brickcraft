@@ -138,6 +138,10 @@ pub const BUILD: &[Tab] = &[
         ],
     },
     Tab {
+        name: "AI Assist",
+        groups: &[Group { name: "Assistant", items: &[Big("bc:Chat", Icon::Chat, "Chat"), Big("bc:MCP", Icon::Plug, "Connect")] }],
+    },
+    Tab {
         name: "Tools",
         groups: &[
             Group { name: "Workspaces", items: &[Cmd("HandleInstMaker", ""), Cmd("HandlePartDesigner", "")] },
@@ -157,6 +161,10 @@ pub const INSTRUCTIONS: &[Tab] = &[
     Tab {
         name: "Steps",
         groups: &[Group { name: "Steps", items: &[Cmd("HandleAddStep", ""), Cmd("HandleRemoveStep", ""), Cmd("HandleMergeStep", ""), Cmd("HandleFlipSteps", ""), Cmd("bc:RemoveEmptySteps", "")] }],
+    },
+    Tab {
+        name: "AI Assist",
+        groups: &[Group { name: "Assistant", items: &[Big("bc:Chat", Icon::Chat, "Chat"), Big("bc:MCP", Icon::Plug, "Connect")] }],
     },
     Tab {
         name: "View",

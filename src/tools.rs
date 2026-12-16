@@ -260,6 +260,8 @@ pub(crate) enum Icon {
     Undo,
     Redo,
     Gear,
+    Chat,
+    Plug,
     Perspective,
     Ground,
     Cube,
@@ -372,6 +374,18 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             }
             p.circle_stroke(c, s * 0.62, st);
             p.circle_filled(c, s * 0.2, col);
+        }
+        Icon::Chat => {
+            p.add(egui::Shape::closed_line(vec![at(-0.9, -0.7), at(0.9, -0.7), at(0.9, 0.3), at(-0.1, 0.3), at(-0.6, 0.85), at(-0.6, 0.3), at(-0.9, 0.3)], st));
+            for x in [-0.4f32, 0.0, 0.4] {
+                p.circle_filled(at(x, -0.2), 1.4, col);
+            }
+        }
+        Icon::Plug => {
+            p.line_segment([at(-0.4, -0.9), at(-0.4, -0.35)], Stroke::new(2.2, col));
+            p.line_segment([at(0.4, -0.9), at(0.4, -0.35)], Stroke::new(2.2, col));
+            p.rect_stroke(Rect::from_min_max(at(-0.75, -0.35), at(0.75, 0.3)), 2.0, st, egui::StrokeKind::Middle);
+            p.line_segment([at(0.0, 0.3), at(0.0, 0.9)], Stroke::new(2.2, col));
         }
         Icon::Perspective => {
             p.add(egui::Shape::closed_line(vec![at(-0.9, -0.5), at(0.9, -0.8), at(0.9, 0.8), at(-0.9, 0.5)], st));

@@ -125,6 +125,9 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Export", "Εξαγωγή"),
     ("Select all", "Επιλογή όλων"),
     ("Fit", "Προσαρμογή"),
+    ("AI Assist", "Βοήθεια AI"),
+    ("Assistant", "Βοηθός"),
+    ("Chat", "Συνομιλία"),
 ];
 
 #[cfg(test)]

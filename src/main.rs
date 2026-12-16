@@ -329,7 +329,9 @@ impl App {
         // The splash never runs in the automated modes, so their pictures and results don't change.
         let splash = (splash && shot.is_none() && selftest.is_none()).then(|| Splash::start(&cc.egui_ctx));
         let settings = load_settings();
-        let dark = settings.get("theme").and_then(|v| v.as_str()) != Some("light");
+        let theme = settings.get("theme").and_then(|v| v.as_str()).unwrap_or("dark");
+        let dark = theme != "light";
+        look::set_studio(theme == "studio");
         let mcp_port = settings.get("mcp_port").and_then(|v| v.as_u64()).filter(|p| (1024..=65535).contains(p)).unwrap_or(8765) as u16;
         look::install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, dark);

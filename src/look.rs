@@ -81,11 +81,44 @@ pub const LIGHT: Tokens = Tokens {
     warning: rgb(180, 110, 0),
 };
 
+/// The "Studio" theme: the neutral greys BrickCraft had before 5.0.0 (a dark theme).
+pub const STUDIO: Tokens = Tokens {
+    app_bar: rgb(24, 25, 28),
+    toolbar: rgb(36, 37, 41),
+    panel: rgb(30, 31, 34),
+    panel_header: rgb(44, 45, 50),
+    border: rgb(58, 60, 66),
+    text: rgb(212, 214, 218),
+    text_dim: rgb(140, 144, 152),
+    accent: rgb(47, 133, 255),
+    accent_soft: rgb(36, 70, 120),
+    on_accent: Color32::WHITE,
+    hover: rgb(58, 60, 66),
+    control_fill: rgb(22, 23, 25),
+    control_border: rgb(70, 72, 80),
+    selected_ink: rgb(140, 185, 255),
+    viewport: rgb(42, 44, 48),
+    grid: rgb(69, 71, 79),
+    error: rgb(240, 100, 96),
+    warning: rgb(236, 170, 70),
+};
+
+static STUDIO_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Choose the Studio greys for the dark theme.
+pub fn set_studio(on: bool) {
+    STUDIO_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_studio() -> bool {
+    STUDIO_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn tokens(dark: bool) -> Tokens {
-    if dark {
-        DARK
-    } else {
-        LIGHT
+    match (dark, is_studio()) {
+        (true, true) => STUDIO,
+        (true, false) => DARK,
+        (false, _) => LIGHT,
     }
 }
 
@@ -196,6 +229,18 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_is_a_dark_theme_with_its_own_greys() {
+        set_studio(true);
+        assert_eq!(tokens(true).panel, STUDIO.panel);
+        assert_eq!(tokens(false).panel, LIGHT.panel);
+        let ctx = egui::Context::default();
+        apply(&ctx, true);
+        assert!(ctx.global_style().visuals.dark_mode && ctx.global_style().visuals.panel_fill == STUDIO.panel);
+        set_studio(false);
+        assert_eq!(tokens(true).panel, DARK.panel);
+    }
 
     #[test]
     fn both_themes_apply_and_the_renderer_colours_match_the_view() {

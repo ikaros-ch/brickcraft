@@ -524,7 +524,7 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let labels: Vec<String> = col.iter().map(|it| this.small_label(it)).collect();
                             let menu = col.iter().any(|it| matches!(it, SelectMode | GridSize | Orientation));
-                            let w = labels.iter().map(|l| text_width(ui, l, 12.0)).fold(70.0, f32::max) + 18.0 + if menu { 14.0 } else { 0.0 };
+                            let w = labels.iter().map(|l| text_width(ui, l, 12.0)).fold(if menu { 40.0 } else { 70.0 }, f32::max) + 18.0 + if menu { 14.0 } else { 0.0 };
                             for (it, label) in col.iter().zip(labels) {
                                 this.small_item(ui, &ctx, it, &label, w);
                             }
@@ -754,8 +754,9 @@ impl App {
                 let l = if short.is_empty() { c.map_or(*h, |c| c.label) } else { short };
                 crate::i18n::t(l).trim_end_matches('…').to_string()
             }
-            SelectMode => format!("{}: {}", crate::i18n::t("Select"), self.tools.select_mode.label()),
-            GridSize => format!("{}: {:?}", crate::i18n::t("Grid size"), self.tools.grid),
+            // Just the value: the tooltip names what it is, and the ribbon stays narrow.
+            SelectMode => crate::i18n::t(self.tools.select_mode.label()).to_string(),
+            GridSize => format!("{:?}", self.tools.grid),
             Orientation => crate::i18n::t("Camera orientation").to_string(),
             _ => String::new(),
         }
@@ -774,7 +775,7 @@ impl App {
                 }
             }
             SelectMode => {
-                let r = small_menu_button(ui, label, w, "Select mode");
+                let r = small_menu_button(ui, label, w, "Select mode: how a click picks parts");
                 egui::Popup::menu(&r).show(|ui| {
                     for m in SelectMode::ALL {
                         ui.selectable_value(&mut self.tools.select_mode, m, m.label());

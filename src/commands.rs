@@ -853,13 +853,17 @@ impl App {
                 0 => {
                     ui.horizontal(|ui| {
                         ui.label(crate::i18n::t("Theme"));
-                        let before = self.dark;
-                        ui.selectable_value(&mut self.dark, true, crate::i18n::t("Dark"));
-                        ui.selectable_value(&mut self.dark, false, crate::i18n::t("Light"));
-                        if before != self.dark {
+                        let before = if !self.dark { "light" } else if crate::look::is_studio() { "studio" } else { "dark" };
+                        let mut choice = before;
+                        ui.selectable_value(&mut choice, "dark", crate::i18n::t("Dark"));
+                        ui.selectable_value(&mut choice, "studio", "Studio").on_hover_text("The neutral greys BrickCraft had before 5.0.0");
+                        ui.selectable_value(&mut choice, "light", crate::i18n::t("Light"));
+                        if before != choice {
+                            self.dark = choice != "light";
+                            crate::look::set_studio(choice == "studio");
                             apply_theme(ui.ctx(), self.dark);
                             let mut s = load_settings();
-                            s["theme"] = serde_json::Value::String(if self.dark { "dark" } else { "light" }.into());
+                            s["theme"] = serde_json::Value::String(choice.into());
                             save_settings(&s);
                             self.thumbs.clear();
                             self.mesh_dirty = true;

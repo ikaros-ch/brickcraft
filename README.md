@@ -49,6 +49,13 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 4.3.4
+
+- **Work plane at the lowest point of the build:** the grid now sits under the lowest brick, and new parts land on it.
+- **Start animation** is a little slower and fades as one piece, with no white square.
+- **Chat with OpenCode works again** with its free models (they are listed first). Switching to another program starts a fresh chat, and Claude Code errors now say what went wrong.
+- **Export and import palettes and custom parts** (`.bcpack.json`) from File > Export As / Import, for the Android companion app.
+
 ## What's new in 4.3.3
 
 - **Part palette:** drag the bar under the category list to make it taller or shorter. The categories sit in columns when the bar is wide enough.

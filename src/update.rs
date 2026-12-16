@@ -158,12 +158,46 @@ pub fn replace(exe: &Path, new: &Path) -> Result<(), String> {
     if old.exists() && std::fs::remove_file(&old).is_err() {
         old = dir.join(format!("brickcraft-old-{}.exe", std::process::id()));
     }
-    std::fs::rename(exe, &old).map_err(|e| format!("couldn't move the old program aside: {e}"))?;
+    if let Err(e) = std::fs::rename(exe, &old) {
+        // Access denied (a program in Program Files, say): ask Windows for administrator rights.
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            return replace_as_admin(exe, &old, new);
+        }
+        return Err(format!("couldn't move the old program aside: {e}"));
+    }
     if let Err(e) = std::fs::copy(new, exe) {
         let _ = std::fs::rename(&old, exe);
         return Err(format!("couldn't put the new program in place: {e}"));
     }
     Ok(())
+}
+
+/// PowerShell text that moves `exe` to `old` and copies `new` in its place; paths are single-quoted.
+fn admin_script(exe: &Path, old: &Path, new: &Path) -> String {
+    let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+    format!("$ErrorActionPreference = 'Stop'\nMove-Item -LiteralPath {} -Destination {} -Force\nCopy-Item -LiteralPath {} -Destination {} -Force\n", q(exe), q(old), q(new), q(exe))
+}
+
+/// The same swap, run by an elevated PowerShell: Windows shows its permission prompt first.
+fn replace_as_admin(exe: &Path, old: &Path, new: &Path) -> Result<(), String> {
+    let script = std::env::temp_dir().join(format!("brickcraft-update-{}.ps1", std::process::id()));
+    std::fs::write(&script, admin_script(exe, old, new)).map_err(|e| e.to_string())?;
+    let launch = format!("try {{ Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"' }} catch {{ exit 3 }}", script.display().to_string().replace('\'', "''"));
+    let mut c = Command::new("powershell");
+    c.args(["-NoProfile", "-Command", &launch]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    let status = c.status().map_err(|e| format!("couldn't ask for administrator rights: {e}"));
+    let _ = std::fs::remove_file(&script);
+    if !status?.success() {
+        return Err("the update needs administrator rights and they weren't given".into());
+    }
+    // The elevated script gives no word back: look at the result.
+    if old.exists() && std::fs::metadata(exe).map(|m| m.len()).ok() == std::fs::metadata(new).map(|m| m.len()).ok() {
+        Ok(())
+    } else {
+        Err("the update didn't install, even with administrator rights".into())
+    }
 }
 
 /// Download and install a newer release; returns the version now installed.
@@ -378,6 +412,13 @@ mod tests {
         assert!(!newer("0.3.2", "0.3.3"));
         assert!(newer("1.0", "0.9.9"));
         assert!(newer("v0.3.10.1", "0.3.10") && !newer("v0.3.10.1", "0.3.10+1") && newer("0.3.11", "0.3.10+1"));
+    }
+
+    #[test]
+    fn admin_script_quotes_paths() {
+        let s = admin_script(Path::new(r"C:\Program Files\Brick's\brickcraft.exe"), Path::new(r"C:\x\old.exe"), Path::new(r"C:\t\new.exe"));
+        assert!(s.contains(r"Move-Item -LiteralPath 'C:\Program Files\Brick''s\brickcraft.exe' -Destination 'C:\x\old.exe' -Force"));
+        assert!(s.contains(r"Copy-Item -LiteralPath 'C:\t\new.exe' -Destination 'C:\Program Files\Brick''s\brickcraft.exe' -Force"));
     }
 
     #[test]

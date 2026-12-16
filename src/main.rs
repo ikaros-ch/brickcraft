@@ -1,5 +1,9 @@
 //! BrickCraft: an open-source common-bricks CAD and building-instructions editor.
 
+// A Windows program, not a console one: no cmd window opens behind it. The text modes
+// (--self-test, --headless, --mcp ...) still print: see `attach_console`.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod b64;
 mod builtin;
 mod cartoon;
@@ -2359,7 +2363,36 @@ fn icon_data() -> egui::IconData {
     egui::IconData { rgba: img.into_raw(), width, height }
 }
 
+/// A Windows program has no console of its own. When it was started from a terminal, write to
+/// that terminal; when its output is redirected (a pipe, a file) the handles are already there.
+#[cfg(windows)]
+fn attach_console() {
+    use std::os::windows::io::IntoRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+        fn GetStdHandle(which: u32) -> isize;
+        fn SetStdHandle(which: u32, handle: isize) -> i32;
+    }
+    // ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE.
+    unsafe {
+        if AttachConsole(u32::MAX) == 0 {
+            return;
+        }
+        for which in [-11i32 as u32, -12i32 as u32] {
+            let h = GetStdHandle(which);
+            if h == 0 || h == -1 {
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+                    SetStdHandle(which, f.into_raw_handle() as isize);
+                }
+            }
+        }
+    }
+}
+
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    attach_console();
     let args: Vec<String> = std::env::args().collect();
     // BrickCraft-Setup.exe / --setup, --install, --download-library, --uninstall.
     i18n::load();

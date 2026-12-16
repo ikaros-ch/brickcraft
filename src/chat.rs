@@ -762,7 +762,12 @@ impl Chat {
             let pid = r.pid.load(Ordering::SeqCst);
             if pid != 0 {
                 #[cfg(windows)]
-                let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                {
+                    let mut kill = Command::new("taskkill");
+                    kill.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
+                    hide_window(&mut kill);
+                    let _ = kill.spawn();
+                }
                 #[cfg(not(windows))]
                 let _ = Command::new("kill").arg(pid.to_string()).spawn();
             }

@@ -8,6 +8,7 @@ mod clutch;
 mod colorcheck;
 mod commands;
 mod creator;
+mod exchange;
 mod export;
 mod designer;
 mod editor;

@@ -142,6 +142,8 @@ pub fn tool_list() -> Vec<Value> {
         tool("palette_parts", "One palette's tiles under Studio's headings: tab shapes (default; Studio's Shapes categories with sub categories) or bl (BrickLink categories). category limits it to one heading, search filters by name or number. Each tile: part, description, colour and quantity (set palettes), sub category. limit = tiles per heading (default 200).", json!({ "palette": { "type": "string" }, "tab": { "type": "string", "enum": ["shapes", "bl"] }, "category": { "type": "string" }, "search": { "type": "string" }, "limit": { "type": "integer" } }), &[]),
         tool("palette_folder_add", "Add parts (default: the selected ones) to a palette folder, made when new.", json!({ "folder": { "type": "string" }, "parts": { "type": "array", "items": { "type": "string" } } }), &["folder"]),
         tool("palette_folder_remove", "Remove a part from a palette folder, or the whole folder when no part is given.", json!({ "folder": { "type": "string" }, "part": { "type": "string" } }), &["folder"]),
+        tool("exchange_import", "File > Import > Palettes and custom parts: read a *.bcpack.json (format brickcraft-exchange). Each palette becomes a palette folder, replacing a folder of the same name (any case); each customPart is written to the custom parts folder so it can be placed.", json!({ "path": { "type": "string" } }), &["path"]),
+        tool("exchange_export", "File > Export As > Palettes and custom parts: write a *.bcpack.json with the named palette folders (default all) and custom part files (default all).", json!({ "path": { "type": "string" }, "palettes": { "type": "array", "items": { "type": "string" } }, "custom_parts": { "type": "array", "items": { "type": "string" } } }), &["path"]),
         tool("creator_new", "Brick Creator: start a new, empty part design.", json!({}), &[]),
         tool("creator_open", "Brick Creator: open a .part file (Brick Creator's or PartDesigner's).", json!({ "path": { "type": "string" } }), &["path"]),
         tool("creator_add_brick", "Brick Creator: draw a brick, plate or tile w x d studs, h_plates high (3 = brick, 1 = plate), with studs on top and tubes below. x, z = its corner in studs (default: centred); y = its bottom in plates.", json!({ "w": { "type": "integer" }, "d": { "type": "integer" }, "h_plates": { "type": "number" }, "type": { "type": "string", "enum": ["brick", "plate", "tile"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["w", "d"]),
@@ -846,6 +848,11 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             };
             let n = ed.add_to_folder(&folder, &parts)?;
             ok(json!({ "folder": folder, "added": n }))
+        }
+        "exchange_import" => ok(json!({ "result": ed.exchange_import(Path::new(need(a, "path")?))? })),
+        "exchange_export" => {
+            let list = |k: &str| a.get(k).and_then(Value::as_array).map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
+            ok(json!({ "result": ed.exchange_export(Path::new(need(a, "path")?), list("palettes").as_deref(), list("custom_parts").as_deref())? }))
         }
         "palette_folder_remove" => {
             let folder = need(a, "folder")?.to_string();

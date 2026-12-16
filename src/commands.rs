@@ -59,6 +59,8 @@ pub const WINDOW_ONLY: &[(&str, &str)] = &[
     ("HandleExportAsWantedListXML", "export"),
     ("bc:ExportStl", "export"),
     ("bc:ExportPdf", "export"),
+    ("bc:ImportExchange", "exchange_import"),
+    ("bc:ExportExchange", "exchange_export"),
     ("HandleRenderImage_Eyesight", "render_view"),
     ("HandleModelInfo", "model_info"),
     ("HandleExit", "window"),
@@ -121,6 +123,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("File/Import", "Model into this one…", "HandleImportModel", "", Partial, "Adds the main model's parts at the current step; multi-part files are opened instead"),
     c("File/Import", "3D model (OBJ, STL) as bricks…", "HandleImport3DModel", "", Partial, "Studio's sculpture: same grid, walls, base, bricks, colours and steps; bricks are merged by BrickCraft's own rule"),
     c("File/Import", "Picture as mosaic…", "HandleImportMosaic", "", Partial, "Opens the Mosaic tool: flat mosaics from a picture"),
+    c("File/Import", "Palettes and custom parts (.bcpack.json)…", "bc:ImportExchange", "", Done, "Palette folders of the same name are replaced"),
     c("File/Import", "LEGO set by number…", "HandleImportLEGOSet", "", Online, ""),
     c("File/Export As", "LDraw (.ldr, .mpd)…", "HandleExportAsLDraw", "", Done, ""),
     c("File/Export As", "LDD (.lxf)…", "HandleExportAsLxf", "", Done, "Writes LXFML the way Studio does; submodels are flattened"),
@@ -132,6 +135,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("File/Export As", "Parts list (.csv)…", "HandleExportAsCSV", "", Done, ""),
     c("File/Export As", "BrickLink wanted list (.xml)…", "HandleExportAsWantedListXML", "", Done, ""),
     c("File/Export As", "3D print (.stl)…", "bc:ExportStl", "", Done, "A BrickCraft extra"),
+    c("File/Export As", "Palettes and custom parts (.bcpack.json)…", "bc:ExportExchange", "", Done, "Every palette folder and custom part, for the Android companion"),
     c("File/Export As", "Sketchfab…", "HandleExportToSketchFab", "", Online, ""),
     c("File/Export As", "Sketchfab (model only)…", "ExportModelToSketchfab", "", Online, ""),
     c("File", "Render Image…", "HandleRenderImage_Eyesight", "", Done, "Photo-real path-traced render like the original's (quality Draft to Ultra, image sizes to 4K, studio / daylight / dark lighting, surroundings, colour or transparent background, floor shadow, depth of field, denoise, exposure, live progress, on the graphics card when there is one), turntable and build-step animations as GIF and PNG frames, parts that give off light (right-click > Emit Light), plus a quick PNG of the view"),
@@ -516,6 +520,16 @@ impl App {
                 self.open_render_window();
             }
             "bc:ExportPdf" => self.export_pdf(),
+            "bc:ImportExchange" => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("BrickCraft exchange", &["json"]).pick_file() {
+                    self.ed.status = self.ed.exchange_import(&p).unwrap_or_else(|e| format!("Import failed: {e}"));
+                }
+            }
+            "bc:ExportExchange" => {
+                if let Some(p) = rfd::FileDialog::new().set_file_name("brickcraft.bcpack.json").add_filter("BrickCraft exchange", &["json"]).save_file() {
+                    self.ed.status = self.ed.exchange_export(&p, None, None).unwrap_or_else(|e| format!("Export failed: {e}"));
+                }
+            }
             "HandleExit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "HandlePreferences" => self.view.prefs = true,
             "HandleModelInfo" => self.features.show_stats = true,

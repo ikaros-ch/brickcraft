@@ -591,13 +591,13 @@ impl crate::App {
                         0 => "Automatic (the best one)".to_string(),
                         k => cards.get(k as usize - 1).cloned().unwrap_or_else(|| "Automatic (the best one)".into()),
                     };
-                    egui::ComboBox::from_id_salt("render-card").width(200.0).selected_text(shown).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("render-card").width(176.0).selected_text(shown).show_ui(ui, |ui| {
                         ui.selectable_value(&mut r.set.gpu_index, 0, "Automatic (the best one)");
                         for (k, name) in cards.iter().enumerate() {
                             ui.selectable_value(&mut r.set.gpu_index, k as u32 + 1, name);
                         }
                     });
-                    if ui.small_button("Look again").on_hover_text("Search for graphics cards again").clicked() {
+                    if ui.small_button("Rescan").on_hover_text("Search for graphics cards again").clicked() {
                         r.cards = None;
                     }
                 });

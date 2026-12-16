@@ -40,7 +40,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("3D model (OBJ, STL) as bricks…", "Τρισδιάστατο μοντέλο (OBJ, STL) σε τουβλάκια…"), ("Picture as mosaic…", "Εικόνα ως μωσαϊκό…"),
     ("POV-Ray scene (.pov)…", "Σκηνή POV-Ray (.pov)…"), ("Mosaic…", "Μωσαϊκό…"), ("Parts list (.csv)…", "Λίστα κομματιών (.csv)…"),
     ("BrickLink wanted list (.xml)…", "Λίστα επιθυμιών BrickLink (.xml)…"), ("3D print (.stl)…", "Για τρισδιάστατη εκτύπωση (.stl)…"),
-    ("Render Image…", "Απόδοση εικόνας…"), ("Export instructions as PDF…", "Εξαγωγή οδηγιών σε PDF…"), ("Open example model", "Άνοιγμα παραδείγματος"), ("Exit", "Έξοδος"),
+    ("Export instructions as PDF…", "Εξαγωγή οδηγιών σε PDF…"), ("Open example model", "Άνοιγμα παραδείγματος"), ("Exit", "Έξοδος"),
     ("Undo", "Αναίρεση"), ("Redo", "Επανάληψη"), ("Cut", "Αποκοπή"), ("Copy", "Αντιγραφή"), ("Paste", "Επικόλληση"), ("Delete", "Διαγραφή"),
     ("Select All", "Επιλογή όλων"), ("Invert Selection", "Αντιστροφή επιλογής"), ("Settings…", "Ρυθμίσεις…"),
     ("Add Step", "Προσθήκη βήματος"), ("Remove Step", "Αφαίρεση βήματος"), ("Merge Step", "Συγχώνευση βήματος"), ("Flip Steps", "Αντιμετάθεση βημάτων"),
@@ -67,7 +67,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("About BrickCraft", "Σχετικά με το BrickCraft"),
     // Toolbar
     ("Select", "Επιλογή"), ("Hinge", "Άρθρωση"), ("Move", "Μετακίνηση"), ("Clone", "Κλώνος"), ("Connect", "Σύνδεση"), ("Collision", "Σύγκρουση"),
-    ("Snap", "Κούμπωμα"), ("Grid", "Πλέγμα"), ("Render", "Απόδοση"), ("Stability", "Σταθερότητα"), ("Instruction", "Οδηγίες"), ("Mosaic", "Μωσαϊκό"), ("Measure", "Μέτρηση"),
+    ("Snap", "Κούμπωμα"), ("Grid", "Πλέγμα"), ("Stability", "Σταθερότητα"), ("Instruction", "Οδηγίες"), ("Mosaic", "Μωσαϊκό"), ("Measure", "Μέτρηση"),
     // Tabs and panels
     ("Build", "Χτίσιμο"), ("Instructions", "Οδηγίες"), ("Brick Creator", "Σχεδιαστής κομματιών"),
     ("INSERT", "ΕΙΣΑΓΩΓΗ"), ("REPLACE", "ΑΝΤΙΚΑΤΑΣΤΑΣΗ"), ("Shapes", "Σχήματα"), ("BL Categories", "Κατηγορίες BL"), ("Colors", "Χρώματα"),
@@ -89,10 +89,10 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Install updates automatically (used from the next start)", "Αυτόματη εγκατάσταση ενημερώσεων (από την επόμενη εκκίνηση)"), ("Check now", "Έλεγχος τώρα"),
     ("Start the AI assistant (MCP) server when BrickCraft opens", "Εκκίνηση του διακομιστή βοηθών AI (MCP) όταν ανοίγει το BrickCraft"), ("Connect an assistant…", "Σύνδεση βοηθού…"),
     // Render window
-    ("Render Image", "Απόδοση εικόνας"), ("PREVIEW", "ΠΡΟΕΠΙΣΚΟΠΗΣΗ"), ("Camera", "Κάμερα"), ("Move model", "Μετακίνηση μοντέλου"), ("Pick focus", "Επιλογή εστίασης"),
-    ("PHOTOREAL", "ΡΕΑΛΙΣΤΙΚΗ"), ("ANIMATION", "ΚΙΝΟΥΜΕΝΗ"), ("RENDER QUALITY", "ΠΟΙΟΤΗΤΑ"), ("BACKGROUND & LIGHT", "ΦΟΝΤΟ & ΦΩΣ"), ("SURROUNDINGS", "ΠΕΡΙΒΑΛΛΟΝ"),
+    ("PREVIEW", "ΠΡΟΕΠΙΣΚΟΠΗΣΗ"), ("Camera", "Κάμερα"), ("Move model", "Μετακίνηση μοντέλου"), ("Pick focus", "Επιλογή εστίασης"),
+    ("PHOTOREAL", "ΡΕΑΛΙΣΤΙΚΗ"), ("ANIMATION", "ΚΙΝΟΥΜΕΝΗ"), ("BACKGROUND & LIGHT", "ΦΟΝΤΟ & ΦΩΣ"), ("SURROUNDINGS", "ΠΕΡΙΒΑΛΛΟΝ"),
     ("MODELS IN THE SCENE", "ΜΟΝΤΕΛΑ ΣΤΗ ΣΚΗΝΗ"), ("DEVICE", "ΣΥΣΚΕΥΗ"), ("CAMERA SETUP", "ΡΥΘΜΙΣΗ ΚΑΜΕΡΑΣ"), ("DEPTH OF FIELD", "ΒΑΘΟΣ ΠΕΔΙΟΥ"),
-    ("FORMAT", "ΜΟΡΦΗ"), ("Quick picture…", "Γρήγορη εικόνα…"), ("Render Animation", "Απόδοση κίνησης"), ("Image size", "Μέγεθος εικόνας"),
+    ("FORMAT", "ΜΟΡΦΗ"), ("Quick picture…", "Γρήγορη εικόνα…"), ("Image size", "Μέγεθος εικόνας"),
     ("Search commands", "Αναζήτηση εντολών"),
     ("No command found", "Δεν βρέθηκε εντολή"),
     ("Workspace", "Χώρος εργασίας"),
@@ -127,7 +127,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Fit", "Προσαρμογή"),
     ("AI Assist", "Βοήθεια AI"),
     ("Assistant", "Βοηθός"),
-    ("Chat", "Συνομιλία"),
+    ("Chat", "Συνομιλία"),
+    ("RENDER QUALITY", "ΠΟΙΟΤΗΤΑ"),
 ];
 
 #[cfg(test)]

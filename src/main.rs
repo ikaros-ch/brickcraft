@@ -98,6 +98,8 @@ pub struct App {
     scans: Vec<mpsc::Receiver<(Vec<Entry>, bool)>>,
     /// How many parts each open group shows (grows with "Show more").
     cat_limit: HashMap<String, usize>,
+    /// Height of the palette's category list; the bar under it is dragged to change it.
+    cat_h: f32,
     search: String,
     /// The palette's chosen palette, tab and category (Studio's layout).
     pub pal: PalView,
@@ -375,6 +377,7 @@ impl App {
             gpu: None,
             scans,
             cat_limit: HashMap::new(),
+            cat_h: 170.0,
             search: String::new(),
             pal: PalView { name: studiopal::MAIN.into(), ..Default::default() },
             thumbs: HashMap::new(),
@@ -921,7 +924,14 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         self.category_list(ui, &ctx, &groups);
-        ui.separator();
+        // A bar to drag: the category list gets taller or shorter, the tiles below the rest.
+        let (bar, resp) = ui.allocate_exact_size(EVec2::new(ui.available_width(), 8.0), Sense::drag());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Drag to resize");
+        if resp.dragged() {
+            self.cat_h = (self.cat_h + resp.drag_delta().y).clamp(40.0, 700.0);
+        }
+        let c = if resp.hovered() || resp.dragged() { ui.visuals().widgets.active.bg_stroke.color } else { ui.visuals().widgets.noninteractive.bg_stroke.color };
+        ui.painter().hline(bar.x_range(), bar.center().y, egui::Stroke::new(if resp.hovered() || resp.dragged() { 2.0 } else { 1.0 }, c));
         // The button first, from the right; the search box takes what is left, whatever the
         // button's word is in the chosen language.
         ui.allocate_ui_with_layout(EVec2::new(ui.available_width(), 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -971,28 +981,38 @@ impl App {
         let text = ui.visuals().text_color();
         let accent = ui.visuals().selection.bg_fill;
         let hover = ui.visuals().widgets.hovered.weak_bg_fill;
-        egui::ScrollArea::vertical().id_salt("palette-cats").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for g in groups {
-                let has_subs = g.subs.len() > 1 || g.subs.first().is_some_and(|s| s.0 != g.name);
-                let open = has_subs && self.pal.open.contains(&g.name);
-                let first = g.items.first().map(|i| i.0.part.clone());
-                if let Some(c) = self.category_row(ui, ctx, 0.0, &g.name, first.as_deref(), self.pal.cat.as_ref().is_some_and(|c| c.0 == g.name && c.1.is_none()), has_subs.then_some(open), (text, accent, hover)) {
-                    match c {
-                        RowClick::Arrow if open => {
-                            self.pal.open.remove(&g.name);
+        // As many columns as fit; sub categories open full width under their row of cells.
+        let cols = ((ui.available_width() / 150.0) as usize).max(1);
+        let h = self.cat_h;
+        egui::ScrollArea::vertical().id_salt("palette-cats").max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = EVec2::new(2.0, 0.0);
+            let cell = ((ui.available_width() - 2.0 * (cols - 1) as f32) / cols as f32).floor();
+            for chunk in groups.chunks(cols) {
+                ui.horizontal(|ui| {
+                    for g in chunk {
+                        let has_subs = g.subs.len() > 1 || g.subs.first().is_some_and(|s| s.0 != g.name);
+                        let open = has_subs && self.pal.open.contains(&g.name);
+                        let first = g.items.first().map(|i| i.0.part.clone());
+                        if let Some(c) = self.category_row(ui, ctx, cell, 0.0, &g.name, first.as_deref(), self.pal.cat.as_ref().is_some_and(|c| c.0 == g.name && c.1.is_none()), has_subs.then_some(open), (text, accent, hover)) {
+                            match c {
+                                RowClick::Arrow if open => {
+                                    self.pal.open.remove(&g.name);
+                                }
+                                RowClick::Arrow => {
+                                    self.pal.open.insert(g.name.clone());
+                                }
+                                RowClick::Row => self.pal.cat = if self.pal.cat.as_ref().is_some_and(|c| c.0 == g.name && c.1.is_none()) { None } else { Some((g.name.clone(), None)) },
+                            }
                         }
-                        RowClick::Arrow => {
-                            self.pal.open.insert(g.name.clone());
-                        }
-                        RowClick::Row => self.pal.cat = if self.pal.cat.as_ref().is_some_and(|c| c.0 == g.name && c.1.is_none()) { None } else { Some((g.name.clone(), None)) },
                     }
-                }
-                if open {
+                });
+                let opened: Vec<&studiopal::Group> = chunk.iter().filter(|g| self.pal.open.contains(&g.name) && (g.subs.len() > 1 || g.subs.first().is_some_and(|s| s.0 != g.name))).collect();
+                for g in opened {
                     for (s, _, _) in &g.subs {
                         let first = g.items.iter().find(|i| &i.1 == s).map(|i| i.0.part.clone());
                         let me = Some((g.name.clone(), Some(s.clone())));
-                        if self.category_row(ui, ctx, 18.0, s, first.as_deref(), self.pal.cat == me, None, (text, accent, hover)).is_some() {
+                        let w = ui.available_width();
+                        if self.category_row(ui, ctx, w, 18.0, s, first.as_deref(), self.pal.cat == me, None, (text, accent, hover)).is_some() {
                             self.pal.cat = if self.pal.cat == me { None } else { me };
                         }
                     }
@@ -1003,8 +1023,8 @@ impl App {
 
     /// One row of the category list; `arrow` is Some(open) when it has sub categories.
     #[allow(clippy::too_many_arguments)]
-    fn category_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, indent: f32, name: &str, icon: Option<&str>, selected: bool, arrow: Option<bool>, (text, accent, hover): (Color32, Color32, Color32)) -> Option<RowClick> {
-        let (rect, resp) = ui.allocate_exact_size(EVec2::new(ui.available_width(), 26.0), Sense::click());
+    fn category_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, width: f32, indent: f32, name: &str, icon: Option<&str>, selected: bool, arrow: Option<bool>, (text, accent, hover): (Color32, Color32, Color32)) -> Option<RowClick> {
+        let (rect, resp) = ui.allocate_exact_size(EVec2::new(width, 26.0), Sense::click());
         if !ui.is_rect_visible(rect) {
             return None;
         }

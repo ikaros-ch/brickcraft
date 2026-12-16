@@ -37,6 +37,7 @@ mod tools;
 mod tutorial;
 mod i18n;
 mod icons;
+mod look;
 mod sets;
 mod setup;
 mod update;
@@ -53,8 +54,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 
 pub const APP_NAME: &str = "BrickCraft";
-const BG: [f32; 3] = [0.93, 0.94, 0.96];
-const BG_DARK: [f32; 3] = [0.165, 0.172, 0.188];
 pub const STUD: f32 = 20.0;
 pub const PLATE: f32 = 8.0;
 pub const BRICK: f32 = 24.0;
@@ -314,30 +313,9 @@ fn spawn_scan(ctx: &egui::Context, root: PathBuf, custom: bool) -> mpsc::Receive
     rx
 }
 
-/// Dark theme close to Studio's look: near-black panels, light grey text, one blue accent.
+/// The theme (see look.rs).
 pub fn apply_theme(ctx: &egui::Context, dark: bool) {
-    if !dark {
-        ctx.set_visuals(egui::Visuals::light());
-        return;
-    }
-    let mut v = egui::Visuals::dark();
-    let accent = Color32::from_rgb(47, 133, 255);
-    v.panel_fill = Color32::from_rgb(30, 31, 34);
-    v.window_fill = Color32::from_rgb(36, 37, 41);
-    v.extreme_bg_color = Color32::from_rgb(22, 23, 25);
-    v.faint_bg_color = Color32::from_rgb(40, 41, 45);
-    v.override_text_color = Some(Color32::from_rgb(212, 214, 218));
-    v.selection.bg_fill = accent;
-    v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = Color32::from_rgb(110, 170, 255);
-    v.widgets.noninteractive.bg_fill = Color32::from_rgb(30, 31, 34);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 45, 50);
-    v.widgets.inactive.bg_fill = Color32::from_rgb(44, 45, 50);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(58, 60, 66);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(58, 60, 66);
-    v.widgets.active.weak_bg_fill = accent;
-    v.widgets.active.bg_fill = accent;
-    ctx.set_visuals(v);
+    look::apply(ctx, dark);
 }
 
 fn rgba(c: Colour) -> Color32 {
@@ -351,6 +329,7 @@ impl App {
         let settings = load_settings();
         let dark = settings.get("theme").and_then(|v| v.as_str()) != Some("light");
         let mcp_port = settings.get("mcp_port").and_then(|v| v.as_u64()).filter(|p| (1024..=65535).contains(p)).unwrap_or(8765) as u16;
+        look::install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, dark);
         let configured = settings.get("ldraw").and_then(|v| v.as_str()).map(PathBuf::from);
         let configured_custom = settings.get("custom_parts").and_then(|v| v.as_str()).map(PathBuf::from);
@@ -591,7 +570,7 @@ impl App {
                 let mut mesh = render::build_mesh(&mut self.lib, &items, true);
                 self.ground_y = mesh.bbox.map_or(0.0, |b| b.max.y);
                 if self.view.ground {
-                    render::add_ground_grid(&mut mesh, 24, self.ground_y, if self.dark { [0.27, 0.28, 0.31, 1.0] } else { [0.78, 0.80, 0.84, 1.0] });
+                    render::add_ground_grid(&mut mesh, 24, self.ground_y, look::grid_rgba(self.dark));
                 }
                 self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload(rs, &mesh);
                 self.mesh_dirty = false;
@@ -604,7 +583,7 @@ impl App {
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
             let vp = self.cam.view_proj(self.aspect());
             let gpu = self.gpu.get_or_insert_with(|| Gpu::new(rs));
-            let id = gpu.render(rs, size, vp, if self.dark { BG_DARK } else { BG });
+            let id = gpu.render(rs, size, vp, look::viewport_rgb(self.dark));
             ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.draw_reference_images(ui, rect);
@@ -1629,7 +1608,7 @@ impl App {
             }
             let ppp = ui.ctx().pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
-            let id = gpu.render(rs, size, cam.view_proj(aspect), if self.dark { BG_DARK } else { BG });
+            let id = gpu.render(rs, size, cam.view_proj(aspect), look::viewport_rgb(self.dark));
             ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         let text = ui.visuals().text_color();

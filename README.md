@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" alt="Brickcraft logo" width="200"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/wordmark.png"><img src="assets/wordmark-dark.png" alt="BrickCraft" width="520"></picture></p>
 
 # Brickcraft
 

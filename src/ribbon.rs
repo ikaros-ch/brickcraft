@@ -213,7 +213,12 @@ const GROUP_H: f32 = 84.0;
 const SMALL_H: f32 = 22.0;
 
 /// A big button: an icon over its label. `on` highlights it.
-fn big_button(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, enabled: bool, tip: &str) -> egui::Response {
+pub(crate) fn big_button(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, enabled: bool, tip: &str) -> egui::Response {
+    big_button_with(ui, label, on, enabled, tip, |p, r, ink| paint_icon(p, r, icon, ink))
+}
+
+/// A big button whose picture is drawn by `paint` (into the given box, in the given ink).
+pub(crate) fn big_button_with(ui: &mut egui::Ui, label: &str, on: bool, enabled: bool, tip: &str, paint: impl FnOnce(&egui::Painter, Rect, Color32)) -> egui::Response {
     let t = look::current(ui.ctx());
     let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(11.5), t.text);
     let w = (galley.size().x + 14.0).max(52.0);
@@ -225,7 +230,7 @@ fn big_button(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, enabled: boo
         ui.painter().rect_filled(rect, 6.0, t.hover);
     }
     let ink = if !enabled { t.text_dim.gamma_multiply(0.6) } else if on { t.selected_ink } else { t.text };
-    paint_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 21.0), Vec2::splat(32.0)), icon, ink);
+    paint(ui.painter(), Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 21.0), Vec2::splat(32.0)), ink);
     ui.painter().text(Pos2::new(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), ink);
     if tip.is_empty() {
         resp
@@ -235,7 +240,7 @@ fn big_button(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, enabled: boo
 }
 
 /// A small text button for a ribbon column.
-fn small_button(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool, tip: &str) -> egui::Response {
+pub(crate) fn small_button(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool, tip: &str) -> egui::Response {
     let t = look::current(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, SMALL_H), if enabled { Sense::click() } else { Sense::hover() });
     if resp.hovered() && enabled {
@@ -250,7 +255,7 @@ fn small_button(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool, tip: 
     }
 }
 
-fn text_width(ui: &egui::Ui, s: &str, size: f32) -> f32 {
+pub(crate) fn text_width(ui: &egui::Ui, s: &str, size: f32) -> f32 {
     ui.painter().layout_no_wrap(s.to_string(), FontId::proportional(size), Color32::WHITE).size().x
 }
 
@@ -282,8 +287,8 @@ impl App {
             ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(22.0)));
             ui.label(egui::RichText::new(crate::APP_NAME).strong().size(14.0));
             ui.add_space(6.0);
-            let file = ui.menu_button(egui::RichText::new(crate::i18n::t("File")).size(13.0), |ui| self.menu_items(ui, "File"));
-            let _ = file;
+            let creator = self.mode == Mode::Creator;
+            ui.menu_button(egui::RichText::new(crate::i18n::t("File")).size(13.0), |ui| if creator { self.cr_file_menu(ui) } else { self.menu_items(ui, "File") });
             ui.add_space(2.0);
             let icon_btn = |ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool| -> bool {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -294,19 +299,31 @@ impl App {
                 resp.on_hover_text(tip).clicked() && enabled
             };
             if icon_btn(ui, Icon::Save, "Save (Ctrl+S)", true) {
-                self.run_command(&ctx, "HandleSaveModel");
+                if creator {
+                    self.cr_save_pub(false);
+                } else {
+                    self.run_command(&ctx, "HandleSaveModel");
+                }
             }
-            let (can_undo, can_redo) = (self.cmd_enabled("HandleUndo"), self.cmd_enabled("HandleRedo"));
+            let (can_undo, can_redo) = if creator { (true, true) } else { (self.cmd_enabled("HandleUndo"), self.cmd_enabled("HandleRedo")) };
             if icon_btn(ui, Icon::Undo, "Undo (Ctrl+Z)", can_undo) {
-                self.run_command(&ctx, "HandleUndo");
+                if creator {
+                    self.creator.undo();
+                } else {
+                    self.run_command(&ctx, "HandleUndo");
+                }
             }
             if icon_btn(ui, Icon::Redo, "Redo (Ctrl+Y)", can_redo) {
-                self.run_command(&ctx, "HandleRedo");
+                if creator {
+                    self.creator.redo();
+                } else {
+                    self.run_command(&ctx, "HandleRedo");
+                }
             }
             ui.add_space(8.0);
             // The model's name, like a document tab.
-            let name = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.title.clone());
-            let label = format!("{name}{}", if self.dirty { " •" } else { "" });
+            let name = if creator { self.cr_part_name() } else { self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.title.clone()) };
+            let label = format!("{name}{}", if !creator && self.dirty { " •" } else { "" });
             let w = (text_width(ui, &label, 13.0) + 28.0).min(280.0);
             let (tab, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
             ui.painter().rect_filled(tab, 6.0, if t.app_bar.r() < 128 { Color32::from_rgb(48, 53, 64) } else { Color32::from_white_alpha(30) });
@@ -315,13 +332,15 @@ impl App {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let help = ui.menu_button(egui::RichText::new("?").size(15.0).strong(), |ui| self.menu_items(ui, "Help"));
+                let help = ui.menu_button(egui::RichText::new("?").size(15.0).strong(), |ui| if creator { self.cr_help_menu(ui) } else { self.menu_items(ui, "Help") });
                 help.response.on_hover_text("Help");
                 if icon_btn(ui, Icon::Gear, "Settings", true) {
                     self.run_command(&ctx, "HandlePreferences");
                 }
                 ui.add_space(6.0);
-                self.command_search(ui, t);
+                if !creator {
+                    self.command_search(ui, t);
+                }
             });
         });
     }
@@ -386,8 +405,9 @@ impl App {
             Mode::Creator => 2,
         };
         let tabs: &'static [Tab] = if ws == 1 { INSTRUCTIONS } else { BUILD };
+        let tab_names: Vec<&'static str> = if ws == 2 { crate::creator::RIBBON_TABS.to_vec() } else { tabs.iter().map(|t| t.name).collect() };
         self.tools.buttons_drawn = 0;
-        if self.rb.tab[ws] >= tabs.len() {
+        if self.rb.tab[ws] >= tab_names.len() {
             self.rb.tab[ws] = 0;
         }
         ui.horizontal_top(|ui| {
@@ -398,8 +418,8 @@ impl App {
                 // The tab strip.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    for (k, tab) in tabs.iter().enumerate() {
-                        let name = crate::i18n::t(tab.name);
+                    for (k, tab_name) in tab_names.iter().enumerate() {
+                        let name = crate::i18n::t(tab_name);
                         let w = text_width(ui, &name, 13.0) + 24.0;
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TAB_H - 4.0), Sense::click());
                         let on = self.rb.tab[ws] == k;
@@ -415,14 +435,16 @@ impl App {
                     }
                 });
                 // The groups of the chosen tab.
-                let tab = &tabs[self.rb.tab[ws]];
+                let tab = tabs.get(self.rb.tab[ws]);
                 egui::ScrollArea::horizontal().id_salt("ribbon-scroll").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        for (gi, g) in tab.groups.iter().enumerate() {
+                        if ws == 2 {
+                            self.cr_ribbon_tab(ui, self.rb.tab[ws], t);
+                        }
+                        for (gi, g) in tab.map(|t| t.groups).unwrap_or(&[]).iter().filter(|_| ws != 2).enumerate() {
                             if gi > 0 {
-                                let (r, _) = ui.allocate_exact_size(Vec2::new(11.0, GROUP_H - 4.0), Sense::hover());
-                                ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, t.border));
+                                Self::group_rule(ui, t);
                             }
                             self.ribbon_group(ui, g, t);
                         }
@@ -462,10 +484,8 @@ impl App {
 
     fn ribbon_group(&mut self, ui: &mut egui::Ui, g: &'static Group, t: &look::Tokens) {
         let ctx = ui.ctx().clone();
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+        Self::group_box(ui, g.name, t, |ui| {
+            {
                 let mut small: Vec<&'static It> = Vec::new();
                 let flush = |this: &mut App, ui: &mut egui::Ui, small: &mut Vec<&'static It>| {
                     if small.is_empty() {
@@ -496,12 +516,29 @@ impl App {
                     }
                 }
                 flush(self, ui, &mut small);
+            }
+        });
+    }
+
+    /// One ribbon group: its buttons in a row, its name under them.
+    pub(crate) fn group_box(ui: &mut egui::Ui, name: &str, t: &look::Tokens, add: impl FnOnce(&mut egui::Ui)) {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                add(ui);
             });
             ui.add_space(2.0);
             let w = ui.min_rect().width().max(40.0);
             let (r, _) = ui.allocate_exact_size(Vec2::new(w, 14.0), Sense::hover());
-            ui.painter().text(Pos2::new(r.center().x, r.center().y), Align2::CENTER_CENTER, crate::i18n::t(g.name), FontId::proportional(10.5), t.text_dim);
+            ui.painter().text(Pos2::new(r.center().x, r.center().y), Align2::CENTER_CENTER, crate::i18n::t(name), FontId::proportional(10.5), t.text_dim);
         });
+    }
+
+    /// The vertical rule between two groups.
+    pub(crate) fn group_rule(ui: &mut egui::Ui, t: &look::Tokens) {
+        let (r, _) = ui.allocate_exact_size(Vec2::new(11.0, GROUP_H - 4.0), Sense::hover());
+        ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, t.border));
     }
 
     /// The bar under the 3D view: the build steps (first, previous, next, last, new, play), the

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 pub const WALL: f32 = 4.0;
 /// Segments in a round hole (16 puts the square cell's corners on sample angles).
 const SEG: usize = 16;
-const ACCENT: Color32 = Color32::from_rgb(46, 132, 255);
+const ACCENT: Color32 = Color32::from_rgb(58, 136, 238);
 
 // ---------------------------------------------------------------- tool options
 
@@ -1742,7 +1742,7 @@ impl App {
                 let lib = cr.lib.as_mut().unwrap();
                 let mut mesh = render::build_mesh(lib, &items, true);
                 if cr.show_ground {
-                    render::add_ground_grid(&mut mesh, 16, 0.0, if dark { [0.33, 0.35, 0.39, 1.0] } else { [0.74, 0.77, 0.82, 1.0] });
+                    render::add_ground_grid(&mut mesh, 16, 0.0, crate::look::grid_rgba(dark));
                 }
                 gpu.upload(rs, &mesh);
             }
@@ -1750,7 +1750,7 @@ impl App {
             let ppp = ui.ctx().pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
             let vp = cr.cam.view_proj(rect.width() / rect.height().max(1.0));
-            let id = gpu.render(rs, size, vp, if dark { [0.13, 0.14, 0.155] } else { [0.93, 0.94, 0.96] });
+            let id = gpu.render(rs, size, vp, crate::look::viewport_rgb(dark));
             ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.cr_overlays(ui, rect, hover);
@@ -2103,122 +2103,6 @@ impl App {
     }
 
 
-    fn cr_menu(&mut self, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New  (Ctrl+N)").clicked() {
-                    self.cr_new();
-                }
-                if ui.button("Open…  (Ctrl+O)").clicked() {
-                    self.cr_open_dialog();
-                }
-                if ui.button("Save  (Ctrl+S)").clicked() {
-                    self.cr_save(false);
-                }
-                if ui.button("Save As…  (Ctrl+Alt+S)").clicked() {
-                    self.cr_save(true);
-                }
-                ui.separator();
-                if ui.button("Import…").clicked() {
-                    self.creator.show_import = true;
-                }
-                if ui.button("Export to BrickCraft…").clicked() {
-                    self.cr_open_export();
-                }
-                ui.separator();
-                if ui.button("Welcome screen").clicked() {
-                    self.creator.show_welcome = true;
-                }
-                if ui.button("Back to building").clicked() {
-                    self.mode = Mode::Build;
-                }
-            });
-            ui.menu_button("Edit", |ui| {
-                if ui.button("Undo  (Ctrl+Z)").clicked() {
-                    self.creator.undo();
-                }
-                if ui.button("Redo  (Ctrl+Y)").clicked() {
-                    self.creator.redo();
-                }
-                ui.separator();
-                if ui.button("Cut  (Ctrl+X)").clicked() {
-                    self.creator.copy();
-                    self.creator.delete_selection();
-                }
-                if ui.button("Copy  (Ctrl+C)").clicked() {
-                    self.creator.copy();
-                }
-                if ui.button("Duplicate  (Ctrl+D)").clicked() {
-                    self.creator.duplicate();
-                }
-                if ui.button("Paste  (Ctrl+V)").clicked() {
-                    self.creator.paste();
-                }
-                if ui.button("Delete  (Del)").clicked() {
-                    self.creator.delete_selection();
-                }
-                if ui.button("Select all  (Ctrl+A)").clicked() {
-                    self.creator.sel = (0..self.creator.elems.len()).map(|i| (i, Piece::Whole)).collect();
-                    self.creator.mesh_dirty = true;
-                }
-            });
-            ui.menu_button("Model", |ui| {
-                if ui.button("Generate Outlines").clicked() {
-                    self.creator.push_undo();
-                    self.creator.elems.iter_mut().for_each(|e| e.outline = true);
-                    self.creator.changed();
-                }
-                if ui.button("Remove All Outlines").clicked() {
-                    self.creator.push_undo();
-                    self.creator.elems.iter_mut().for_each(|e| e.outline = false);
-                    self.creator.changed();
-                }
-                ui.separator();
-                if ui.button("Mirror left-right").on_hover_text("Create a horizontal mirror part").clicked() {
-                    self.creator.mirror(0);
-                }
-                if ui.button("Mirror front-back").on_hover_text("Create a vertical mirror part").clicked() {
-                    self.creator.mirror(2);
-                }
-                if ui.button("Turn 90°  (D / A)").clicked() {
-                    self.creator.rotate_selection(false);
-                }
-            });
-            ui.menu_button("View", |ui| {
-                if ui.button("Zoom In").clicked() {
-                    self.creator.cam.dist *= 0.8;
-                }
-                if ui.button("Zoom Out").clicked() {
-                    self.creator.cam.dist *= 1.25;
-                }
-                if ui.button("Zoom to Fit  (F)").clicked() {
-                    self.cr_fit();
-                }
-                let g = if self.creator.show_ground { "Hide Ground  (Ctrl+B)" } else { "Show Ground  (Ctrl+B)" };
-                if ui.button(g).clicked() {
-                    self.creator.show_ground = !self.creator.show_ground;
-                    self.creator.mesh_dirty = true;
-                }
-                ui.checkbox(&mut self.creator.cam.ortho, "Orthogonal");
-                ui.checkbox(&mut self.creator.snap, "Snap to Grid");
-                ui.separator();
-                let pi = std::f32::consts::PI;
-                for (name, yaw, pitch) in [("Front", pi, 0.0), ("Back", 0.0, 0.0), ("Left", -pi / 2.0, 0.0), ("Right", pi / 2.0, 0.0), ("Top", pi, 1.5), ("Bottom", pi, -1.5)] {
-                    if ui.button(name).clicked() {
-                        self.creator.cam.yaw = yaw;
-                        self.creator.cam.pitch = pitch;
-                    }
-                }
-            });
-            ui.menu_button("Help", |ui| {
-                ui.label("V Select · M Brick · O Stud · H Hole · Tab Shape / Connectivity");
-                ui.label("Arrows move one grid step (Shift: one stud) · Page Up / Down one plate · A / D turn 90°");
-                ui.label("Right-drag orbit · middle-drag pan · wheel zoom · F fit");
-            });
-        });
-    }
-
-
     fn cr_text_icon_button(&mut self, ui: &mut egui::Ui, icon: &'static str, label: &str) -> bool {
         let tint = if self.dark { Color32::WHITE } else { Color32::from_gray(40) };
         match self.cr_icon(ui.ctx(), icon) {
@@ -2227,55 +2111,12 @@ impl App {
         }
     }
 
-    /// The bar with the app's mode tabs, Import, SHAPE / CONNECTIVITY and Export to Studio.
-    fn cr_main_bar(&mut self, ui: &mut egui::Ui) {
-        self.creator.hud.mode_tabs = true;
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.mode, Mode::Build, egui::RichText::new(crate::i18n::t("Build")).size(15.0));
-            ui.selectable_value(&mut self.mode, Mode::Instructions, egui::RichText::new(crate::i18n::t("Instructions")).size(15.0));
-            ui.selectable_value(&mut self.mode, Mode::Creator, egui::RichText::new(crate::i18n::t("Brick Creator")).size(15.0));
-            ui.separator();
-            if self.cr_text_icon_button(ui, "main-import", "Import") {
-                self.creator.show_import = true;
-            }
-            let room = ui.available_width();
-            ui.add_space((room / 2.0 - 200.0).max(8.0));
-            for (m, icon, label, hint) in [(PdMode::Shape, "main-shape", "SHAPE", "Shape edit mode"), (PdMode::Conn, "main-connectivity", "CONNECTIVITY", "Connectivity edit mode (Tab)")] {
-                let on = self.creator.mode == m;
-                let tcol = if on { Color32::WHITE } else { ui.visuals().text_color() };
-                let tint = if self.dark || on { Color32::WHITE } else { Color32::from_gray(40) };
-                let text = egui::RichText::new(label).strong().color(tcol);
-                let mut b = match self.cr_icon(ui.ctx(), icon) {
-                    Some(t) => egui::Button::image_and_text(egui::Image::new(&t).fit_to_exact_size(EVec2::splat(16.0)).tint(tint), text),
-                    None => egui::Button::new(text),
-                };
-                if on {
-                    b = b.fill(ACCENT);
-                }
-                if ui.add(b.min_size(EVec2::new(140.0, 28.0))).on_hover_text(hint).clicked() {
-                    self.cr_set_mode(m);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let text = egui::RichText::new("Export to BrickCraft").strong().color(Color32::WHITE);
-                let b = match self.cr_icon(ui.ctx(), "main-export") {
-                    Some(t) => egui::Button::image_and_text(egui::Image::new(&t).fit_to_exact_size(EVec2::splat(16.0)), text),
-                    None => egui::Button::new(text),
-                };
-                if ui.add(b.fill(ACCENT).min_size(EVec2::new(150.0, 28.0))).clicked() {
-                    self.cr_open_export();
-                }
-            });
-        });
-    }
-
     pub fn creator_ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
-        egui::Panel::top("pd-menu").show(ui, |ui| {
-            self.cr_menu(ui);
-            self.cr_main_bar(ui);
-        });
-        egui::Panel::top("pd-sub").show(ui, |ui| self.cr_sub_toolbar(ui));
+        self.creator.hud.mode_tabs = true;
+        self.chrome(ui);
+        let t = crate::look::current(&ctx);
+        egui::Panel::top("pd-sub").frame(egui::Frame::NONE.fill(t.panel_header).inner_margin(egui::Margin::symmetric(12, 4)).stroke(egui::Stroke::new(1.0, t.border))).show_separator_line(false).show(ui, |ui| self.cr_sub_toolbar(ui));
         egui::Panel::bottom("pd-status").show(ui, |ui| {
             self.hud.status_bar = true;
             self.cr_status_bar(ui);
@@ -2585,7 +2426,7 @@ impl App {
 
 
 
-    fn cr_open_dialog(&mut self) {
+    pub(crate) fn cr_open_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("Part files", &["part"]).add_filter("3D files", &["obj", "dat", "ldr"]).pick_file() {
             let r = if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("part")) { self.cr_open(&p) } else { self.cr_import_file(&p) };
             if let Err(e) = r {
@@ -2595,7 +2436,7 @@ impl App {
     }
 
 
-    fn cr_save(&mut self, save_as: bool) {
+    pub(crate) fn cr_save(&mut self, save_as: bool) {
         // PartDesigner's own samples are never written over.
         let in_pd = |p: &Path| self.creator.pd_root.as_ref().is_some_and(|r| p.starts_with(r));
         let path = match &self.creator.path {
@@ -3316,7 +3157,7 @@ impl crate::editor::Editor {
         c.mesh_dirty = true;
     }
 
-    fn cr_new(&mut self) {
+    pub(crate) fn cr_new(&mut self) {
         self.creator.new_design();
         self.creator.show_wizard = true;
     }
@@ -3407,7 +3248,7 @@ impl crate::editor::Editor {
         Ok(())
     }
 
-    fn cr_open_export(&mut self) {
+    pub(crate) fn cr_open_export(&mut self) {
         if self.creator.elems.is_empty() {
             self.creator.status = "There is no customized part to export.".into();
             return;
@@ -3633,5 +3474,179 @@ mod underscore_names {
 ".to_vec());
         let g = lib.part("_a.part");
         assert!(!g.missing && g.tris.len() == 1);
+    }
+}
+
+/// The Brick Creator workspace's ribbon tabs.
+pub const RIBBON_TABS: &[&str] = &["Part", "Edit", "Model", "View"];
+
+impl App {
+    pub(crate) fn cr_save_pub(&mut self, save_as: bool) {
+        self.cr_save(save_as);
+    }
+
+    /// The part's file name, as the app bar shows it.
+    pub(crate) fn cr_part_name(&self) -> String {
+        self.creator.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled part".into())
+    }
+
+    pub(crate) fn cr_file_menu(&mut self, ui: &mut egui::Ui) {
+        for (label, act) in [("New  (Ctrl+N)", 0), ("Open…  (Ctrl+O)", 1), ("Save  (Ctrl+S)", 2), ("Save As…  (Ctrl+Alt+S)", 3), ("-", 9), ("Import…", 4), ("Export to BrickCraft…", 5), ("-", 9), ("Welcome screen", 6), ("Back to building", 7)] {
+            if label == "-" {
+                ui.separator();
+            } else if ui.button(crate::i18n::t(label)).clicked() {
+                match act {
+                    0 => self.cr_new(),
+                    1 => self.cr_open_dialog(),
+                    2 => self.cr_save(false),
+                    3 => self.cr_save(true),
+                    4 => self.creator.show_import = true,
+                    5 => self.cr_open_export(),
+                    6 => self.creator.show_welcome = true,
+                    _ => self.mode = Mode::Build,
+                }
+                ui.close();
+            }
+        }
+    }
+
+    pub(crate) fn cr_help_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label("V Select · M Brick · O Stud · H Hole · Tab Shape / Connectivity");
+        ui.label("Arrows move one grid step (Shift: one stud) · Page Up / Down one plate · A / D turn 90°");
+        ui.label("Right-drag orbit · middle-drag pan · wheel zoom · F fit");
+    }
+
+    /// The groups of one Brick Creator ribbon tab.
+    pub(crate) fn cr_ribbon_tab(&mut self, ui: &mut egui::Ui, tab: usize, t: &crate::look::Tokens) {
+        use crate::ribbon::{big_button_with, small_button, text_width};
+        let ctx = ui.ctx().clone();
+        // Small buttons in columns of three; each entry is (label, tooltip).
+        fn column<'a>(ui: &mut egui::Ui, items: &[(&'a str, &'a str, bool)], mut click: impl FnMut(&'a str)) {
+            for col in items.chunks(3) {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let w = col.iter().map(|(l, ..)| text_width(ui, &crate::i18n::t(l), 12.0)).fold(70.0, f32::max) + 18.0;
+                    for (label, tip, enabled) in col {
+                        if small_button(ui, &crate::i18n::t(label), w, *enabled, tip).clicked() {
+                            click(label);
+                        }
+                    }
+                });
+            }
+        }
+        match tab {
+            0 => {
+                App::group_box(ui, "Mode", t, |ui| {
+                    for (m, icon, label, hint) in [(PdMode::Shape, "main-shape", "Shape", "Shape edit mode"), (PdMode::Conn, "main-connectivity", "Connectivity", "Connectivity edit mode (Tab)")] {
+                        let tex = self.cr_icon(&ctx, icon);
+                        let on = self.creator.mode == m;
+                        let tint = if self.dark { Color32::WHITE } else { Color32::from_gray(40) };
+                        if big_button_with(ui, label, on, true, hint, |p, r, _| {
+                            if let Some(tex) = &tex {
+                                p.image(tex.id(), r.shrink(3.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+                            }
+                        })
+                        .clicked()
+                        {
+                            self.cr_set_mode(m);
+                        }
+                    }
+                });
+                App::group_rule(ui, t);
+                App::group_box(ui, "Parts", t, |ui| {
+                    for (icon, label, tip) in [("main-import", "Import", "Import a part"), ("main-export", "Export", "Export to BrickCraft")] {
+                        let tex = self.cr_icon(&ctx, icon);
+                        let tint = if self.dark { Color32::WHITE } else { Color32::from_gray(40) };
+                        if big_button_with(ui, label, false, true, tip, |p, r, _| {
+                            if let Some(tex) = &tex {
+                                p.image(tex.id(), r.shrink(3.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+                            }
+                        })
+                        .clicked()
+                        {
+                            if icon == "main-import" {
+                                self.creator.show_import = true;
+                            } else {
+                                self.cr_open_export();
+                            }
+                        }
+                    }
+                });
+            }
+            1 => {
+                App::group_box(ui, "Clipboard", t, |ui| {
+                    let items = [("Cut", "Ctrl+X", true), ("Copy", "Ctrl+C", true), ("Duplicate", "Ctrl+D", true), ("Paste", "Ctrl+V", true), ("Delete", "Del", true), ("Select all", "Ctrl+A", true)];
+                    column(ui, &items, |l| match l {
+                        "Cut" => {
+                            self.creator.copy();
+                            self.creator.delete_selection();
+                        }
+                        "Copy" => self.creator.copy(),
+                        "Duplicate" => self.creator.duplicate(),
+                        "Paste" => self.creator.paste(),
+                        "Delete" => self.creator.delete_selection(),
+                        _ => {
+                            self.creator.sel = (0..self.creator.elems.len()).map(|i| (i, Piece::Whole)).collect();
+                            self.creator.mesh_dirty = true;
+                        }
+                    });
+                });
+                App::group_rule(ui, t);
+                App::group_box(ui, "History", t, |ui| {
+                    column(ui, &[("Undo", "Ctrl+Z", true), ("Redo", "Ctrl+Y", true)], |l| if l == "Undo" { self.creator.undo() } else { self.creator.redo() });
+                });
+            }
+            2 => {
+                App::group_box(ui, "Outlines", t, |ui| {
+                    column(ui, &[("Generate Outlines", "", true), ("Remove All Outlines", "", true)], |l| {
+                        self.creator.push_undo();
+                        let on = l == "Generate Outlines";
+                        self.creator.elems.iter_mut().for_each(|e| e.outline = on);
+                        self.creator.changed();
+                    });
+                });
+                App::group_rule(ui, t);
+                App::group_box(ui, "Mirror and turn", t, |ui| {
+                    column(ui, &[("Mirror left-right", "Create a horizontal mirror part", true), ("Mirror front-back", "Create a vertical mirror part", true), ("Turn 90°", "D / A", true)], |l| match l {
+                        "Mirror left-right" => self.creator.mirror(0),
+                        "Mirror front-back" => self.creator.mirror(2),
+                        _ => self.creator.rotate_selection(false),
+                    });
+                });
+            }
+            _ => {
+                App::group_box(ui, "Zoom", t, |ui| {
+                    column(ui, &[("Zoom In", "", true), ("Zoom Out", "", true), ("Zoom to Fit", "F", true)], |l| match l {
+                        "Zoom In" => self.creator.cam.dist *= 0.8,
+                        "Zoom Out" => self.creator.cam.dist *= 1.25,
+                        _ => self.cr_fit(),
+                    });
+                });
+                App::group_rule(ui, t);
+                App::group_box(ui, "Display", t, |ui| {
+                    let ground = if self.creator.show_ground { "Hide Ground" } else { "Show Ground" };
+                    column(ui, &[(ground, "Ctrl+B", true), ("Orthogonal", "", true), ("Snap to Grid", "", true)], |l| match l {
+                        "Orthogonal" => self.creator.cam.ortho = !self.creator.cam.ortho,
+                        "Snap to Grid" => self.creator.snap = !self.creator.snap,
+                        _ => {
+                            self.creator.show_ground = !self.creator.show_ground;
+                            self.creator.mesh_dirty = true;
+                        }
+                    });
+                });
+                App::group_rule(ui, t);
+                App::group_box(ui, "Camera", t, |ui| {
+                    let pi = std::f32::consts::PI;
+                    let views = [("Front", pi, 0.0), ("Back", 0.0, 0.0), ("Left", -pi / 2.0, 0.0), ("Right", pi / 2.0, 0.0), ("Top", pi, 1.5), ("Bottom", pi, -1.5)];
+                    let items: Vec<(&str, &str, bool)> = views.iter().map(|v| (v.0, "", true)).collect();
+                    column(ui, &items, |l| {
+                        if let Some(v) = views.iter().find(|v| v.0 == l) {
+                            self.creator.cam.yaw = v.1;
+                            self.creator.cam.pitch = v.2;
+                        }
+                    });
+                });
+            }
+        }
     }
 }

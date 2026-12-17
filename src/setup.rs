@@ -337,7 +337,7 @@ fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, enabled: bool)
         ui.horizontal(|ui| {
             ui.label(label);
             ui.add(egui::TextEdit::singleline(value).desired_width(380.0));
-            if ui.button("Browse…").clicked() {
+            if ui.button(crate::i18n::t("Browse…")).clicked() {
                 let mut d = rfd::FileDialog::new();
                 if Path::new(value.as_str()).is_dir() {
                     d = d.set_directory(value.as_str());
@@ -359,10 +359,10 @@ impl eframe::App for SetupApp {
             let busy = self.work.as_ref().is_some_and(|w| w.lock().unwrap().result.is_none());
             let done = self.work.as_ref().and_then(|w| w.lock().unwrap().result.clone());
             ui.add_enabled_ui(!busy && !matches!(done, Some(Ok(_))), |ui| {
-                ui.strong("Install folder");
+                ui.strong(crate::i18n::t("Install folder"));
                 folder_row(ui, "", &mut self.dir, true);
                 ui.add_space(10.0);
-                ui.strong("Parts library");
+                ui.strong(crate::i18n::t("Parts library"));
                 ui.radio_value(&mut self.choice, LibChoice::Download, format!("Download the official LDraw library (about {LDRAW_MB:.0} MB, from library.ldraw.org)"));
                 folder_row(ui, "    into", &mut self.download_to, self.choice == LibChoice::Download);
                 ui.radio_value(&mut self.choice, LibChoice::Existing, "Use an LDraw library already on this computer");
@@ -372,7 +372,7 @@ impl eframe::App for SetupApp {
                     ui.radio_value(&mut self.choice, LibChoice::Studio, "Use BrickLink Studio's library");
                 });
                 ui.add_space(10.0);
-                ui.strong("BrickLink Studio");
+                ui.strong(crate::i18n::t("BrickLink Studio"));
                 folder_row(ui, "", &mut self.studio, true);
                 if studio {
                     ui.small("Found. BrickCraft reads Studio's connection and collision data from here, whichever parts library you use.");
@@ -380,10 +380,10 @@ impl eframe::App for SetupApp {
                     ui.small("Not found. If Studio is installed somewhere else, choose its folder (the one with ldraw inside); otherwise leave this empty.");
                 }
                 ui.add_space(10.0);
-                ui.strong("Your own custom parts (optional)");
+                ui.strong(crate::i18n::t("Your own custom parts (optional)"));
                 folder_row(ui, "", &mut self.custom, true);
                 ui.add_space(10.0);
-                ui.checkbox(&mut self.shortcuts, "Start menu shortcut and an entry in Windows' installed apps (to uninstall)");
+                ui.checkbox(&mut self.shortcuts, crate::i18n::t("Start menu shortcut and an entry in Windows' installed apps (to uninstall)"));
                 ui.add_enabled(self.shortcuts, egui::Checkbox::new(&mut self.desktop, "Desktop shortcut"));
             });
             ui.add_space(12.0);
@@ -403,16 +403,16 @@ impl eframe::App for SetupApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| match &done {
                 Some(Ok(exe)) => {
-                    if ui.button("Start BrickCraft").clicked() {
+                    if ui.button(crate::i18n::t("Start BrickCraft")).clicked() {
                         let _ = Command::new(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(crate::i18n::t("Close")).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }
                 _ => {
-                    if ui.add_enabled(!busy, egui::Button::new("Install")).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(crate::i18n::t("Install"))).clicked() {
                         match self.plan() {
                             Ok(plan) => {
                                 let w = Arc::new(Mutex::new(Progress::default()));
@@ -438,7 +438,7 @@ impl eframe::App for SetupApp {
                             Err(e) => self.work = Some(Arc::new(Mutex::new(Progress { result: Some(Err(e)), ..Default::default() }))),
                         }
                     }
-                    if ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(crate::i18n::t("Cancel"))).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }

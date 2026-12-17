@@ -85,7 +85,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.heading(crate::i18n::t("Recent files"));
                         if recent.is_empty() {
-                            ui.label("Models you open or save appear here.");
+                            ui.label(crate::i18n::t("Models you open or save appear here."));
                         }
                         egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {

@@ -341,11 +341,11 @@ impl Elem {
     }
     pub fn label(&self) -> String {
         match &self.kind {
-            Kind::Body { ty, .. } => ty.label().to_string(),
-            Kind::Studs(t) => t.label().to_string(),
-            Kind::Bottom(t) => t.label().to_string(),
-            Kind::Acc(t) => t.label().to_string(),
-            Kind::Hole(t) => format!("{} hole", t.label()),
+            Kind::Body { ty, .. } => crate::i18n::t(ty.label()).to_string(),
+            Kind::Studs(t) => crate::i18n::t(t.label()).to_string(),
+            Kind::Bottom(t) => crate::i18n::t(t.label()).to_string(),
+            Kind::Acc(t) => crate::i18n::t(t.label()).to_string(),
+            Kind::Hole(t) => format!("{} hole", crate::i18n::t(t.label())),
             Kind::Conn(c) => format!("{c:?} connectivity"),
             Kind::Import(n) => n.clone(),
             Kind::Decal(_) => "Decal".into(),
@@ -1601,7 +1601,7 @@ impl Creator {
         self.elems.extend(extra);
         self.sel = (start..self.elems.len()).map(|i| (i, Piece::Whole)).collect();
         self.changed();
-        format!("{} done", op.label())
+        format!("{} done", crate::i18n::t(op.label()))
     }
 
     pub fn new_design(&mut self) {
@@ -1884,7 +1884,7 @@ impl App {
         ui.vertical_centered(|ui| {
             for t in tools {
                 let on = self.creator.tool == t;
-                if self.cr_icon_button(ui, t.icon(conn), t.label(), on, t.hint(), 24.0, true) {
+                if self.cr_icon_button(ui, t.icon(conn), crate::i18n::t(t.label()), on, t.hint(), 24.0, true) {
                     self.cr_set_tool(t);
                 }
                 n += 1;
@@ -1904,7 +1904,7 @@ impl App {
                 ($field:ident, $list:expr) => {
                     for &v in $list.iter() {
                         let on = self.creator.$field == v;
-                        if self.cr_icon_button(ui, v.icon(), v.label(), on, v.hint(), 28.0, true) {
+                        if self.cr_icon_button(ui, v.icon(), crate::i18n::t(v.label()), on, v.hint(), 28.0, true) {
                             self.creator.$field = v;
                             self.creator.more_pick = None;
                         }
@@ -1915,7 +1915,7 @@ impl App {
                 Tool::Select => {
                     for &g in Grid::ALL {
                         let on = self.creator.grid == g;
-                        if self.cr_icon_button(ui, g.icon(), g.label(), on, g.hint(), 24.0, true) {
+                        if self.cr_icon_button(ui, g.icon(), crate::i18n::t(g.label()), on, g.hint(), 24.0, true) {
                             self.creator.grid = g;
                         }
                     }
@@ -1926,7 +1926,7 @@ impl App {
                     ui.separator();
                     let ok = self.creator.selected().len() >= 2;
                     for &op in Csg::ALL {
-                        if self.cr_icon_button(ui, op.icon(), op.label(), false, op.hint(), 24.0, ok) {
+                        if self.cr_icon_button(ui, op.icon(), crate::i18n::t(op.label()), false, op.hint(), 24.0, ok) {
                             self.creator.status = self.creator.csg(op);
                         }
                     }
@@ -1935,7 +1935,7 @@ impl App {
                 Tool::Brick => {
                     for &v in BrickType::ALL {
                         let on = self.creator.brick == v;
-                        if self.cr_icon_button(ui, v.icon(), v.label(), on, v.hint(), 28.0, true) {
+                        if self.cr_icon_button(ui, v.icon(), crate::i18n::t(v.label()), on, v.hint(), 28.0, true) {
                             self.creator.brick = v;
                             self.creator.height = v.height();
                         }
@@ -1947,7 +1947,7 @@ impl App {
                     if ui.add(egui::DragValue::new(&mut h).speed(0.05).range((8.0 * k)..=(960.0 * k)).max_decimals(3)).on_hover_text("Height of what you draw").changed() {
                         self.creator.height = (h / k).max(8.0);
                     }
-                    ui.label(self.creator.unit.label());
+                    ui.label(crate::i18n::t(self.creator.unit.label()));
                 }
                 Tool::Stud => choices!(stud, StudType::ALL),
                 Tool::Bottom => {
@@ -1976,12 +1976,12 @@ impl App {
                     if self.creator.erase == EraseMode::Shape {
                         ui.separator();
                         for &m in CutMode::ALL {
-                            if ui.selectable_label(self.creator.cut == m, m.label()).on_hover_text(m.hint()).clicked() {
+                            if ui.selectable_label(self.creator.cut == m, crate::i18n::t(m.label())).on_hover_text(m.hint()).clicked() {
                                 self.creator.cut = m;
                             }
                         }
                         ui.separator();
-                        ui.label("Size");
+                        ui.label(crate::i18n::t("Size"));
                         let k = self.creator.unit.per_ldu();
                         for (i, axis) in [0usize, 2, 1].into_iter().enumerate() {
                             if i > 0 {
@@ -1992,11 +1992,11 @@ impl App {
                                 self.creator.erase_size[axis] = (v / k).max(1.0);
                             }
                         }
-                        ui.label(self.creator.unit.label());
+                        ui.label(crate::i18n::t(self.creator.unit.label()));
                     }
                 }
                 Tool::Decal => {
-                    if ui.button("Choose picture…").clicked() {
+                    if ui.button(crate::i18n::t("Choose picture…")).clicked() {
                         if let Some(p) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "bmp", "gif"]).pick_file() {
                             match self.cr_load_decal(&p) {
                                 Ok(()) => self.creator.status = "Click a face to put the picture on it".into(),
@@ -2034,7 +2034,7 @@ impl App {
             // Absolute position of the selection: centre X / Z, bottom height above the ground.
             if let Some(b) = self.creator.bounds(true) {
                 ui.separator();
-                ui.label("Absolute");
+                ui.label(crate::i18n::t("Absolute"));
                 let k = self.creator.unit.per_ldu();
                 let mut p = [b.center().x * k, -b.max.y * k, b.center().z * k];
                 let before = p;
@@ -2064,7 +2064,7 @@ impl App {
                 format!("{n} total components")
             });
             ui.separator();
-            ui.label("Size:");
+            ui.label(crate::i18n::t("Size:"));
             self.creator.hud.size_field = true;
             let k = self.creator.unit.per_ldu();
             match self.creator.bounds(s > 0) {
@@ -2091,7 +2091,7 @@ impl App {
             }
             egui::ComboBox::from_id_salt("pd-unit").selected_text(self.creator.unit.label()).width(56.0).show_ui(ui, |ui| {
                 for &u in LengthUnit::ALL {
-                    ui.selectable_value(&mut self.creator.unit, u, u.label());
+                    ui.selectable_value(&mut self.creator.unit, u, crate::i18n::t(u.label()));
                 }
             });
             ui.separator();
@@ -2263,7 +2263,7 @@ impl App {
             let mut open = true;
             let mut pick = None;
             egui::Window::new("More accessories").open(&mut open).default_width(320.0).show(ctx, |ui| {
-                ui.label("Accessories from your PartDesigner, read from its own folder. Click one, then click a face.");
+                ui.label(crate::i18n::t("Accessories from your PartDesigner, read from its own folder. Click one, then click a face."));
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (cat, files) in &self.creator.more {
                         ui.collapsing(cat, |ui| {
@@ -2309,7 +2309,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);
-                    ui.heading("Brick Creator");
+                    ui.heading(crate::i18n::t("Brick Creator"));
                     ui.small("Make your own parts");
                     ui.add_space(16.0);
                     for (icon, label) in [("welcome-create-new", "Create New"), ("welcome-import", "Import"), ("welcome-open", "Open")] {
@@ -2321,9 +2321,9 @@ impl App {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    ui.strong("Recent");
+                    ui.strong(crate::i18n::t("Recent"));
                     if samples.is_empty() {
-                        ui.label("PartDesigner's samples show here when it is installed.");
+                        ui.label(crate::i18n::t("PartDesigner's samples show here when it is installed."));
                     }
                     egui::Grid::new("pd-recent").spacing(EVec2::new(10.0, 10.0)).show(ui, |ui| {
                         for (k, p) in samples.iter().enumerate() {
@@ -2377,8 +2377,8 @@ impl App {
         let mut chosen: Option<String> = None;
         let mut file = false;
         egui::Window::new("Import").open(&mut open).default_width(420.0).show(ctx, |ui| {
-            ui.strong("Library parts");
-            ui.add(egui::TextEdit::singleline(&mut self.creator.import_search).hint_text("Search parts (name or number)"));
+            ui.strong(crate::i18n::t("Library parts"));
+            ui.add(egui::TextEdit::singleline(&mut self.creator.import_search).hint_text(crate::i18n::t("Search parts (name or number)")));
             let q = self.creator.import_search.to_lowercase();
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 let mut shown = 0;
@@ -2397,13 +2397,13 @@ impl App {
                 }
             });
             ui.separator();
-            ui.strong("3D file");
+            ui.strong(crate::i18n::t("3D file"));
             ui.horizontal(|ui| {
-                ui.label("Fit a mesh into");
+                ui.label(crate::i18n::t("Fit a mesh into"));
                 ui.add(egui::DragValue::new(&mut self.creator.import_fit).range(1.0..=48.0).speed(0.1));
-                ui.label("studs (its largest side)");
+                ui.label(crate::i18n::t("studs (its largest side)"));
             });
-            if ui.button("Choose a file (.obj, .dat, .ldr, .part)…").clicked() {
+            if ui.button(crate::i18n::t("Choose a file (.obj, .dat, .ldr, .part)…")).clicked() {
                 file = true;
             }
         });
@@ -2458,17 +2458,17 @@ impl App {
         egui::Window::new("Export to BrickCraft").collapsible(false).resizable(true).open(&mut open).show(ctx, |ui| {
             let f = &mut self.creator.export;
             egui::Grid::new("pd-export").num_columns(2).spacing(EVec2::new(10.0, 8.0)).show(ui, |ui| {
-                ui.label("Part name");
+                ui.label(crate::i18n::t("Part name"));
                 ui.text_edit_singleline(&mut f.name);
                 ui.end_row();
-                ui.label("File name");
+                ui.label(crate::i18n::t("File name"));
                 ui.text_edit_singleline(&mut f.file);
                 ui.end_row();
-                ui.label("BrickLink item no.");
-                ui.add(egui::TextEdit::singleline(&mut f.bl_item).hint_text("optional"));
+                ui.label(crate::i18n::t("BrickLink item no."));
+                ui.add(egui::TextEdit::singleline(&mut f.bl_item).hint_text(crate::i18n::t("optional")));
                 ui.end_row();
             });
-            ui.checkbox(&mut f.selected_only, "Export selected components only");
+            ui.checkbox(&mut f.selected_only, crate::i18n::t("Export selected components only"));
             ui.add_enabled(studio.is_some(), egui::Checkbox::new(&mut f.to_studio, "Also copy it to Studio's custom parts, so it can be used there too"));
             if let Some(s) = &studio {
                 ui.small(s.join("parts").display().to_string());
@@ -2477,14 +2477,14 @@ impl App {
             if !f.error.is_empty() {
                 ui.colored_label(Color32::from_rgb(240, 90, 80), &f.error);
                 if f.error.contains("already in") {
-                    ui.checkbox(&mut f.overwrite, "Overwrite it");
+                    ui.checkbox(&mut f.overwrite, crate::i18n::t("Overwrite it"));
                 }
             }
             ui.horizontal(|ui| {
-                if ui.button("Okay").clicked() {
+                if ui.button(crate::i18n::t("Okay")).clicked() {
                     go = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::i18n::t("Cancel")).clicked() {
                     self.creator.show_export = false;
                 }
             });
@@ -2878,7 +2878,7 @@ impl crate::editor::Editor {
                     };
                     match piece {
                         Some(pc) => c.sel.push((i, pc)),
-                        None => c.status = format!("No {} on this component", c.filter.label().to_lowercase()),
+                        None => c.status = format!("No {} on this component", crate::i18n::t(c.filter.label()).to_lowercase()),
                     }
                 }
                 c.mesh_dirty = true;
@@ -2892,7 +2892,7 @@ impl crate::editor::Editor {
                             *bottom = Some(ty);
                         }
                         c.changed();
-                        c.status = format!("Bottom set to {}", ty.label());
+                        c.status = format!("Bottom set to {}", crate::i18n::t(ty.label()));
                     }
                 }
             }
@@ -3511,9 +3511,9 @@ impl App {
     }
 
     pub(crate) fn cr_help_menu(&mut self, ui: &mut egui::Ui) {
-        ui.label("V Select · M Brick · O Stud · H Hole · Tab Shape / Connectivity");
-        ui.label("Arrows move one grid step (Shift: one stud) · Page Up / Down one plate · A / D turn 90°");
-        ui.label("Right-drag orbit · middle-drag pan · wheel zoom · F fit");
+        ui.label(crate::i18n::t("V Select · M Brick · O Stud · H Hole · Tab Shape / Connectivity"));
+        ui.label(crate::i18n::t("Arrows move one grid step (Shift: one stud) · Page Up / Down one plate · A / D turn 90°"));
+        ui.label(crate::i18n::t("Right-drag orbit · middle-drag pan · wheel zoom · F fit"));
     }
 
     /// The groups of one Brick Creator ribbon tab.

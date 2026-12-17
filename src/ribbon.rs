@@ -756,7 +756,7 @@ impl App {
             }
             // Just the value: the tooltip names what it is, and the ribbon stays narrow.
             SelectMode => crate::i18n::t(self.tools.select_mode.label()).to_string(),
-            GridSize => format!("{:?}", self.tools.grid),
+            GridSize => crate::i18n::t(&format!("{:?}", self.tools.grid)).to_string(),
             Orientation => crate::i18n::t("Camera orientation").to_string(),
             _ => String::new(),
         }
@@ -778,7 +778,7 @@ impl App {
                 let r = small_menu_button(ui, label, w, "Select mode: how a click picks parts");
                 egui::Popup::menu(&r).show(|ui| {
                     for m in SelectMode::ALL {
-                        ui.selectable_value(&mut self.tools.select_mode, m, m.label());
+                        ui.selectable_value(&mut self.tools.select_mode, m, crate::i18n::t(m.label()));
                     }
                 });
             }
@@ -786,7 +786,7 @@ impl App {
                 let r = small_menu_button(ui, label, w, "Grid size");
                 egui::Popup::menu(&r).show(|ui| {
                     for g in GridSize::ALL {
-                        ui.selectable_value(&mut self.tools.grid, g, g.label());
+                        ui.selectable_value(&mut self.tools.grid, g, crate::i18n::t(g.label()));
                     }
                 });
             }

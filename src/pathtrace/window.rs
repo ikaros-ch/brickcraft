@@ -45,7 +45,7 @@ pub enum Mode {
 
 /// The CARTOON tab: one slider per `CartoonSettings` field.
 fn cartoon_settings(ui: &mut egui::Ui, c: &mut crate::cartoon::CartoonSettings) {
-    ui.label("Flat bands of light with dark outlines.");
+    ui.label(crate::i18n::t("Flat bands of light with dark outlines."));
     ui.add(egui::Slider::new(&mut c.bands, 1..=8).text("Light bands"));
     ui.add(egui::Slider::new(&mut c.ambient, 0.0..=1.0).text("Darkest tone"));
     ui.add(egui::Slider::new(&mut c.saturation, 0.0..=2.5).text("Colour boost"));
@@ -55,19 +55,19 @@ fn cartoon_settings(ui: &mut egui::Ui, c: &mut crate::cartoon::CartoonSettings) 
     ui.add(egui::Slider::new(&mut c.supersample, 1..=4).text("Smoothing (final picture)"));
     ui.horizontal(|ui| {
         ui.color_edit_button_srgb(&mut c.outline_color);
-        ui.label("Outline colour");
+        ui.label(crate::i18n::t("Outline colour"));
     });
     ui.horizontal(|ui| {
         ui.color_edit_button_srgba_unmultiplied(&mut c.background);
-        ui.label("Background (alpha 0 = transparent)");
+        ui.label(crate::i18n::t("Background (alpha 0 = transparent)"));
     });
-    ui.label("Light direction (towards the light, y down)");
+    ui.label(crate::i18n::t("Light direction (towards the light, y down)"));
     ui.horizontal(|ui| {
         for v in c.light.iter_mut() {
             ui.add(egui::DragValue::new(v).speed(0.02).range(-1.0..=1.0));
         }
     });
-    if ui.button("Reset").clicked() {
+    if ui.button(crate::i18n::t("Reset")).clicked() {
         *c = Default::default();
     }
 }
@@ -430,7 +430,7 @@ impl crate::App {
         if let Some((_, t)) = &self.photo.ui.tex {
             ui.painter().image(t.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
         }
-        ui.weak("A quick view to set up the shot. Render makes the photo-real picture.");        if let Some(e) = &self.photo.ui.error {
+        ui.weak(crate::i18n::t("A quick view to set up the shot. Render makes the photo-real picture."));        if let Some(e) = &self.photo.ui.error {
             ui.colored_label(egui::Color32::from_rgb(220, 90, 60), e);
         }
         ui.add_space(6.0);
@@ -438,8 +438,8 @@ impl crate::App {
         ui.horizontal(|ui| {
             let r = &mut self.photo.ui;
             egui::ComboBox::from_id_salt("size-kind").width(80.0).selected_text(if r.custom_size { "Custom" } else { "Preset" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut r.custom_size, false, "Preset");
-                if ui.selectable_value(&mut r.custom_size, true, "Custom").clicked() {
+                ui.selectable_value(&mut r.custom_size, false, crate::i18n::t("Preset"));
+                if ui.selectable_value(&mut r.custom_size, true, crate::i18n::t("Custom")).clicked() {
                     (r.set.width, r.set.height) = (PRESETS[r.preset].0, PRESETS[r.preset].1);
                 }
             });
@@ -458,7 +458,7 @@ impl crate::App {
             // Landscape / portrait: swaps the sides.
             let portrait = self.render_size().1 > self.render_size().0;
             let r = &mut self.photo.ui;
-            if ui.selectable_label(!portrait, "Landscape").clicked() && portrait || ui.selectable_label(portrait, "Portrait").clicked() && !portrait {
+            if ui.selectable_label(!portrait, crate::i18n::t("Landscape")).clicked() && portrait || ui.selectable_label(portrait, crate::i18n::t("Portrait")).clicked() && !portrait {
                 let (w, h) = (PRESETS[r.preset].0, PRESETS[r.preset].1);
                 let (cw, ch) = if r.custom_size { (r.set.width, r.set.height) } else { (w, h) };
                 r.custom_size = true;
@@ -564,45 +564,45 @@ impl crate::App {
                         r.set.samples = *n;
                     }
                 }
-                if ui.selectable_label(r.quality == 3, "Custom").clicked() {
+                if ui.selectable_label(r.quality == 3, crate::i18n::t("Custom")).clicked() {
                     r.quality = 3;
                 }
             });
             ui.add_enabled_ui(r.quality == 3, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Samples");
+                    ui.label(crate::i18n::t("Samples"));
                     ui.add(egui::DragValue::new(&mut r.set.samples).range(1..=8192));
                 });
             });
-            ui.checkbox(&mut r.set.denoise, "Denoise");
+            ui.checkbox(&mut r.set.denoise, crate::i18n::t("Denoise"));
         });
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("DEVICE")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             ui.horizontal(|ui| {
-                ui.label("Render using");
-                ui.selectable_value(&mut r.set.gpu, false, "CPU");
-                ui.selectable_value(&mut r.set.gpu, true, "GPU");
+                ui.label(crate::i18n::t("Render using"));
+                ui.selectable_value(&mut r.set.gpu, false, crate::i18n::t("CPU"));
+                ui.selectable_value(&mut r.set.gpu, true, crate::i18n::t("GPU"));
             });
             if r.set.gpu {
                 let cards = r.cards.get_or_insert_with(super::gpu::cards).clone();
                 ui.horizontal(|ui| {
-                    ui.label("Graphics card");
+                    ui.label(crate::i18n::t("Graphics card"));
                     let shown = match r.set.gpu_index {
                         0 => "Automatic (the best one)".to_string(),
                         k => cards.get(k as usize - 1).cloned().unwrap_or_else(|| "Automatic (the best one)".into()),
                     };
                     egui::ComboBox::from_id_salt("render-card").width(176.0).selected_text(shown).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut r.set.gpu_index, 0, "Automatic (the best one)");
+                        ui.selectable_value(&mut r.set.gpu_index, 0, crate::i18n::t("Automatic (the best one)"));
                         for (k, name) in cards.iter().enumerate() {
                             ui.selectable_value(&mut r.set.gpu_index, k as u32 + 1, name);
                         }
                     });
-                    if ui.small_button("Rescan").on_hover_text("Search for graphics cards again").clicked() {
+                    if ui.small_button(crate::i18n::t("Rescan")).on_hover_text("Search for graphics cards again").clicked() {
                         r.cards = None;
                     }
                 });
                 if cards.len() > 1 {
-                    ui.add(egui::Label::new(egui::RichText::new("This computer has more than one graphics card: pick the one to render on.").weak()).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(crate::i18n::t("This computer has more than one graphics card: pick the one to render on.")).weak()).wrap());
                 }
             }
         });
@@ -612,25 +612,25 @@ impl crate::App {
                 if ui.selectable_label(matches!(r.set.background, Background::Colour(_)), "Solid Color").clicked() {
                     r.set.background = Background::Colour([255, 255, 255]);
                 }
-                if ui.selectable_label(r.set.background == Background::Transparent, "Transparent").clicked() {
+                if ui.selectable_label(r.set.background == Background::Transparent, crate::i18n::t("Transparent")).clicked() {
                     r.set.background = Background::Transparent;
                 }
-                if ui.selectable_label(r.set.background == Background::Environment, "Surroundings").clicked() {
+                if ui.selectable_label(r.set.background == Background::Environment, crate::i18n::t("Surroundings")).clicked() {
                     r.set.background = Background::Environment;
                 }
             });
             if let Background::Colour(c) = &mut r.set.background {
                 ui.horizontal(|ui| {
-                    ui.label("BG color");
+                    ui.label(crate::i18n::t("BG color"));
                     let mut col = egui::Color32::from_rgb(c[0], c[1], c[2]);
                     if egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::Opaque).changed() {
                         *c = [col.r(), col.g(), col.b()];
                     }
                 });
             }
-            ui.checkbox(&mut r.set.floor, "Floor shadow");
+            ui.checkbox(&mut r.set.floor, crate::i18n::t("Floor shadow"));
             ui.horizontal(|ui| {
-                ui.label("Light");
+                ui.label(crate::i18n::t("Light"));
                 egui::ComboBox::from_id_salt("light-kind").selected_text(format!("{:?}", r.set.lighting)).show_ui(ui, |ui| {
                     for l in [Lighting::Studio, Lighting::Daylight, Lighting::Dark] {
                         ui.selectable_value(&mut r.set.lighting, l, format!("{l:?}"));
@@ -643,7 +643,7 @@ impl crate::App {
                     }
                 });
             });
-            ui.weak("The lights follow the camera.");
+            ui.weak(crate::i18n::t("The lights follow the camera."));
             ui.add(egui::Slider::new(&mut r.set.light_turn, -180.0..=180.0).suffix("°").text("Rotation"));
             ui.add(egui::Slider::new(&mut r.set.light_strength, 0.0..=3.0).text("Intensity"));
             ui.add(egui::Slider::new(&mut r.set.exposure, 0.3..=3.0).text("Exposure"));
@@ -652,10 +652,10 @@ impl crate::App {
             let r = &mut self.photo.ui;
             let cur = r.surround.clone().unwrap_or(Surround::None);
             ui.horizontal(|ui| {
-                if ui.selectable_label(cur == Surround::None, "None").clicked() {
+                if ui.selectable_label(cur == Surround::None, crate::i18n::t("None")).clicked() {
                     r.surround = Some(Surround::None);
                 }
-                if ui.selectable_label(cur == Surround::Showroom, "Showroom").on_hover_text("A room with a plank floor, brick walls and ceiling lights").clicked() {
+                if ui.selectable_label(cur == Surround::Showroom, crate::i18n::t("Showroom")).on_hover_text("A room with a plank floor, brick walls and ceiling lights").clicked() {
                     r.surround = Some(Surround::Showroom);
                     r.set.background = Background::Environment;
                 }
@@ -683,7 +683,7 @@ impl crate::App {
                     if ui.selectable_label(self.photo.ui.sel == Some(k), &m.name).clicked() {
                         self.photo.ui.sel = Some(k);
                     }
-                    if ui.small_button("Remove").clicked() {
+                    if ui.small_button(crate::i18n::t("Remove")).clicked() {
                         remove = Some(k);
                     }
                 });
@@ -692,7 +692,7 @@ impl crate::App {
                 self.photo.ui.models.remove(k);
                 self.photo.ui.sel = None;
             }
-            if ui.button("Add model…").on_hover_text("Another .io or .ldr file in the same picture").clicked() {
+            if ui.button(crate::i18n::t("Add model…")).on_hover_text("Another .io or .ldr file in the same picture").clicked() {
                 if let Some(paths) = rfd::FileDialog::new().add_filter("Models", &["io", "ldr", "mpd"]).pick_files() {
                     for p in paths {
                         match Extra::load(&mut self.ed.lib, &p) {
@@ -717,14 +717,14 @@ impl crate::App {
                     ui.add(egui::DragValue::new(&mut m.pos.z).speed(2.0).suffix(" LDU"));
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Height");
+                    ui.label(crate::i18n::t("Height"));
                     let mut up = -m.pos.y;
                     if ui.add(egui::DragValue::new(&mut up).speed(1.0).suffix(" LDU")).changed() {
                         m.pos.y = -up;
                     }
                 });
                 ui.add(egui::Slider::new(&mut m.yaw, -180.0..=180.0).suffix("°").text("Turn"));
-                ui.weak("Or drag it in the preview (Move model); right-drag turns it.");
+                ui.weak(crate::i18n::t("Or drag it in the preview (Move model); right-drag turns it."));
             }
         });
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("CAMERA SETUP")).strong()).default_open(true).show(ui, |ui| {
@@ -732,11 +732,11 @@ impl crate::App {
             let r = &mut self.photo.ui;
             let mut cam = r.cam.unwrap_or(build_cam);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut cam.ortho, false, "Perspective");
-                ui.selectable_value(&mut cam.ortho, true, "Orthographic");
+                ui.selectable_value(&mut cam.ortho, false, crate::i18n::t("Perspective"));
+                ui.selectable_value(&mut cam.ortho, true, crate::i18n::t("Orthographic"));
             });
             ui.horizontal(|ui| {
-                ui.label("Rotation");
+                ui.label(crate::i18n::t("Rotation"));
                 for (name, yaw, pitch) in [("Iso", 0.6, 0.5), ("Back", 3.74, 0.5), ("Front", 0.0, 0.0), ("Side", 1.5708, 0.0), ("Top", 0.0, 1.55)] {
                     if ui.small_button(name).clicked() {
                         (cam.yaw, cam.pitch) = (yaw, pitch);
@@ -755,7 +755,7 @@ impl crate::App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Zoom");
+                ui.label(crate::i18n::t("Zoom"));
                 let speed = cam.dist * 0.01;
                 ui.add(egui::DragValue::new(&mut cam.dist).speed(speed).range(5.0..=50000.0).suffix(" LDU"));
             });
@@ -765,7 +765,7 @@ impl crate::App {
                     cam.fov = f.to_radians();
                 }
             });
-            if ui.button("Use the build view's camera").clicked() {
+            if ui.button(crate::i18n::t("Use the build view's camera")).clicked() {
                 cam = build_cam;
             }
             r.cam = Some(cam);
@@ -773,7 +773,7 @@ impl crate::App {
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("DEPTH OF FIELD")).strong()).default_open(true).show(ui, |ui| {
             let cam = self.photo.ui.cam.unwrap_or(self.ed.cam);
             let r = &mut self.photo.ui;
-            ui.checkbox(&mut r.dof, "Depth of field");
+            ui.checkbox(&mut r.dof, crate::i18n::t("Depth of field"));
             ui.add_enabled_ui(r.dof, |ui| {
                 ui.add(egui::Slider::new(&mut r.set.aperture, 0.0..=1.0).text("Blur").fixed_decimals(2));
                 let mut f = r.set.focus.unwrap_or(cam.dist);
@@ -781,10 +781,10 @@ impl crate::App {
                     r.set.focus = Some(f);
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Pick focus point").on_hover_text("Then click the point that should be sharp in the preview").clicked() {
+                    if ui.button(crate::i18n::t("Pick focus point")).on_hover_text("Then click the point that should be sharp in the preview").clicked() {
                         r.mode = Mode::Focus;
                     }
-                    if ui.button("On the target").clicked() {
+                    if ui.button(crate::i18n::t("On the target")).clicked() {
                         r.set.focus = None;
                     }
                 });
@@ -810,13 +810,13 @@ impl crate::App {
             }
             ui.add(egui::DragValue::new(&mut p.anim_fps).range(1..=60).suffix(" fps"));
             ui.horizontal(|ui| {
-                ui.label("Frame width");
+                ui.label(crate::i18n::t("Frame width"));
                 ui.add(egui::DragValue::new(&mut p.anim_width).range(64..=3840).suffix(" px"));
-                ui.label("Samples");
+                ui.label(crate::i18n::t("Samples"));
                 ui.add(egui::DragValue::new(&mut p.anim_samples).range(1..=512));
             });
-            ui.weak("Small and light by default: every frame is a full render.");
-            ui.checkbox(&mut p.anim_quick, "Quick frames").on_hover_text("The view's own pictures instead of photo-real ones");
+            ui.weak(crate::i18n::t("Small and light by default: every frame is a full render."));
+            ui.checkbox(&mut p.anim_quick, crate::i18n::t("Quick frames")).on_hover_text("The view's own pictures instead of photo-real ones");
         });
     }
 

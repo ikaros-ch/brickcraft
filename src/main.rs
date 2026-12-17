@@ -794,10 +794,10 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.selectable_label(false, "+ Add Palette…").on_hover_text("A palette folder with the selected bricks").clicked() {
+                if ui.selectable_label(false, crate::i18n::t("+ Add Palette…")).on_hover_text("A palette folder with the selected bricks").clicked() {
                     self.folder_prompt = Some(String::new());
                 }
-                if ui.selectable_label(false, "+ Add Set Palette…").on_hover_text("The parts of a LEGO set by its number (from Rebrickable's free lists), or of a model file").clicked() {
+                if ui.selectable_label(false, crate::i18n::t("+ Add Set Palette…")).on_hover_text("The parts of a LEGO set by its number (from Rebrickable's free lists), or of a model file").clicked() {
                     self.set_prompt = Some((String::new(), None));
                 }
             });
@@ -806,7 +806,7 @@ impl App {
                 self.pal.cat = None;
             }
             if let Some(f) = folder {
-                if ui.small_button("Delete").on_hover_text("Delete this palette folder").clicked() {
+                if ui.small_button(crate::i18n::t("Delete")).on_hover_text("Delete this palette folder").clicked() {
                     let _ = self.ed.remove_from_folder(&f, None);
                     self.pal.name = studiopal::MAIN.into();
                 }
@@ -1286,7 +1286,7 @@ impl eframe::App for App {
             egui::Window::new("Unsaved changes").collapsible(false).resizable(true).show(&ctx, |ui| {
                 ui.label(format!("Save changes to \"{}\" before closing?", self.title));
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                    if ui.button(crate::i18n::t("Save")).clicked() {
                         self.save(false);
                         if !self.dirty {
                             self.allow_close = true;
@@ -1294,11 +1294,11 @@ impl eframe::App for App {
                         }
                         self.confirm_close = false;
                     }
-                    if ui.button("Don't save").clicked() {
+                    if ui.button(crate::i18n::t("Don't save")).clicked() {
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::i18n::t("Cancel")).clicked() {
                         self.confirm_close = false;
                     }
                 });
@@ -1311,7 +1311,7 @@ impl eframe::App for App {
         if let Some(mut name) = self.folder_prompt.take() {
             let mut keep = true;
             egui::Window::new("Add Selected Bricks to Palette Folder").collapsible(false).resizable(true).show(&ctx, |ui| {
-                ui.label("Folder");
+                ui.label(crate::i18n::t("Folder"));
                 ui.text_edit_singleline(&mut name);
                 for (f, _) in self.ed.palette_folders.clone() {
                     if ui.selectable_label(f == name, &f).clicked() {
@@ -1319,7 +1319,7 @@ impl eframe::App for App {
                     }
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Add").clicked() {
+                    if ui.button(crate::i18n::t("Add")).clicked() {
                         let parts = self.ed.selected_part_names();
                         self.ed.status = match self.ed.add_to_folder(&name, &parts) {
                             Ok(n) => format!("Added {n} part(s) to the folder {}", name.trim()),
@@ -1327,7 +1327,7 @@ impl eframe::App for App {
                         };
                         keep = false;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::i18n::t("Cancel")).clicked() {
                         keep = false;
                     }
                 });
@@ -1344,7 +1344,7 @@ impl eframe::App for App {
                     ui.add(egui::Image::new(&logo).fit_to_exact_size(EVec2::splat(96.0)));
                     ui.heading(APP_NAME);
                     ui.label(format!("Version {}", crate::update::shown()));
-                    ui.label("Open-source common-bricks CAD and building-instructions editor.");
+                    ui.label(crate::i18n::t("Open-source common-bricks CAD and building-instructions editor."));
                 });
             });
             self.show_about = open;
@@ -1354,7 +1354,7 @@ impl eframe::App for App {
             let mut open = true;
             egui::Window::new("Debug Info").open(&mut open).collapsible(false).show(&ctx, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&text).monospace()));
-                if ui.button("Copy").clicked() {
+                if ui.button(crate::i18n::t("Copy")).clicked() {
                     ui.ctx().copy_text(text.clone());
                 }
             });

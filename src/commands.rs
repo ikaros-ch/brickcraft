@@ -675,17 +675,17 @@ impl App {
                 ui.horizontal(|ui| {
                     match stage {
                         1 => {
-                            next = ui.button("Start").clicked();
-                            close = ui.button("Not now").clicked();
+                            next = ui.button(crate::i18n::t("Start")).clicked();
+                            close = ui.button(crate::i18n::t("Not now")).clicked();
                         }
-                        FINISH => next = ui.button("Finish").clicked(),
+                        FINISH => next = ui.button(crate::i18n::t("Finish")).clicked(),
                         _ => {
                             prev = ui.button("\u{25C0} Back").clicked();
                             let ready = passed || st.manual;
                             let b = egui::Button::new(if ready { "Next \u{25B6}" } else { "Skip \u{25B6}" });
                             let b = if ready { b.fill(ui.visuals().selection.bg_fill) } else { b };
                             next = ui.add(b).clicked();
-                            close = ui.button("Close").clicked();
+                            close = ui.button(crate::i18n::t("Close")).clicked();
                         }
                     }
                 });
@@ -711,16 +711,16 @@ impl App {
         egui::Window::new("Import 3D model as bricks").open(&mut open).collapsible(false).resizable(true).show(ctx, |ui| {
             ui.label(&name);
             egui::Grid::new("sculpt").num_columns(2).show(ui, |ui| {
-                ui.label("Size (studs)");
+                ui.label(crate::i18n::t("Size (studs)"));
                 ui.add(egui::DragValue::new(&mut o.size).range(4..=256));
                 ui.end_row();
-                ui.label("Wall (bricks)");
+                ui.label(crate::i18n::t("Wall (bricks)"));
                 ui.add(egui::DragValue::new(&mut o.skin).range(0..=64)).on_hover_text("0 = only the outer shell");
                 ui.end_row();
-                ui.label("Base (layers)");
+                ui.label(crate::i18n::t("Base (layers)"));
                 ui.add(egui::DragValue::new(&mut o.base).range(0..=64)).on_hover_text("Solid layers at the bottom");
                 ui.end_row();
-                ui.label("Up axis");
+                ui.label(crate::i18n::t("Up axis"));
                 egui::ComboBox::from_id_salt("sculpt-up").selected_text(o.up.label()).show_ui(ui, |ui| {
                     for u in Up::ALL {
                         ui.selectable_value(&mut o.up, u, u.label());
@@ -728,7 +728,7 @@ impl App {
                 });
                 ui.end_row();
             });
-            ui.checkbox(&mut o.merge, "Merge into bigger bricks");
+            ui.checkbox(&mut o.merge, crate::i18n::t("Merge into bigger bricks"));
             ui.add_enabled_ui(o.merge, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (k, (_, l, s)) in BRICKS.iter().enumerate().skip(1) {
@@ -736,12 +736,12 @@ impl App {
                     }
                 });
             });
-            ui.checkbox(&mut o.layer_colours, "One colour per layer");
-            ui.checkbox(&mut o.steps, "A step for each layer");
-            ui.checkbox(&mut o.submodel, "Put it in a submodel");
+            ui.checkbox(&mut o.layer_colours, crate::i18n::t("One colour per layer"));
+            ui.checkbox(&mut o.steps, crate::i18n::t("A step for each layer"));
+            ui.checkbox(&mut o.submodel, crate::i18n::t("Put it in a submodel"));
             ui.horizontal(|ui| {
-                go = ui.button("Import").clicked();
-                cancel = ui.button("Cancel").clicked();
+                go = ui.button(crate::i18n::t("Import")).clicked();
+                cancel = ui.button(crate::i18n::t("Cancel")).clicked();
             });
         });
         let open = open && !cancel;
@@ -873,7 +873,7 @@ impl App {
                         ui.label(crate::i18n::t("Language"));
                         let mut el = crate::i18n::greek();
                         let before = el;
-                        ui.selectable_value(&mut el, false, "English");
+                        ui.selectable_value(&mut el, false, crate::i18n::t("English"));
                         ui.selectable_value(&mut el, true, "Ελληνικά (σε εξέλιξη)");
                         if el != before {
                             crate::i18n::set_greek(el);
@@ -926,10 +926,10 @@ impl App {
                         });
                     }
                     ui.add_space(8.0);
-                    ui.strong("BrickLink Studio");
+                    ui.strong(crate::i18n::t("BrickLink Studio"));
                     match crate::ldraw::studio_dir() {
                         Some(d) => drop(ui.label(format!("{} — its connection and collision data is used", d.display()))),
-                        None => drop(ui.label("Not found. Without it, connections and collisions come from the parts' own shapes.")),
+                        None => drop(ui.label(crate::i18n::t("Not found. Without it, connections and collisions come from the parts' own shapes."))),
                     }
                     if ui.button(crate::i18n::t("Choose Studio's folder…")).on_hover_text("The folder with ldraw inside; used from the next start").clicked() {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -983,8 +983,8 @@ impl App {
                     }
                 }
                 _ => {
-                    ui.label("BrickCraft collects nothing and sends nothing anywhere: no analytics, no accounts.");
-                    ui.label("It only goes online to check for updates (Updates, above) and when you ask it to download the LDraw parts library.");
+                    ui.label(crate::i18n::t("BrickCraft collects nothing and sends nothing anywhere: no analytics, no accounts."));
+                    ui.label(crate::i18n::t("It only goes online to check for updates (Updates, above) and when you ask it to download the LDraw parts library."));
                 }
             }
         });
@@ -1027,35 +1027,35 @@ impl App {
         let setups = crate::mcp::client_setups(&exe, running.as_deref());
         let clients = ["opencode", "Claude Code", "Claude Desktop"];
         egui::Window::new("Connect AI Assistants (MCP)").open(&mut open).default_width(620.0).resizable(true).show(ctx, |ui| {
-            ui.label("BrickCraft speaks the Model Context Protocol: opencode, Claude Code and Claude Desktop can drive the same tools as the menus and see the model change live.");
+            ui.label(crate::i18n::t("BrickCraft speaks the Model Context Protocol: opencode, Claude Code and Claude Desktop can drive the same tools as the menus and see the model change live."));
             ui.add_space(4.0);
             ui.separator();
-            ui.heading("In-app server");
+            ui.heading(crate::i18n::t("In-app server"));
             if let Some(url) = &running {
                 ui.colored_label(egui::Color32::from_rgb(90, 200, 120), format!("Running at {url}"));
-                ui.label("Only this computer can connect. The server stops when BrickCraft closes.");
-                if ui.button("Stop server").clicked() {
+                ui.label(crate::i18n::t("Only this computer can connect. The server stops when BrickCraft closes."));
+                if ui.button(crate::i18n::t("Stop server")).clicked() {
                     stop = true;
                 }
             } else if stdio {
-                ui.label("Serving on stdin/stdout: this window was started with --mcp --window, so a client launched it.");
-                ui.label("The setup below works as it is.");
+                ui.label(crate::i18n::t("Serving on stdin/stdout: this window was started with --mcp --window, so a client launched it."));
+                ui.label(crate::i18n::t("The setup below works as it is."));
             } else {
                 ui.horizontal(|ui| {
-                    ui.label("Port");
+                    ui.label(crate::i18n::t("Port"));
                     ui.add(egui::TextEdit::singleline(&mut port).desired_width(64.0));
-                    if ui.button("Start server").clicked() {
+                    if ui.button(crate::i18n::t("Start server")).clicked() {
                         start = true;
                     }
                 });
-                ui.label("Starts a Streamable-HTTP MCP endpoint on 127.0.0.1. This window must stay open.");
+                ui.label(crate::i18n::t("Starts a Streamable-HTTP MCP endpoint on 127.0.0.1. This window must stay open."));
                 if !status.is_empty() {
                     ui.label(&status);
                 }
             }
             ui.add_space(6.0);
             ui.separator();
-            ui.heading("Connect a client");
+            ui.heading(crate::i18n::t("Connect a client"));
             ui.horizontal(|ui| {
                 for (i, name) in clients.iter().enumerate() {
                     ui.selectable_value(&mut tab, i, *name);
@@ -1067,9 +1067,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.strong(s.transport);
                     if s.transport == "HTTP" && running.is_none() {
-                        ui.weak("(start the server first)");
+                        ui.weak(crate::i18n::t("(start the server first)"));
                     }
-                    if ui.small_button("Copy").clicked() {
+                    if ui.small_button(crate::i18n::t("Copy")).clicked() {
                         ui.ctx().copy_text(s.text.clone());
                     }
                 });
@@ -1150,14 +1150,14 @@ impl App {
         // original greys them the same way, from SplitMergeManager.CanSplit / CanMerge).
         let can_split = sel && self.ed.can_split();
         let merge_problem = if sel { self.ed.merge_problem() } else { Some("Select the bricks, plates or tiles to merge".to_string()) };
-        if ui.add_enabled(can_split, egui::Button::new("Split")).on_hover_text("Split into 1 x 1 parts, one per stud").on_disabled_hover_text("Select a brick, plate or tile larger than 1 x 1").clicked() {
+        if ui.add_enabled(can_split, egui::Button::new(crate::i18n::t("Split"))).on_hover_text("Split into 1 x 1 parts, one per stud").on_disabled_hover_text("Select a brick, plate or tile larger than 1 x 1").clicked() {
             self.ed.split_selection();
         }
-        if ui.add_enabled(merge_problem.is_none(), egui::Button::new("Merge")).on_hover_text("Join the selected parts into the one part that covers them").on_disabled_hover_text(merge_problem.clone().unwrap_or_default()).clicked() {
+        if ui.add_enabled(merge_problem.is_none(), egui::Button::new(crate::i18n::t("Merge"))).on_hover_text("Join the selected parts into the one part that covers them").on_disabled_hover_text(merge_problem.clone().unwrap_or_default()).clicked() {
             let _ = self.ed.merge_selection();
         }
         ui.add_enabled_ui(sel, |ui| {
-            ui.menu_button("Emit Light", |ui| {
+            ui.menu_button(crate::i18n::t("Emit Light"), |ui| {
                 let now = self.selection.first().and_then(|l| self.doc.part(*l)).and_then(|p| p.glow);
                 let cur = self.lib.colours.get(self.cur_color).rgba;
                 let presets: [(&str, [u8; 3]); 7] = [("Warm white", [255, 214, 160]), ("White", [255, 255, 255]), ("Part colour", [0, 0, 0]), ("Current colour", [cur[0], cur[1], cur[2]]), ("Red", [255, 60, 40]), ("Green", [60, 255, 90]), ("Blue", [70, 140, 255])];
@@ -1177,7 +1177,7 @@ impl App {
                         let lines: Vec<(usize, Option<crate::ldraw::Glow>)> = self.selection.iter().filter_map(|l| self.doc.part(*l).and_then(|p| p.glow).map(|g| (*l, Some(crate::ldraw::Glow { strength: s, ..g })))).collect();
                         self.ed.set_glow(&lines);
                     }
-                    if ui.button("No light").clicked() {
+                    if ui.button(crate::i18n::t("No light")).clicked() {
                         let lines: Vec<(usize, Option<crate::ldraw::Glow>)> = self.selection.iter().map(|l| (*l, None)).collect();
                         self.ed.set_glow(&lines);
                         ui.close();
@@ -1185,16 +1185,16 @@ impl App {
                 }
             });
         });
-        if ui.add_enabled(sel, egui::Button::new("Replace")).on_hover_text("Then click the new part in the palette").clicked() {
+        if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Replace"))).on_hover_text("Then click the new part in the palette").clicked() {
             self.tools.replace_mode = true;
             self.status = "Replace: click the new part in the palette (Esc cancels)".into();
         }
         ui.separator();
-        if ui.add_enabled(sel, egui::Button::new("Move")).clicked() {
+        if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Move"))).clicked() {
             self.set_tool(crate::tools::Tool::Move);
         }
         ui.separator();
-        ui.menu_button("Align", |ui| {
+        ui.menu_button(crate::i18n::t("Align"), |ui| {
             for (label, ax, max) in ALIGN {
                 if ui.add_enabled(self.selection.len() >= 2, egui::Button::new(label)).on_hover_text("Lines the selected parts up with the first one you selected").clicked() {
                     let n = self.align_selection(ax, max);
@@ -1202,15 +1202,15 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Submodel", |ui| {
+        ui.menu_button(crate::i18n::t("Submodel"), |ui| {
             for (label, h) in [("Create", "HandleCreateIntoSubmodel"), ("Edit", "HandleEditSubmodel"), ("View", "HandleViewSubmodel"), ("Release", "HandleReleaseSubmodel"), ("Unlink", "HandleUnlinkSubmodel")] {
                 if ui.add_enabled(self.cmd_enabled(h), egui::Button::new(label)).clicked() {
                     self.run_command(&ctx, h);
                 }
             }
         });
-        ui.menu_button("Add To Palette", |ui| {
-            if ui.add_enabled(sel, egui::Button::new("New folder…")).clicked() {
+        ui.menu_button(crate::i18n::t("Add To Palette"), |ui| {
+            if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("New folder…"))).clicked() {
                 self.run_command(&ctx, "HandleAddSelectedBricksToFolder");
             }
             // Each folder that exists already takes the selected parts with one click.
@@ -1225,22 +1225,22 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Reference Image", |ui| {
-            if ui.button("Add…").clicked() {
+        ui.menu_button(crate::i18n::t("Reference Image"), |ui| {
+            if ui.button(crate::i18n::t("Add…")).clicked() {
                 self.run_command(&ctx, "HandleAddReferenceImage");
             }
         });
-        if ui.add_enabled(sel, egui::Button::new("Set as Origin")).clicked() {
+        if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Set as Origin"))).clicked() {
             self.run_command(&ctx, "HandleSetAsOrigin");
         }
         ui.separator();
-        if ui.add_enabled(self.features.menu_at.is_some(), egui::Button::new("Pan to cursor")).clicked() {
+        if ui.add_enabled(self.features.menu_at.is_some(), egui::Button::new(crate::i18n::t("Pan to cursor"))).clicked() {
             if let Some(p) = self.features.menu_at {
                 self.cam.target = p;
                 self.mesh_dirty = true;
             }
         }
-        if ui.button("Reset camera origin").clicked() {
+        if ui.button(crate::i18n::t("Reset camera origin")).clicked() {
             let mut bb = Aabb::empty();
             for i in &self.ed.instances {
                 let b = self.ed.lib.part(&i.name).bbox().transformed(&i.m);

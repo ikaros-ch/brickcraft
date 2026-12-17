@@ -300,12 +300,12 @@ impl crate::App {
         }
         let (mut open, mut go, mut from_model) = (true, false, false);
         egui::Window::new("Add Set Palette").open(&mut open).collapsible(false).resizable(true).default_width(380.0).show(ctx, |ui| {
-            ui.label("A LEGO set's parts as a palette, by the set's number (for example 45300 for the WeDo 2.0 Core Set).");
+            ui.label(crate::i18n::t("A LEGO set's parts as a palette, by the set's number (for example 45300 for the WeDo 2.0 Core Set)."));
             ui.horizontal(|ui| {
-                ui.label("Set number");
+                ui.label(crate::i18n::t("Set number"));
                 let r = ui.add(egui::TextEdit::singleline(&mut query).desired_width(120.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                go = (ui.add_enabled(job.is_none() && !query.trim().is_empty(), egui::Button::new("Add")).clicked() || enter) && job.is_none() && !query.trim().is_empty();
+                go = (ui.add_enabled(job.is_none() && !query.trim().is_empty(), egui::Button::new(crate::i18n::t("Add"))).clicked() || enter) && job.is_none() && !query.trim().is_empty();
             });
             if let Some(j) = &job {
                 ui.horizontal(|ui| {
@@ -315,7 +315,7 @@ impl crate::App {
             }
             ui.small("Part lists come from Rebrickable's free database downloads (about 15 MB the first time, then kept for 30 days). Spare parts and minifigures are left out.");
             ui.separator();
-            from_model = ui.button("From a model file…").on_hover_text("Every part of an .io, .ldr or .mpd model, in its colour, with how many").clicked();
+            from_model = ui.button(crate::i18n::t("From a model file…")).on_hover_text("Every part of an .io, .ldr or .mpd model, in its colour, with how many").clicked();
         });
         if go {
             let j = std::sync::Arc::new(std::sync::Mutex::new(("Looking up the set…".to_string(), None)));

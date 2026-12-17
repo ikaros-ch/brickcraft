@@ -236,7 +236,7 @@ impl App {
                 let r = self.ed.layout(|ins, n| ins.set_locked(n, p, !locked));
                 self.apply(r);
             }
-            ui.menu_button("Change Layout", |ui| {
+            ui.menu_button(crate::i18n::t("Change Layout"), |ui| {
                 for t in ins::TEMPLATES {
                     if ui.selectable_label(page.template == t.0, format!("{}  ({} step{})", t.0, t.1 * t.2, if t.1 * t.2 == 1 { "" } else { "s" })).clicked() {
                         let r = self.ed.layout(|ins, n| ins.set_template(n, p, t.0));
@@ -245,41 +245,41 @@ impl App {
                     }
                 }
             });
-            ui.menu_button("+ Insert", |ui| {
+            ui.menu_button(crate::i18n::t("+ Insert"), |ui| {
                 let c = self.ed.ins.setup().content();
-                if ui.button("Image…").clicked() {
+                if ui.button(crate::i18n::t("Image…")).clicked() {
                     ui.close();
                     self.insert_picture(c);
                 }
-                if ui.button("Text").clicked() {
+                if ui.button(crate::i18n::t("Text")).clicked() {
                     ui.close();
                     let kind = ItemKind::Text { text: "Text".into(), size: 24.0, color: [0, 0, 0], bold: false };
                     let r = [c[0] + c[2] / 2.0 - 10.0, c[1] + c[3] / 2.0, 20.0, 24.0 / ins::PX_PER_MM * 1.25];
                     self.insert_item(kind, r);
                 }
-                if ui.button("Arrow").clicked() {
+                if ui.button(crate::i18n::t("Arrow")).clicked() {
                     ui.close();
                     let (x, y) = (c[0] + c[2] / 2.0, c[1] + c[3] / 2.0);
                     self.insert_item(ItemKind::Arrow { pts: vec![[x - 25.0, y - 15.0], [x, y]], width: 4.0, color: [0, 0, 0] }, [0.0; 4]);
                 }
-                if ui.button("Flip").on_hover_text("The turn-the-model-over sign").clicked() {
+                if ui.button(crate::i18n::t("Flip")).on_hover_text("The turn-the-model-over sign").clicked() {
                     ui.close();
                     let r = self.ed.add_flip(p);
                     self.select_new(r);
                 }
-                if ui.button("1:1  Size Guide…").on_hover_text("Parts drawn at their real size: axles, beams, pins, bars, tiles, plates and bricks").clicked() {
+                if ui.button(crate::i18n::t("1:1  Size Guide…")).on_hover_text("Parts drawn at their real size: axles, beams, pins, bars, tiles, plates and bricks").clicked() {
                     ui.close();
                     match self.ed.size_guide_candidates(p) {
                         Ok(list) => self.pd.size_dialog = Some(list.into_iter().map(|(a, b, c)| (a, b, c, false)).collect()),
                         Err(e) => self.ed.status = e,
                     }
                 }
-                if ui.button("Color Guide").on_hover_text("The colours of this page's parts").clicked() {
+                if ui.button(crate::i18n::t("Color Guide")).on_hover_text("The colours of this page's parts").clicked() {
                     ui.close();
                     let r = self.ed.add_color_guide(p);
                     self.select_new(r);
                 }
-                if ui.button("Bill of Materials").on_hover_text("A parts-list page after this one").clicked() {
+                if ui.button(crate::i18n::t("Bill of Materials")).on_hover_text("A parts-list page after this one").clicked() {
                     ui.close();
                     match self.ed.layout(|ins, n| ins.add_bom_page(n, p + 1)) {
                         Ok(k) => self.pd.page = k,
@@ -331,8 +331,8 @@ impl App {
         let mut create = false;
         egui::Window::new("Create Size Guide").collapsible(false).resizable(true).open(&mut open).show(ctx, |ui| {
             if list.is_empty() {
-                ui.label("No parts on this page can have a size guide.");
-                ui.weak("(Technic axles, beams and pins, bars, tiles, plates and bricks at least 2 studs long)");
+                ui.label(crate::i18n::t("No parts on this page can have a size guide."));
+                ui.weak(crate::i18n::t("(Technic axles, beams and pins, bars, tiles, plates and bricks at least 2 studs long)"));
             }
             egui::Grid::new("size-guide-list").striped(true).num_columns(5).show(ui, |ui| {
                 for h in ["", "Image", "Item no.", "Name", "Color"] {
@@ -352,8 +352,8 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                create = ui.add_enabled(list.iter().any(|l| l.3), egui::Button::new("Create")).clicked();
-                if ui.button("Cancel").clicked() {
+                create = ui.add_enabled(list.iter().any(|l| l.3), egui::Button::new(crate::i18n::t("Create"))).clicked();
+                if ui.button(crate::i18n::t("Cancel")).clicked() {
                     list.clear();
                     list.push((String::new(), 0, String::new(), false));
                 }
@@ -378,8 +378,8 @@ impl App {
     /// Format (this page) / Global Style (every page): Studio's style panel.
     fn style_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.pd.global_tab, false, egui::RichText::new("FORMAT").strong());
-            ui.selectable_value(&mut self.pd.global_tab, true, egui::RichText::new("GLOBAL STYLE").strong());
+            ui.selectable_value(&mut self.pd.global_tab, false, egui::RichText::new(crate::i18n::t("FORMAT")).strong());
+            ui.selectable_value(&mut self.pd.global_tab, true, egui::RichText::new(crate::i18n::t("GLOBAL STYLE")).strong());
         });
         let p = self.pd.page;
         let pages = self.ed.pages();
@@ -390,11 +390,11 @@ impl App {
         if !global {
             ui.horizontal(|ui| {
                 ui.weak(if page.own_style { "This page has its own style" } else { "This page uses the global style" });
-                if page.own_style && ui.small_button("Revert").on_hover_text("Back to the global style").clicked() {
+                if page.own_style && ui.small_button(crate::i18n::t("Revert")).on_hover_text("Back to the global style").clicked() {
                     let r = self.ed.layout(|ins, n| ins.set_style(n, Some(p), None));
                     self.apply(r);
                 }
-                if ui.small_button("Update Global").on_hover_text("Make this the style of every page").clicked() {
+                if ui.small_button(crate::i18n::t("Update Global")).on_hover_text("Make this the style of every page").clicked() {
                     let st = page.style;
                     let r = self.ed.layout(|ins, n| ins.set_style(n, None, Some(st)));
                     self.apply(r);
@@ -407,41 +407,41 @@ impl App {
             *c = [col.r(), col.g(), col.b()];
             ch
         };
-        ui.label(egui::RichText::new("STYLE").strong());
+        ui.label(egui::RichText::new(crate::i18n::t("STYLE")).strong());
         egui::Grid::new("page-style").num_columns(3).show(ui, |ui| {
             let mut fill = s.fill.is_some();
             let mut fc = s.fill.unwrap_or([255, 255, 255]);
-            ui.checkbox(&mut fill, "Fill");
+            ui.checkbox(&mut fill, crate::i18n::t("Fill"));
             colour(ui, &mut fc);
             ui.end_row();
             s.fill = fill.then_some(fc);
             let mut border = s.border.is_some();
             let mut bc = s.border.unwrap_or([0, 0, 0]);
-            ui.checkbox(&mut border, "Border");
+            ui.checkbox(&mut border, crate::i18n::t("Border"));
             ui.add(egui::DragValue::new(&mut s.border_px).range(0.0..=60.0).suffix(" px"));
             colour(ui, &mut bc);
             ui.end_row();
             s.border = border.then_some(bc);
-            ui.label("Radius");
+            ui.label(crate::i18n::t("Radius"));
             ui.add(egui::DragValue::new(&mut s.radius_px).range(0.0..=200.0).suffix(" px"));
             ui.end_row();
         });
-        ui.label(egui::RichText::new("LINE SEPARATOR").strong());
+        ui.label(egui::RichText::new(crate::i18n::t("LINE SEPARATOR")).strong());
         ui.horizontal(|ui| {
-            ui.label("Between");
-            ui.checkbox(&mut s.sep_cols, "Columns");
-            ui.checkbox(&mut s.sep_rows, "Rows");
+            ui.label(crate::i18n::t("Between"));
+            ui.checkbox(&mut s.sep_cols, crate::i18n::t("Columns"));
+            ui.checkbox(&mut s.sep_rows, crate::i18n::t("Rows"));
         });
         ui.horizontal(|ui| {
-            ui.label("Line");
+            ui.label(crate::i18n::t("Line"));
             ui.add(egui::DragValue::new(&mut s.sep_px).range(0.0..=40.0).suffix(" px"));
             colour(ui, &mut s.sep_color);
         });
-        ui.label(egui::RichText::new("SLOT SPACING").strong());
+        ui.label(egui::RichText::new(crate::i18n::t("SLOT SPACING")).strong());
         ui.horizontal(|ui| {
-            ui.label("Across");
+            ui.label(crate::i18n::t("Across"));
             ui.add(egui::DragValue::new(&mut s.spacing[0]).range(0.0..=80.0).speed(0.5).suffix(" mm"));
-            ui.label("Down");
+            ui.label(crate::i18n::t("Down"));
             ui.add(egui::DragValue::new(&mut s.spacing[1]).range(0.0..=80.0).speed(0.5).suffix(" mm"));
         });
         if s != before {
@@ -460,7 +460,7 @@ impl App {
         let mut v = s.view.unwrap_or_default();
         let before = v;
         ui.separator();
-        ui.label(egui::RichText::new("STEP VIEW").strong());
+        ui.label(egui::RichText::new(crate::i18n::t("STEP VIEW")).strong());
         ui.add(egui::Slider::new(&mut v.yaw, -180.0..=180.0).suffix("°").text("Turn"));
         ui.add(egui::Slider::new(&mut v.pitch, -89.0..=89.0).suffix("°").text("Tilt"));
         ui.add(egui::Slider::new(&mut v.zoom, 0.2..=6.0).logarithmic(true).text("Zoom"));
@@ -473,10 +473,10 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("Use the 3D view's angle").on_hover_text("The angle the Build view shows now").clicked() {
+            if ui.button(crate::i18n::t("Use the 3D view's angle")).on_hover_text("The angle the Build view shows now").clicked() {
                 set = Some(Some(ins::StepView { yaw: self.cam.yaw.to_degrees(), pitch: self.cam.pitch.to_degrees(), zoom: v.zoom }));
             }
-            if own && ui.button("Reset").clicked() {
+            if own && ui.button(crate::i18n::t("Reset")).clicked() {
                 set = Some(None);
             }
         });
@@ -505,13 +505,13 @@ impl App {
     pub fn page_navigator(&mut self, ui: &mut egui::Ui) {
         let pages = self.ed.pages();
         let steps = ins::flat_steps(&self.ed.doc);
-        ui.heading("Pages");
+        ui.heading(crate::i18n::t("Pages"));
         if self.pd.new_template.is_empty() {
             self.pd.new_template = "OneByOne".into();
         }
         let cur = pages.get(self.pd.page).map(|p| p.template.clone()).unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.label("Steps on this page");
+            ui.label(crate::i18n::t("Steps on this page"));
             let mut pick = None;
             egui::ComboBox::from_id_salt("page-template").selected_text(&cur).show_ui(ui, |ui| {
                 for t in ins::TEMPLATES {
@@ -562,7 +562,7 @@ impl App {
                     changed |= ui.selectable_value(&mut paper, p.to_string(), p).changed();
                 }
             });
-            changed |= ui.checkbox(&mut portrait, "Portrait").changed();
+            changed |= ui.checkbox(&mut portrait, crate::i18n::t("Portrait")).changed();
             changed |= ui.add(egui::DragValue::new(&mut margin).range(0.0..=60.0).speed(0.5).suffix(" mm margins")).drag_stopped();
             if changed {
                 let r = self.ed.layout(|ins, n| ins.set_setup(n, &paper, portrait, margin));
@@ -570,8 +570,8 @@ impl App {
             }
         });
         ui.separator();
-        ui.label("Add to this page");
-        ui.add(egui::TextEdit::singleline(&mut self.pd.new_text).hint_text("Text"));
+        ui.label(crate::i18n::t("Add to this page"));
+        ui.add(egui::TextEdit::singleline(&mut self.pd.new_text).hint_text(crate::i18n::t("Text")));
         tile_grid(ui, |ui| {
             let s = self.ed.ins.setup();
             let c = s.content();
@@ -619,7 +619,7 @@ impl App {
                 }
             }
         });
-        ui.label("Export");
+        ui.label(crate::i18n::t("Export"));
         tile_grid(ui, |ui| {
             if tile(ui, PIcon::Pdf, "PDF", "Export every page as one PDF", true).clicked() {
                 self.export_pdf();
@@ -660,11 +660,11 @@ impl App {
 
     /// Inspector: the selected box or item.
     pub fn page_inspector(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Inspector");
+        ui.heading(crate::i18n::t("Inspector"));
         let Some(sel) = self.pd.sel.clone() else {
             self.style_panel(ui);
             ui.separator();
-            ui.weak("Click a box on the page to move or size it: a step's picture, parts list, submodel callout or number, or a text, arrow, picture or guide.");
+            ui.weak(crate::i18n::t("Click a box on the page to move or size it: a step's picture, parts list, submodel callout or number, or a text, arrow, picture or guide."));
             return;
         };
         let Some((_, r)) = self.page_boxes().into_iter().find(|b| b.0 == sel) else {
@@ -693,7 +693,7 @@ impl App {
                 if *which == "picture" {
                     self.step_view_panel(ui, *slot);
                 }
-                if ui.button("Back to automatic").clicked() {
+                if ui.button(crate::i18n::t("Back to automatic")).clicked() {
                     let (slot, which) = (*slot, *which);
                     let res = self.ed.layout(|ins, n| ins.clear_box(n, p, slot, which));
                     self.apply(res);
@@ -710,8 +710,8 @@ impl App {
                         ui.add(egui::TextEdit::multiline(&mut t.1).desired_rows(2));
                         ui.horizontal(|ui| {
                             ui.add(egui::DragValue::new(&mut t.2).range(4.0..=200.0).suffix(" px"));
-                            ui.checkbox(&mut t.3, "Bold");
-                            apply = ui.button("Apply").clicked();
+                            ui.checkbox(&mut t.3, crate::i18n::t("Bold"));
+                            apply = ui.button(crate::i18n::t("Apply")).clicked();
                         });
                     }
                     if apply {
@@ -721,7 +721,7 @@ impl App {
                         self.apply(res);
                     }
                 }
-                if ui.button("Delete").clicked() {
+                if ui.button(crate::i18n::t("Delete")).clicked() {
                     let id = id.clone();
                     let res = self.ed.layout(|ins, n| ins.remove_item(n, p, &id));
                     self.apply(res);

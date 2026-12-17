@@ -266,7 +266,7 @@ impl App {
     pub fn reference_panel(&mut self, ui: &mut egui::Ui) {
         let n = self.ed.refimgs.list.len();
         egui::CollapsingHeader::new(egui::RichText::new(format!("{} ({n})", crate::i18n::t("Reference images"))).strong()).default_open(n > 0).show(ui, |ui| {
-            if ui.button("Add reference image…").clicked() {
+            if ui.button(crate::i18n::t("Add reference image…")).clicked() {
                 self.add_reference_image_dialog();
             }
             let mut change: Option<(usize, RefImage)> = None;
@@ -276,7 +276,7 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.strong(&r.name);
-                    if ui.small_button("Remove").clicked() {
+                    if ui.small_button(crate::i18n::t("Remove")).clicked() {
                         remove = Some(k);
                     }
                 });
@@ -308,8 +308,8 @@ impl App {
                     ui.add(egui::Slider::new(&mut e.opacity, 0.05..=1.0).text("opacity"));
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut e.hidden, "Hide");
-                    ui.checkbox(&mut e.locked, "Lock");
+                    ui.checkbox(&mut e.hidden, crate::i18n::t("Hide"));
+                    ui.checkbox(&mut e.locked, crate::i18n::t("Lock"));
                 });
                 if e != *r {
                     change = Some((k, e));

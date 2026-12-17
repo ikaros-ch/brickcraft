@@ -376,10 +376,10 @@ impl crate::App {
                     Err(e) => drop(ui.label(e)),
                 }
             }
-            if self.upd.installed.is_some() && ui.button("Restart now").on_hover_text("Closes BrickCraft (asking about unsaved changes) and starts the new version").clicked() {
+            if self.upd.installed.is_some() && ui.button(crate::i18n::t("Restart now")).on_hover_text("Closes BrickCraft (asking about unsaved changes) and starts the new version").clicked() {
                 action = Some("restart");
             }
-            if ui.add_enabled(self.upd.busy.is_none(), egui::Button::new("Check again")).clicked() {
+            if ui.add_enabled(self.upd.busy.is_none(), egui::Button::new(crate::i18n::t("Check again"))).clicked() {
                 action = Some("check");
             }
             ui.separator();

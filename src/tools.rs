@@ -452,12 +452,12 @@ impl App {
             Tool::Select => {}
             Tool::Hinge => {
                 ui.horizontal(|ui| {
-                    ui.label("Hinge about");
+                    ui.label(crate::i18n::t("Hinge about"));
                     axis_pick(ui, &mut self.tools.axis);
                     ui.separator();
-                    ui.label("Pivot");
-                    ui.selectable_value(&mut self.tools.hinge_on_joint, false, "Selection centre");
-                    ui.selectable_value(&mut self.tools.hinge_on_joint, true, "Joint").on_hover_text(
+                    ui.label(crate::i18n::t("Pivot"));
+                    ui.selectable_value(&mut self.tools.hinge_on_joint, false, crate::i18n::t("Selection centre"));
+                    ui.selectable_value(&mut self.tools.hinge_on_joint, true, crate::i18n::t("Joint")).on_hover_text(
                         "Turn about the pin, axle or stud joining the selection to the rest of the model, along that connector's own axis",
                     );
                     ui.separator();
@@ -468,15 +468,15 @@ impl App {
                     }
                     ui.separator();
                     ui.add(egui::DragValue::new(&mut self.tools.hinge_angle).suffix("°").range(-360.0..=360.0).speed(1.0));
-                    if ui.button("Apply angle").clicked() {
+                    if ui.button(crate::i18n::t("Apply angle")).clicked() {
                         self.ed.hinge(self.ed.tools.hinge_angle);
                     }
-                    ui.add(egui::Label::new(egui::RichText::new("Positive turns clockwise as seen from the axis' + side (from above for Y). ← / → keys step 90°, Shift 45°.").weak()).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(crate::i18n::t("Positive turns clockwise as seen from the axis' + side (from above for Y). ← / → keys step 90°, Shift 45°.")).weak()).truncate());
                 });
             }
             Tool::Move => {
                 ui.horizontal(|ui| {
-                    ui.label("Move along");
+                    ui.label(crate::i18n::t("Move along"));
                     axis_pick(ui, &mut self.tools.axis);
                     ui.separator();
                     ui.add(egui::DragValue::new(&mut self.tools.move_offset).suffix(" LDU").speed(1.0));
@@ -486,35 +486,35 @@ impl App {
                     if ui.button("+").clicked() {
                         self.ed.move_along(self.ed.tools.axis, self.ed.tools.move_offset);
                     }
-                    ui.label("Arrow keys move by this offset (20 LDU = 1 stud, 8 = 1 plate).");
+                    ui.label(crate::i18n::t("Arrow keys move by this offset (20 LDU = 1 stud, 8 = 1 plate)."));
                 });
             }
             Tool::Clone => {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.tools.clone_stack, "Stack on top");
+                    ui.checkbox(&mut self.tools.clone_stack, crate::i18n::t("Stack on top"));
                     if !self.tools.clone_stack {
-                        ui.label("Offset X / Y (up) / Z:");
+                        ui.label(crate::i18n::t("Offset X / Y (up) / Z:"));
                         for v in self.tools.clone_offset.iter_mut() {
                             ui.add(egui::DragValue::new(v).speed(1.0));
                         }
                     }
-                    if ui.button("Clone selection  (Ctrl+D)").clicked() {
+                    if ui.button(crate::i18n::t("Clone selection  (Ctrl+D)")).clicked() {
                         self.clone_selected();
                     }
                 });
             }
             Tool::Hide => {
                 ui.horizontal(|ui| {
-                    if ui.button("Hide selection").clicked() {
+                    if ui.button(crate::i18n::t("Hide selection")).clicked() {
                         let sel = self.selection.clone();
                         self.set_hidden(&sel, true);
                     }
-                    if ui.button("Hide others").clicked() {
+                    if ui.button(crate::i18n::t("Hide others")).clicked() {
                         let keep: HashSet<usize> = self.selection.iter().copied().collect();
                         let others: Vec<usize> = self.instances.iter().map(|i| i.line).filter(|l| !keep.contains(l)).collect();
                         self.set_hidden(&others, true);
                     }
-                    if ui.button("Show all").clicked() {
+                    if ui.button(crate::i18n::t("Show all")).clicked() {
                         self.show_all();
                     }
                     ui.label(format!("{} hidden. Click a part to hide it.", self.hidden_count()));
@@ -526,10 +526,10 @@ impl App {
                         None => "Click a connector (dot) on the part to move.".to_string(),
                         Some((l, c)) => format!("Picked a {:?} on line {}. Now click a matching connector on another part.", c.kind, l + 1),
                     });
-                    if self.tools.connect_first.is_some() && ui.button("Cancel").clicked() {
+                    if self.tools.connect_first.is_some() && ui.button(crate::i18n::t("Cancel")).clicked() {
                         self.tools.connect_first = None;
                     }
-                    ui.label("Dots: yellow stud, blue anti-stud, green pin/axle, purple hole.");
+                    ui.label(crate::i18n::t("Dots: yellow stud, blue anti-stud, green pin/axle, purple hole."));
                 });
             }
             Tool::Render => {
@@ -538,13 +538,13 @@ impl App {
             }
             Tool::Stability => {
                 ui.horizontal(|ui| {
-                    if ui.button("Detached sections").on_hover_text("Mark parts not attached to the main build").clicked() {
+                    if ui.button(crate::i18n::t("Detached sections")).on_hover_text("Mark parts not attached to the main build").clicked() {
                         self.run_stability();
                     }
-                    if ui.button("Stability test").on_hover_text("Studio's stability test: will each structure tip over (centre of mass over its floor), and how well each joint holds what hangs on it (clutch power)").clicked() {
+                    if ui.button(crate::i18n::t("Stability test")).on_hover_text("Studio's stability test: will each structure tip over (centre of mass over its floor), and how well each joint holds what hangs on it (clutch power)").clicked() {
                         self.run_clutch_test();
                     }
-                    if ui.button("Clear marks").clicked() {
+                    if ui.button(crate::i18n::t("Clear marks")).clicked() {
                         self.tools.unstable = None;
                         self.tools.clutch = None;
                         self.tools.tipping = None;
@@ -567,21 +567,21 @@ impl App {
             }
             Tool::Instruction => {
                 ui.horizontal(|ui| {
-                    if ui.button("Export PDF…").clicked() {
+                    if ui.button(crate::i18n::t("Export PDF…")).clicked() {
                         self.export_pdf();
                     }
-                    if ui.button("Back to Build").clicked() {
+                    if ui.button(crate::i18n::t("Back to Build")).clicked() {
                         self.mode = Mode::Build;
                         self.set_tool(Tool::Select);
                     }
-                    ui.label("Use < > or the arrow keys to page through the steps.");
+                    ui.label(crate::i18n::t("Use < > or the arrow keys to page through the steps."));
                 });
             }
             Tool::Paint => {
                 ui.label(format!("Paint bucket: click parts to make them {}. Esc or Select to stop.", self.lib.colours.name(self.cur_color)));
             }
             Tool::Eyedrop => {
-                ui.label("Eyedropper: click a part to take its colour.");
+                ui.label(crate::i18n::t("Eyedropper: click a part to take its colour."));
             }
             Tool::Measure => {
                 ui.horizontal(|ui| {
@@ -589,14 +589,14 @@ impl App {
                         Some(d) => crate::features::measure_text(d),
                         None => "Click two points: a stud, hole or other connector snaps exactly; otherwise the part surface or the ground.".into(),
                     });
-                    if !self.features.measure.is_empty() && ui.button("Clear").clicked() {
+                    if !self.features.measure.is_empty() && ui.button(crate::i18n::t("Clear")).clicked() {
                         self.features.measure.clear();
                     }
                 });
             }
             Tool::Mosaic => {
                 ui.horizontal(|ui| {
-                    if ui.button("Choose picture…").clicked() {
+                    if ui.button(crate::i18n::t("Choose picture…")).clicked() {
                         if let Some(p) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "gif"]).pick_file() {
                             match image::open(&p) {
                                 Ok(img) => {
@@ -612,11 +612,11 @@ impl App {
                     ui.add(egui::Slider::new(&mut self.tools.mosaic_width, 8..=96).text("studs wide"));
                     egui::ComboBox::from_id_salt("mosaic-set").selected_text(self.tools.mosaic_set.label()).show_ui(ui, |ui| {
                         for c in [ColourSet::Basic, ColourSet::Greys, ColourSet::AllSolid] {
-                            ui.selectable_value(&mut self.tools.mosaic_set, c, c.label());
+                            ui.selectable_value(&mut self.tools.mosaic_set, c, crate::i18n::t(c.label()));
                         }
                     });
-                    ui.checkbox(&mut self.tools.mosaic_tiles, "Tiles (smooth)");
-                    if ui.add_enabled(self.tools.mosaic_img.is_some(), egui::Button::new("Create mosaic")).clicked() {
+                    ui.checkbox(&mut self.tools.mosaic_tiles, crate::i18n::t("Tiles (smooth)"));
+                    if ui.add_enabled(self.tools.mosaic_img.is_some(), egui::Button::new(crate::i18n::t("Create mosaic"))).clicked() {
                         let img = self.tools.mosaic_img.clone().unwrap();
                         let n = self.ed.make_mosaic(&img, self.ed.tools.mosaic_width, self.ed.tools.mosaic_set, self.ed.tools.mosaic_tiles);
                         self.status = format!("Mosaic placed: {n} parts in a new step");
@@ -859,15 +859,15 @@ impl App {
             ui.separator();
             ui.label(format!("{} × {} studs, {} LDU high", fmt_num(d.min(w).round().max(0.0)), fmt_num(d.max(w).round()), fmt_num(h)));
             ui.separator();
-            ui.label("Price: not available").on_hover_text("No price data is built in.");
+            ui.label(crate::i18n::t("Price: not available")).on_hover_text("No price data is built in.");
             ui.separator();
             let shift = ui.input(|i| i.modifiers.shift);
             let turn = self.tools.turn_angle.to_radians() * if shift { 0.5 } else { 1.0 };
-            if ui.button("Rotate left").on_hover_text("Counter-clockwise seen from above by the angle beside (Shift: half)").clicked() {
+            if ui.button(crate::i18n::t("Rotate left")).on_hover_text("Counter-clockwise seen from above by the angle beside (Shift: half)").clicked() {
                 self.rotate_selection(Vec3::Y, -turn);
             }
             ui.add(egui::DragValue::new(&mut self.tools.turn_angle).range(0.1..=360.0).speed(0.5).suffix("°")).on_hover_text("Any angle: type it or drag. Dragging a rotate arc on the part also turns it freely");
-            if ui.button("Rotate right").on_hover_text("Clockwise seen from above by the angle beside (Shift: half)").clicked() {
+            if ui.button(crate::i18n::t("Rotate right")).on_hover_text("Clockwise seen from above by the angle beside (Shift: half)").clicked() {
                 self.rotate_selection(Vec3::Y, turn);
             }
             ui.separator();

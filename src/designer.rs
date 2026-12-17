@@ -205,7 +205,7 @@ impl App {
         }
         let mut open = true;
         egui::Window::new("Brick Creator").open(&mut open).default_width(360.0).show(ctx, |ui| {
-            ui.heading("Block maker");
+            ui.heading(crate::i18n::t("Block maker"));
             ui.horizontal_wrapped(|ui| {
                 for k in BlockKind::ALL {
                     if ui.selectable_label(self.designer.kind == k, format!("{k:?}")).clicked() {
@@ -216,23 +216,23 @@ impl App {
                 }
             });
             egui::Grid::new("block").show(ui, |ui| {
-                ui.label("Width (studs, X)");
+                ui.label(crate::i18n::t("Width (studs, X)"));
                 ui.add(egui::DragValue::new(&mut self.designer.w).range(1..=48));
                 ui.end_row();
-                ui.label("Depth (studs, Z)");
+                ui.label(crate::i18n::t("Depth (studs, Z)"));
                 ui.add(egui::DragValue::new(&mut self.designer.d).range(1..=48));
                 ui.end_row();
-                ui.label("Height (plates)");
+                ui.label(crate::i18n::t("Height (plates)"));
                 ui.add(egui::DragValue::new(&mut self.designer.h).range(1..=90));
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.designer.studs, "Studs on top");
-                ui.checkbox(&mut self.designer.tubes, "Tubes underneath");
-                ui.checkbox(&mut self.designer.holes, "Pin holes");
+                ui.checkbox(&mut self.designer.studs, crate::i18n::t("Studs on top"));
+                ui.checkbox(&mut self.designer.tubes, crate::i18n::t("Tubes underneath"));
+                ui.checkbox(&mut self.designer.holes, crate::i18n::t("Pin holes"));
             });
             ui.horizontal(|ui| {
-                ui.label("Name");
+                ui.label(crate::i18n::t("Name"));
                 let hint = self.designer.block_desc();
                 ui.add(egui::TextEdit::singleline(&mut self.designer.desc).hint_text(hint).desired_width(220.0));
             });
@@ -252,12 +252,12 @@ impl App {
             }
             ui.label(format!("File: {name}"));
             ui.horizontal(|ui| {
-                if ui.button("Save part").clicked() {
+                if ui.button(crate::i18n::t("Save part")).clicked() {
                     if let Err(e) = self.save_block() {
                         self.status = format!("Could not save: {e}");
                     }
                 }
-                if ui.button("Save and place").clicked() {
+                if ui.button(crate::i18n::t("Save and place")).clicked() {
                     match self.save_block() {
                         Ok(n) => {
                             self.placing = Some(n);
@@ -268,21 +268,21 @@ impl App {
                 }
             });
             ui.separator();
-            ui.heading("Combine selection");
+            ui.heading(crate::i18n::t("Combine selection"));
             ui.label(format!("{} part(s) selected; they become one part, each keeping its colour.", self.selection.len()));
             ui.horizontal(|ui| {
-                ui.label("Part name");
-                ui.add(egui::TextEdit::singleline(&mut self.designer.combine_name).hint_text("my-part").desired_width(180.0));
+                ui.label(crate::i18n::t("Part name"));
+                ui.add(egui::TextEdit::singleline(&mut self.designer.combine_name).hint_text(crate::i18n::t("my-part")).desired_width(180.0));
             });
-            if ui.add_enabled(self.selection.len() >= 2, egui::Button::new("Combine into one part")).clicked() {
+            if ui.add_enabled(self.selection.len() >= 2, egui::Button::new(crate::i18n::t("Combine into one part"))).clicked() {
                 let name = if self.designer.combine_name.trim().is_empty() { format!("combined-{}", self.designer.entries.len() + 1) } else { self.designer.combine_name.clone() };
                 if let Err(e) = self.combine_selection(&name, &name) {
                     self.status = format!("Could not combine: {e}");
                 }
             }
             ui.separator();
-            ui.heading("Mirror");
-            if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("True mirror of selection")).on_hover_text("Mirror-image parts, not just mirrored positions").clicked() {
+            ui.heading(crate::i18n::t("Mirror"));
+            if ui.add_enabled(!self.selection.is_empty(), egui::Button::new(crate::i18n::t("True mirror of selection"))).on_hover_text("Mirror-image parts, not just mirrored positions").clicked() {
                 self.mirror_selection();
             }
             if let Some(r) = &self.designer.root {

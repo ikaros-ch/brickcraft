@@ -250,17 +250,17 @@ impl App {
                 ui.checkbox(&mut sel, format!("Selected parts only ({nsel} selected)")).on_hover_text("Otherwise every visible part; hidden parts are never exported");
             });
             ui.horizontal(|ui| {
-                ui.label("Simplify");
+                ui.label(crate::i18n::t("Simplify"));
                 for l in Level::ALL {
                     ui.selectable_value(&mut o.simplify, l, l.label());
                 }
             });
-            ui.weak("Normal removes faces nobody can see (between touching parts, inside) and joins equal corners. Aggressive also drops tiny, almost covered triangles and slivers.");
+            ui.weak(crate::i18n::t("Normal removes faces nobody can see (between touching parts, inside) and joins equal corners. Aggressive also drops tiny, almost covered triangles and slivers."));
             if kind == "stl" {
-                ui.checkbox(&mut o.stl_colour, "Colours in the file").on_hover_text("Written the way VisCAM / SolidView / MeshLab read it. Slicers and many other programs ignore it.");
-                ui.weak("Some programs ignore STL colours; OBJ keeps them in a .mtl file.");
+                ui.checkbox(&mut o.stl_colour, crate::i18n::t("Colours in the file")).on_hover_text("Written the way VisCAM / SolidView / MeshLab read it. Slicers and many other programs ignore it.");
+                ui.weak(crate::i18n::t("Some programs ignore STL colours; OBJ keeps them in a .mtl file."));
             }
-            go = ui.button("Export...").clicked();
+            go = ui.button(crate::i18n::t("Export...")).clicked();
         });
         if go {
             o.only = (sel && nsel > 0).then(|| self.selection.clone());
@@ -292,7 +292,7 @@ impl App {
             self.toggle_play(now);
         }
         if self.mode == Mode::Build && !self.selection.is_empty() {
-            if ui.small_button("Part to step -").on_hover_text("Move the selection to the previous step").clicked() {
+            if ui.small_button(crate::i18n::t("Part to step -")).on_hover_text("Move the selection to the previous step").clicked() {
                 self.move_selection_to_step(-1);
             }
             if ui.small_button("+").on_hover_text("Move the selection to the next step").clicked() {

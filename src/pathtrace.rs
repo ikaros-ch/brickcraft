@@ -1045,7 +1045,7 @@ pub struct PhotoUi {
 impl crate::App {
     /// The Render tool's strip: opens the render window.
     pub fn photo_controls(&mut self, ui: &mut eframe::egui::Ui) {
-        if ui.button(eframe::egui::RichText::new("Render Image…").strong()).on_hover_text("Photo-real render with a live preview and every setting").clicked() {
+        if ui.button(eframe::egui::RichText::new(crate::i18n::t("Render Image…")).strong()).on_hover_text("Photo-real render with a live preview and every setting").clicked() {
             self.open_render_window();
         }
     }
@@ -1120,9 +1120,9 @@ impl crate::App {
                     ui.label(format!("Done: {passes} {unit} in {secs:.1} s"));
                 } else {
                     ui.add(egui::ProgressBar::new(passes as f32 / total.max(1) as f32).desired_width(220.0).text(format!("{passes} / {total} {unit}, {secs:.0} s")));
-                    stop = ui.button("Stop").on_hover_text("Keep the picture as it is now").clicked();
+                    stop = ui.button(crate::i18n::t("Stop")).on_hover_text("Keep the picture as it is now").clicked();
                 }
-                save = ui.add_enabled(img.is_some(), egui::Button::new("Save PNG…")).clicked();
+                save = ui.add_enabled(img.is_some(), egui::Button::new(crate::i18n::t("Save PNG…"))).clicked();
                 if !device.is_empty() {
                     ui.weak(format!("on the {device}"));
                 }

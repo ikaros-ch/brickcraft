@@ -146,7 +146,7 @@ impl App {
         let info = self.colour_avail();
         egui::ComboBox::from_id_salt("colour-chooser").width(width - 8.0).selected_text(name).height(440.0).show_ui(ui, |ui| {
             ui.set_min_width(320.0);
-            ui.add(egui::TextEdit::singleline(&mut self.steplist.colour_search).hint_text("Search colours").desired_width(300.0));
+            ui.add(egui::TextEdit::singleline(&mut self.steplist.colour_search).hint_text(crate::i18n::t("Search colours")).desired_width(300.0));
             let q = self.steplist.colour_search.to_lowercase();
             let palette = self.lib.colours.palette();
             // Colour groups, each shown by its most colourful member; neutrals first.
@@ -201,7 +201,7 @@ impl App {
                             cats.entry((rank, cat)).or_default().push(code);
                         }
                         if cats.is_empty() {
-                            ui.label("No colours match.");
+                            ui.label(crate::i18n::t("No colours match."));
                         }
                         for ((_, cat), mut list) in cats {
                             ui.label(egui::RichText::new(cat).strong());
@@ -223,7 +223,7 @@ impl App {
             });
             if made.is_some() {
                 let mut show = !self.steplist.hide_unavailable;
-                if ui.checkbox(&mut show, "Color not available").on_hover_text("Also list the colours the selected part isn't made in (dimmed)").changed() {
+                if ui.checkbox(&mut show, crate::i18n::t("Color not available")).on_hover_text("Also list the colours the selected part isn't made in (dimmed)").changed() {
                     self.steplist.hide_unavailable = !show;
                 }
             }
@@ -244,7 +244,7 @@ impl App {
                         self.set_selection_color(c);
                     }
                     r.context_menu(|ui| {
-                        if ui.button("Remove from favourites").clicked() {
+                        if ui.button(crate::i18n::t("Remove from favourites")).clicked() {
                             remove = Some(c);
                         }
                     });
@@ -284,17 +284,17 @@ impl App {
     /// repaint them (one undo step).
     fn colour_validator(&mut self, ui: &mut egui::Ui) {
         if !self.colour_avail().is_loaded() {
-            ui.label("The Color Validator reads which colours each part is made in from BrickLink Studio's data. Install Studio to use it.");
+            ui.label(crate::i18n::t("The Color Validator reads which colours each part is made in from BrickLink Studio's data. Install Studio to use it."));
             return;
         }
         let (problems, unknown) = self.colour_problems();
         let bad: usize = problems.iter().map(|p| p.lines.len()).sum();
         if problems.is_empty() {
-            ui.label("Every part is made in its colour.");
+            ui.label(crate::i18n::t("Every part is made in its colour."));
         } else {
             ui.horizontal(|ui| {
                 ui.label(format!("{bad} part{} in a colour {} not made in", if bad == 1 { "" } else { "s" }, if bad == 1 { "it is" } else { "they are" }));
-                if ui.small_button("Select all").clicked() {
+                if ui.small_button(crate::i18n::t("Select all")).clicked() {
                     self.selection = problems.iter().flat_map(|p| p.lines.iter().copied()).collect();
                     self.mesh_dirty = true;
                 }
@@ -393,7 +393,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 70.0).max(60.0);
-            ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.steplist.search).hint_text("Search..."));
+            ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.steplist.search).hint_text(crate::i18n::t("Search...")));
             let by_step = !self.all_steps;
             if ui.selectable_label(by_step, crate::i18n::t("By step")).on_hover_text("Show by step: the view shows the model only up to the current step").clicked() {
                 self.all_steps = by_step;
@@ -532,7 +532,7 @@ impl App {
                         if ui.button(if hidden { "Show" } else { "Hide" }).clicked() {
                             actions.push(Box::new(move |app: &mut App| app.set_hidden(&[line], !hidden)));
                         }
-                        ui.menu_button("Move to Step", |ui| {
+                        ui.menu_button(crate::i18n::t("Move to Step"), |ui| {
                             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                                 for t in 0..n {
                                     if t != s && ui.button(format!("{} {}", crate::i18n::t("Step"), t + 1)).clicked() {
@@ -584,12 +584,12 @@ impl App {
             if ui.small_button(crate::i18n::t("Expand all")).on_hover_text("Expand all steps").clicked() {
                 self.steplist.expanded = (0..n).collect();
             }
-            if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Hide").small()).on_hover_text("Hide the selected parts").clicked() {
+            if ui.add_enabled(!self.selection.is_empty(), egui::Button::new(crate::i18n::t("Hide")).small()).on_hover_text("Hide the selected parts").clicked() {
                 let sel = self.selection.clone();
                 actions.push(Box::new(move |app: &mut App| app.set_hidden(&sel, true)));
             }
             let picked: Vec<usize> = if self.steplist.picked.is_empty() { vec![self.step] } else { self.steplist.picked.iter().copied().collect() };
-            if ui.add_enabled(n > 1 && !self.all_steps, egui::Button::new("Delete").small()).on_hover_text("Delete the current (or picked) steps; their parts join the step before").clicked() {
+            if ui.add_enabled(n > 1 && !self.all_steps, egui::Button::new(crate::i18n::t("Delete")).small()).on_hover_text("Delete the current (or picked) steps; their parts join the step before").clicked() {
                 let mut picked = picked.clone();
                 picked.sort_unstable_by(|a, b| b.cmp(a));
                 actions.push(Box::new(move |app: &mut App| {
@@ -600,7 +600,7 @@ impl App {
                     }
                 }));
             }
-            if ui.small_button("+ Step").on_hover_text("Add a new step at the end; new parts go into it").clicked() {
+            if ui.small_button(crate::i18n::t("+ Step")).on_hover_text("Add a new step at the end; new parts go into it").clicked() {
                 actions.push(Box::new(|app: &mut App| app.new_step()));
             }
         });

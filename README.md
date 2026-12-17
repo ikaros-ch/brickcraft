@@ -49,6 +49,12 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.1
+
+- **No more cmd window** behind BrickCraft when you open it.
+- **Greek overhaul:** about 290 new and 12 corrected Greek texts, checked by a second reviewer; more buttons and labels now follow the chosen language, including the whole Render window. The word Render stays in English.
+- The Render window's lighting label is now "Lighting", so Greek can translate it correctly.
+
 ## What's new in 5.0.0
 
 - **A new look.** A slim top bar (logo, File, Save, Undo/Redo, the model's name, command search, Settings, Help), a ribbon of tabs and grouped buttons in place of the menu bar and toolbar, rounded floating panels, a bottom bar for the build steps, and a view toolbar and axis compass over the 3D view. Every command is still there: in the ribbon, the File menu, or the command search.

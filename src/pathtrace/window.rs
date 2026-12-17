@@ -437,7 +437,7 @@ impl crate::App {
         ui.label(crate::i18n::t("Image size"));
         ui.horizontal(|ui| {
             let r = &mut self.photo.ui;
-            egui::ComboBox::from_id_salt("size-kind").width(80.0).selected_text(if r.custom_size { "Custom" } else { "Preset" }).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("size-kind").width(80.0).selected_text(crate::i18n::t(if r.custom_size { "Custom" } else { "Preset" })).show_ui(ui, |ui| {
                 ui.selectable_value(&mut r.custom_size, false, crate::i18n::t("Preset"));
                 if ui.selectable_value(&mut r.custom_size, true, crate::i18n::t("Custom")).clicked() {
                     (r.set.width, r.set.height) = (PRESETS[r.preset].0, PRESETS[r.preset].1);
@@ -559,7 +559,7 @@ impl crate::App {
             let r = &mut self.photo.ui;
             ui.horizontal(|ui| {
                 for (k, (name, n)) in QUALITIES.iter().enumerate() {
-                    if ui.selectable_label(r.quality == k, *name).clicked() {
+                    if ui.selectable_label(r.quality == k, crate::i18n::t(*name)).clicked() {
                         r.quality = k;
                         r.set.samples = *n;
                     }
@@ -588,8 +588,8 @@ impl crate::App {
                 ui.horizontal(|ui| {
                     ui.label(crate::i18n::t("Graphics card"));
                     let shown = match r.set.gpu_index {
-                        0 => "Automatic (the best one)".to_string(),
-                        k => cards.get(k as usize - 1).cloned().unwrap_or_else(|| "Automatic (the best one)".into()),
+                        0 => crate::i18n::t("Automatic (the best one)").to_string(),
+                        k => cards.get(k as usize - 1).cloned().unwrap_or_else(|| crate::i18n::t("Automatic (the best one)").into()),
                     };
                     egui::ComboBox::from_id_salt("render-card").width(176.0).selected_text(shown).show_ui(ui, |ui| {
                         ui.selectable_value(&mut r.set.gpu_index, 0, crate::i18n::t("Automatic (the best one)"));
@@ -609,7 +609,7 @@ impl crate::App {
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("BACKGROUND & LIGHT")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             ui.horizontal(|ui| {
-                if ui.selectable_label(matches!(r.set.background, Background::Colour(_)), "Solid Color").clicked() {
+                if ui.selectable_label(matches!(r.set.background, Background::Colour(_)), crate::i18n::t("Solid Color")).clicked() {
                     r.set.background = Background::Colour([255, 255, 255]);
                 }
                 if ui.selectable_label(r.set.background == Background::Transparent, crate::i18n::t("Transparent")).clicked() {
@@ -630,23 +630,23 @@ impl crate::App {
             }
             ui.checkbox(&mut r.set.floor, crate::i18n::t("Floor shadow"));
             ui.horizontal(|ui| {
-                ui.label(crate::i18n::t("Light"));
+                ui.label(crate::i18n::t("Lighting"));
                 egui::ComboBox::from_id_salt("light-kind").selected_text(format!("{:?}", r.set.lighting)).show_ui(ui, |ui| {
                     for l in [Lighting::Studio, Lighting::Daylight, Lighting::Dark] {
-                        ui.selectable_value(&mut r.set.lighting, l, format!("{l:?}"));
+                        ui.selectable_value(&mut r.set.lighting, l, crate::i18n::t(&format!("{l:?}")));
                     }
                 });
                 let dir = LIGHT_DIRS.iter().find(|d| (d.1 - r.set.light_turn).abs() < 0.5).map(|d| d.0).unwrap_or("Custom");
-                egui::ComboBox::from_id_salt("light-dir").selected_text(dir).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("light-dir").selected_text(crate::i18n::t(dir)).show_ui(ui, |ui| {
                     for (n, t) in LIGHT_DIRS {
-                        ui.selectable_value(&mut r.set.light_turn, t, n);
+                        ui.selectable_value(&mut r.set.light_turn, t, crate::i18n::t(n));
                     }
                 });
             });
             ui.weak(crate::i18n::t("The lights follow the camera."));
-            ui.add(egui::Slider::new(&mut r.set.light_turn, -180.0..=180.0).suffix("°").text("Rotation"));
-            ui.add(egui::Slider::new(&mut r.set.light_strength, 0.0..=3.0).text("Intensity"));
-            ui.add(egui::Slider::new(&mut r.set.exposure, 0.3..=3.0).text("Exposure"));
+            ui.add(egui::Slider::new(&mut r.set.light_turn, -180.0..=180.0).suffix("°").text(crate::i18n::t("Rotation")));
+            ui.add(egui::Slider::new(&mut r.set.light_strength, 0.0..=3.0).text(crate::i18n::t("Intensity")));
+            ui.add(egui::Slider::new(&mut r.set.exposure, 0.3..=3.0).text(crate::i18n::t("Exposure")));
         });
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("SURROUNDINGS")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
@@ -659,7 +659,7 @@ impl crate::App {
                     r.surround = Some(Surround::Showroom);
                     r.set.background = Background::Environment;
                 }
-                if ui.selectable_label(matches!(cur, Surround::Custom(..)), "Your own…").on_hover_text("An OBJ file (with its MTL colours): a room, a street, a table...").clicked() {
+                if ui.selectable_label(matches!(cur, Surround::Custom(..)), crate::i18n::t("Your own…")).on_hover_text("An OBJ file (with its MTL colours): a room, a street, a table...").clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("OBJ", &["obj"]).pick_file() {
                         r.surround = Some(Surround::Custom(p, r.env_size.max(0.1)));
                         r.set.background = Background::Environment;

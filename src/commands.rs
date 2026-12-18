@@ -1548,7 +1548,7 @@ impl crate::editor::Editor {
     pub fn exec(&mut self, h: &str) -> bool {
         match h {
             "HandleNew" => self.set_doc(Document::new_empty("Untitled"), None, None, "Untitled".into()),
-            "bc:OpenExample" => self.load_demo(),
+            "bc:OpenExample" => self.load_example(),
             "HandleUndo" => self.undo(),
             "HandleRedo" => self.redo(),
             "HandleCut" => {

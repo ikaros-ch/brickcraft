@@ -49,6 +49,11 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.3
+
+- **A new example model:** the Medieval House (420 parts, 26 steps) opens at start and from Start > Medieval House and Help > Open Example Model.
+- **For AI assistants (MCP):** the instructions guide now follows how LEGO Education's own WeDo 2.0 instructions are made (few parts per step, one step per page, sub-assemblies built apart and joined with an arrow, a steady camera, wheels and cables last) and gives a safe way to put parts into steps. A size guide for a named part uses that part's own colour.
+
 ## What's new in 5.0.2
 
 - **Start page** like a modern CAD program's: New, Open, the example and your recent models with their pictures, and File commands down the side.

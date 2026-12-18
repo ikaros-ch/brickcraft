@@ -174,7 +174,7 @@ impl App {
                             let cards: [(&str, &str, &str, Icon); 4] = [
                                 ("New model", "An empty build", "new", Icon::Cube),
                                 ("Open…", "An .io, .ldr or .mpd model (Ctrl+O)", "open", Icon::Save),
-                                ("Example house", "A small model to explore", "example", Icon::Home),
+                                ("Medieval House", "A 420-part model to explore", "example", Icon::Home),
                                 ("Brick Creator", "Design your own part", "creator", Icon::Measure),
                             ];
                             for (title, sub, what, icon) in cards {
@@ -251,7 +251,7 @@ impl App {
                 close = true;
             }
             Some("example") => {
-                self.ed.load_demo();
+                self.ed.load_example();
                 close = true;
             }
             Some("creator") => {

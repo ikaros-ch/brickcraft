@@ -475,6 +475,8 @@ impl App {
         }
         match file {
             Some(f) => app.open(&f),
+            // Screenshots and the self-test keep the small house they were made against.
+            None if allow_pc => app.load_example(),
             None => app.load_demo(),
         }
         if app.lib.root.is_none() {
@@ -1943,6 +1945,20 @@ impl crate::editor::Editor {
 
     pub fn load_demo(&mut self) {
         self.set_doc(Document::parse(builtin::demo_model().as_bytes()), None, None, "Example House".into());
+    }
+
+    /// The model shown at start and from Start > Example house: the Medieval House (420 parts),
+    /// built into the program. Without a parts library its parts can't be drawn, so then the
+    /// small built-in house (which the starter parts cover) stays. Saving asks for a file.
+    pub fn load_example(&mut self) {
+        const HOUSE: &[u8] = include_bytes!("../assets/medieval-house.io");
+        if self.lib.root.is_none() {
+            return self.load_demo();
+        }
+        let Ok(io) = IoFile::from_bytes(HOUSE) else { return self.load_demo() };
+        let Some(doc) = io.primary_ldraw().and_then(|p| io.get(p)).map(Document::parse) else { return self.load_demo() };
+        self.lib.set_custom(io.custom_parts());
+        self.set_doc(doc, None, Some(io), "Medieval House".into());
     }
 
     pub fn sm(&self) -> SubModel {

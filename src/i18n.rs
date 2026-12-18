@@ -195,6 +195,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("An empty build", "Μια κενή κατασκευή"),
     ("An .io, .ldr or .mpd model (Ctrl+O)", "Ένα μοντέλο .io, .ldr ή .mpd (Ctrl+O)"),
     ("Example house", "Σπίτι-παράδειγμα"),
+    ("Medieval House", "Μεσαιωνικό σπίτι"),
+    ("A 420-part model to explore", "Ένα μοντέλο 420 κομματιών για εξερεύνηση"),
     ("A small model to explore", "Ένα μικρό μοντέλο για εξερεύνηση"),
     ("Design your own part", "Σχεδιάστε το δικό σας κομμάτι"),
     ("Minimize", "Ελαχιστοποίηση"),

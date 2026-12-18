@@ -131,7 +131,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("page_step_component", "Studio's Step Components switches for a step on an instruction page: show or hide its number, parts list or submodel box.", json!({ "page": { "type": "integer" }, "slot": { "type": "integer" }, "component": { "type": "string", "enum": ["number", "parts", "submodel"] }, "visible": { "type": "boolean" } }), &["page", "component", "visible"]),
         tool("page_lock", "Lock Page: a locked instruction page's boxes and items can't be changed (Studio's IsLocked).", json!({ "page": { "type": "integer" }, "locked": { "type": "boolean" } }), &["page", "locked"]),
         tool("size_guide_candidates", "Parts on an instruction page a Size Guide can show (axles, beams, liftarms, pins, bars, tiles, plates and bricks at least 2 studs long).", json!({ "page": { "type": "integer" } }), &["page"]),
-        tool("add_size_guide", "Insert > Size Guide: a part drawn at its real size (1:1) with its length in studs in a circle, at the page's bottom right. part and color pick one (default: the first candidate on the page).", json!({ "page": { "type": "integer" }, "part": { "type": "string" }, "color": { "type": "integer" } }), &["page"]),
+        tool("add_size_guide", "Insert > Size Guide: a part drawn at its real size (1:1) with its length in studs in a circle, at the page's bottom right. part and color pick one (default: the first candidate on the page; a part without color is drawn in its colour on that page).", json!({ "page": { "type": "integer" }, "part": { "type": "string" }, "color": { "type": "integer" } }), &["page"]),
         tool("add_flip", "Insert > Flip: the turn-the-model-over sign, at the page's top right.", json!({ "page": { "type": "integer" } }), &["page"]),
         tool("add_color_guide", "Insert > Color Guide: the colours of the page's parts with their names.", json!({ "page": { "type": "integer" } }), &["page"]),
         tool("add_bom_page", "Insert > Bill of Materials: a parts-list page after page `after` (default: at the end).", json!({ "after": { "type": "integer" } }), &[]),
@@ -753,7 +753,14 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
         "add_size_guide" => {
             let p = page_arg(a)?;
             let part = text(a, "part").map(|s| crate::ldraw::norm_name(if s.to_lowercase().ends_with(".dat") { s.to_string() } else { format!("{s}.dat") }.as_str()));
-            let col = a.get("color").and_then(Value::as_u64).map(|c| c as u32).unwrap_or(ed.cur_color);
+            // No colour given: the part's own colour on that page (not the current colour).
+            let col = match a.get("color").and_then(Value::as_u64) {
+                Some(c) => c as u32,
+                None => part
+                    .as_deref()
+                    .and_then(|n| ed.size_guide_candidates(p).ok()?.into_iter().find(|(m, _, _)| m.eq_ignore_ascii_case(n)).map(|(_, c, _)| c))
+                    .unwrap_or(ed.cur_color),
+            };
             let id = ed.add_size_guide(p, part.as_deref().map(|n| (n, col)))?;
             ok(json!({ "id": id }))
         }

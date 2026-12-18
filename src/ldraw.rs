@@ -1024,7 +1024,18 @@ impl Library {
     }
 
     pub fn description(&mut self, name: &str) -> String {
-        self.part(name).desc.clone()
+        let d = self.part(name).desc.clone();
+        // An old number LDraw renamed ("~Moved to 4287a") reads as the part it became.
+        if let Some(to) = d.strip_prefix("~Moved to ") {
+            let to = to.trim();
+            if !to.is_empty() && !norm_name(to).eq_ignore_ascii_case(&norm_name(name)) {
+                let t = self.part(&format!("{to}.dat")).desc.clone();
+                if !t.is_empty() && !t.starts_with('~') && !t.starts_with("Missing part") {
+                    return t;
+                }
+            }
+        }
+        d
     }
 
     pub fn part(&mut self, name: &str) -> Arc<PartGeom> {

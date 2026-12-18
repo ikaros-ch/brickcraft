@@ -373,6 +373,7 @@ fn run_core(app: &mut App, st: &mut SelfTest) {
 
 fn fresh(app: &mut App) {
     app.ground_y = 0.0;
+    app.place_y = 0.0;
     app.set_doc(Document::new_empty("Tool test"), None, None, "Tool test".into());
     app.tools = crate::tools::Tools::default();
     app.cam = crate::render::Camera::default();

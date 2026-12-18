@@ -608,6 +608,9 @@ impl App {
                 if !self.exec(h) {
                     self.status = format!("{h} is not in BrickCraft yet");
                 }
+                if matches!(h, "HandleCopy" | "HandleCut") {
+                    self.share_clipboard(ctx);
+                }
             }
         }
     }

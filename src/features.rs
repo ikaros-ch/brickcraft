@@ -292,10 +292,10 @@ impl App {
             self.toggle_play(now);
         }
         if self.mode == Mode::Build && !self.selection.is_empty() {
-            if ui.small_button(crate::i18n::t("Part to step -")).on_hover_text("Move the selection to the previous step").clicked() {
+            if ui.small_button(crate::i18n::t("Move to previous step")).on_hover_text("Move the selected parts one step back").clicked() {
                 self.move_selection_to_step(-1);
             }
-            if ui.small_button("+").on_hover_text("Move the selection to the next step").clicked() {
+            if ui.small_button(crate::i18n::t("Move to next step")).on_hover_text("Move the selected parts one step on (makes a new step after the last)").clicked() {
                 self.move_selection_to_step(1);
             }
         }

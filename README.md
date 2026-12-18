@@ -49,6 +49,23 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.2
+
+- **Start page** like a modern CAD program's: New, Open, the example and your recent models with their pictures, and File commands down the side.
+- **One top bar:** BrickCraft's own bar is the window's title bar, with minimise, maximise and close. The window remembers being maximised, and the grid size is remembered too.
+- **Building by hand, fixed after a hands-on test:**
+  - Ctrl+C, Ctrl+X and Ctrl+V work in the 3D view (and copied parts go on the clipboard as LDraw lines).
+  - Parts no longer sink into the floor while you place them, and line up on the brick grid next to wheels or pins that hang below.
+  - A part goes on top of what you point at, not under it.
+  - Gears and wheels slide along an axle to where you point, not only to its end.
+  - The colour list stays open while you search it, and starts empty next time.
+  - The parts search is fast, and puts the exact part number and the whole phrase ("brick 2 x 2") first.
+  - The side panel scrolls, so the parts list and warnings are always reachable.
+  - Hints in the 3D view: how to turn and zoom the view, and how to move a selected part.
+  - Chinese, Japanese and Korean part names show their letters.
+- **Instructions:** each part in a step's parts box shows its size (1×16, axle 6), and the parts-list page shows names and colours.
+- **For AI assistants (MCP):** a guide to making clear building instructions (the `make_instructions` prompt and the `instructions_guide` tool); "wedo" and LEGO element numbers find WeDo parts; `--help` lists the command-line options; clearer part numbers and connector lengths.
+
 ## What's new in 5.0.1
 
 - **No more cmd window** behind BrickCraft when you open it.

@@ -76,7 +76,7 @@ impl GridSize {
         match self {
             GridSize::Coarse => "Coarse (1 stud / 1 brick)",
             GridSize::Medium => "Medium (½ stud / ½ brick)",
-            GridSize::MediumPlate => "Medium (½ stud / 1 plate)",
+            GridSize::MediumPlate => "Plate (½ stud / 1 plate)",
             GridSize::Fine => "Fine (1 LDraw unit)",
         }
     }
@@ -887,6 +887,7 @@ impl App {
             }
             if ui.link("Copy").clicked() {
                 self.copy();
+                self.share_clipboard(ui.ctx());
                 self.status = format!("Copied {} part(s); Ctrl+V pastes.", sel.len());
             }
             if ui.link("Mirror").on_hover_text("Mirror-image copy across the selection's centre").clicked() {

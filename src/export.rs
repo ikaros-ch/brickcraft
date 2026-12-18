@@ -288,8 +288,24 @@ impl PicCache {
 /// Page pictures are drawn at this many dots per inch in PDFs.
 const PDF_DPI: f32 = 170.0;
 
+/// Every part's description, for the names on instruction pages.
+fn part_names(lib: &mut Library, doc: &Document) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    for sm in doc.submodels() {
+        for i in crate::ldraw::collect_instances(doc, &sm) {
+            let k = i.name.to_lowercase();
+            if !m.contains_key(&k) {
+                let d = lib.description(&i.name);
+                m.insert(k, d);
+            }
+        }
+    }
+    m
+}
+
 pub fn pages_pdf(lib: &mut Library, doc: &Document, ins: &Ins, title: &str) -> Vec<u8> {
     let steps = flat_steps(doc);
+    let descs = part_names(lib, doc);
     let setup = ins.setup();
     let pages = ins.pages(steps.len());
     let (pw, ph) = (setup.w * PT_PER_MM, setup.h * PT_PER_MM);
@@ -300,7 +316,8 @@ pub fn pages_pdf(lib: &mut Library, doc: &Document, ins: &Ins, title: &str) -> V
     for (i, page) in pages.iter().enumerate() {
         let mut c = String::new();
         let mut used: Vec<usize> = Vec::new();
-        for sh in page_shapes(page, i, pages.len(), &steps, doc, title, &setup) {
+        let shapes = page_shapes(page, i, pages.len(), &steps, doc, title, &setup, &crate::ins::PartNames { desc: &descs, colours: &lib.colours });
+        for sh in shapes {
             match sh {
                 Shape::Rect { r, fill, stroke } => {
                     let (x, y, w, h) = (r[0] * k, ph - (r[1] + r[3]) * k, r[2] * k, r[3] * k);
@@ -525,6 +542,7 @@ fn draw_text(img: &mut image::RgbaImage, x: f32, top: f32, px: f32, bold: bool, 
 /// One page as a picture at `dpi` (the designer shows these; PNG export writes them).
 pub fn page_image(lib: &mut Library, doc: &Document, ins: &Ins, title: &str, index: usize, dpi: f32, cache: &mut PicCache) -> Option<image::RgbaImage> {
     let steps = flat_steps(doc);
+    let descs = part_names(lib, doc);
     let setup = ins.setup();
     let pages = ins.pages(steps.len());
     let page = pages.get(index)?;
@@ -533,7 +551,8 @@ pub fn page_image(lib: &mut Library, doc: &Document, ins: &Ins, title: &str, ind
     let rect = |img: &mut image::RgbaImage, r: [f32; 4], col: [u8; 3]| {
         fill_polys(img, &[vec![[r[0] * k, r[1] * k], [(r[0] + r[2]) * k, r[1] * k], [(r[0] + r[2]) * k, (r[1] + r[3]) * k], [r[0] * k, (r[1] + r[3]) * k]]], col);
     };
-    for sh in page_shapes(page, index, pages.len(), &steps, doc, title, &setup) {
+    let shapes = page_shapes(page, index, pages.len(), &steps, doc, title, &setup, &crate::ins::PartNames { desc: &descs, colours: &lib.colours });
+    for sh in shapes {
         match sh {
             Shape::Rect { r, fill, stroke } => {
                 if let Some(f) = fill {

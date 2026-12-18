@@ -144,7 +144,8 @@ impl App {
         };
         let made = self.made_in(&parts);
         let info = self.colour_avail();
-        egui::ComboBox::from_id_salt("colour-chooser").width(width - 8.0).selected_text(name).height(440.0).show_ui(ui, |ui| {
+        // Clicks inside (the search box, the colour groups) keep it open; picking a colour closes it.
+        egui::ComboBox::from_id_salt("colour-chooser").width(width - 8.0).selected_text(name).height(440.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
             ui.set_min_width(320.0);
             ui.add(egui::TextEdit::singleline(&mut self.steplist.colour_search).hint_text(crate::i18n::t("Search colours")).desired_width(300.0));
             let q = self.steplist.colour_search.to_lowercase();
@@ -160,7 +161,9 @@ impl App {
             let mut order: Vec<(i32, u32)> = groups.iter().map(|(g, list)| (*g, *list.iter().max_by(|a, b| (hsv(**a).s * hsv(**a).v).total_cmp(&(hsv(**b).s * hsv(**b).v))).unwrap())).collect();
             order.sort_by(|a, b| (a.0 != -1).cmp(&(b.0 != -1)).then(hsv(a.1).h.total_cmp(&hsv(b.1).h)));
             ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
+                // The colour-group column only while browsing: during a search it doesn't follow
+                // the matches and only confuses.
+                if q.is_empty() { ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     if ui.selectable_label(self.steplist.colour_group.is_none(), "All").clicked() {
                         self.steplist.colour_group = None;
@@ -175,7 +178,7 @@ impl App {
                             self.steplist.colour_group = Some(*g);
                         }
                     }
-                });
+                }); }
                 ui.vertical(|ui| {
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         let mut cats: BTreeMap<(u8, String), Vec<u32>> = BTreeMap::new();
@@ -185,7 +188,7 @@ impl App {
                             if !q.is_empty() && !n.to_lowercase().contains(&q) && !code.to_string().starts_with(&q) {
                                 continue;
                             }
-                            if self.steplist.colour_group.is_some() && entry.map(|e| e.1) != self.steplist.colour_group {
+                            if q.is_empty() && self.steplist.colour_group.is_some() && entry.map(|e| e.1) != self.steplist.colour_group {
                                 continue;
                             }
                             let unavailable = made.as_ref().is_some_and(|m| !m.contains(&code));
@@ -214,6 +217,9 @@ impl App {
                                     let label = if unavailable { egui::RichText::new(format!("{n}  (not made)")).weak() } else { egui::RichText::new(n) };
                                     if r.clicked() || ui.selectable_label(code == cur, label).clicked() {
                                         chosen = Some(code);
+                                        // The next search starts empty, not "lime" + "orange".
+                                        self.steplist.colour_search.clear();
+                                        ui.close();
                                     }
                                 });
                             }
@@ -308,7 +314,8 @@ impl App {
         let accent = ui.visuals().selection.bg_fill;
         let mut pick: Option<Vec<usize>> = None;
         let mut paint: Option<(Vec<usize>, u32)> = None;
-        let height = (ui.available_height() * 0.55).max(160.0);
+        // From the window's height: the side panel scrolls, so what is left below has no end.
+        let height = (ui.ctx().content_rect().height() * 0.33).max(160.0);
         egui::ScrollArea::vertical().id_salt("validator").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             for p in &problems {
                 let on = p.lines.iter().all(|l| self.selection.contains(l));
@@ -415,7 +422,8 @@ impl App {
         let accent = ui.visuals().selection.bg_fill;
         let text = ui.visuals().text_color();
         let mut actions: Vec<Box<dyn FnOnce(&mut App)>> = Vec::new();
-        let height = (ui.available_height() * 0.55).max(160.0);
+        // From the window's height: the side panel scrolls, so what is left below has no end.
+        let height = (ui.ctx().content_rect().height() * 0.33).max(160.0);
         egui::ScrollArea::vertical().id_salt("steplist").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             for s in 0..n {
                 let parts = &per_step[s];

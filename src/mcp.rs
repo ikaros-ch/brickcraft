@@ -68,10 +68,10 @@ pub fn tool_list() -> Vec<Value> {
         tool("open_model", "Open a model: Studio .io (plain or password-protected), LDraw .ldr, .mpd or .dat, or LDD .lxf / .lxfml.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("save_model", "Save the model. The extension picks the format: .io (Studio), .ldr or .mpd (LDraw). Unedited .io files keep every entry byte-for-byte.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("model_info", "Title, file, part and step counts, submodels, size, selection, warnings and the parts library in use.", json!({}), &[]),
-        tool("list_parts", &format!("The parts of the current submodel: index (use it with select and other tools; indices shift after adding or removing parts), part file, description, colour, step, position, hidden, selected. {UNITS}"), json!({ "units": { "type": "string", "enum": ["studs", "ldu"] }, "offset": { "type": "integer" }, "limit": { "type": "integer" } }), &[]),
+        tool("list_parts", &format!("The parts of the current submodel: index (the part's line in the model file, so the first part is not 0; use it with select and other tools; indices shift after adding or removing parts), part file, description, colour, step, position, hidden, selected. {UNITS}"), json!({ "units": { "type": "string", "enum": ["studs", "ldu"] }, "offset": { "type": "integer" }, "limit": { "type": "integer" } }), &[]),
         tool("search_palette", "Find parts in the parts palette by keyword, part number or size (\"2x4\", \"technic beam\", \"3001\"). Every word must match.", json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]),
         tool("list_colors", "Every colour: LDraw code, name, hex and whether it is transparent.", json!({ "query": { "type": "string", "description": "Only colours whose name contains this" } }), &[]),
-        tool("place_part", &format!("Add a part to the current step. x/z place the part's own LDraw origin; y is the height of its bottom above the ground (0 = on the ground). rot turns it about the vertical axis in degrees. {UNITS}"), xyz(json!({ "part": { "type": ["string", "integer"], "description": "Part file or number, e.g. 3001 or 3001.dat (a Brick Creator export works at once)" }, "color": { "type": ["string", "integer"], "description": "LDraw colour code or name (default: the current colour)" }, "rot": { "type": "number" }, "rot_x": { "type": "number" }, "rot_z": { "type": "number" } })), &["part"]),
+        tool("place_part", &format!("Add a part to the current step. x/z place the part's own LDraw origin; y is the height of its bottom above the ground (0 = on the ground). rot turns it about the vertical axis in degrees. Returns the new part's index and `connected` (whether it joins another part; null for the only part in the model). {UNITS}"), xyz(json!({ "part": { "type": ["string", "integer"], "description": "Part file or number, e.g. 3001 or 3001.dat (a Brick Creator export works at once)" }, "color": { "type": ["string", "integer"], "description": "LDraw colour code or name (default: the current colour)" }, "rot": { "type": "number" }, "rot_x": { "type": "number" }, "rot_z": { "type": "number" } })), &["part"]),
         tool("select", "Select parts: by indices, or mode all / none / same_part / same_colour / same_part_colour / connected (the last four start from index).", json!({ "indices": indices("Part indices"), "mode": { "type": "string", "enum": ["indices", "all", "none", "same_part", "same_colour", "same_part_colour", "connected"] }, "index": { "type": "integer" }, "add": { "type": "boolean", "description": "Add to the selection instead of replacing it" } }), &[]),
         tool("move_selection", &format!("Move the selected parts by dx, dy, dz. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
         tool("rotate_selection", "Turn the selected parts about their centre: axis x, y (vertical) or z, by degrees. Quarter turns land back on the stud grid.", json!({ "axis": { "type": "string", "enum": ["x", "y", "z"] }, "degrees": { "type": "number" } }), &["degrees"]),
@@ -108,12 +108,13 @@ pub fn tool_list() -> Vec<Value> {
         tool("remove_item", "Remove a text, arrow or picture from a page by its id.", json!({ "page": { "type": "integer" }, "id": { "type": "string" } }), &["page", "id"]),
         tool("page_setup", "Paper (A4, A3, A2, Letter, Legal, Tabloid), portrait or landscape, and margins in mm.", json!({ "paper": { "type": "string" }, "portrait": { "type": "boolean" }, "margin": { "type": "number" } }), &[]),
         tool("page_undo", "Undo the last change to the instruction pages (redo=true to redo).", json!({ "redo": { "type": "boolean" } }), &[]),
+        tool("instructions_guide", "Read this before making building instructions: how to plan steps, views and pages so a builder (often a child) can follow them, and how to check the result.", json!({}), &[]),
         tool("export_instructions", "Write the instructions as laid out: a PDF file, or PNG pages (page-001.png ...) into a folder.", json!({ "format": { "type": "string", "enum": ["pdf", "png"] }, "path": { "type": "string" } }), &["path"]),
         tool("add_reference_image", &format!("Put a picture (PNG or JPEG file) in the building area to build over: on the ground or standing (front / side). It is kept in the .io. {UNITS}"), xyz(json!({ "path": { "type": "string" }, "width": { "type": "number", "description": "Width in studs (default 20)" }, "facing": { "type": "string", "enum": ["ground", "front", "side"] }, "opacity": { "type": "number", "description": "0 to 1 (default 0.6)" } })), &["path"]),
         tool("list_reference_images", "The reference images: name, centre, size (studs), facing, opacity, hidden, locked.", json!({}), &[]),
         tool("set_reference_image", &format!("Move, size, fade, hide or lock a reference image (index from list_reference_images, 1-based). {UNITS}"), xyz(json!({ "index": { "type": "integer" }, "width": { "type": "number" }, "facing": { "type": "string", "enum": ["ground", "front", "side"] }, "opacity": { "type": "number" }, "hidden": { "type": "boolean" }, "locked": { "type": "boolean" } })), &["index"]),
         tool("remove_reference_image", "Remove a reference image (1-based index).", json!({ "index": { "type": "integer" } }), &["index"]),
-        tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (LDU) and axis. Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
+        tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (LDU), axis, and length: how far a pin, axle or hole runs along its axis from the position ([from, to] in LDU; a gear can go anywhere along an axle). Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole).", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
@@ -231,7 +232,8 @@ fn place_of(ed: &mut Editor, p: &PartLine, ldu: bool) -> Value {
         return json!({ "x": o.x, "y": o.y, "z": o.z });
     }
     let b = ed.lib.part(&p.name).body().transformed(&p.m);
-    let r = |v: f32| (v * 1000.0).round() / 1000.0;
+    // Rounded as f64: an f32 widened for JSON would print 4.938000202178955.
+    let r = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
     json!({ "x": r(o.x / 20.0), "y": r(-b.max.y / 8.0), "z": r(o.z / 20.0) })
 }
 
@@ -283,6 +285,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ok(json!({ "saved": p, "parts": ed.instances.len() }))
         }
         "model_info" => model_info(ed),
+        "instructions_guide" => Ok(vec![json!({ "type": "text", "text": INSTRUCTIONS_GUIDE })]),
         "list_parts" => {
             let l = ldu(a);
             let off = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -295,7 +298,9 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let q = need(a, "query")?.to_lowercase();
             let lim = a.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
             ed.ensure_catalogue(true);
-            let found: Vec<Value> = ed.catalogue.iter().filter(|e| crate::catalogue_match(e, &q)).take(lim).map(|e| json!({ "part": e.0, "description": e.1, "category": e.2 })).collect();
+            let mut hits: Vec<&crate::Entry> = ed.catalogue.iter().filter(|e| crate::catalogue_match(e, &q)).collect();
+            hits.sort_by_key(|e| crate::search_rank(&e.0, &e.1, &q));
+            let found: Vec<Value> = hits.into_iter().take(lim).map(|e| json!({ "part": e.0, "description": e.1, "category": e.2 })).collect();
             ok(json!({ "found": found.len(), "parts": found }))
         }
         "list_colors" => {
@@ -328,7 +333,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let step = steps_of(ed).get(&line).copied().unwrap_or(0);
             let mut row = part_row(ed, line, step, ldu(a));
             let loose = ed.warnings.iter().any(|w| w.lines.contains(&line) && w.kind != "Collision");
-            row["connected"] = json!(!loose);
+            row["connected"] = if ed.instances.len() < 2 { Value::Null } else { json!(!loose) };
             ok(row)
         }
         "select" => {
@@ -355,7 +360,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 }
             };
             if let Some(bad) = picked.iter().find(|l| ed.doc.part(**l).is_none()) {
-                return Err(format!("{bad} is not a part index (see list_parts)"));
+                return Err(bad_index(ed, *bad));
             }
             if !add || mode == "none" {
                 ed.selection.clear();
@@ -554,7 +559,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
         "page_list" => page_list(ed),
         "list_connectors" => {
             let l = a.get("index").and_then(Value::as_u64).ok_or("index is required")? as usize;
-            let rows: Vec<Value> = part_conns(ed, l)?.iter().enumerate().map(|(k, c)| json!({ "connector": k, "kind": format!("{:?}", c.kind), "pos": [c.pos.x, c.pos.y, c.pos.z], "axis": [c.axis.x, c.axis.y, c.axis.z] })).collect();
+            let rows: Vec<Value> = part_conns(ed, l)?.iter().enumerate().map(|(k, c)| json!({ "connector": k, "kind": format!("{:?}", c.kind), "pos": [c.pos.x, c.pos.y, c.pos.z], "axis": [c.axis.x, c.axis.y, c.axis.z], "length": [c.lo, c.hi] })).collect();
             ok(json!({ "index": l, "connectors": rows }))
         }
         "connect" => {
@@ -1167,8 +1172,18 @@ fn page_list(ed: &Editor) -> Result<Vec<Value>, String> {
 
 /// A part's connectors in world space (LDU).
 fn part_conns(ed: &mut Editor, line: usize) -> Result<Vec<Conn>, String> {
-    let inst = ed.instances.iter().find(|i| i.line == line).cloned().ok_or_else(|| format!("{line} is not a part index (see list_parts)"))?;
+    let inst = ed.instances.iter().find(|i| i.line == line).cloned().ok_or_else(|| bad_index(ed, line))?;
     Ok(world_conns(&mut ed.lib, &inst))
+}
+
+/// Part indices are the part's line in the model file (they don't start at 0), so say which
+/// ones exist.
+fn bad_index(ed: &Editor, line: usize) -> String {
+    let some: Vec<String> = steps_of(ed).into_keys().take(8).map(|l| l.to_string()).collect();
+    if some.is_empty() {
+        return format!("{line} is not a part index: the model has no parts yet");
+    }
+    format!("{line} is not a part index. Indices are the part's line in the file, not a count from 0; this model's are {}{} (see list_parts)", some.join(", "), if steps_of(ed).len() > 8 { ", ..." } else { "" })
 }
 
 fn need_selection(ed: &Editor) -> Result<usize, String> {
@@ -1353,19 +1368,29 @@ pub(crate) fn tool_call(ed: &mut Editor, params: &Value) -> Value {
 }
 
 /// One JSON-RPC message in, its reply out (none for notifications).
+/// How to make clear building instructions with these tools, for connected AI agents: the
+/// `make_instructions` prompt and the `instructions_guide` tool (for clients without prompts).
+const INSTRUCTIONS_GUIDE: &str = include_str!("../assets/instructions-guide.md");
+const GUIDE_TITLE: &str = "How to make clear building instructions with BrickCraft: steps, views, pages, checks";
+
 pub fn handle(ed: &mut Editor, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(json!({}));
     let result: Result<Value, (i64, String)> = match method {
         "initialize" => Ok(json!({
             "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL),
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "prompts": {} },
             "serverInfo": { "name": "brickcraft", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": format!("BrickCraft builds brick models and designs custom parts. {UNITS} Use search_palette to find parts, place_part to add them, list_parts and model_info to look, render_view to see the model, save_model to keep it. creator_* tools design a new part; creator_export makes it placeable."),
+            "instructions": format!("BrickCraft builds brick models and designs custom parts. {UNITS} Use search_palette to find parts, place_part to add them, list_parts and model_info to look, render_view to see the model, save_model to keep it. creator_* tools design a new part; creator_export makes it placeable. Before making building instructions, read instructions_guide (or the make_instructions prompt)."),
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_list() })),
         "tools/call" => Ok(tool_call(ed, &params)),
+        "prompts/list" => Ok(json!({ "prompts": [{ "name": "make_instructions", "description": GUIDE_TITLE }] })),
+        "prompts/get" => match params.get("name").and_then(Value::as_str) {
+            Some("make_instructions") => Ok(json!({ "description": GUIDE_TITLE, "messages": [{ "role": "user", "content": { "type": "text", "text": INSTRUCTIONS_GUIDE } }] })),
+            other => Err((-32602, format!("no prompt named {}", other.unwrap_or("(none)")))),
+        },
         m if msg.get("id").is_none() || m.starts_with("notifications/") => return None,
         m => Err((-32601, format!("method not found: {m}"))),
     };
@@ -1824,6 +1849,46 @@ mod tests {
         assert_eq!(r["error"]["code"], -32601);
         let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "place_part", "arguments": { "part": "no-such-part" } } })).unwrap();
         assert_eq!(r["result"]["isError"], true);
+    }
+
+    /// The instructions guide reaches agents as a prompt and as a tool, and every tool it
+    /// names is a real one.
+    #[test]
+    fn instructions_guide_is_served_and_names_real_tools() {
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 1, "method": "prompts/list" })).unwrap();
+        assert_eq!(r["result"]["prompts"][0]["name"], "make_instructions");
+        let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 2, "method": "prompts/get", "params": { "name": "make_instructions" } })).unwrap();
+        assert!(r["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("Bill of Materials"));
+        assert!(call(&mut ed, "instructions_guide", &json!({})).unwrap()[0]["text"].as_str().unwrap().contains("check_model"));
+        let names: Vec<String> = tool_list().iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        for word in INSTRUCTIONS_GUIDE.split('`').skip(1).step_by(2) {
+            let word = word.split_whitespace().next().unwrap_or("");
+            if word.contains('_') && !word.contains(':') {
+                assert!(names.iter().any(|n| n == word), "the guide names {word}, which is not a tool");
+            }
+        }
+    }
+
+    /// Found by a blind test: a quarter turn lifted a part off an off-grid build, the only part
+    /// claimed `connected`, index 0 gave no hint, and "wedo" found nothing.
+    #[test]
+    fn first_part_turns_in_place_and_bad_indices_explain_themselves() {
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        call(&mut ed, "new_model", &json!({})).unwrap();
+        let row = &call(&mut ed, "place_part", &json!({ "part": "3001", "y": 0.5 })).unwrap()[0];
+        let row: Value = serde_json::from_str(row["text"].as_str().unwrap()).unwrap();
+        assert!(row["connected"].is_null(), "{row}");
+        let line = row["index"].as_u64().unwrap();
+        call(&mut ed, "select", &json!({ "indices": [line] })).unwrap();
+        call(&mut ed, "rotate_selection", &json!({ "degrees": 90 })).unwrap();
+        let p = ed.doc.part(line as usize).cloned().unwrap();
+        let bottom = -ed.lib.part(&p.name).body().transformed(&p.m).max.y / 8.0;
+        assert!((bottom - 0.5).abs() < 1e-4, "height after the turn: {bottom}");
+        let e = call(&mut ed, "list_connectors", &json!({ "index": 0 })).unwrap_err();
+        assert!(e.contains(&format!("are {line}")), "{e}");
+        let hub = ("19071c01.dat".to_string(), "Electric Power Functions 2.0 Hub with Battery Box".to_string(), "Electric".to_string());
+        assert!(crate::catalogue_match(&hub, "wedo hub") && crate::catalogue_match(&hub, "45301"));
     }
 
     /// The in-window HTTP transport really speaks MCP: initialize and tools/list over TCP, on

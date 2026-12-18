@@ -2150,14 +2150,18 @@ impl App {
         if fire(sc(Modifiers::COMMAND, Key::N)) {
             self.cr_new();
         }
-        if fire(sc(Modifiers::COMMAND, Key::C)) {
+        let (ev_copy, ev_cut, ev_paste) = crate::clipboard_events(ctx);
+        if fire(sc(Modifiers::COMMAND, Key::C)) || ev_copy {
             self.creator.copy();
+            // Text on the system clipboard, so the next Ctrl+V reaches the program.
+            ctx.copy_text("BrickCraft Brick Creator elements".into());
         }
-        if fire(sc(Modifiers::COMMAND, Key::X)) {
+        if fire(sc(Modifiers::COMMAND, Key::X)) || ev_cut {
             self.creator.copy();
+            ctx.copy_text("BrickCraft Brick Creator elements".into());
             self.creator.delete_selection();
         }
-        if fire(sc(Modifiers::COMMAND, Key::V)) {
+        if fire(sc(Modifiers::COMMAND, Key::V)) || ev_paste {
             self.creator.paste();
         }
         if fire(sc(Modifiers::COMMAND, Key::D)) {

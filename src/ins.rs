@@ -1320,7 +1320,40 @@ pub fn step_boxes(slot: &Slot, st: &FlatStep) -> Boxes {
 }
 
 /// Everything on one page, in drawing order.
-pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], doc: &Document, title: &str, setup: &Setup) -> Vec<Shape> {
+/// The size a builder reads off a part's name: "1×16" for "Technic Brick 1 x 16 with Holes",
+/// "10" for "Technic Axle 10" (empty when the name has none).
+pub fn size_label(desc: &str) -> String {
+    let words: Vec<&str> = desc.split_whitespace().collect();
+    let num = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.');
+    // "a x b" or "a x b x c": the first run of numbers joined by x.
+    for i in 0..words.len() {
+        if num(words[i]) && words.get(i + 1) == Some(&"x") && words.get(i + 2).is_some_and(|w| num(w)) {
+            let mut dims = vec![words[i], words[i + 2]];
+            if words.get(i + 3) == Some(&"x") && words.get(i + 4).is_some_and(|w| num(w)) {
+                dims.push(words[i + 4]);
+            }
+            return dims.join("×");
+        }
+    }
+    // An axle, beam or liftarm length: the number right after the word.
+    for k in ["Axle", "Beam", "Liftarm"] {
+        if let Some(i) = words.iter().position(|w| *w == k) {
+            if let Some(w) = words.get(i + 1).filter(|w| num(w)) {
+                return w.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Part names (lower-case file → description) and colour names, for the labels on pages.
+pub struct PartNames<'a> {
+    pub desc: &'a std::collections::HashMap<String, String>,
+    pub colours: &'a ColourTable,
+}
+
+pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], doc: &Document, title: &str, setup: &Setup, names: &PartNames) -> Vec<Shape> {
+    let desc = |n: &str| names.desc.get(&n.to_lowercase()).cloned().unwrap_or_else(|| n.trim_end_matches(".dat").to_string());
     let mut out = Vec::new();
     let black = [0, 0, 0];
     let st = page.style;
@@ -1372,6 +1405,11 @@ pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], 
                         let (x, y) = (p[0] + PAD + col as f32 * CELL, p[1] + PAD + row as f32 * (CELL + 4.0));
                         out.push(Shape::Pic { r: [x + 1.0, y, CELL - 2.0, CELL - 2.0], pic: Pic::Part(name.clone(), *color) });
                         out.push(Shape::Text { x: x + 1.0, y: y + CELL - 1.5, size: 3.6, bold: true, color: black, text: format!("{n}x") });
+                        // Its size, so a 1×12 and a 1×16 brick can't be mixed up.
+                        let size = size_label(&desc(name));
+                        if !size.is_empty() {
+                            out.push(Shape::Text { x: x + 1.0, y: y + CELL + 1.6, size: 2.8, bold: false, color: [70, 70, 70], text: size });
+                        }
                     }
                 }
                 if let Some(c) = b.callout.filter(|_| !slot.hide[2]) {
@@ -1404,7 +1442,11 @@ pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], 
                     let (x, y) = (r[0] + (i % per_row) as f32 * cw, r[1] + (i / per_row) as f32 * ch);
                     out.push(Shape::Pic { r: [x + 2.0, y, cw - 4.0, cw - 6.0], pic: Pic::Part(name.clone(), *color) });
                     out.push(Shape::Text { x: x + 2.0, y: y + cw - 6.0, size: 3.6, bold: true, color: black, text: format!("{n}x") });
-                    out.push(Shape::Text { x: x + 9.0, y: y + cw - 5.6, size: 2.4, bold: false, color: [60, 60, 60], text: name.trim_end_matches(".dat").chars().take(12).collect() });
+                    // Its name and colour, not only a number: what a builder looks for in the box.
+                    let short: String = desc(name).chars().take(22).collect();
+                    out.push(Shape::Text { x: x + 9.0, y: y + cw - 5.6, size: 2.2, bold: false, color: [60, 60, 60], text: name.trim_end_matches(".dat").chars().take(12).collect() });
+                    out.push(Shape::Text { x: x + 2.0, y: y + cw - 2.2, size: 2.2, bold: false, color: [40, 40, 40], text: short });
+                    out.push(Shape::Text { x: x + 2.0, y: y + cw + 0.6, size: 2.2, bold: false, color: [90, 90, 90], text: names.colours.name(*color).chars().take(22).collect() });
                 }
                 if all.len() > room {
                     out.push(Shape::Text { x: r[0], y: r[1] + r[3] - 5.0, size: 3.6, bold: false, color: black, text: format!("... and {} more", all.len() - room + 1) });
@@ -1468,6 +1510,15 @@ pub fn pic_instances(pic: &Pic, doc: &Document, steps: &[FlatStep]) -> Vec<Insta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn size_labels_come_from_part_names() {
+        assert_eq!(size_label("Technic Brick  1 x 16 with Holes"), "1×16");
+        assert_eq!(size_label("Plate  2 x  4"), "2×4");
+        assert_eq!(size_label("Windscreen  2 x  4 x  2"), "2×4×2");
+        assert_eq!(size_label("Technic Axle 10"), "10");
+        assert_eq!(size_label("Technic Gear 20 Tooth Bevel"), "");
+    }
+
     use super::*;
 
     #[test]

@@ -153,7 +153,20 @@ pub fn install_fonts(ctx: &egui::Context) {
     data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 400.0)]);
     fonts.font_data.insert("plex-sans".into(), Arc::new(data));
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "plex-sans".into());
+    // Part names in Chinese, Japanese or Korean (custom parts often have them): the system's CJK
+    // font last in line, read from Windows' own fonts when it is there (nothing is bundled).
+    if let Some(bytes) = cjk_font() {
+        fonts.font_data.insert("system-cjk".into(), Arc::new(FontData::from_owned(bytes)));
+        for f in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.entry(f).or_default().push("system-cjk".into());
+        }
+    }
     ctx.set_fonts(fonts);
+}
+
+fn cjk_font() -> Option<Vec<u8>> {
+    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
+    ["msyh.ttc", "msyh.ttf", "simsun.ttc", "meiryo.ttc", "malgun.ttf"].iter().find_map(|f| std::fs::read(dir.join(f)).ok())
 }
 
 /// Colours, rounding, spacing and text sizes for the whole program.

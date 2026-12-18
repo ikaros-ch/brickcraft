@@ -145,6 +145,8 @@ pub struct App {
     pub pd: pagedesign::PageDesign,
     /// The welcome screen (at start and Help > Welcome to BrickCraft).
     pub welcome: welcome::Welcome,
+    /// Maximized and the grid size as last saved (None until the first frame reads them).
+    ui_saved: Option<(bool, tools::GridSize)>,
     /// Reference image pictures, by name and size.
     pub refimg_tex: HashMap<String, egui::TextureHandle>,
     /// Extra 3D views beside the main one (View > Add Viewport), and the mesh they all draw.
@@ -172,7 +174,48 @@ pub struct App {
 
 /// Whether a palette entry matches a search: every word of the query is in its file name,
 /// description or category, ignoring case and spaces ("2x4" finds "Brick 2 x 4").
+/// Names people search by that the LDraw descriptions don't use: product lines and LEGO
+/// element numbers → words that are in the descriptions or file names.
+const SEARCH_ALIASES: &[(&str, &str)] = &[
+    ("wedo", "power functions 2.0"),
+    ("smarthub", "power functions 2.0 hub"),
+    ("45301", "19071c01"),
+    ("45302", "u9325c01"),
+    ("45303", "21980"),
+    ("45304", "20844"),
+    ("45305", "20841"),
+];
+
+/// How well a part answers a search, best first: 0 its exact number, 1 its number with a
+/// letter suffix (3001a, 3001p01), 2 the whole query as one phrase in its name ("2 x 2"),
+/// 3 every word somewhere (what `catalogue_match` lets through).
+pub fn search_rank(part: &str, desc: &str, q: &str) -> u8 {
+    let squash = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = squash(q);
+    let stem = part.to_lowercase();
+    let stem = stem.trim_end_matches(".dat");
+    if stem == q {
+        return 0;
+    }
+    if stem.strip_prefix(q.as_str()).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit())) {
+        return 1;
+    }
+    if squash(desc).contains(&q) {
+        return 2;
+    }
+    3
+}
+
 pub fn catalogue_match(e: &Entry, q: &str) -> bool {
+    let q = q.to_lowercase();
+    let mut words: Vec<&str> = Vec::new();
+    for w in q.split_whitespace() {
+        match SEARCH_ALIASES.iter().find(|(a, _)| *a == w) {
+            Some((_, x)) => words.extend(x.split_whitespace()),
+            None => words.push(w),
+        }
+    }
+    let q = words.join(" ");
     let hay = format!("{} {} {}", e.0, e.1, e.2).to_lowercase();
     let squeezed: String = hay.chars().filter(|c| !c.is_whitespace()).collect();
     q.split_whitespace().all(|w| hay.contains(&w.to_lowercase()) || squeezed.contains(&w.to_lowercase()))
@@ -187,6 +230,14 @@ pub struct PalView {
     pub cat: Option<(String, Option<String>)>,
     pub open: HashSet<String>,
     cache: Option<(String, Arc<Vec<studiopal::Group>>)>,
+    /// The search as last typed and when; the list follows it once typing pauses, so a slow
+    /// list never swallows keys.
+    typed: String,
+    typed_at: f64,
+    applied: String,
+    /// The palette's full list with descriptions, built once per palette (a search only
+    /// filters it): looking every description up again made each search take seconds.
+    base: Option<(String, Arc<Vec<studiopal::Item>>)>,
 }
 
 /// What a click on a category row hit.
@@ -396,6 +447,7 @@ impl App {
             steplist: Default::default(),
             pd: Default::default(),
             welcome: welcome::Welcome::start(welcome_now),
+            ui_saved: None,
             refimg_tex: HashMap::new(),
             views: Vec::new(),
             folder_prompt: None,
@@ -577,7 +629,20 @@ impl App {
         if let Some(rs) = frame.wgpu_render_state() {
             if let Some(items) = items {
                 let mut mesh = render::build_mesh(&mut self.lib, &items, true);
-                self.ground_y = mesh.bbox.map_or(0.0, |b| b.max.y);
+                // The work plane is the lowest point of the placed parts. The ghost being placed
+                // doesn't count: a part reaching below its anti-studs would lower the plane under
+                // itself every frame and sink away.
+                let placed: Vec<&Instance> = items.iter().filter(|(i, _)| i.line != usize::MAX).map(|(i, _)| i).collect();
+                let (mut low, mut under) = (None::<f32>, None::<f32>);
+                for i in placed {
+                    let bottom = self.lib.part(&i.name).body().transformed(&i.m).max.y;
+                    low = Some(low.map_or(bottom, |v| v.max(bottom)));
+                    // A part's underside: its lowest downward anti-stud (or its lowest point).
+                    let u = world_conns(&mut self.lib, i).iter().filter(|c| c.kind == ConnKind::AntiStud && c.axis.y > 0.9).map(|c| c.pos.y).reduce(f32::max).unwrap_or(bottom);
+                    under = Some(under.map_or(u, |v| v.max(u)));
+                }
+                self.ground_y = low.unwrap_or(0.0);
+                self.place_y = under.unwrap_or(0.0);
                 if self.view.ground {
                     render::add_ground_grid(&mut mesh, 24, self.ground_y, look::grid_rgba(self.dark));
                 }
@@ -607,8 +672,19 @@ impl App {
             let label = if self.all_steps { format!("{} ({n})", crate::i18n::t("All steps")) } else { format!("{} {} / {}", crate::i18n::t("Step"), self.step + 1, n.max(self.step + 1)) };
             painter.text(rect.left_top() + EVec2::new(12.0, 10.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(18.0), text);
             // The controls are in Help > Controls; the 3D view only says what placing needs.
-            if self.placing.is_some() {
-                painter.text(rect.left_bottom() + EVec2::new(12.0, -10.0), egui::Align2::LEFT_BOTTOM, "Click to place  |  R / T rotate  |  right-click or Esc to stop", egui::FontId::proportional(12.0), text.gamma_multiply(0.75));
+            // A first-time builder also learns the camera (a near-empty model) and how to move
+            // a selected part.
+            let hint = if self.placing.is_some() {
+                Some("Click to place  |  R / T rotate  |  right-click or Esc to stop")
+            } else if !self.selection.is_empty() {
+                Some(crate::i18n::t("Arrows: move  |  Page Up / Down: up and down  |  R: turn  |  Delete: remove  |  Ctrl+C / Ctrl+V: copy"))
+            } else if self.instances.len() < 4 {
+                Some(crate::i18n::t("Right-drag: turn the view  |  Middle-drag or Shift+right-drag: move it  |  Scroll: zoom  |  Pick a part on the left to start"))
+            } else {
+                None
+            };
+            if let Some(h) = hint {
+                painter.text(rect.left_bottom() + EVec2::new(12.0, -10.0), egui::Align2::LEFT_BOTTOM, h, egui::FontId::proportional(12.0), text.gamma_multiply(0.75));
             }
             let ctx = ui.ctx().clone();
             self.view_widgets(&ctx, rect);
@@ -831,14 +907,40 @@ impl App {
             return;
         }
         // The palette's tiles under their headings, worked out again only when something changes.
-        let q = self.search.to_lowercase();
+        let now = ui.input(|i| i.time);
+        if self.search != self.pal.typed {
+            self.pal.typed = self.search.clone();
+            self.pal.typed_at = now;
+        }
+        if self.search.is_empty() || now - self.pal.typed_at >= 0.3 || self.shot.is_some() || self.selftest.is_some() {
+            self.pal.applied = self.search.clone();
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(320));
+        }
+        let q = self.pal.applied.to_lowercase();
         let key = format!("{}|{}|{}|{}|{q}", self.pal.name, self.pal.bl, self.catalogue.len(), self.palette_folders.iter().map(|f| f.1.len() + 1).sum::<usize>());
         if self.pal.cache.as_ref().is_none_or(|c| c.0 != key) {
-            let mut items = self.ed.palette_items(&self.pal.name).unwrap_or_default();
-            if !q.is_empty() {
-                items.retain(|it| catalogue_match(&(it.part.clone(), it.desc.clone(), String::new()), &q));
+            let base_key = format!("{}|{}|{}", self.pal.name, self.catalogue.len(), self.palette_folders.iter().map(|f| f.1.len() + 1).sum::<usize>());
+            if self.pal.base.as_ref().is_none_or(|b| b.0 != base_key) {
+                let all = self.ed.palette_items(&self.pal.name).unwrap_or_default();
+                self.pal.base = Some((base_key, Arc::new(all)));
             }
-            let groups = self.ed.group_palette(&items, self.pal.bl);
+            let base = self.pal.base.as_ref().unwrap().1.clone();
+            let items: Vec<studiopal::Item> = if q.is_empty() {
+                base.as_ref().clone()
+            } else {
+                base.iter().filter(|it| catalogue_match(&(it.part.clone(), it.desc.clone(), String::new()), &q)).cloned().collect()
+            };
+            let mut groups = self.ed.group_palette(&items, self.pal.bl);
+            if !q.is_empty() {
+                // Best matches first: the exact part number, then the whole phrase, then the rest;
+                // the group holding the best match comes first too.
+                let rank = |it: &studiopal::Item| search_rank(&it.part, &it.desc, &q);
+                for g in &mut groups {
+                    g.items.sort_by_key(|(it, _)| rank(it));
+                }
+                groups.sort_by_key(|g| g.items.first().map_or(3, |(it, _)| rank(it)));
+            }
             self.pal.cache = Some((key, Arc::new(groups)));
         }
         let groups = self.pal.cache.as_ref().unwrap().1.clone();
@@ -999,6 +1101,12 @@ impl App {
         // Long names are cut with "…" rather than pushing the panel wider than the window
         // has room for (in a smaller window it would slide under the 3D view).
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        // Everything scrolls together, so the parts list and warnings stay reachable in any
+        // window height.
+        egui::ScrollArea::vertical().id_salt("side-scroll").auto_shrink([false, false]).show(ui, |ui| self.side_body(ui));
+    }
+
+    fn side_body(&mut self, ui: &mut egui::Ui) {
         self.colour_panel(ui);
         ui.separator();
         // Selection
@@ -1010,7 +1118,9 @@ impl App {
                 ui.strong(if sel.len() > 1 { format!("{} parts selected", sel.len()) } else { d });
                 ui.label(format!("{}  ·  {}", p.name, self.lib.colours.name(p.color)));
                 let t = p.m.w_axis;
-                ui.label(format!("Position  x {}  y {}  z {}", fmt_num(t.x), fmt_num(t.y), fmt_num(t.z)));
+                // Three decimals: float noise (-15.999998) reads as -16.
+                let show = |v: f32| fmt_num(((v as f64 * 1000.0).round() / 1000.0) as f32);
+                ui.label(format!("Position  x {}  y {}  z {}", show(t.x), show(t.y), show(t.z)));
             });
         }
         ui.separator();
@@ -1068,6 +1178,17 @@ impl App {
         });
     }
 
+    /// The copied parts also go on the system clipboard as LDraw lines: they paste into a text
+    /// editor or another LDraw program, and Ctrl+V only reaches the program when the system
+    /// clipboard holds text.
+    pub(crate) fn share_clipboard(&self, ctx: &egui::Context) {
+        if !self.clipboard.is_empty() {
+            ctx.copy_text(self.clipboard.iter().map(|p| p.text()).collect::<Vec<_>>().join("
+
+"));
+        }
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
         if self.mode == Mode::Creator {
             self.creator_keys(ctx);
@@ -1093,10 +1214,18 @@ impl App {
         if fire(sc(Modifiers::COMMAND, Key::O)) {
             self.open_dialog();
         }
-        if fire(sc(Modifiers::COMMAND, Key::C)) {
+        // The window turns Ctrl+C / X / V into clipboard events, not key presses.
+        let (ev_copy, ev_cut, ev_paste) = clipboard_events(ctx);
+        if fire(sc(Modifiers::COMMAND, Key::C)) || ev_copy {
             self.copy();
+            self.share_clipboard(ctx);
         }
-        if fire(sc(Modifiers::COMMAND, Key::V)) {
+        if ev_cut {
+            self.copy();
+            self.share_clipboard(ctx);
+            self.delete_selection();
+        }
+        if fire(sc(Modifiers::COMMAND, Key::V)) || ev_paste {
             self.paste();
         }
         // The original's Model menu keys.
@@ -1133,6 +1262,7 @@ impl App {
             } else if self.placing.is_some() {
                 self.placing = None;
                 self.ghost = None;
+                self.status = "Stopped placing.".into();
             } else if matches!(self.tools.tool, tools::Tool::Paint | tools::Tool::Eyedrop) {
                 self.set_tool(tools::Tool::Select);
             } else {
@@ -1277,6 +1407,28 @@ impl eframe::App for App {
             self.keys(&ctx);
         }
 
+        if self.shot.is_none() && self.selftest.is_none() {
+            ribbon::edge_resize(&ctx);
+            // Remember a maximized window and the grid size for next time.
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            match self.ui_saved {
+                None => {
+                    let want = load_settings().get("grid").and_then(|v| v.as_str()).map(str::to_string);
+                    if let Some(g) = tools::GridSize::ALL.into_iter().find(|g| Some(format!("{g:?}")) == want) {
+                        self.tools.grid = g;
+                    }
+                    self.ui_saved = Some((max, self.tools.grid));
+                }
+                Some(s) if s != (max, self.tools.grid) => {
+                    let mut st = load_settings();
+                    st["maximized"] = serde_json::json!(max);
+                    st["grid"] = serde_json::json!(format!("{:?}", self.tools.grid));
+                    save_settings(&st);
+                    self.ui_saved = Some((max, self.tools.grid));
+                }
+                _ => {}
+            }
+        }
         // Unsaved-changes guard on close.
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.allow_close && self.shot.is_none() && self.selftest.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1810,6 +1962,7 @@ impl crate::editor::Editor {
         self.refimgs = io.as_ref().map(refimg::RefImages::from_io).unwrap_or_default();
         self.doc = doc;
         self.ground_y = 0.0;
+        self.place_y = 0.0;
         self.path = path;
         self.io = io;
         self.title = title;
@@ -2070,6 +2223,9 @@ impl crate::editor::Editor {
                         Vec3::new(on(w.x, 10.0), on(w.y, 4.0), on(w.z, 10.0))
                     }
                 };
+                // A turn about the vertical axis never changes height: snapping it to the
+                // plate grid would lift a part off a build that sits between grid lines.
+                let shift = if axis.y.abs() > 0.99 { Vec3::new(shift.x, 0.0, shift.z) } else { shift };
                 t = Mat4::from_translation(shift) * t;
             }
         }
@@ -2186,6 +2342,9 @@ impl crate::editor::Editor {
         let mut best: Option<(f32, Conn)> = None;
         // Snap off: skip the connectors and go straight to the ground grid.
         let candidates = if self.tools.snap_on { self.instances.clone() } else { Vec::new() };
+        // Studs and anti-studs on a face turned away from you (a plate's underside seen from
+        // above) lose to the ones you can see, so a part goes on top unless you look from below.
+        let (ro, rd) = self.ray_at(mouse);
         for i in candidates {
             if exclude.contains(&i.line) || !self.visible(&i) {
                 continue;
@@ -2194,9 +2353,11 @@ impl crate::editor::Editor {
                 if !own.iter().any(|o| o.kind.mates(t.kind)) {
                     continue;
                 }
+                let t = slide_along_shaft(t, ro, rd);
                 if let Some((sp, depth)) = self.to_screen(t.pos) {
                     let px = sp.distance(mouse);
-                    let score = px + depth * 0.002;
+                    let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
+                    let score = px + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
                     if px < SNAP_RADIUS_PX && best.as_ref().map(|b| score < b.0).unwrap_or(true) {
                         best = Some((score, t));
                     }
@@ -2237,7 +2398,7 @@ impl crate::editor::Editor {
             }
         }
         // Ground: anti-studs sit on the stud grid, on the work plane (the build's lowest point).
-        let gy = self.ground_y;
+        let gy = self.place_y;
         let (ro, rd) = self.ray_at(mouse);
         if rd.y.abs() < 1e-6 {
             return None;
@@ -2308,6 +2469,28 @@ impl crate::editor::Editor {
 #[cfg(test)]
 mod splash_tests {
     use super::*;
+
+    #[test]
+    fn a_gear_slides_along_an_axle_to_where_the_mouse_points() {
+        // An axle along x from 0 to 200, the mouse ray straight down through x = 123.
+        let axle = Conn { kind: ConnKind::Axle, pos: Vec3::ZERO, axis: Vec3::X, lo: 0.0, hi: 200.0 };
+        let t = slide_along_shaft(axle, Vec3::new(123.0, -500.0, 0.0), Vec3::Y);
+        assert_eq!(t.pos, Vec3::new(120.0, 0.0, 0.0), "half-stud steps along the axle");
+        assert_eq!((t.lo, t.hi), (-120.0, 80.0), "the axle's ends stay where they were");
+        let past = slide_along_shaft(axle, Vec3::new(400.0, -500.0, 0.0), Vec3::Y);
+        assert_eq!(past.pos.x, 200.0, "never past the end");
+        let stud = Conn { kind: ConnKind::Stud, ..axle };
+        assert_eq!(slide_along_shaft(stud, Vec3::new(123.0, -500.0, 0.0), Vec3::Y).pos, Vec3::ZERO);
+    }
+
+    #[test]
+    fn search_puts_the_exact_number_and_the_whole_phrase_first() {
+        assert_eq!(search_rank("3027.dat", "Plate  6 x 16", "3027"), 0);
+        assert_eq!(search_rank("30272.dat", "Arch 4 x 12 x 6", "3027"), 3);
+        assert_eq!(search_rank("3001a.dat", "Brick 2 x 4", "3001"), 1);
+        assert_eq!(search_rank("3003.dat", "Brick  2 x  2", "brick 2 x 2"), 2);
+        assert_eq!(search_rank("3005.dat", "Brick  1 x  1 with 2 Studs", "brick 2 x 2"), 3);
+    }
 
     #[test]
     fn splash_lasts_its_set_length_and_never_stalls() {
@@ -2390,6 +2573,56 @@ fn attach_console() {
     }
 }
 
+/// An axle or bar is a line, not a point: a gear or wheel goes where the mouse points along it
+/// (in half-stud steps), not only onto its one recorded end.
+pub fn slide_along_shaft(t: Conn, ro: Vec3, rd: Vec3) -> Conn {
+    if !matches!(t.kind, ConnKind::Axle | ConnKind::Bar) || t.hi - t.lo <= 10.0 {
+        return t;
+    }
+    let a = t.axis.normalize_or_zero();
+    let w = t.pos - ro;
+    let (b, d, e) = (a.dot(rd), a.dot(w), rd.dot(w));
+    let denom = 1.0 - b * b;
+    let s = if denom > 1e-6 { (b * e - d) / denom } else { 0.0 };
+    let s = ((s / 10.0).round() * 10.0).clamp(t.lo, t.hi);
+    Conn { pos: t.pos + a * s, lo: t.lo - s, hi: t.hi - s, ..t }
+}
+
+/// Ctrl+C, Ctrl+X and Ctrl+V as the window reports them (Copy, Cut, Paste events).
+pub fn clipboard_events(ctx: &egui::Context) -> (bool, bool, bool) {
+    ctx.input(|i| {
+        let has = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
+        (has(|e| matches!(e, egui::Event::Copy)), has(|e| matches!(e, egui::Event::Cut)), has(|e| matches!(e, egui::Event::Paste(_))))
+    })
+}
+
+const HELP: &str = "BrickCraft {v}: build brick models and their building instructions.
+
+Usage: brickcraft [model.io | .ldr | .mpd]       open the program (with a model)
+
+AI assistants (MCP):
+  --mcp                 MCP server on stdin/stdout, one JSON-RPC message per line, no window
+  --mcp --window        the same, with the window open so you watch each change
+  --headless <script>   run a JSON list of tool calls and exit
+  The in-window HTTP server (http://127.0.0.1:8765/mcp) is turned on in
+  Help > Connect AI Assistants.
+
+Checks:
+  --check <model>...    print connection and collision warnings
+  --roundtrip <file>... open, save to a temporary copy, reopen and compare
+  --test-connections    snap every kind of connection pair and check it
+  --self-test <report.json>   click through the program and write a report
+
+Other:
+  --screenshot <out.png> [model]   save a picture of the window and exit
+  --no-splash           skip the start animation
+  --setup               open the installer
+  --version             print the version
+  --help                this text
+
+Settings and Brick Creator parts live in %APPDATA%\\brickcraft; set BRICKCRAFT_DATA_DIR
+to keep them somewhere else. LDRAWDIR points at an LDraw parts library.";
+
 fn main() -> eframe::Result {
     #[cfg(windows)]
     attach_console();
@@ -2399,6 +2632,14 @@ fn main() -> eframe::Result {
     render::SEAMS.store(load_settings().get("seams").and_then(|v| v.as_bool()).unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
     if let Some(code) = setup::from_args(&args) {
         std::process::exit(code);
+    }
+    if args.iter().skip(1).any(|a| ["--help", "-h", "/?", "--version", "-V"].contains(&a.as_str())) {
+        if args.iter().any(|a| a == "--version" || a == "-V") {
+            println!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
+        } else {
+            println!("{}", HELP.replace("{v}", env!("CARGO_PKG_VERSION")));
+        }
+        std::process::exit(0);
     }
     let (mut shot, mut test, mut file) = (None, None, None);
     let mut no_splash = false;
@@ -2524,13 +2765,16 @@ fn main() -> eframe::Result {
         mcp::serve(editor::Editor::headless());
         return Ok(());
     }
-    let mut vb = egui::ViewportBuilder::default().with_inner_size(window_size.unwrap_or([1440.0, 880.0])).with_title(APP_NAME).with_icon(Arc::new(icon_data()));
+    let mut vb = egui::ViewportBuilder::default().with_inner_size(window_size.unwrap_or([1440.0, 880.0])).with_title(APP_NAME).with_icon(Arc::new(icon_data())).with_decorations(false).with_min_inner_size([760.0, 480.0]);
     if shot.is_some() || test.is_some() {
         vb = vb.with_active(false);
         #[cfg(windows)]
         {
             vb = vb.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
+    }
+    if shot.is_none() && test.is_none() && load_settings().get("maximized").and_then(|v| v.as_bool()) == Some(true) {
+        vb = vb.with_maximized(true);
     }
     let opts = eframe::NativeOptions { viewport: vb, ..Default::default() };
     let result = eframe::run_native(

@@ -215,7 +215,7 @@ fn command(h: &str) -> Option<&'static CmdRow> {
     COMMANDS.iter().find(|c| c.handler == h)
 }
 
-const APP_BAR_H: f32 = 38.0;
+pub(crate) const APP_BAR_H: f32 = 38.0;
 const TAB_H: f32 = 28.0;
 const GROUP_H: f32 = 84.0;
 const SMALL_H: f32 = 22.0;
@@ -272,6 +272,76 @@ pub(crate) fn small_menu_button(ui: &mut egui::Ui, label: &str, width: f32, tip:
     r
 }
 
+/// Minimize, maximize/restore and close, flush with the window's top-right corner (the window
+/// has no system title bar; the app bar is its title bar).
+fn window_buttons(ui: &mut egui::Ui, ink: Color32) {
+    let ctx = ui.ctx().clone();
+    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let tr = crate::i18n::t;
+    for (i, tip) in [(0, tr("Close")), (1, if max { tr("Restore") } else { tr("Maximize") }), (2, tr("Minimize"))] {
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(46.0, APP_BAR_H), Sense::click());
+        let hot = resp.hovered();
+        if hot {
+            ui.painter().rect_filled(r, 0.0, if i == 0 { Color32::from_rgb(196, 43, 28) } else { Color32::from_white_alpha(28) });
+        }
+        let ink = if hot && i == 0 { Color32::WHITE } else { ink };
+        let c = r.center();
+        let s = Stroke::new(1.0, ink);
+        let p = ui.painter();
+        match i {
+            0 => {
+                p.line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], s);
+                p.line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(5.0, -5.0)], s);
+            }
+            1 if max => {
+                p.rect_stroke(Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(8.0)), 1.0, s, egui::StrokeKind::Middle);
+                p.line_segment([c + Vec2::new(-1.5, -4.5), c + Vec2::new(4.5, -4.5)], s);
+                p.line_segment([c + Vec2::new(4.5, -4.5), c + Vec2::new(4.5, 1.5)], s);
+            }
+            1 => {
+                p.rect_stroke(Rect::from_center_size(c, Vec2::splat(10.0)), 1.0, s, egui::StrokeKind::Middle);
+            }
+            _ => {
+                p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], s);
+            }
+        }
+        if resp.on_hover_text(tip).clicked() {
+            ctx.send_viewport_cmd(match i {
+                0 => egui::ViewportCommand::Close,
+                1 => egui::ViewportCommand::Maximized(!max),
+                _ => egui::ViewportCommand::Minimized(true),
+            });
+        }
+    }
+}
+
+/// Without a system frame the window resizes from a thin band along its edges.
+pub(crate) fn edge_resize(ctx: &egui::Context) {
+    use egui::viewport::ResizeDirection as D;
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let r = ctx.content_rect();
+    const B: f32 = 5.0;
+    let (w, e, n, s) = (p.x < r.left() + B, p.x > r.right() - B, p.y < r.top() + B, p.y > r.bottom() - B);
+    let (dir, cursor) = match (w, e, n, s) {
+        (true, _, true, _) => (D::NorthWest, egui::CursorIcon::ResizeNorthWest),
+        (_, true, true, _) => (D::NorthEast, egui::CursorIcon::ResizeNorthEast),
+        (true, _, _, true) => (D::SouthWest, egui::CursorIcon::ResizeSouthWest),
+        (_, true, _, true) => (D::SouthEast, egui::CursorIcon::ResizeSouthEast),
+        (true, ..) => (D::West, egui::CursorIcon::ResizeWest),
+        (_, true, ..) => (D::East, egui::CursorIcon::ResizeEast),
+        (_, _, true, _) => (D::North, egui::CursorIcon::ResizeNorth),
+        (.., true) => (D::South, egui::CursorIcon::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+    }
+}
+
 pub(crate) fn text_width(ui: &egui::Ui, s: &str, size: f32) -> f32 {
     ui.painter().layout_no_wrap(s.to_string(), FontId::proportional(size), Color32::WHITE).size().x
 }
@@ -280,7 +350,7 @@ impl App {
     /// The app bar, the ribbon and (below the 3D view) the bottom bar are drawn from here.
     pub fn chrome(&mut self, ui: &mut egui::Ui) {
         let t = look::current(ui.ctx());
-        egui::Panel::top("app-bar").exact_size(APP_BAR_H).frame(egui::Frame::NONE.fill(t.app_bar).inner_margin(egui::Margin::symmetric(10, 0))).show_separator_line(false).show(ui, |ui| self.app_bar(ui, &t));
+        egui::Panel::top("app-bar").exact_size(APP_BAR_H).frame(egui::Frame::NONE.fill(t.app_bar).inner_margin(egui::Margin { left: 10, right: 0, top: 0, bottom: 0 })).show_separator_line(false).show(ui, |ui| self.app_bar(ui, &t));
         egui::Panel::top("ribbon")
             .frame(egui::Frame::NONE.fill(t.toolbar).inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 6 }).stroke(Stroke::new(1.0, t.border)))
             .show_separator_line(false)
@@ -297,6 +367,15 @@ impl App {
     fn app_bar(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
         let ink = if t.app_bar.r() < 128 { Color32::from_rgb(230, 234, 242) } else { Color32::BLACK };
         let ctx = ui.ctx().clone();
+        // The bar is also the window's title bar: drag it to move, double-click to maximize.
+        // Widgets added after this sit on top of it and keep their clicks.
+        let bar = ui.interact(ui.max_rect(), ui.scope_id().with("title-drag"), Sense::click_and_drag());
+        if bar.double_clicked() {
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        } else if bar.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             {
@@ -358,6 +437,9 @@ impl App {
             resp.on_hover_text(self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                window_buttons(ui, ink);
+                ui.add_space(6.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let help = ui.menu_button(egui::RichText::new("?").size(15.0).strong().color(ink), |ui| if creator { self.cr_help_menu(ui) } else { self.menu_items(ui, "Help") });
                 help.response.on_hover_text("Help");
@@ -756,7 +838,7 @@ impl App {
             }
             // Just the value: the tooltip names what it is, and the ribbon stays narrow.
             SelectMode => crate::i18n::t(self.tools.select_mode.label()).to_string(),
-            GridSize => crate::i18n::t(&format!("{:?}", self.tools.grid)).to_string(),
+            GridSize => crate::i18n::t(self.tools.grid.label().split(" (").next().unwrap_or("")).to_string(),
             Orientation => crate::i18n::t("Camera orientation").to_string(),
             _ => String::new(),
         }

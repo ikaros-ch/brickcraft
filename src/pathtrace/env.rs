@@ -26,6 +26,14 @@ pub enum Surround {
     Custom(std::path::PathBuf, f32),
 }
 
+/// What surroundings add to a render scene.
+#[derive(Default)]
+pub struct Built {
+    pub tris: Vec<EnvTri>,
+    pub ground: Option<Ground>,
+    pub trees: Vec<Tree>,
+}
+
 /// The plate colours the floors start with: LEGO Green and Light Bluish Grey.
 pub const STUD_GREEN: [u8; 3] = [0x23, 0x78, 0x41];
 pub const TECHNIC_GREY: [u8; 3] = [0xA0, 0xA5, 0xA9];
@@ -47,17 +55,21 @@ impl Surround {
         let (holes, c) = match self {
             Surround::Studs(c) => (false, *c),
             Surround::Technic(c) => (true, *c),
-            Surround::Forest(night) => (false, if *night { [0x18, 0x46, 0x32] } else { STUD_GREEN }),
+            Surround::Forest(_) => (false, STUD_GREEN),
             _ => return None,
         };
         let (ox, oz) = grid(lo, hi);
-        let k = if matches!(self, Surround::Forest(true)) { 0.45 } else { 1.0 };
-        Some(Ground { holes, y: hi.y, ox, oz, albedo: Vec3::new(lin(c[0]), lin(c[1]), lin(c[2])) * k })
+        Some(Ground { holes, y: hi.y, ox, oz, albedo: Vec3::new(lin(c[0]), lin(c[1]), lin(c[2])) })
     }
 
-    /// Both, for the renderer (a broken OBJ gives no triangles).
-    pub fn build(&self, lo: Vec3, hi: Vec3) -> (Vec<EnvTri>, Option<Ground>) {
-        (self.tris(lo, hi).unwrap_or_default(), self.ground(lo, hi))
+    /// The LEGO trees standing in these surroundings.
+    pub fn trees(&self, lo: Vec3, hi: Vec3) -> Vec<Tree> {
+        if matches!(self, Surround::Forest(_)) { forest_trees(lo, hi) } else { Vec::new() }
+    }
+
+    /// All of it, for the renderer (a broken OBJ gives no triangles).
+    pub fn build(&self, lo: Vec3, hi: Vec3) -> Built {
+        Built { tris: self.tris(lo, hi).unwrap_or_default(), ground: self.ground(lo, hi), trees: self.trees(lo, hi) }
     }
 
     /// A short name that changes when the surroundings do (the scene cache key).
@@ -212,64 +224,54 @@ impl Ground {
     }
 }
 
-/// A forest of brick-built trees on a green studded plate, around a model between `lo` and
-/// `hi`, by day or (with a moon and fireflies) at night.
+/// One LEGO tree of the forest: a trunk of 2x2 round bricks (3941, reddish brown) with a
+/// tree part from the parts library on top, all `scale` times life size, standing at (x, z).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tree {
+    pub x: f32,
+    pub z: f32,
+    pub scale: f32,
+    pub trunk: u32,
+    pub top: &'static str,
+    pub colour: u32,
+}
+
+/// The forest's trees: a dense wide ring round a model between `lo` and `hi`, clear of the
+/// model itself.
+pub fn forest_trees(lo: Vec3, hi: Vec3) -> Vec<Tree> {
+    let (mid, half, _) = room(lo, hi);
+    let (inner, outer) = (half * 0.55, half * 2.4);
+    // Pyramidal (two kinds), oval, columnar and small pyramidal trees; LEGO greens.
+    let tops = ["3471.dat", "52211.dat", "3470.dat", "3778.dat", "2435.dat", "3471.dat"];
+    let greens = [2, 288, 10, 2, 288];
+    (0..260)
+        .map(|t| {
+            let a = hash(t, 1) * std::f32::consts::TAU;
+            // Even over the ring's area, so the far side is as full as the near.
+            let d = (inner * inner + (outer * outer - inner * inner) * hash(t, 2)).sqrt();
+            Tree {
+                x: mid.x + d * a.cos(),
+                z: mid.z + d * a.sin(),
+                scale: 1.6 + 1.4 * hash(t, 3),
+                trunk: 1 + (hash(t, 4) * 1.99) as u32,
+                top: tops[(hash(t, 5) * 5.99) as usize],
+                colour: greens[(hash(t, 6) * 4.99) as usize],
+            }
+        })
+        .collect()
+}
+
+/// The forest's own triangles: at night, fireflies among the trees (the trees are parts, the
+/// plate is the ground, the moon is the light).
 pub fn forest(lo: Vec3, hi: Vec3, night: bool) -> Vec<EnvTri> {
     let (mid, half, _) = room(lo, hi);
-    let y0 = mid.y;
     let mut out = Vec::new();
-    let k = if night { 0.45 } else { 1.0 };
-    let trunk = plastic([0x58, 0x2A, 0x12], k);
-    let leaves = [plastic([0x23, 0x78, 0x41], k), plastic([0x18, 0x46, 0x32], k), plastic([0xBB, 0xE9, 0x0B], k * 0.8), plastic([0x4B, 0x9F, 0x4A], k)];
-    // Trees in a wide ring, clear of the model and the space the camera usually looks through.
-    let (inner, outer) = (half * 0.7, half * 2.6);
-    let mut placed = 0;
-    let mut t = 0;
-    while placed < 170 && t < 800 {
-        t += 1;
-        let a = hash(t, 1) * std::f32::consts::TAU;
-        // More trees further out, where the ring is bigger.
-        let d = inner + (outer - inner) * hash(t, 2).sqrt();
-        let (x, z) = (mid.x + d * a.cos(), mid.z + d * a.sin());
-        let s = 0.8 + 0.8 * hash(t, 3);
-        let snap = |v: f32| (v / 20.0).round() * 20.0;
-        let (x, z) = (snap(x), snap(z));
-        let leaf = leaves[(hash(t, 4) * 3.99) as usize];
-        if hash(t, 5) < 0.7 {
-            // A pine: a 2x2 trunk six bricks high, then 8x8, 6x6, 4x4 and 2x2 layers.
-            let th = (6.0 * s).round() * 24.0;
-            cube(&mut out, Vec3::new(x - 20.0, y0 - th, z - 20.0), Vec3::new(x + 20.0, y0, z + 20.0), trunk);
-            let mut y = y0 - th + 24.0;
-            for w in [80.0, 60.0, 40.0, 20.0] {
-                let h = 48.0 * s.round().max(1.0);
-                cube(&mut out, Vec3::new(x - w, y - h, z - w), Vec3::new(x + w, y, z + w), leaf);
-                y -= h;
-            }
-        } else {
-            // A round tree: a short trunk under a wide crown, and a bush.
-            let th = (4.0 * s).round() * 24.0;
-            cube(&mut out, Vec3::new(x - 20.0, y0 - th, z - 20.0), Vec3::new(x + 20.0, y0, z + 20.0), trunk);
-            let w = 60.0 * s;
-            cube(&mut out, Vec3::new(x - w, y0 - th - 2.0 * w, z - w), Vec3::new(x + w, y0 - th, z + w), leaf);
-            cube(&mut out, Vec3::new(x - w * 0.6, y0 - th - 2.5 * w, z - w * 0.6), Vec3::new(x + w * 0.6, y0 - th - 2.0 * w, z + w * 0.6), leaf);
-            cube(&mut out, Vec3::new(x + 30.0, y0 - 40.0, z - 30.0), Vec3::new(x + 90.0, y0, z + 30.0), leaves[1]);
-        }
-        placed += 1;
-    }
     if night {
-        // A big moon low in the sky and fireflies among the trees.
-        let moon = Material::surround([0.9, 0.92, 1.0], 1.0, 0.0, [3.0, 3.1, 3.4]);
-        let (mx, mz, my, mr) = (mid.x - half * 4.0, mid.z + half * 6.0, y0 - half * 3.0, half * 0.5);
-        for k in 0..16 {
-            let a = |k: usize| k as f32 / 16.0 * std::f32::consts::TAU;
-            let p = |k: usize| Vec3::new(mx + mr * a(k).cos(), my + mr * a(k).sin(), mz);
-            out.push(([Vec3::new(mx, my, mz), p(k), p(k + 1)], moon));
-        }
         let glow = Material::surround([1.0, 1.0, 0.6], 1.0, 0.0, [6.0, 6.0, 2.0]);
-        for f in 0..40 {
+        for f in 0..60 {
             let a = hash(f, 11) * std::f32::consts::TAU;
             let d = half * (0.5 + 1.5 * hash(f, 12));
-            let p = Vec3::new(mid.x + d * a.cos(), y0 - 20.0 - 160.0 * hash(f, 13), mid.z + d * a.sin());
+            let p = Vec3::new(mid.x + d * a.cos(), mid.y - 20.0 - 200.0 * hash(f, 13), mid.z + d * a.sin());
             cube(&mut out, p - Vec3::splat(1.5), p + Vec3::splat(1.5), glow);
         }
     }
@@ -492,7 +494,11 @@ mod tests {
         // The forest stands on a green plate; at night it has its own lights, by day none.
         assert!(Surround::Forest(false).ground(lo, hi).is_some());
         assert!(forest(lo, hi, true).iter().any(|t| t.1.emit != Vec3::ZERO));
-        assert!(forest(lo, hi, false).iter().all(|t| t.1.emit == Vec3::ZERO));
+        assert!(forest(lo, hi, false).is_empty());
+        // The trees stand round the model, never on it.
+        let trees = Surround::Forest(false).trees(lo, hi);
+        assert!(trees.len() > 200);
+        assert!(trees.iter().all(|t| t.x.abs() > 60.0 || t.z.abs() > 60.0));
     }
 
     #[test]

@@ -136,15 +136,32 @@ fn schlick(f0: f32, c: f32) -> f32 {
     return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
 }
 
+// A star in direction d (pathtrace.rs star, the same pattern).
+fn star(d: vec3<f32>) -> f32 {
+    let q = vec3<i32>(floor(d * 300.0));
+    var h = (bitcast<u32>(q.x) * 73856093u) ^ (bitcast<u32>(q.y) * 19349663u) ^ (bitcast<u32>(q.z) * 83492791u);
+    h ^= h >> 13u;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15u;
+    let v = f32(h & 0xFFFFu) / 65535.0;
+    if (v > 0.9985) { return (v - 0.9985) / 0.0015 * 1.5; }
+    return 0.0;
+}
+
 fn environment(d: vec3<f32>) -> vec3<f32> {
     let up = dot(d, UP);
     if (u.opts.x == 0u) {
         let t = clamp(up * 0.5 + 0.5, 0.0, 1.0);
         return vec3<f32>(0.22 + 0.33 * t * t);
     } else if (u.opts.x == 1u) {
-        if (up < 0.0) { return vec3<f32>(0.32, 0.30, 0.27); }
+        if (up < 0.0) { return vec3<f32>(0.30, 0.29, 0.26); }
+        let h = pow(1.0 - up, 5.0);
+        return vec3<f32>(0.12, 0.26, 0.72) * (1.0 - h) + vec3<f32>(0.66, 0.76, 0.92) * h;
+    }
+    if (u.opts.x == 4u) {
+        if (up < 0.0) { return vec3<f32>(0.004, 0.005, 0.008); }
         let h = pow(1.0 - up, 3.0);
-        return vec3<f32>(0.25, 0.45, 0.95) * (1.0 - h) + vec3<f32>(0.85, 0.9, 1.0) * h;
+        return vec3<f32>(0.004, 0.008, 0.026) * (1.0 - h) + vec3<f32>(0.022, 0.032, 0.06) * h + vec3<f32>(star(d));
     }
     if (u.opts.x == 3u) { return vec3<f32>(0.0); }
     return vec3<f32>(0.035) + vec3<f32>(0.05 * max(up, 0.0));
@@ -292,6 +309,21 @@ fn ground_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> vec4<f32> {
     return none;
 }
 
+// The sun or moon seen in the sky: its disc and a soft glow round it (pathtrace.rs sky_light).
+fn sky_light(d: vec3<f32>) -> vec3<f32> {
+    var glow = 0.0;
+    if (u.opts.x == 1u) { glow = 0.5; } else if (u.opts.x == 4u) { glow = 0.08; } else { return vec3<f32>(0.0); }
+    var s = vec3<f32>(0.0);
+    for (var k = 0u; k < u.opts.w; k++) {
+        let l = light_dir(k);
+        let rad = light_rad(k);
+        let c = dot(d, l.xyz);
+        let tint = rad / max(max(max(rad.x, rad.y), rad.z), 1e-6);
+        if (c >= l.w) { s += rad; } else { s += tint * glow * (pow(max(c, 0.0), 400.0) + 0.15 * pow(max(c, 0.0), 16.0)); }
+    }
+    return s;
+}
+
 struct Surf { p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, emit: vec3<f32>, kind: u32, rough: f32, f0: f32, floor: bool, ok: bool };
 
 fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
@@ -331,8 +363,8 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
         s.albedo = u.ground_c.xyz * ground_shade;
         s.emit = vec3<f32>(0.0);
         s.kind = 0u;
-        s.rough = 0.3;
-        s.f0 = 0.05;
+        s.rough = 0.5;
+        s.f0 = 0.03;
         s.floor = false;
         s.ok = true;
         return s;
@@ -360,7 +392,7 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
         var c = vec3<f32>(0.0);
         var a = 1.0;
         if (u.opts.y == 0u) {
-            c = environment(d) * select(1.0, 2.2, u.opts.x == 0u);
+            c = environment(d) * select(1.0, 2.2, u.opts.x == 0u) + sky_light(d);
             c = min(c, vec3<f32>(1.2));
         } else if (u.opts.y == 1u) {
             c = u.bg.xyz;

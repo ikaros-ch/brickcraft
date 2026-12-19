@@ -24,19 +24,22 @@ pub enum Lighting {
     Daylight,
     /// Dark room with a strong key and a rim light.
     Dark,
+    /// A clear night: a cool moon, a dark blue sky with stars.
+    Night,
     /// Absolute Dark: no light at all; only parts that give off light (and glowing
     /// surroundings) are seen.
     Black,
 }
 
 impl Lighting {
-    pub const ALL: [Lighting; 4] = [Lighting::Studio, Lighting::Daylight, Lighting::Dark, Lighting::Black];
+    pub const ALL: [Lighting; 5] = [Lighting::Studio, Lighting::Daylight, Lighting::Night, Lighting::Dark, Lighting::Black];
 
     pub fn label(self) -> &'static str {
         match self {
             Lighting::Studio => "Studio",
             Lighting::Daylight => "Daylight",
             Lighting::Dark => "Dark",
+            Lighting::Night => "Night",
             Lighting::Black => "Absolute Dark",
         }
     }
@@ -182,55 +185,24 @@ pub fn scene(lib: &mut Library, insts: &[Instance]) -> Scene {
 
 /// Triangles of the instances; parts in `glows` (by line) give off light.
 pub fn scene_lit(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>) -> Scene {
-    scene_with(lib, insts, glows, &|_, _| (Vec::new(), None))
+    scene_with(lib, insts, glows, &|_, _| env::Built::default())
 }
 
 /// `scene_lit` with surroundings: `surround` gets the model's bounds and gives the triangles
 /// around it (env.rs).
-pub fn scene_with(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>, surround: &dyn Fn(Vec3, Vec3) -> (Vec<env::EnvTri>, Option<env::Ground>)) -> Scene {
+pub fn scene_with(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>, surround: &dyn Fn(Vec3, Vec3) -> env::Built) -> Scene {
     let parts: Vec<(Instance, Option<crate::ldraw::Glow>)> = insts.iter().map(|i| (i.clone(), glows.get(&i.line).copied())).collect();
     scene_parts(lib, &parts, surround)
 }
 
 /// The scene from parts that may come from several models, each with its own light.
-pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::Glow>)], surround: &dyn Fn(Vec3, Vec3) -> (Vec<env::EnvTri>, Option<env::Ground>)) -> Scene {
+pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::Glow>)], surround: &dyn Fn(Vec3, Vec3) -> env::Built) -> Scene {
     let mut tris: Vec<Tri> = Vec::new();
     let mut mats: Vec<Material> = Vec::new();
     let mut mat_of: std::collections::HashMap<(u32, Option<[u32; 4]>, bool), u32> = Default::default();
     for (inst, glow) in parts {
-        let g = lib.part(&inst.name);
-        let glow = *glow;
-        // Tyres, rubber bands and belts are matte rubber whatever their colour is called.
-        let desc = lib.description(&inst.name).to_lowercase();
-        let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
-        // Seams between bricks, as in the build view.
-        let pm = crate::render::seam_matrix(&inst.m, g.body());
-        for (v, c) in &g.tris {
-            let code = if *c == 16 { inst.color } else { *c };
-            let key = (code, glow.map(|g| [g.color[0] as u32, g.color[1] as u32, g.color[2] as u32, g.strength.to_bits()]), rubber);
-            let m = *mat_of.entry(key).or_insert_with(|| {
-                let mut m = material(&lib.colours.name(code), lib.colours.get(code).rgba);
-                if rubber && m.kind != Kind::Glass {
-                    m = Material { kind: Kind::Rubber, rough: 1.0, f0: 0.0, ..m };
-                }
-                if let Some(g) = glow {
-                    // A light: its colour times its brightness (shown as Kind::Glow emission).
-                    // A light keeps its plastic and its shading; the light is added on top.
-                    m.emit = Vec3::new(srgb_to_linear(g.color[0]), srgb_to_linear(g.color[1]), srgb_to_linear(g.color[2])) * g.strength * 0.25;
-                }
-                mats.push(m);
-                (mats.len() - 1) as u32
-            });
-            let p = v.map(|p| pm.transform_point3(p));
-            let n = (p[1] - p[0]).cross(p[2] - p[0]);
-            if n.length_squared() < 1e-12 {
-                continue;
-            }
-            let n = n.normalize();
-            tris.push(Tri { v: p, n: [n; 3], mat: m });
-        }
+        add_part(lib, inst, *glow, &mut tris, &mut mats, &mut mat_of);
     }
-    smooth(&mut tris);
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for t in &tris {
         for p in t.v {
@@ -241,10 +213,15 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
     if tris.is_empty() {
         (lo, hi) = (Vec3::ZERO, Vec3::ZERO);
     }
+    let built = surround(lo, hi);
+    // The surroundings' LEGO trees are real parts: they shade and cast shadows like the model.
+    for inst in tree_instances(lib, hi.y, &built.trees) {
+        add_part(lib, &inst, None, &mut tris, &mut mats, &mut mat_of);
+    }
+    smooth(&mut tris);
     // The surroundings: flat faces, their own materials.
     let env_mat = mats.len() as u32;
-    let (env_tris, ground) = surround(lo, hi);
-    for (v, m) in env_tris {
+    for (v, m) in built.tris {
         let n = (v[1] - v[0]).cross(v[2] - v[0]);
         if n.length_squared() < 1e-12 {
             continue;
@@ -252,9 +229,67 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
         mats.push(m);
         tris.push(Tri { v, n: [n.normalize(); 3], mat: (mats.len() - 1) as u32 });
     }
-    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground };
+    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground: built.ground };
     s.build();
     s
+}
+
+type MatKey = (u32, Option<[u32; 4]>, bool);
+
+/// One part's triangles with its materials.
+fn add_part(lib: &mut Library, inst: &Instance, glow: Option<crate::ldraw::Glow>, tris: &mut Vec<Tri>, mats: &mut Vec<Material>, mat_of: &mut std::collections::HashMap<MatKey, u32>) {
+    let g = lib.part(&inst.name);
+    // Tyres, rubber bands and belts are matte rubber whatever their colour is called.
+    let desc = lib.description(&inst.name).to_lowercase();
+    let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
+    // Seams between bricks, as in the build view.
+    let pm = crate::render::seam_matrix(&inst.m, g.body());
+    for (v, c) in &g.tris {
+        let code = if *c == 16 { inst.color } else { *c };
+        let key = (code, glow.map(|g| [g.color[0] as u32, g.color[1] as u32, g.color[2] as u32, g.strength.to_bits()]), rubber);
+        let m = *mat_of.entry(key).or_insert_with(|| {
+            let mut m = material(&lib.colours.name(code), lib.colours.get(code).rgba);
+            if rubber && m.kind != Kind::Glass {
+                m = Material { kind: Kind::Rubber, rough: 1.0, f0: 0.0, ..m };
+            }
+            if let Some(g) = glow {
+                // A light: its colour times its brightness (shown as Kind::Glow emission).
+                // A light keeps its plastic and its shading; the light is added on top.
+                m.emit = Vec3::new(srgb_to_linear(g.color[0]), srgb_to_linear(g.color[1]), srgb_to_linear(g.color[2])) * g.strength * 0.25;
+            }
+            mats.push(m);
+            (mats.len() - 1) as u32
+        });
+        let p = v.map(|p| pm.transform_point3(p));
+        let n = (p[1] - p[0]).cross(p[2] - p[0]);
+        if n.length_squared() < 1e-12 {
+            continue;
+        }
+        let n = n.normalize();
+        tris.push(Tri { v: p, n: [n; 3], mat: m });
+    }
+}
+
+/// The forest's trees as parts standing on the floor at `floor_y`: each trunk brick on the
+/// one below, the tree part on top, the whole tree scaled up from its foot. A tree part the
+/// library doesn't have leaves just its trunk.
+pub fn tree_instances(lib: &mut Library, floor_y: f32, trees: &[env::Tree]) -> Vec<Instance> {
+    let mut out = Vec::new();
+    for t in trees {
+        let foot = glam::Mat4::from_translation(Vec3::new(t.x, floor_y, t.z)) * glam::Mat4::from_scale(Vec3::splat(t.scale));
+        let inst = |name: &str, color: u32, y: f32| Instance { line: usize::MAX, step: 0, m: foot * glam::Mat4::from_translation(Vec3::new(0.0, y, 0.0)), color, name: name.to_string() };
+        // A 2x2 round brick is 24 high with its origin at its top.
+        let mut y = 0.0;
+        for _ in 0..t.trunk {
+            y -= 24.0;
+            out.push(inst("3941.dat", 70, y));
+        }
+        let b = lib.part(t.top).body();
+        if b.max.y > b.min.y {
+            out.push(inst(t.top, t.colour, y - b.max.y));
+        }
+    }
+    out
 }
 
 fn smooth(tris: &mut [Tri]) {
@@ -529,15 +564,50 @@ fn environment(l: Lighting, d: Vec3) -> Vec3 {
         }
         Lighting::Daylight => {
             if up < 0.0 {
-                Vec3::new(0.32, 0.30, 0.27)
+                Vec3::new(0.30, 0.29, 0.26)
+            } else {
+                // Deep blue overhead, paling to a hazy white-blue at the horizon.
+                let h = (1.0 - up).powi(5);
+                Vec3::new(0.12, 0.26, 0.72) * (1.0 - h) + Vec3::new(0.66, 0.76, 0.92) * h
+            }
+        }
+        Lighting::Night => {
+            if up < 0.0 {
+                Vec3::new(0.004, 0.005, 0.008)
             } else {
                 let h = (1.0 - up).powi(3);
-                Vec3::new(0.25, 0.45, 0.95) * (1.0 - h) + Vec3::new(0.85, 0.9, 1.0) * h
+                Vec3::new(0.004, 0.008, 0.026) * (1.0 - h) + Vec3::new(0.022, 0.032, 0.06) * h + Vec3::splat(star(d))
             }
         }
         Lighting::Dark => Vec3::splat(0.035) + Vec3::splat(0.05 * up.max(0.0)),
         Lighting::Black => Vec3::ZERO,
     }
+}
+
+/// A star in direction `d` (night sky): a few bright points in a fixed pattern. trace.wgsl has
+/// the same.
+fn star(d: Vec3) -> f32 {
+    let q = (d * 300.0).floor();
+    let mut h = (q.x as i32 as u32).wrapping_mul(73_856_093) ^ (q.y as i32 as u32).wrapping_mul(19_349_663) ^ (q.z as i32 as u32).wrapping_mul(83_492_791);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0x5bd1_e995);
+    h ^= h >> 15;
+    let v = (h & 0xFFFF) as f32 / 65535.0;
+    if v > 0.9985 { (v - 0.9985) / 0.0015 * 1.5 } else { 0.0 }
+}
+
+/// The sun or moon seen in the sky: its disc and a soft glow round it.
+fn sky_light(set: &Settings, lights: &[Light], d: Vec3) -> Vec3 {
+    let glow = match set.lighting {
+        Lighting::Daylight => 0.5,
+        Lighting::Night => 0.08,
+        _ => return Vec3::ZERO,
+    };
+    lights.iter().map(|l| {
+        let c = d.dot(l.dir);
+        let tint = l.radiance / l.radiance.max_element().max(1e-6);
+        if c >= l.cos_max { l.radiance } else { tint * glow * c.max(0.0).powf(400.0) + tint * glow * 0.15 * c.max(0.0).powf(16.0) }
+    }).sum()
 }
 
 fn lights(set: &Settings, view_dir: Vec3) -> Vec<Light> {
@@ -548,11 +618,13 @@ fn lights(set: &Settings, view_dir: Vec3) -> Vec<Light> {
     let k = set.light_strength.max(0.0);
     let mut ls = match set.lighting {
         Lighting::Studio => vec![Light { dir: key, cos_max: 12f32.to_radians().cos(), radiance: Vec3::splat(17.0) }],
-        Lighting::Daylight => vec![Light { dir: turn * (UP * 1.6 + right * 0.9 - view_dir * 0.3).normalize(), cos_max: 0.6f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.93, 0.82) * 2300.0 }],
+        Lighting::Daylight => vec![Light { dir: turn * (UP * 1.6 + right * 0.9 - view_dir * 0.3).normalize(), cos_max: 0.6f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.93, 0.82) * 4200.0 }],
         Lighting::Dark => vec![
             Light { dir: key, cos_max: 8f32.to_radians().cos(), radiance: Vec3::splat(11.0) },
             Light { dir: turn * (UP * 0.6 + view_dir * 1.0 - right * 0.5).normalize(), cos_max: 10f32.to_radians().cos(), radiance: Vec3::new(0.7, 0.8, 1.0) * 4.0 },
         ],
+        // The moon: cool, soft, from the side and a little behind.
+        Lighting::Night => vec![Light { dir: turn * (UP * 0.8 + right * 0.9 + view_dir * 0.25).normalize(), cos_max: 1.2f32.to_radians().cos(), radiance: Vec3::new(0.62, 0.72, 1.0) * 650.0 }],
         Lighting::Black => Vec::new(),
     };
     for l in &mut ls {
@@ -598,7 +670,7 @@ impl Ctx<'_> {
             return Some(Surf { p: o + d * t, n, mat: self.scene.mats[tri.mat as usize], floor: false });
         }
         if let Some((albedo, (t, n, shade))) = ground {
-            return Some(Surf { p: o + d * t, n, mat: Material::surround((albedo * shade).into(), 0.3, 0.05, [0.0; 3]), floor: false });
+            return Some(Surf { p: o + d * t, n, mat: Material::surround((albedo * shade).into(), 0.5, 0.03, [0.0; 3]), floor: false });
         }
         let t = floor_t?;
         let p = o + d * t;
@@ -648,7 +720,7 @@ impl Ctx<'_> {
         let first = self.intersect(o, d);
         let Some(s0) = first else {
             let bg = match self.set.background {
-                Background::Environment => ((environment(self.set.lighting, d) * if self.set.lighting == Lighting::Studio { 2.2 } else { 1.0 }).min(Vec3::splat(1.2)), 1.0),
+                Background::Environment => ((environment(self.set.lighting, d) * if self.set.lighting == Lighting::Studio { 2.2 } else { 1.0 } + sky_light(&self.set, &self.lights, d)).min(Vec3::splat(1.2)), 1.0),
                 Background::Colour(c) => (Vec3::new(srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])), 1.0),
                 Background::Transparent => (Vec3::ZERO, 0.0),
             };
@@ -963,7 +1035,8 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
     let samples = a.get("samples").and_then(|v| v.as_u64()).map(|v| v as u32).or_else(|| QUALITY.iter().find(|q| q.0.eq_ignore_ascii_case(&s("quality"))).map(|q| q.1)).unwrap_or(64);
     let lighting = match s("lighting").as_str() {
         "daylight" | "outdoor" | "sun" => Lighting::Daylight,
-        "dark" | "night" => Lighting::Dark,
+        "dark" => Lighting::Dark,
+        "night" | "moon" => Lighting::Night,
         "black" | "absolute dark" | "absolute_dark" => Lighting::Black,
         _ => Lighting::Studio,
     };

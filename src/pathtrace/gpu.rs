@@ -146,6 +146,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
             Lighting::Daylight => 1,
             Lighting::Dark => 2,
             Lighting::Black => 3,
+            Lighting::Night => 4,
         };
         for v in [[w, h, pass, set.bounces.max(1)], [lighting, bg_kind, set.floor as u32, ls.len().min(2) as u32]] {
             b.extend_from_slice(bytemuck::cast_slice(&v));

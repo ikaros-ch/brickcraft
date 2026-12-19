@@ -49,6 +49,16 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.4
+
+- **New render surroundings** (File > Render Image > Surroundings):
+  - **Infinite Studs:** an endless studded plate to the horizon, in any colour.
+  - **Technic Floor:** an endless floor with pin holes, in any colour.
+  - **Forest (Day / Night):** a dense forest of LEGO tree parts on a green plate. Night has moonlight, stars and fireflies.
+  - **Absolute Dark:** no light at all; only parts that give off light (right-click > Emit Light) are seen.
+- **More realistic outdoor light:** the Daylight sky is deep blue overhead and hazy at the horizon, with the sun and its glow in the sky; a new **Night** lighting has a cool moon and a starry sky.
+- AI assistants can use all of these through `render_view` (`surroundings`, `surroundings_color`, `lighting`).
+
 ## What's new in 5.0.3
 
 - **A new example model:** the Medieval House (420 parts, 26 steps) opens at start and from Start > Medieval House and Help > Open Example Model.

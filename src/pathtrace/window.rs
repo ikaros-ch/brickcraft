@@ -195,6 +195,16 @@ impl crate::App {
         let items: Vec<(Instance, Look)> = self.render_parts().into_iter().map(|(i, g)| (i, g.map(|g| Look::Glow(g.color)).unwrap_or(Look::Normal))).collect();
         let mut mesh = crate::render::build_mesh(&mut self.ed.lib, &items, true);
         let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
+        // The forest's LEGO trees are parts: made again with the model's own.
+        if let Some(bb) = mesh.bbox {
+            let trees = surround.trees(bb.min, bb.max);
+            if !trees.is_empty() {
+                let mut all = items.clone();
+                all.extend(super::tree_instances(&mut self.ed.lib, bb.max.y, &trees).into_iter().map(|i| (i, Look::Normal)));
+                mesh = crate::render::build_mesh(&mut self.ed.lib, &all, true);
+                mesh.bbox = Some(bb);
+            }
+        }
         if let Some(bb) = mesh.bbox {
             let mut tris = surround.tris(bb.min, bb.max).unwrap_or_else(|e| {
                 self.photo.ui.error = Some(e);
@@ -667,7 +677,7 @@ impl crate::App {
                 }
                 if ui.selectable_label(cur == Surround::Forest(true), crate::i18n::t("Forest (Night)")).on_hover_text(crate::i18n::t("The forest at night, with a moon and fireflies")).clicked() {
                     r.surround = Some(Surround::Forest(true));
-                    r.set.lighting = Lighting::Dark;
+                    r.set.lighting = Lighting::Night;
                     r.set.background = Background::Environment;
                 }
                 if ui.selectable_label(r.set.lighting == Lighting::Black, crate::i18n::t("Absolute Dark")).on_hover_text(crate::i18n::t("No light at all: only parts that give off light (right-click > Emit Light) are seen")).clicked() {
@@ -878,7 +888,7 @@ impl crate::App {
                 let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
                 let sf = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
                 // The surroundings are sized to the whole model, so they stay put as it grows.
-                let whole = scene_parts(&mut self.ed.lib, &all, &|_, _| (Vec::new(), None)).bounds();
+                let whole = scene_parts(&mut self.ed.lib, &all, &|_, _| env::Built::default()).bounds();
                 (0..=last).map(|s| {
                     let parts: Vec<(Instance, Option<Glow>)> = all.iter().filter(|p| p.0.step <= s).cloned().collect();
                     (Arc::new(scene_parts(&mut self.ed.lib, &parts, &|_, _| sf(whole.0, whole.1))), cam)

@@ -587,6 +587,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Exposure", "Έκθεση"),
     ("Studio", "Studio"),
     ("Daylight", "Φως ημέρας"),
+    ("Night", "Νύχτα"),
     ("Draft", "Πρόχειρη"),
     ("Ultra", "Εξαιρετική"),
 ];

@@ -145,6 +145,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
             Lighting::Studio => 0u32,
             Lighting::Daylight => 1,
             Lighting::Dark => 2,
+            Lighting::Black => 3,
         };
         for v in [[w, h, pass, set.bounces.max(1)], [lighting, bg_kind, set.floor as u32, ls.len().min(2) as u32]] {
             b.extend_from_slice(bytemuck::cast_slice(&v));
@@ -154,7 +155,12 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         for v in [l0.0, l0.1, l1.0, l1.1] {
             b.extend_from_slice(bytemuck::cast_slice(&v));
         }
-        b.extend_from_slice(bytemuck::cast_slice(&[scene.env_mat, 0u32, 0, 0]));
+        let g = scene.ground;
+        let kind = g.map(|g| if g.holes { 2u32 } else { 1 }).unwrap_or(0);
+        b.extend_from_slice(bytemuck::cast_slice(&[scene.env_mat, kind, 0, 0]));
+        let (gp, ga) = g.map(|g| ([g.y, g.ox, g.oz, 0.0], v4(g.albedo, 0.0))).unwrap_or(([0.0; 4], [0.0; 4]));
+        b.extend_from_slice(bytemuck::cast_slice(&gp));
+        b.extend_from_slice(bytemuck::cast_slice(&ga));
         b
     };
     let ubuf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("u"), size: uniforms(0).len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });

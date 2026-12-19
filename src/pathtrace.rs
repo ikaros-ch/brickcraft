@@ -24,6 +24,22 @@ pub enum Lighting {
     Daylight,
     /// Dark room with a strong key and a rim light.
     Dark,
+    /// Absolute Dark: no light at all; only parts that give off light (and glowing
+    /// surroundings) are seen.
+    Black,
+}
+
+impl Lighting {
+    pub const ALL: [Lighting; 4] = [Lighting::Studio, Lighting::Daylight, Lighting::Dark, Lighting::Black];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Lighting::Studio => "Studio",
+            Lighting::Daylight => "Daylight",
+            Lighting::Dark => "Dark",
+            Lighting::Black => "Absolute Dark",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +170,8 @@ pub struct Scene {
     /// Materials from this index on belong to the surroundings: they don't shadow the lights
     /// (the key light shines into a showroom through its ceiling).
     env_mat: u32,
+    /// The endless studded or Technic plate under everything (env.rs), if any.
+    ground: Option<env::Ground>,
 }
 
 /// Triangles of the instances, with normals smoothed across edges flatter than 35 degrees.
@@ -164,18 +182,18 @@ pub fn scene(lib: &mut Library, insts: &[Instance]) -> Scene {
 
 /// Triangles of the instances; parts in `glows` (by line) give off light.
 pub fn scene_lit(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>) -> Scene {
-    scene_with(lib, insts, glows, &|_, _| Vec::new())
+    scene_with(lib, insts, glows, &|_, _| (Vec::new(), None))
 }
 
 /// `scene_lit` with surroundings: `surround` gets the model's bounds and gives the triangles
 /// around it (env.rs).
-pub fn scene_with(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>, surround: &dyn Fn(Vec3, Vec3) -> Vec<env::EnvTri>) -> Scene {
+pub fn scene_with(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>, surround: &dyn Fn(Vec3, Vec3) -> (Vec<env::EnvTri>, Option<env::Ground>)) -> Scene {
     let parts: Vec<(Instance, Option<crate::ldraw::Glow>)> = insts.iter().map(|i| (i.clone(), glows.get(&i.line).copied())).collect();
     scene_parts(lib, &parts, surround)
 }
 
 /// The scene from parts that may come from several models, each with its own light.
-pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::Glow>)], surround: &dyn Fn(Vec3, Vec3) -> Vec<env::EnvTri>) -> Scene {
+pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::Glow>)], surround: &dyn Fn(Vec3, Vec3) -> (Vec<env::EnvTri>, Option<env::Ground>)) -> Scene {
     let mut tris: Vec<Tri> = Vec::new();
     let mut mats: Vec<Material> = Vec::new();
     let mut mat_of: std::collections::HashMap<(u32, Option<[u32; 4]>, bool), u32> = Default::default();
@@ -225,7 +243,8 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
     }
     // The surroundings: flat faces, their own materials.
     let env_mat = mats.len() as u32;
-    for (v, m) in surround(lo, hi) {
+    let (env_tris, ground) = surround(lo, hi);
+    for (v, m) in env_tris {
         let n = (v[1] - v[0]).cross(v[2] - v[0]);
         if n.length_squared() < 1e-12 {
             continue;
@@ -233,7 +252,7 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
         mats.push(m);
         tris.push(Tri { v, n: [n.normalize(); 3], mat: (mats.len() - 1) as u32 });
     }
-    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat };
+    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground };
     s.build();
     s
 }
@@ -517,6 +536,7 @@ fn environment(l: Lighting, d: Vec3) -> Vec3 {
             }
         }
         Lighting::Dark => Vec3::splat(0.035) + Vec3::splat(0.05 * up.max(0.0)),
+        Lighting::Black => Vec3::ZERO,
     }
 }
 
@@ -533,6 +553,7 @@ fn lights(set: &Settings, view_dir: Vec3) -> Vec<Light> {
             Light { dir: key, cos_max: 8f32.to_radians().cos(), radiance: Vec3::splat(11.0) },
             Light { dir: turn * (UP * 0.6 + view_dir * 1.0 - right * 0.5).normalize(), cos_max: 10f32.to_radians().cos(), radiance: Vec3::new(0.7, 0.8, 1.0) * 4.0 },
         ],
+        Lighting::Black => Vec::new(),
     };
     for l in &mut ls {
         l.radiance *= k;
@@ -562,7 +583,11 @@ struct Surf {
 impl Ctx<'_> {
     fn intersect(&self, o: Vec3, d: Vec3) -> Option<Surf> {
         let floor_t = if self.set.floor && d.y.abs() > 1e-6 { Some((self.floor_y - o.y) / d.y).filter(|t| *t > 1e-3) } else { None };
-        let tmax = floor_t.unwrap_or(f32::MAX);
+        let mut tmax = floor_t.unwrap_or(f32::MAX);
+        let ground = self.scene.ground.and_then(|g| g.hit(o, d, tmax).map(|h| (g.albedo, h)));
+        if let Some((_, (t, _, _))) = ground {
+            tmax = t;
+        }
         if let Some((t, i, u, v)) = self.scene.hit(o, d, tmax) {
             let tri = &self.scene.tris[i];
             let mut n = (tri.n[0] * (1.0 - u - v) + tri.n[1] * u + tri.n[2] * v).normalize_or(tri.n[0]);
@@ -571,6 +596,9 @@ impl Ctx<'_> {
                 n = -n;
             }
             return Some(Surf { p: o + d * t, n, mat: self.scene.mats[tri.mat as usize], floor: false });
+        }
+        if let Some((albedo, (t, n, shade))) = ground {
+            return Some(Surf { p: o + d * t, n, mat: Material::surround((albedo * shade).into(), 0.3, 0.05, [0.0; 3]), floor: false });
         }
         let t = floor_t?;
         let p = o + d * t;
@@ -936,6 +964,7 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
     let lighting = match s("lighting").as_str() {
         "daylight" | "outdoor" | "sun" => Lighting::Daylight,
         "dark" | "night" => Lighting::Dark,
+        "black" | "absolute dark" | "absolute_dark" => Lighting::Black,
         _ => Lighting::Studio,
     };
     let background = match s("background").as_str() {
@@ -998,13 +1027,7 @@ impl crate::editor::Editor {
         let insts = self.visible_instances();
         let cam = self.cam;
         let glows = self.glows();
-        let sf = |lo: Vec3, hi: Vec3| -> Vec<env::EnvTri> {
-            match surround {
-                env::Surround::Showroom => env::showroom(lo, hi),
-                env::Surround::Custom(p, s) => env::load_obj(p, *s, lo, hi).unwrap_or_default(),
-                env::Surround::None => Vec::new(),
-            }
-        };
+        let sf = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
         let set = if *surround == env::Surround::None { set } else { Settings { floor: false, background: Background::Environment, ..set } };
         let sc = scene_with(&mut self.lib, &insts, &glows, &sf);
         let mut device = String::new();

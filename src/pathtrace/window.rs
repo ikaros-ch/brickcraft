@@ -181,11 +181,7 @@ impl crate::App {
             self.ed.doc.lines.len(),
             self.ed.glows().len(),
             r.models.iter().map(|m| (m.path.clone(), m.pos.to_array().map(|v| v.round() as i64), (m.yaw * 10.0).round() as i64)).collect::<Vec<_>>(),
-            match &r.surround {
-                Some(Surround::Showroom) => "showroom".to_string(),
-                Some(Surround::Custom(p, s)) => format!("{}@{s}", p.display()),
-                _ => String::new(),
-            }
+            r.surround.as_ref().map(Surround::key).unwrap_or_default()
         )
     }
 
@@ -200,17 +196,18 @@ impl crate::App {
         let mut mesh = crate::render::build_mesh(&mut self.ed.lib, &items, true);
         let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
         if let Some(bb) = mesh.bbox {
-            let tris = match &surround {
-                Surround::Showroom => env::showroom(bb.min, bb.max),
-                Surround::Custom(p, s) => match env::load_obj(p, *s, bb.min, bb.max) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        self.photo.ui.error = Some(e);
-                        Vec::new()
-                    }
-                },
-                Surround::None => Vec::new(),
-            };
+            let mut tris = surround.tris(bb.min, bb.max).unwrap_or_else(|e| {
+                self.photo.ui.error = Some(e);
+                Vec::new()
+            });
+            // The endless plate, in the quick view a plain one (its studs or holes show in the render).
+            if let Some(g) = surround.ground(bb.min, bb.max) {
+                let r = (bb.max - bb.min).max_element().max(200.0) * 12.0;
+                let (c, m) = ((bb.min + bb.max) / 2.0, super::Material::surround(g.albedo.into(), 0.3, 0.05, [0.0; 3]));
+                let at = |x: f32, z: f32| Vec3::new(c.x + x, g.y, c.z + z);
+                tris.push(([at(-r, -r), at(r, r), at(r, -r)], m));
+                tris.push(([at(-r, -r), at(-r, r), at(r, r)], m));
+            }
             for (v, m) in tris {
                 let n = (v[1] - v[0]).cross(v[2] - v[0]).normalize_or_zero();
                 // Linear colour back to the screen's, lamps bright.
@@ -264,13 +261,7 @@ impl crate::App {
         let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
         let mut err = None;
         let sc = {
-            let surround_fn = |lo: Vec3, hi: Vec3| -> Vec<env::EnvTri> {
-                match &surround {
-                    Surround::Showroom => env::showroom(lo, hi),
-                    Surround::Custom(p, s) => env::load_obj(p, *s, lo, hi).unwrap_or_default(),
-                    Surround::None => Vec::new(),
-                }
-            };
+            let surround_fn = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
             if let Surround::Custom(p, _) = &surround {
                 if let Err(e) = env::load_obj(p, 1.0, Vec3::ZERO, Vec3::ONE) {
                     err = Some(e);
@@ -631,9 +622,9 @@ impl crate::App {
             ui.checkbox(&mut r.set.floor, crate::i18n::t("Floor shadow"));
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::t("Lighting"));
-                egui::ComboBox::from_id_salt("light-kind").selected_text(format!("{:?}", r.set.lighting)).show_ui(ui, |ui| {
-                    for l in [Lighting::Studio, Lighting::Daylight, Lighting::Dark] {
-                        ui.selectable_value(&mut r.set.lighting, l, crate::i18n::t(&format!("{l:?}")));
+                egui::ComboBox::from_id_salt("light-kind").selected_text(crate::i18n::t(r.set.lighting.label())).show_ui(ui, |ui| {
+                    for l in Lighting::ALL {
+                        ui.selectable_value(&mut r.set.lighting, l, crate::i18n::t(l.label()));
                     }
                 });
                 let dir = LIGHT_DIRS.iter().find(|d| (d.1 - r.set.light_turn).abs() < 0.5).map(|d| d.0).unwrap_or("Custom");
@@ -659,6 +650,32 @@ impl crate::App {
                     r.surround = Some(Surround::Showroom);
                     r.set.background = Background::Environment;
                 }
+                if ui.selectable_label(matches!(cur, Surround::Studs(_)), crate::i18n::t("Infinite Studs")).on_hover_text(crate::i18n::t("An endless studded plate; pick its color below")).clicked() {
+                    r.surround = Some(Surround::Studs(env::STUD_GREEN));
+                    r.set.background = Background::Environment;
+                }
+                if ui.selectable_label(matches!(cur, Surround::Technic(_)), crate::i18n::t("Technic Floor")).on_hover_text(crate::i18n::t("An endless Technic floor with pin holes; pick its color below")).clicked() {
+                    r.surround = Some(Surround::Technic(env::TECHNIC_GREY));
+                    r.set.background = Background::Environment;
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.selectable_label(cur == Surround::Forest(false), crate::i18n::t("Forest (Day)")).on_hover_text(crate::i18n::t("Brick trees on a green plate in daylight")).clicked() {
+                    r.surround = Some(Surround::Forest(false));
+                    r.set.lighting = Lighting::Daylight;
+                    r.set.background = Background::Environment;
+                }
+                if ui.selectable_label(cur == Surround::Forest(true), crate::i18n::t("Forest (Night)")).on_hover_text(crate::i18n::t("The forest at night, with a moon and fireflies")).clicked() {
+                    r.surround = Some(Surround::Forest(true));
+                    r.set.lighting = Lighting::Dark;
+                    r.set.background = Background::Environment;
+                }
+                if ui.selectable_label(r.set.lighting == Lighting::Black, crate::i18n::t("Absolute Dark")).on_hover_text(crate::i18n::t("No light at all: only parts that give off light (right-click > Emit Light) are seen")).clicked() {
+                    r.set.lighting = Lighting::Black;
+                    r.set.background = Background::Environment;
+                }
+            });
+            ui.horizontal(|ui| {
                 if ui.selectable_label(matches!(cur, Surround::Custom(..)), crate::i18n::t("Your own…")).on_hover_text("An OBJ file (with its MTL colours): a room, a street, a table...").clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("OBJ", &["obj"]).pick_file() {
                         r.surround = Some(Surround::Custom(p, r.env_size.max(0.1)));
@@ -666,6 +683,16 @@ impl crate::App {
                     }
                 }
             });
+            if let Surround::Studs(c) | Surround::Technic(c) = &cur {
+                ui.horizontal(|ui| {
+                    ui.label(crate::i18n::t("Floor color"));
+                    let mut col = egui::Color32::from_rgb(c[0], c[1], c[2]);
+                    if egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::Opaque).changed() {
+                        let c = [col.r(), col.g(), col.b()];
+                        r.surround = Some(if matches!(cur, Surround::Studs(_)) { Surround::Studs(c) } else { Surround::Technic(c) });
+                    }
+                });
+            }
             if let Surround::Custom(p, s) = &cur {
                 ui.weak(p.display().to_string());
                 let mut size = *s;
@@ -849,15 +876,9 @@ impl crate::App {
                 let all = self.render_parts();
                 let last = all.iter().map(|p| p.0.step).max().unwrap_or(0);
                 let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
-                let sf = |lo: Vec3, hi: Vec3| -> Vec<env::EnvTri> {
-                    match &surround {
-                        Surround::Showroom => env::showroom(lo, hi),
-                        Surround::Custom(p, s) => env::load_obj(p, *s, lo, hi).unwrap_or_default(),
-                        Surround::None => Vec::new(),
-                    }
-                };
+                let sf = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
                 // The surroundings are sized to the whole model, so they stay put as it grows.
-                let whole = scene_parts(&mut self.ed.lib, &all, &|_, _| Vec::new()).bounds();
+                let whole = scene_parts(&mut self.ed.lib, &all, &|_, _| (Vec::new(), None)).bounds();
                 (0..=last).map(|s| {
                     let parts: Vec<(Instance, Option<Glow>)> = all.iter().filter(|p| p.0.step <= s).cloned().collect();
                     (Arc::new(scene_parts(&mut self.ed.lib, &parts, &|_, _| sf(whole.0, whole.1))), cam)

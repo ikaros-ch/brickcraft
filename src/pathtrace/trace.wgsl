@@ -10,10 +10,12 @@ struct U {
     lens_t: vec4<f32>,   // lens basis; w = focus distance
     lens_b: vec4<f32>,   // lens basis; w = 1 for orthographic
     size: vec4<u32>,     // width, height, pass, bounces
-    opts: vec4<u32>,     // lighting (0 studio, 1 daylight, 2 dark), background (0 surroundings, 1 colour, 2 transparent), floor, lights
+    opts: vec4<u32>,     // lighting (0 studio, 1 daylight, 2 dark, 3 absolute dark), background (0 surroundings, 1 colour, 2 transparent), floor, lights
     bg: vec4<f32>,       // background colour (linear); w = floor height
     l0d: vec4<f32>, l0r: vec4<f32>, l1d: vec4<f32>, l1r: vec4<f32>,
-    extra: vec4<u32>,    // x = first material of the surroundings (they cast no shadows)
+    extra: vec4<u32>,    // x = first material of the surroundings (they cast no shadows); y = endless plate (0 none, 1 studs, 2 pin holes)
+    ground: vec4<f32>,   // the plate: top height, grid origin x, z
+    ground_c: vec4<f32>, // its colour (linear)
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -144,6 +146,7 @@ fn environment(d: vec3<f32>) -> vec3<f32> {
         let h = pow(1.0 - up, 3.0);
         return vec3<f32>(0.25, 0.45, 0.95) * (1.0 - h) + vec3<f32>(0.85, 0.9, 1.0) * h;
     }
+    if (u.opts.x == 3u) { return vec3<f32>(0.0); }
     return vec3<f32>(0.035) + vec3<f32>(0.05 * max(up, 0.0));
 }
 
@@ -189,6 +192,106 @@ fn light_hit(d: vec3<f32>) -> vec3<f32> {
     return s;
 }
 
+// The endless plate (env.rs Ground::hit, the same test): studs (radius 6, 4 high) or pin
+// holes (radius 6, 16 deep) every 20 LDU. x = distance (< 0: none), yzw = normal; shade out.
+var<private> ground_shade: f32;
+
+fn cell(x: f32, z: f32) -> vec2<f32> {
+    return vec2<f32>(u.ground.y + round((x - u.ground.y) / 20.0) * 20.0, u.ground.z + round((z - u.ground.z) / 20.0) * 20.0);
+}
+
+// The ray's crossings of the upright circle (radius 6) round c: (enter, leave); x > y: none.
+fn circle(o: vec3<f32>, d: vec3<f32>, c: vec2<f32>) -> vec2<f32> {
+    let p = o.xz - c;
+    let a = dot(d.xz, d.xz);
+    if (a < 1e-12) {
+        if (dot(p, p) < 36.0) { return vec2<f32>(-1e30, 1e30); }
+        return vec2<f32>(1.0, 0.0);
+    }
+    let b = dot(p, d.xz);
+    let disc = b * b - a * (dot(p, p) - 36.0);
+    if (disc < 0.0) { return vec2<f32>(1.0, 0.0); }
+    let q = sqrt(disc);
+    return vec2<f32>((-b - q) / a, (-b + q) / a);
+}
+
+fn ground_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> vec4<f32> {
+    let none = vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    let y = u.ground.x;
+    ground_shade = 1.0;
+    if (u.extra.y == 2u) {
+        var c = cell(o.x, o.z);
+        let inside = o.y > y - 1e-3 && o.y < y + 16.0 && dot(o.xz - c, o.xz - c) < 36.0;
+        var t0 = 0.0;
+        if (!inside) {
+            if (d.y <= 1e-6 || o.y >= y) { return none; }
+            let t = (y - o.y) / d.y;
+            if (t <= 1e-3 || t >= tmax) { return none; }
+            let p = o + d * t;
+            c = cell(p.x, p.z);
+            if (dot(p.xz - c, p.xz - c) >= 36.0) { return vec4<f32>(t, UP); }
+            t0 = t;
+        }
+        let cr = circle(o, d, c);
+        let leave = select(1e30, cr.y, cr.x <= cr.y);
+        let fl = select(1e30, (y + 16.0 - o.y) / d.y, d.y > 1e-6);
+        if (fl <= leave && fl > max(t0, 1e-3) && fl < tmax) { ground_shade = 0.08; return vec4<f32>(fl, UP); }
+        if (leave > max(t0, 1e-3) && leave < tmax) {
+            let p = o + d * leave;
+            if (p.y > y && p.y < y + 16.0) {
+                ground_shade = 0.25 + 0.5 * (y + 16.0 - p.y) / 16.0;
+                let r = vec3<f32>(c.x - p.x, 0.0, c.y - p.z);
+                return vec4<f32>(leave, select(UP, normalize(r), dot(r, r) > 1e-8));
+            }
+        }
+        return none;
+    }
+    let top = y - 4.0;
+    var plate = -1.0;
+    if (d.y > 1e-6 && o.y < y) {
+        let t = (y - o.y) / d.y;
+        if (t > 1e-3 && t < tmax) { plate = t; }
+    }
+    var ta = 0.0;
+    var tb = 1e30;
+    if (abs(d.y) < 1e-6) {
+        if (!(o.y > top && o.y < y)) { return none; }
+    } else {
+        let t1 = (top - o.y) / d.y;
+        let t2 = (y - o.y) / d.y;
+        ta = max(min(t1, t2), 1e-3);
+        tb = min(max(t1, t2), tmax);
+    }
+    if (ta < tb) {
+        let p = o + d * ta;
+        var c = cell(p.x, p.z);
+        let s = vec2<f32>(select(-20.0, 20.0, d.x > 0.0), select(-20.0, 20.0, d.z > 0.0));
+        for (var k = 0; k < 48; k++) {
+            let cr = circle(o, d, c);
+            if (cr.x <= cr.y) {
+                if (d.y > 1e-6 && o.y < top) {
+                    let t = (top - o.y) / d.y;
+                    let q = o + d * t;
+                    if (t > 1e-3 && t < tmax && dot(q.xz - c, q.xz - c) < 36.0) { return vec4<f32>(t, UP); }
+                }
+                if (cr.x > 1e-3 && cr.x < tmax) {
+                    let q = o + d * cr.x;
+                    if (q.y > top && q.y < y) {
+                        let r = vec3<f32>(q.x - c.x, 0.0, q.z - c.y);
+                        return vec4<f32>(cr.x, select(UP, normalize(r), dot(r, r) > 1e-8));
+                    }
+                }
+            }
+            let ex = select(1e30, (c.x + s.x * 0.5 - o.x) / d.x, abs(d.x) > 1e-9);
+            let ez = select(1e30, (c.y + s.y * 0.5 - o.z) / d.z, abs(d.z) > 1e-9);
+            if (min(ex, ez) > tb) { break; }
+            if (ex < ez) { c.x += s.x; } else { c.y += s.y; }
+        }
+    }
+    if (plate > 0.0) { return vec4<f32>(plate, UP); }
+    return none;
+}
+
 struct Surf { p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, emit: vec3<f32>, kind: u32, rough: f32, f0: f32, floor: bool, ok: bool };
 
 fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
@@ -199,6 +302,11 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
     if (u.opts.z == 1u && abs(d.y) > 1e-6) {
         let t = (u.bg.w - o.y) / d.y;
         if (t > 1e-3) { floor_t = t; tmax = t; }
+    }
+    var g = vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    if (u.extra.y != 0u) {
+        g = ground_hit(o, d, tmax);
+        if (g.x > 0.0) { tmax = g.x; }
     }
     let h = hit(o, d, tmax, false);
     if (h.ok) {
@@ -213,6 +321,18 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
         s.kind = u32(m.a.w);
         s.rough = m.p.x;
         s.f0 = m.p.y;
+        s.floor = false;
+        s.ok = true;
+        return s;
+    }
+    if (g.x > 0.0) {
+        s.p = o + d * g.x;
+        s.n = g.yzw;
+        s.albedo = u.ground_c.xyz * ground_shade;
+        s.emit = vec3<f32>(0.0);
+        s.kind = 0u;
+        s.rough = 0.3;
+        s.f0 = 0.05;
         s.floor = false;
         s.ok = true;
         return s;

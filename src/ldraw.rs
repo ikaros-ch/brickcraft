@@ -1870,7 +1870,73 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
             }
         }
     }
+    w.extend(gear_gaps(lib, inst));
     w
+}
+
+/// A gear's teeth from its name ("Technic Gear 24 Tooth", "... 20 Tooth Double Bevel"); none for
+/// worms, racks and single bevels (those mesh at right angles or along a line).
+pub fn gear_teeth(desc: &str) -> Option<u32> {
+    let d = desc.to_lowercase();
+    if !d.contains("gear") || d.contains("worm") || d.contains("rack") || (d.contains("bevel") && !d.contains("double")) {
+        return None;
+    }
+    let w: Vec<&str> = d.split_whitespace().collect();
+    let i = w.iter().position(|x| x.starts_with("tooth"))?;
+    w.get(i.checked_sub(1)?)?.parse().ok()
+}
+
+/// Gears side by side on parallel axles that don't mesh: LEGO gears mesh when their axles are
+/// the sum of their pitch radii apart (1.25 LDU a tooth: 8 → 10, 16 → 20, 24 → 30, 40 → 50).
+/// A pair a little further apart or closer than that looks built but would slip or jam.
+pub fn gear_gaps(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
+    let mut gears = Vec::new();
+    for i in inst {
+        let desc = lib.description(&i.name);
+        let Some(t) = gear_teeth(&desc) else { continue };
+        let holes: Vec<Conn> = world_conns(lib, i).into_iter().filter(|c| matches!(c.kind, ConnKind::AxleHole | ConnKind::PinHole)).collect();
+        let Some(first) = holes.first() else { continue };
+        let centre = holes.iter().map(|c| c.pos).sum::<Vec3>() / holes.len() as f32;
+        gears.push((i.line, desc, t, centre, first.axis.normalize_or_zero()));
+    }
+    let mut w = Vec::new();
+    for (k, a) in gears.iter().enumerate() {
+        for b in &gears[k + 1..] {
+            if a.4.dot(b.4).abs() < 0.99 {
+                continue;
+            }
+            let d = b.3 - a.3;
+            let along = d.dot(a.4);
+            if along.abs() > 8.0 {
+                continue; // not side by side
+            }
+            let apart = (d - a.4 * along).length();
+            let need = 1.25 * (a.2 + b.2) as f32;
+            // Too far: the teeth miss or slip. Too close: the teeth jam (gears share an axle
+            // when they're on top of each other, so that's left alone).
+            if apart > 5.0 && (apart - need).abs() > 2.0 && apart < need + 15.0 {
+                let how = if apart < need { "too close: the teeth jam" } else { "too far: the teeth miss" };
+                w.push(Warning {
+                    kind: "Gears don't mesh",
+                    text: format!("{} and {} are {:.1} LDU apart but need {:.0} to mesh ({how})", a.1, b.1, apart, need),
+                    lines: vec![a.0, b.0],
+                });
+            }
+        }
+    }
+    w
+}
+
+#[cfg(test)]
+mod gear_tests {
+    #[test]
+    fn gear_teeth_come_from_names() {
+        assert_eq!(super::gear_teeth("Technic Gear 24 Tooth with Single Axle Hole"), Some(24));
+        assert_eq!(super::gear_teeth("Technic Gear 20 Tooth Double Bevel"), Some(20));
+        assert_eq!(super::gear_teeth("Technic Gear 20 Tooth Bevel"), None);
+        assert_eq!(super::gear_teeth("Technic Gear Worm Screw Long"), None);
+        assert_eq!(super::gear_teeth("Technic Gear Rack 1 x 4"), None);
+    }
 }
 
 // ---------------------------------------------------------------- library folder

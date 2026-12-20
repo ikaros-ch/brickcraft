@@ -71,7 +71,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("list_parts", &format!("The parts of the current submodel: index (the part's line in the model file, so the first part is not 0; use it with select and other tools; indices shift after adding or removing parts), part file, description, colour, step, position, hidden, selected. {UNITS}"), json!({ "units": { "type": "string", "enum": ["studs", "ldu"] }, "offset": { "type": "integer" }, "limit": { "type": "integer" } }), &[]),
         tool("search_palette", "Find parts in the parts palette by keyword, part number or size (\"2x4\", \"technic beam\", \"3001\"). Every word must match.", json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]),
         tool("list_colors", "Every colour: LDraw code, name, hex and whether it is transparent.", json!({ "query": { "type": "string", "description": "Only colours whose name contains this" } }), &[]),
-        tool("place_part", &format!("Add a part to the current step. x/z place the part's own LDraw origin; y is the height of its bottom above the ground (0 = on the ground). rot turns it about the vertical axis in degrees. Returns the new part's index and `connected` (whether it joins another part; null for the only part in the model). {UNITS}"), xyz(json!({ "part": { "type": ["string", "integer"], "description": "Part file or number, e.g. 3001 or 3001.dat (a Brick Creator export works at once)" }, "color": { "type": ["string", "integer"], "description": "LDraw colour code or name (default: the current colour)" }, "rot": { "type": "number" }, "rot_x": { "type": "number" }, "rot_z": { "type": "number" } })), &["part"]),
+        tool("place_part", &format!("Add a part to the current step. x/z place the part's own LDraw origin (bricks and plates: the middle of their top; axles, gears and wheels: their centre); y is the height of its bottom above the ground (0 = on the ground). With units=\"ldu\", x/y/z are the origin itself in LDraw units (y down). rot turns it about the vertical axis in degrees: an axle lies along x at rot 0 and along z at rot 90 (rot 270 is the same line, its ends swapped). Returns the new part's index and `connected` (whether it joins another part; null for the only part in the model); when not connected, `why` names the nearest connector that would fit and how far to move. {UNITS}"), xyz(json!({ "part": { "type": ["string", "integer"], "description": "Part file or number, e.g. 3001 or 3001.dat (a Brick Creator export works at once)" }, "color": { "type": ["string", "integer"], "description": "LDraw colour code or name (default: the current colour)" }, "rot": { "type": "number" }, "rot_x": { "type": "number" }, "rot_z": { "type": "number" } })), &["part"]),
         tool("select", "Select parts: by indices, or mode all / none / same_part / same_colour / same_part_colour / connected (the last four start from index).", json!({ "indices": indices("Part indices"), "mode": { "type": "string", "enum": ["indices", "all", "none", "same_part", "same_colour", "same_part_colour", "connected"] }, "index": { "type": "integer" }, "add": { "type": "boolean", "description": "Add to the selection instead of replacing it" } }), &[]),
         tool("move_selection", &format!("Move the selected parts by dx, dy, dz. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
         tool("rotate_selection", "Turn the selected parts about their centre: axis x, y (vertical) or z, by degrees. Quarter turns land back on the stud grid.", json!({ "axis": { "type": "string", "enum": ["x", "y", "z"] }, "degrees": { "type": "number" } }), &["degrees"]),
@@ -114,7 +114,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("list_reference_images", "The reference images: name, centre, size (studs), facing, opacity, hidden, locked.", json!({}), &[]),
         tool("set_reference_image", &format!("Move, size, fade, hide or lock a reference image (index from list_reference_images, 1-based). {UNITS}"), xyz(json!({ "index": { "type": "integer" }, "width": { "type": "number" }, "facing": { "type": "string", "enum": ["ground", "front", "side"] }, "opacity": { "type": "number" }, "hidden": { "type": "boolean" }, "locked": { "type": "boolean" } })), &["index"]),
         tool("remove_reference_image", "Remove a reference image (1-based index).", json!({ "index": { "type": "integer" } }), &["index"]),
-        tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (LDU), axis, and length: how far a pin, axle or hole runs along its axis from the position ([from, to] in LDU; a gear can go anywhere along an axle). Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
+        tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (world LDU, where the part now stands, LDraw axes: y points down), axis, and length: how far a pin, axle or hole runs along its axis from the position ([from, to] in LDU; a gear can go anywhere along an axle). Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole).", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
@@ -334,6 +334,9 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let mut row = part_row(ed, line, step, ldu(a));
             let loose = ed.warnings.iter().any(|w| w.lines.contains(&line) && w.kind != "Collision");
             row["connected"] = if ed.instances.len() < 2 { Value::Null } else { json!(!loose) };
+            if loose && ed.instances.len() > 1 {
+                row["why"] = near_miss(ed, line);
+            }
             ok(row)
         }
         "select" => {
@@ -575,7 +578,11 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             }
             ed.join_connectors(l, ca, cb);
             let loose = ed.warnings.iter().any(|w| w.lines.contains(&l) && w.kind != "Collision");
-            ok(json!({ "joined": true, "connected": !loose }))
+            let mut out = json!({ "joined": true, "connected": !loose });
+            if loose {
+                out["why"] = near_miss(ed, l);
+            }
+            ok(out)
         }
         "stability_check" => {
             let n = ed.run_stability();
@@ -1178,6 +1185,37 @@ fn page_list(ed: &Editor) -> Result<Vec<Value>, String> {
 }
 
 /// A part's connectors in world space (LDU).
+/// Why a part isn't connected: the nearest connector of another part that would fit one of
+/// its own, and how far off it is (LDU, LDraw axes: y down).
+fn near_miss(ed: &mut Editor, line: usize) -> Value {
+    let Ok(mine) = part_conns(ed, line) else { return Value::Null };
+    let others: Vec<usize> = ed.instances.iter().map(|i| i.line).filter(|l| *l != line).collect();
+    let mut best: Option<(f32, usize, usize, usize, Conn, Conn)> = None;
+    for o in others {
+        let Ok(theirs) = part_conns(ed, o) else { continue };
+        for (i, c) in mine.iter().enumerate() {
+            for (j, t) in theirs.iter().enumerate() {
+                if c.kind.mates(t.kind) {
+                    let d = c.pos.distance(t.pos);
+                    if best.as_ref().is_none_or(|b| d < b.0) {
+                        best = Some((d, i, o, j, *c, *t));
+                    }
+                }
+            }
+        }
+    }
+    match best {
+        None => json!("none of its connectors fits any connector of the other parts"),
+        Some((d, i, o, j, c, t)) => {
+            let off = t.pos - c.pos;
+            json!({
+                "text": format!("no connector meets another: nearest fit is its connector {i} ({:?}) and connector {j} ({:?}) of part {o}, {:.1} LDU apart; move it by [{:.1}, {:.1}, {:.1}] LDU (y down) or use connect", c.kind, t.kind, d, off.x, off.y, off.z),
+                "connector": i, "onto": o, "to": j, "distance": d, "move_ldu": [off.x, off.y, off.z],
+            })
+        }
+    }
+}
+
 fn part_conns(ed: &mut Editor, line: usize) -> Result<Vec<Conn>, String> {
     let inst = ed.instances.iter().find(|i| i.line == line).cloned().ok_or_else(|| bad_index(ed, line))?;
     Ok(world_conns(&mut ed.lib, &inst))

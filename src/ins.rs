@@ -1346,6 +1346,59 @@ pub fn size_label(desc: &str) -> String {
     String::new()
 }
 
+/// A text box's lines: its own line breaks, and longer lines wrapped at spaces to fit `width`
+/// mm at letter height `h` (a box narrower than 5 mm is left unwrapped).
+pub fn wrap_to(text: &str, width: f32, h: f32) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut cur = String::new();
+        for w in line.split(' ') {
+            let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+            if width >= 5.0 && !cur.is_empty() && text_width(&next, h) > width {
+                out.push(std::mem::replace(&mut cur, w.to_string()));
+            } else {
+                cur = next;
+            }
+        }
+        out.push(cur);
+    }
+    out
+}
+
+/// A part's name for a small label: without the long family prefixes a builder doesn't need
+/// ("Electric Power Functions 2.0 Medium Motor" is "Medium Motor"), wrapped onto at most two
+/// lines of `width` characters (the second ends in "…" when it still doesn't fit).
+pub fn label_lines(desc: &str, width: usize) -> Vec<String> {
+    let mut d = desc.trim().trim_start_matches('~').to_string();
+    for p in ["Electric Power Functions 2.0 ", "Electric Power Functions ", "Electric Mindstorms EV3 ", "Electric "] {
+        if let Some(rest) = d.strip_prefix(p) {
+            d = rest.to_string();
+            break;
+        }
+    }
+    let words: Vec<&str> = d.split_whitespace().collect();
+    let mut lines: Vec<String> = vec![String::new()];
+    for w in words {
+        let n = lines.len();
+        let fits = lines[n - 1].is_empty() || lines[n - 1].chars().count() + 1 + w.chars().count() <= width;
+        if fits || n >= 2 {
+            let cur = &mut lines[n - 1];
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(w);
+        } else {
+            lines.push(w.to_string());
+        }
+    }
+    for l in &mut lines {
+        if l.chars().count() > width {
+            *l = l.chars().take(width - 1).collect::<String>() + "…";
+        }
+    }
+    lines
+}
+
 /// Part names (lower-case file → description) and colour names, for the labels on pages.
 pub struct PartNames<'a> {
     pub desc: &'a std::collections::HashMap<String, String>,
@@ -1434,7 +1487,7 @@ pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], 
                 for i in collect_instances(doc, &doc.submodels()[0]) {
                     *all.entry((i.name.to_lowercase(), i.color)).or_default() += 1;
                 }
-                let (cw, ch) = (24.0, 27.0);
+                let (cw, ch) = (24.0, 30.0);
                 let per_row = ((r[2] / cw).floor() as usize).max(1);
                 let rows = ((r[3] / ch).floor() as usize).max(1);
                 let room = per_row * rows;
@@ -1443,10 +1496,12 @@ pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], 
                     out.push(Shape::Pic { r: [x + 2.0, y, cw - 4.0, cw - 6.0], pic: Pic::Part(name.clone(), *color) });
                     out.push(Shape::Text { x: x + 2.0, y: y + cw - 6.0, size: 3.6, bold: true, color: black, text: format!("{n}x") });
                     // Its name and colour, not only a number: what a builder looks for in the box.
-                    let short: String = desc(name).chars().take(22).collect();
                     out.push(Shape::Text { x: x + 9.0, y: y + cw - 5.6, size: 2.2, bold: false, color: [60, 60, 60], text: name.trim_end_matches(".dat").chars().take(12).collect() });
-                    out.push(Shape::Text { x: x + 2.0, y: y + cw - 2.2, size: 2.2, bold: false, color: [40, 40, 40], text: short });
-                    out.push(Shape::Text { x: x + 2.0, y: y + cw + 0.6, size: 2.2, bold: false, color: [90, 90, 90], text: names.colours.name(*color).chars().take(22).collect() });
+                    let lines = label_lines(&desc(name), 22);
+                    for (k, l) in lines.iter().enumerate() {
+                        out.push(Shape::Text { x: x + 2.0, y: y + cw - 2.2 + k as f32 * 2.8, size: 2.2, bold: false, color: [40, 40, 40], text: l.clone() });
+                    }
+                    out.push(Shape::Text { x: x + 2.0, y: y + cw - 2.2 + lines.len() as f32 * 2.8, size: 2.2, bold: false, color: [90, 90, 90], text: names.colours.name(*color).chars().take(22).collect() });
                 }
                 if all.len() > room {
                     out.push(Shape::Text { x: r[0], y: r[1] + r[3] - 5.0, size: 3.6, bold: false, color: black, text: format!("... and {} more", all.len() - room + 1) });
@@ -1458,8 +1513,8 @@ pub fn page_shapes(page: &Page, index: usize, count: usize, steps: &[FlatStep], 
         match &it.kind {
             ItemKind::Text { text, size, color, bold } => {
                 let h = size / PX_PER_MM;
-                for (k, line) in text.lines().enumerate() {
-                    out.push(Shape::Text { x: it.rect[0], y: it.rect[1] + k as f32 * h * 1.25, size: h, bold: *bold, color: *color, text: line.to_string() });
+                for (k, line) in wrap_to(text, it.rect[2], h).iter().enumerate() {
+                    out.push(Shape::Text { x: it.rect[0], y: it.rect[1] + k as f32 * h * 1.25, size: h, bold: *bold, color: *color, text: line.clone() });
                 }
             }
             ItemKind::Arrow { pts, width, color } => out.push(Shape::Line { pts: pts.clone(), width: width / PX_PER_MM, color: *color, head: true }),
@@ -1510,6 +1565,25 @@ pub fn pic_instances(pic: &Pic, doc: &Document, steps: &[FlatStep]) -> Vec<Insta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_boxes_wrap_to_their_width() {
+        let one = wrap_to("Turn back. Leave 1 stud free at the back end.", 0.0, 7.0);
+        assert_eq!(one.len(), 1);
+        let many = wrap_to("Turn back. Leave 1 stud free at the back end.", 60.0, 7.0);
+        assert!(many.len() > 1 && many.iter().all(|l| text_width(l, 7.0) <= 60.0 || !l.contains(' ')));
+        assert_eq!(wrap_to("a
+b", 100.0, 7.0), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn part_labels_wrap_and_drop_family_prefixes() {
+        assert_eq!(label_lines("Electric Power Functions 2.0 Medium Motor", 22), vec!["Medium Motor"]);
+        assert_eq!(label_lines("Technic Gear 20 Tooth Double Bevel", 22), vec!["Technic Gear 20 Tooth", "Double Bevel"]);
+        let l = label_lines("Wheel Rim 14 x 18 with Holes on Both Sides and More Words Here", 22);
+        assert_eq!(l.len(), 2);
+        assert!(l.iter().all(|x| x.chars().count() <= 22) && l[1].ends_with('…'));
+    }
+
     #[test]
     fn size_labels_come_from_part_names() {
         assert_eq!(size_label("Technic Brick  1 x 16 with Holes"), "1×16");

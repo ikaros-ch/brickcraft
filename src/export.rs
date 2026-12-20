@@ -17,6 +17,13 @@ pub fn raster(mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, bg: [u8; 3]) ->
 
 /// `raster`, closer in (`zoom` above 1) or further out.
 pub fn raster_zoom(mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32, bg: [u8; 3]) -> image::RgbImage {
+    raster_focus(mesh, w, h, yaw, pitch, zoom, bg, None)
+}
+
+/// `raster_zoom` that, closer in, moves towards `focus` (a step's new parts) so they stay in
+/// the picture: fully centred on them from zoom 2.
+#[allow(clippy::too_many_arguments)]
+pub fn raster_focus(mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32, bg: [u8; 3], focus: Option<crate::ldraw::Aabb>) -> image::RgbImage {
     let (sw, sh) = (w * 2, h * 2);
     let Some(bb) = mesh.bbox else { return image::RgbImage::from_pixel(w, h, image::Rgb(bg)) };
     let dir = Vec3::new(pitch.cos() * yaw.sin(), -pitch.sin(), pitch.cos() * yaw.cos());
@@ -29,7 +36,19 @@ pub fn raster_zoom(mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32,
         hi = hi.max(v);
     }
     let s = ((sw as f32 * 0.92) / (hi.x - lo.x).max(1.0)).min((sh as f32 * 0.92) / (hi.y - lo.y).max(1.0)) * zoom.clamp(0.1, 10.0);
-    let (cx, cy) = (sw as f32 / 2.0 - (lo.x + hi.x) / 2.0 * s, sh as f32 / 2.0 + (lo.y + hi.y) / 2.0 * s);
+    let mut mid = ((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0);
+    if let Some(f) = focus.filter(|_| zoom > 1.0) {
+        let (mut flo, mut fhi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for p in f.corners() {
+            let v = view.transform_point3(p);
+            flo = flo.min(v);
+            fhi = fhi.max(v);
+        }
+        let k = (zoom - 1.0).min(1.0);
+        mid.0 += ((flo.x + fhi.x) / 2.0 - mid.0) * k;
+        mid.1 += ((flo.y + fhi.y) / 2.0 - mid.1) * k;
+    }
+    let (cx, cy) = (sw as f32 / 2.0 - mid.0 * s, sh as f32 / 2.0 + mid.1 * s);
     let proj = |p: [f32; 3]| {
         let v = view.transform_point3(Vec3::from(p));
         Some(Vec3::new(cx + v.x * s, cy - v.y * s, -v.z))
@@ -273,12 +292,18 @@ impl PicCache {
                     None => image::RgbImage::from_pixel(w, h, image::Rgb([235, 235, 235])),
                 },
                 _ => {
-                    let items: Vec<_> = pic_instances(pic, doc, steps).into_iter().map(|i| (i, Look::Normal)).collect();
+                    let insts = pic_instances(pic, doc, steps);
+                    // A step's new parts: zooming in keeps them in the picture.
+                    let focus = match pic {
+                        Pic::Step(k, Some(v)) if v.zoom > 1.0 => insts.iter().filter(|i| i.step == steps[*k].step).map(|i| lib.part(&i.name).body().transformed(&i.m)).reduce(|a, b| crate::ldraw::Aabb { min: a.min.min(b.min), max: a.max.max(b.max) }),
+                        _ => None,
+                    };
+                    let items: Vec<_> = insts.into_iter().map(|i| (i, Look::Normal)).collect();
                     let (yaw, pitch, zoom) = match pic {
                         Pic::Step(_, Some(v)) => (v.yaw.to_radians(), v.pitch.to_radians(), v.zoom),
                         _ => (VIEW_YAW, VIEW_PITCH, 1.0),
                     };
-                    raster_zoom(&build_mesh(lib, &items, true), w, h, yaw, pitch, zoom, white)
+                    raster_focus(&build_mesh(lib, &items, true), w, h, yaw, pitch, zoom, white, focus)
                 }
             }
         })

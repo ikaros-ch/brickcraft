@@ -370,6 +370,9 @@ pub struct Cut {
     pub hi: f32,
     /// A counterbore ends at this axis position on a bore of this radius (a flat ring).
     pub step: Option<(f32, f32)>,
+    /// Not a hole: the underside of a brick, plate or tile at height `c.y`, covering
+    /// x0..x1, z0..z1. Studs under it are left out (they would poke into it).
+    pub cover: Option<[f32; 4]>,
 }
 
 fn axis_of(v: Vec3) -> usize {
@@ -398,13 +401,16 @@ pub fn cuts_of(elems: &[Elem]) -> Vec<Cut> {
             Kind::Hole(t) => {
                 let ax = axis_of(e.dir);
                 let (c, lo, hi) = (e.center(), e.min[ax], e.max[ax]);
-                let mut v = vec![Cut { c, ax, r: t.radius(), lo, hi, step: None }];
+                let mut v = vec![Cut { c, ax, r: t.radius(), lo, hi, step: None, cover: None }];
                 if t == HoleType::TechPin && hi - lo > 2.0 * RIM_DEPTH + 0.1 {
-                    v.push(Cut { c, ax, r: RIM_RADIUS, lo, hi: lo + RIM_DEPTH, step: Some((lo + RIM_DEPTH, t.radius())) });
-                    v.push(Cut { c, ax, r: RIM_RADIUS, lo: hi - RIM_DEPTH, hi, step: Some((hi - RIM_DEPTH, t.radius())) });
+                    v.push(Cut { c, ax, r: RIM_RADIUS, lo, hi: lo + RIM_DEPTH, step: Some((lo + RIM_DEPTH, t.radius())), cover: None });
+                    v.push(Cut { c, ax, r: RIM_RADIUS, lo: hi - RIM_DEPTH, hi, step: Some((hi - RIM_DEPTH, t.radius())), cover: None });
                 }
                 Some(v)
             }
+            // A body's underside covers the studs it sits on. Its span is kept far off the axis
+            // so no face or bore reads it as a hole.
+            Kind::Body { .. } => Some(vec![Cut { c: Vec3::new(0.0, e.max.y, 0.0), ax: 1, r: 0.0, lo: -1e6, hi: -1e6 + 1.0, step: None, cover: Some([e.min.x, e.max.x, e.min.z, e.max.z]) }]),
             _ => None,
         })
         .flatten()
@@ -634,7 +640,11 @@ pub fn studs_text(s: &mut String, mn: Vec3, mx: Vec3, top: f32, ty: StudType, cu
     for i in 0..nx {
         for k in 0..nz {
             let (x, z) = (mn.x + 10.0 + 20.0 * i as f32, mn.z + 10.0 + 20.0 * k as f32);
-            if cuts.iter().any(|c| c.ax == 1 && c.lo <= top + 0.01 && Vec2::new(c.c.x - x, c.c.z - z).length() < c.r + 6.0) {
+            if cuts.iter().any(|c| c.cover.is_none() && c.ax == 1 && c.lo <= top + 0.01 && Vec2::new(c.c.x - x, c.c.z - z).length() < c.r + 6.0) {
+                continue;
+            }
+            // Covered by a part sitting on these studs.
+            if cuts.iter().any(|c| c.cover.is_some_and(|r| (c.c.y - top).abs() < 0.5 && x > r[0] + 0.5 && x < r[1] - 0.5 && z > r[2] + 0.5 && z < r[3] - 0.5)) {
                 continue;
             }
             sub(s, Vec3::new(x, top, z), Vec3::X, Vec3::Y, Vec3::Z, ty.prim());
@@ -785,7 +795,10 @@ pub fn pieces(e: &Elem, cuts: &[Cut]) -> Vec<(Piece, String)> {
             body_shell(&mut s, e.min, e.max, &mine, e.outline);
             out.push((Piece::Whole, std::mem::take(&mut s)));
             if let Some(t) = studs {
-                studs_text(&mut s, e.min, e.max, e.min.y, *t, &mine);
+                // Its own holes, and the undersides of other parts covering its studs.
+                let mut with_covers = mine.clone();
+                with_covers.extend(cuts.iter().copied().filter(|c| c.cover.is_some() && !(c.cover == Some([e.min.x, e.max.x, e.min.z, e.max.z]) && (c.c.y - e.max.y).abs() < 0.01)));
+                studs_text(&mut s, e.min, e.max, e.min.y, *t, &with_covers);
                 out.push((Piece::Studs, std::mem::take(&mut s)));
             }
             if let (Some(t), true) = (bottom, hollow(e.size())) {
@@ -2872,6 +2885,11 @@ impl crate::editor::Editor {
         let mut ds = DragState::new(self.creator.tool, start, normal, hit, Pos2::ZERO);
         ds.moved = moved;
         let e = self.cr_draft(&ds, None)?;
+        // The same component again in the same place adds nothing (a second stud there).
+        if let Some(i) = self.creator.elems.iter().position(|x| x.kind == e.kind && (x.min - e.min).length() < 0.01 && (x.max - e.max).length() < 0.01 && x.dir == e.dir) {
+            self.creator.status = format!("There is already a {} there", e.label().to_lowercase());
+            return Some(i);
+        }
         Some(self.cr_add(e))
     }
 
@@ -3532,6 +3550,16 @@ mod tests {
         };
         assert_eq!(hole(HoleType::TechPin.template_depth()), 1);
         assert_eq!(hole(80.0), 2);
+    }
+
+    /// A tile laid on a plate covers its studs: those studs and their connections go.
+    #[test]
+    fn parts_laid_on_studs_cover_them() {
+        let plate = Elem::new(Kind::Body { ty: BrickType::Plate, studs: Some(StudType::Regular), bottom: Some(BottomType::Tube) }, Vec3::new(-40.0, -8.0, -20.0), Vec3::new(40.0, 0.0, 20.0), 2);
+        let tile = Elem::new(Kind::Body { ty: BrickType::Tile, studs: None, bottom: Some(BottomType::Tube) }, Vec3::new(-40.0, -16.0, -20.0), Vec3::new(0.0, -8.0, 20.0), 14);
+        let studs = |cuts: &[Cut]| conns(&pieces(&plate, cuts).into_iter().map(|p| p.1).collect::<String>()).iter().filter(|c| c.kind == ConnKind::Stud).count();
+        assert_eq!(studs(&cuts_of(&[plate.clone()])), 8, "alone: all 8 studs");
+        assert_eq!(studs(&cuts_of(&[plate.clone(), tile.clone()])), 4, "the 2x2 tile covers 4");
     }
 
     #[test]

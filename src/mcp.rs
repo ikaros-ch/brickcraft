@@ -276,7 +276,13 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             model_info(ed)
         }
         "save_model" => {
-            let p = PathBuf::from(need(a, "path")?);
+            let raw = need(a, "path")?;
+            // A Python "C:..." without r"" turns  into a bell: refuse it rather than save
+            // somewhere nobody will look.
+            if raw.chars().any(|c| c.is_control()) {
+                return Err(format!("the path has a control character in it ({raw:?}); in Python use a raw string r\"...\" or forward slashes"));
+            }
+            let p = PathBuf::from(raw);
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             if !["io", "ldr", "mpd", "dat"].contains(&ext.as_str()) {
                 return Err("save_model writes .io, .ldr or .mpd (use export for other formats)".into());
@@ -1205,7 +1211,11 @@ fn near_miss(ed: &mut Editor, line: usize) -> Value {
         }
     }
     match best {
-        None => json!("none of its connectors fits any connector of the other parts"),
+        None => json!({ "text": "none of its connectors fits any connector of the other parts" }),
+        Some((d, i, o, j, _, _)) if d < 0.5 => json!({
+            "text": format!("its connector {i} is on connector {j} of part {o}, but that group isn't joined to the rest of the model yet; it counts once the group is"),
+            "connector": i, "onto": o, "to": j, "distance": d, "move_ldu": [0.0, 0.0, 0.0],
+        }),
         Some((d, i, o, j, c, t)) => {
             let off = t.pos - c.pos;
             json!({

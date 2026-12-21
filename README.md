@@ -49,6 +49,12 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.7
+
+- **A test suite for the Brick Creator** (`tests/creator.rs`): ten end-to-end tests that design pieces with every feature, export and place them, join real parts to them, and save and reopen them as .part and .io files. They run with `cargo test`.
+- **Holes in Brick Creator parts** are connections as deep as the hole, so a pin can go all the way through.
+- **The model check reports a sideways stud pushing into a part** when nothing there takes it.
+
 ## What's new in 5.0.6
 
 **Brick Creator fixes**, found by test agents that designed pieces with every feature and used them in real .io models:

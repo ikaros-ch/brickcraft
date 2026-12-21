@@ -672,6 +672,45 @@ pub fn bottoms_text(s: &mut String, mn: Vec3, mx: Vec3, bottom: f32, height: f32
     }
 }
 
+/// A connection with no LDraw primitive, as a marker line the part reader turns into one.
+fn conn_marker(s: &mut String, kind: &str, pos: Vec3, axis: Vec3, lo: f32, hi: f32) {
+    let _ = writeln!(s, "0 !BC_CONN {kind} {} {} {} {}", n3(pos), n3(axis), fmt_num(lo), fmt_num(hi));
+}
+
+/// Studs standing out of a side (or bottom) face along `n`: one per 20 LDU cell of the face,
+/// each based on the face and pointing out of it.
+fn side_studs_text(s: &mut String, e: &Elem, ty: StudType) {
+    let n = e.dir.normalize_or(Vec3::NEG_Y);
+    let ax = axis_of(n);
+    let (ua, va) = ((ax + 1) % 3, (ax + 2) % 3);
+    let size = e.size();
+    let (nu, nv) = (((size[ua] / 20.0) + 0.01).floor().max(1.0) as i32, ((size[va] / 20.0) + 0.01).floor().max(1.0) as i32);
+    let (u, w) = perp(n);
+    let base = e.center() - n * (size[ax] * 0.5);
+    for i in 0..nu {
+        for k in 0..nv {
+            let mut p = base;
+            p[ua] = e.min[ua] + (size[ua] - 20.0 * (nu - 1) as f32) * 0.5 + 20.0 * i as f32;
+            p[va] = e.min[va] + (size[va] - 20.0 * (nv - 1) as f32) * 0.5 + 20.0 * k as f32;
+            // stud.dat rises along its -Y: that goes out of the face.
+            sub(s, p, u, -n, w, ty.prim());
+        }
+    }
+}
+
+/// One bottom component at the middle of its footprint (a single tube, post, tooth or base
+/// put where it was asked for).
+fn bottom_single(s: &mut String, c: Vec3, bottom: f32, height: f32, ty: BottomType) {
+    let p = Vec3::new(c.x, bottom, c.z);
+    let sy = (height / 4.0).max(0.01);
+    match ty {
+        BottomType::Tube => sub(s, p, Vec3::X, Vec3::Y * sy, Vec3::Z, "stud4.dat"),
+        BottomType::Post => sub(s, p, Vec3::X, Vec3::Y * sy, Vec3::Z, "stud3.dat"),
+        BottomType::Tooth => body_shell(s, Vec3::new(c.x - 1.0, bottom - height, c.z - 3.0), Vec3::new(c.x + 1.0, bottom, c.z + 3.0), &[], false),
+        BottomType::Empty => sub(s, p, Vec3::X, Vec3::Y * 0.25, Vec3::Z, "stud4.dat"),
+    }
+}
+
 fn perp(n: Vec3) -> (Vec3, Vec3) {
     let u = if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
     let u = (u - n * u.dot(n)).normalize();
@@ -692,12 +731,16 @@ fn acc_text(s: &mut String, e: &Elem, ty: AccType) {
         AccType::Handle => {
             pipe(s, p, ax, 4.0, a, b);
             disc(s, p, ax, 4.0, b);
+            // A bar (handle) along its length, from the face out.
+            conn_marker(s, "Bar", p, n, 0.0, len);
         }
         AccType::Clip => {
             pipe(s, p, ax, 6.0, a, b);
             pipe(s, p, ax, 4.0, a, b);
             annulus(s, p, ax, 4.0, 6.0, a);
             annulus(s, p, ax, 4.0, 6.0, b);
+            // A bar goes through the clip's ring along its axis.
+            conn_marker(s, "Clip", p + n * len * 0.5, n, -len * 0.5, len * 0.5);
         }
     }
 }
@@ -710,13 +753,21 @@ fn hole_text(s: &mut String, e: &Elem, ty: HoleType) {
     let entry = e.center() - n * depth * 0.5;
     let exit = e.center() + n * depth * 0.5;
     let (u, w) = perp(n);
+    // A blind hole (one click: the template's depth, stopping inside) has one open end;
+    // a hole that reaches the far side (cut short by the part, or made through) has two.
+    let through = (depth - ty.template_depth()).abs() > 0.3;
     match ty {
         HoleType::TechPin | HoleType::Round => {
             sub(s, entry, u, n * 1.05, w, "peghole.dat");
-            sub(s, exit, u, -n * 1.05, w, "peghole.dat");
+            if through {
+                sub(s, exit, u, -n * 1.05, w, "peghole.dat");
+            }
         }
         HoleType::Axle | HoleType::AxleX => sub(s, entry, u, n * depth, w, "axlehole.dat"),
-        HoleType::Bar | HoleType::Pin => {}
+        // A bar hole takes a bar (or a handle, or a minifigure accessory) along its length.
+        HoleType::Bar => conn_marker(s, "Clip", entry + n * depth * 0.5, n, -depth * 0.5, depth * 0.5),
+        // The small pin hole is a decorative 4 LDU bore: nothing standard fits it.
+        HoleType::Pin => {}
     }
 }
 
@@ -743,8 +794,16 @@ pub fn pieces(e: &Elem, cuts: &[Cut]) -> Vec<(Piece, String)> {
             }
             return out;
         }
+        Kind::Studs(t) | Kind::Conn(ConnMark::Stud(t)) if e.dir.y > -0.5 => side_studs_text(&mut s, e, *t),
         Kind::Studs(t) | Kind::Conn(ConnMark::Stud(t)) => studs_text(&mut s, e.min, e.max, e.max.y, *t, cuts),
-        Kind::Bottom(t) | Kind::Conn(ConnMark::Bottom(t)) => bottoms_text(&mut s, e.min, e.max, e.max.y, e.size().y, *t),
+        Kind::Bottom(t) | Kind::Conn(ConnMark::Bottom(t)) => {
+            let (nx, nz) = ((e.size().x / 20.0).round() as i32, (e.size().z / 20.0).round() as i32);
+            if nx < 2 && nz < 2 {
+                bottom_single(&mut s, e.center(), e.max.y, e.size().y, *t);
+            } else {
+                bottoms_text(&mut s, e.min, e.max, e.max.y, e.size().y, *t);
+            }
+        }
         Kind::Acc(t) | Kind::Conn(ConnMark::Acc(t)) => acc_text(&mut s, e, *t),
         Kind::Hole(t) | Kind::Conn(ConnMark::Hole(t)) => hole_text(&mut s, e, *t),
         Kind::Import(name) => {
@@ -1113,6 +1172,12 @@ pub fn transform_text(text: &str, m: Mat4, color: u32, local: &dyn Fn(&str) -> O
                         name
                     );
                 }
+            }
+            Some("0") if t.get(1) == Some(&"!BC_CONN") && t.len() >= 9 => {
+                let v = |i: usize| t.get(i).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
+                let p = m.transform_point3(Vec3::new(v(3), v(4), v(5)));
+                let a = m.transform_vector3(Vec3::new(v(6), v(7), v(8))).normalize_or_zero();
+                let _ = writeln!(out, "0 !BC_CONN {} {} {} {} {}", t[2], n3(p), n3(a), fmt_num(v(9)), fmt_num(v(10)));
             }
             Some(k @ ("2" | "3" | "4" | "5")) => {
                 let n = match k {
@@ -2663,6 +2728,8 @@ impl crate::editor::Editor {
         let c = &self.creator;
         let g = c.grid_unit();
         let conn = c.mode == PdMode::Conn;
+        // Studs and bottoms take the colour of the part they're put on.
+        let host_col = ds.hit.and_then(|i| c.elems.get(i)).map(|e| e.color).unwrap_or(c.color);
         match ds.tool {
             Tool::Brick | Tool::Stud | Tool::Bottom => {
                 let base = ds.start.y;
@@ -2676,11 +2743,22 @@ impl crate::editor::Editor {
                     }
                     Tool::Stud => {
                         let k = if conn { Kind::Conn(ConnMark::Stud(c.stud)) } else { Kind::Studs(c.stud) };
-                        Elem::new(k, lo.with_y(base - 4.0), hi.with_y(base), c.color)
+                        let n = ds.normal;
+                        if n.y > -0.5 {
+                            // A side (or underside) stud: one stud cell on the face, standing out of it.
+                            let ax = axis_of(n);
+                            let mut half = Vec3::splat(10.0);
+                            half[ax] = 0.0;
+                            let mut e = Elem::new(k, ds.start - half, ds.start + half + n * 4.0, host_col);
+                            e.dir = n;
+                            e
+                        } else {
+                            Elem::new(k, lo.with_y(base - 4.0), hi.with_y(base), host_col)
+                        }
                     }
                     _ => {
                         let k = if conn { Kind::Conn(ConnMark::Bottom(c.bottom)) } else { Kind::Bottom(c.bottom) };
-                        Elem::new(k, lo.with_y(base - 20.0), hi.with_y(base), c.color)
+                        Elem::new(k, lo.with_y(base - 20.0), hi.with_y(base), host_col)
                     }
                 })
             }
@@ -2697,6 +2775,8 @@ impl crate::editor::Editor {
                 let len = fixed.unwrap_or_else(|| {
                     let t = match (ds.moved, cur) {
                         (true, Some(m)) => self.cr_along(m, ds.start, n),
+                        // "Long" without a mouse (the tool interface): two studs.
+                        (true, None) => 40.0,
                         _ => 20.0,
                     };
                     snap(t, g[ax].max(1.0)).max(minl)
@@ -2748,6 +2828,8 @@ impl crate::editor::Editor {
                 // (at least SetMinLength's); the cut never goes past the component.
                 let depth = match (ds.moved, cur) {
                     (true, Some(m)) => snap(self.cr_along(m, ds.start, n), g[ax].max(1.0)).max(c.hole.min_depth()),
+                    // "Through" without a mouse (the tool interface): right through the part.
+                    (true, None) => thick,
                     _ => c.hole.template_depth(),
                 };
                 let depth = depth.min(thick);
@@ -2770,7 +2852,8 @@ impl crate::editor::Editor {
         let mut a = p;
         for k in 0..3 {
             if k != ax && g[k] > 0.0 {
-                a[k] = snap(p[k], if k == 1 { g[k].min(8.0) } else { g[k].min(10.0) });
+                // On a side face heights snap to half plates (a stud centred on a brick's side).
+                a[k] = snap(p[k], if k == 1 { g[k].min(if ax == 1 { 8.0 } else { 4.0 }) } else { g[k].min(10.0) });
             }
         }
         a
@@ -3287,7 +3370,19 @@ impl crate::editor::Editor {
                 body.add(e.max);
             }
         }
-        let b = if body.is_empty() { all } else { body };
+        // The origin: the middle of the first brick drawn (a tile hanging over its edge doesn't
+        // move it), else of everything.
+        let first = idx.iter().map(|&i| &self.creator.elems[i]).find(|e| matches!(e.kind, Kind::Body { .. }));
+        let b = match first {
+            Some(e) => {
+                let mut f = Aabb::empty();
+                f.add(e.min);
+                f.add(e.max);
+                f
+            }
+            None if body.is_empty() => all,
+            None => body,
+        };
         let c = b.center();
         let origin = Vec3::new((c.x / 10.0).round() * 10.0, b.min.y, (c.z / 10.0).round() * 10.0);
         let mut s = format!("0 {desc}\n0 Name: {file}\n0 Author: BrickCraft Brick Creator\n0 !CATEGORY Brick Creator\n0 BFC CERTIFY CCW\n");
@@ -3410,6 +3505,33 @@ mod tests {
         let n = |k: ConnKind| c.iter().filter(|x| x.kind == k).count();
         assert_eq!((n(ConnKind::Stud), n(ConnKind::AntiStud)), (8, 8));
         assert_eq!(t.matches("stud4.dat").count(), 3);
+    }
+
+    /// What the Brick Creator test agent found: side studs pointing up, clips and handles
+    /// without connections, blind holes with a second open end.
+    #[test]
+    fn side_studs_clips_handles_and_blind_holes_connect_right() {
+        // A stud on a brick's front face (-z) points out of that face.
+        let mut st = Elem::new(Kind::Studs(StudType::Regular), Vec3::new(-10.0, -22.0, -24.0), Vec3::new(10.0, -2.0, -20.0), 4);
+        st.dir = Vec3::NEG_Z;
+        let c = conns(&pieces(&st, &[]).into_iter().map(|p| p.1).collect::<String>());
+        let s = c.iter().find(|x| x.kind == ConnKind::Stud).expect("a stud");
+        assert!(s.axis.z < -0.99, "points out of the front face: {:?}", s.axis);
+        // A clip and a handle become a clip and a bar.
+        for (ty, want) in [(AccType::Clip, ConnKind::Clip), (AccType::Handle, ConnKind::Bar)] {
+            let mut a = Elem::new(Kind::Acc(ty), Vec3::new(-6.0, -30.0, -6.0), Vec3::new(6.0, -22.0, 6.0), 4);
+            a.dir = Vec3::NEG_Y;
+            let c = conns(&pieces(&a, &[]).into_iter().map(|p| p.1).collect::<String>());
+            assert!(c.iter().any(|x| x.kind == want), "{ty:?} gives a {want:?}: {c:?}");
+        }
+        // A blind Technic hole (the template's depth) has one open end; a through one two.
+        let hole = |depth: f32| {
+            let mut h = Elem::new(Kind::Hole(HoleType::TechPin), Vec3::new(-6.0, -20.0, 0.0), Vec3::new(6.0, -8.0, depth), 4);
+            h.dir = Vec3::Z;
+            conns(&pieces(&h, &[]).into_iter().map(|p| p.1).collect::<String>()).iter().filter(|x| x.kind == ConnKind::PinHole).count()
+        };
+        assert_eq!(hole(HoleType::TechPin.template_depth()), 1);
+        assert_eq!(hole(80.0), 2);
     }
 
     #[test]

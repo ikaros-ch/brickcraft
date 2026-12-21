@@ -736,6 +736,30 @@ pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
 /// names overlap: `axlehol8.dat` ("Technic Axle Perimeter") is the body of an axle.
 // ponytail: a few parts (e.g. bricks with an axle hole) use the axle perimeter shape for a
 // hole and get read as an axle; tell them apart by surrounding geometry if that matters.
+/// A Brick Creator connection marker (`!BC_CONN Clip 0 -8 0 0 -1 0 0 8`), placed by `m`.
+pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
+    let rest = text.trim().strip_prefix("!BC_CONN ")?;
+    let t: Vec<&str> = rest.split_whitespace().collect();
+    let kind = match *t.first()? {
+        "Clip" => ConnKind::Clip,
+        "Bar" => ConnKind::Bar,
+        "Pin" => ConnKind::Pin,
+        "PinHole" => ConnKind::PinHole,
+        "Axle" => ConnKind::Axle,
+        "AxleHole" => ConnKind::AxleHole,
+        "Stud" => ConnKind::Stud,
+        "AntiStud" => ConnKind::AntiStud,
+        _ => return None,
+    };
+    let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();
+    if f.len() < 6 {
+        return None;
+    }
+    let pos = m.transform_point3(Vec3::new(f[0], f[1], f[2]));
+    let axis = m.transform_vector3(Vec3::new(f[3], f[4], f[5])).normalize_or_zero();
+    Some(Conn { kind, pos, axis, lo: f.get(6).copied().unwrap_or(0.0), hi: f.get(7).copied().unwrap_or(0.0) })
+}
+
 pub fn classify_primitive(name: &str, desc: &str) -> Option<ConnKind> {
     let base = name.rsplit('/').next().unwrap_or(name);
     let base = base.strip_suffix(".dat").unwrap_or(base);
@@ -1179,6 +1203,13 @@ impl Library {
                 }
                 weldr::Command::Line(l) => {
                     g.edges.push(l.vertices.map(|p| m.transform_point3(v3(&p))));
+                }
+                // A connection with no LDraw primitive (clips, bars, handles), written by the
+                // Brick Creator: `0 !BC_CONN <Kind> x y z ax ay az lo hi`.
+                weldr::Command::Comment(c) if !in_conn => {
+                    if let Some(conn) = bc_conn_line(&c.text, &m) {
+                        g.conns.push(conn);
+                    }
                 }
                 _ => {}
             }

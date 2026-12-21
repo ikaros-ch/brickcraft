@@ -767,10 +767,12 @@ fn hole_text(s: &mut String, e: &Elem, ty: HoleType) {
     // a hole that reaches the far side (cut short by the part, or made through) has two.
     let through = (depth - ty.template_depth()).abs() > 0.3;
     match ty {
+        // The bore itself is cut by the body; each open end is a pin hole facing out, running
+        // the hole's whole depth in (a pin can go all the way through).
         HoleType::TechPin | HoleType::Round => {
-            sub(s, entry, u, n * 1.05, w, "peghole.dat");
+            conn_marker(s, "PinHole", entry, -n, -depth, 0.0);
             if through {
-                sub(s, exit, u, -n * 1.05, w, "peghole.dat");
+                conn_marker(s, "PinHole", exit, n, -depth, 0.0);
             }
         }
         HoleType::Axle | HoleType::AxleX => sub(s, entry, u, n * depth, w, "axlehole.dat"),

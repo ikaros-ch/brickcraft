@@ -1917,6 +1917,48 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
         }
     }
     w.extend(gear_gaps(lib, inst));
+    w.extend(stud_pokes(lib, inst));
+    w
+}
+
+/// Studs standing out sideways (from a SNOT brick or a Brick Creator side face) whose middle is
+/// inside another part's body with nothing there to take them (no anti-stud or hole at the
+/// stud): they would push into that part. Upright studs are left to the shape test.
+pub fn stud_pokes(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
+    let conns: Vec<Vec<Conn>> = inst.iter().map(|i| world_conns(lib, i)).collect();
+    let bodies: Vec<(Mat4, Aabb)> = inst.iter().map(|i| (i.m.inverse(), lib.part(&i.name).body())).collect();
+    let mut w = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (a, ca) in conns.iter().enumerate() {
+        for s in ca.iter().filter(|c| c.kind == ConnKind::Stud && c.axis.y.abs() < 0.5) {
+            let q = s.pos + s.axis * 2.0;
+            for (b, (inv, body)) in bodies.iter().enumerate() {
+                if a == b || inst[a].line == inst[b].line || !seen.insert((a, b)) && false {
+                    continue;
+                }
+                let lq = inv.transform_point3(q);
+                let inside = (0..3).all(|k| lq[k] > body.min[k] + 1.0 && lq[k] < body.max[k] - 1.0);
+                // Taken: an anti-stud at the stud, or a hole whose line it lies on (a pin's
+                // collar is built from stud shapes and sits in the hole it's pushed into).
+                let on_line = |c: &Conn| {
+                    let d = s.pos - c.pos;
+                    (d - c.axis * d.dot(c.axis)).length() < 6.0
+                };
+                let taken = conns[b].iter().any(|c| match c.kind {
+                    ConnKind::AntiStud => c.pos.distance(s.pos) < 4.0,
+                    ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip => on_line(c),
+                    _ => false,
+                });
+                if inside && !taken && seen.insert((a.min(b), a.max(b) + inst.len())) {
+                    w.push(Warning {
+                        kind: "Collision",
+                        text: format!("a side stud of {} pushes into {}", lib.description(&inst[a].name), lib.description(&inst[b].name)),
+                        lines: vec![inst[a].line, inst[b].line],
+                    });
+                }
+            }
+        }
+    }
     w
 }
 

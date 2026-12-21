@@ -49,6 +49,19 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.6
+
+**Brick Creator fixes**, found by test agents that designed pieces with every feature and used them in real .io models:
+- Studs on a side or bottom face stick out of that face, so a brick sits against them.
+- Clips, handles and bar holes are real connections: bars clip in and slide through, clips clip onto handles.
+- *Long* accessories are 2 studs long, and *through* holes go right through. Blind holes are open at one end only.
+- A part placed on studs covers them, and the same stud can't be added twice.
+- Drawn bricks can have regular, hollow or no studs.
+- Exported pieces take the colour they're placed in, stay on the stud grid when something overhangs, and get no stray anti-studs under side handles.
+- Single tubes, posts, teeth and bases are drawn where they're put.
+- Studs take their brick's colour.
+- For AI assistants: clearer descriptions of every Brick Creator tool.
+
 ## What's new in 5.0.5
 
 - **Flexible parts** (Build > Make > Flexible): click two connectors to run a cable, a ribbed hose, a string or a rubber band between them. Cables sag with a Slack slider; bands wrap round two axles or pulleys. They are saved inside the .io file.

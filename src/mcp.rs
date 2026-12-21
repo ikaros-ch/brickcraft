@@ -149,7 +149,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("exchange_export", "File > Export As > Palettes and custom parts: write a *.bcpack.json with the named palette folders (default all) and custom part files (default all).", json!({ "path": { "type": "string" }, "palettes": { "type": "array", "items": { "type": "string" } }, "custom_parts": { "type": "array", "items": { "type": "string" } } }), &["path"]),
         tool("creator_new", "Brick Creator: start a new, empty part design.", json!({}), &[]),
         tool("creator_open", "Brick Creator: open a .part file (Brick Creator's or PartDesigner's).", json!({ "path": { "type": "string" } }), &["path"]),
-        tool("creator_add_brick", "Brick Creator: draw a brick, plate or tile w x d studs, h_plates high (3 = brick, 1 = plate), with studs on top and tubes below. x, z = its corner in studs (default: centred); y = its bottom in plates.", json!({ "w": { "type": "integer" }, "d": { "type": "integer" }, "h_plates": { "type": "number" }, "type": { "type": "string", "enum": ["brick", "plate", "tile"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["w", "d"]),
+        tool("creator_add_brick", "Brick Creator: draw a brick, plate or tile w x d studs, h_plates high (3 = brick, 1 = plate), with studs on top (studs: regular, hollow or none; a tile has none) and tubes below. x, z = its corner in studs (default: centred); y = its bottom in plates. Its colour becomes the part's main colour: the exported part takes the colour it is placed in.", json!({ "studs": { "type": "string", "enum": ["regular", "hollow", "none"] }, "w": { "type": "integer" }, "d": { "type": "integer" }, "h_plates": { "type": "number" }, "type": { "type": "string", "enum": ["brick", "plate", "tile"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["w", "d"]),
         tool("creator_add_stud", "Brick Creator: put a stud on a face. x and z (studs) and y (plates above the design's ground) are design coordinates, not relative to the face; the face's own axis is ignored (the stud lands on that face of the part there). On top it stands up; on front/back/left/right/bottom it sticks out of that face (heights snap to half plates, so y=1.5 centres it on a brick). It takes the colour of the part it is on.", json!({ "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "hollow": { "type": "boolean" } }), &[]),
         tool("creator_add_bottom", "Brick Creator: put one bottom connection under a part at x, z (studs, design coordinates): tube = a round tube that grips studs (as under 2-wide bricks), post = a thin solid post (as under 1-wide bricks), tooth = a small rib that steadies the part (no connection), base = a flat ring. Tubes and posts become anti-studs. Drawn bricks already have tubes; this adds single ones.", json!({ "kind": { "type": "string", "enum": ["tube", "post", "tooth", "base"] }, "x": { "type": "number" }, "z": { "type": "number" }, "element": element }), &["kind"]),
         tool("creator_add_accessory", "Brick Creator: put an accessory on a face at x, y, z (design coordinates: studs across, plates up): axle (1 stud; long=true makes it 2), pin (a Technic pin, fixed length), clip (a ring a bar clips into), handle (a bar other parts clip onto; long=true makes it 2 studs). Each becomes a connection of its kind.", json!({ "kind": { "type": "string", "enum": ["axle", "clip", "handle", "pin"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "long": { "type": "boolean", "description": "Drag-length version" } }), &["kind"]),
@@ -1067,6 +1067,19 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let ca = Vec3::new(x0 * 20.0 + 10.0, base, z0 * 20.0 + 10.0);
             let cb = Vec3::new((x0 + w - 1.0) * 20.0 + 10.0, base, (z0 + d - 1.0) * 20.0 + 10.0);
             let i = ed.cr_draw_rect(ca, cb);
+            // Its own studs: regular (default for bricks and plates), hollow, or none.
+            if let Some(st) = text(a, "studs") {
+                let want = match st {
+                    "regular" => Some(StudType::Regular),
+                    "hollow" => Some(StudType::Hollow),
+                    "none" => None,
+                    s => return Err(format!("studs is regular, hollow or none, not {s}")),
+                };
+                if let Kind::Body { studs, .. } = &mut ed.creator.elems[i].kind {
+                    *studs = want;
+                }
+                ed.creator.changed();
+            }
             ok(elem_row(ed, i))
         }
         "creator_add_stud" => {

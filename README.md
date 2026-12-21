@@ -49,6 +49,11 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.8
+
+- **Faster instruction export:** step and part pictures are drawn on the graphics card (software when there is none). The Medieval House's pages export in about half the time: PNG pages 10.6 s to 5.6 s, PDF 13.5 s to 7.3 s.
+- **Big models draw on the graphics card again:** the 3D model is sent to the card in pieces under its size limit, so models of thousands of parts no longer fail and fall back to slow drawing.
+
 ## What's new in 5.0.7
 
 - **A test suite for the Brick Creator** (`tests/creator.rs`): ten end-to-end tests that design pieces with every feature, export and place them, join real parts to them, and save and reopen them as .part and .io files. They run with `cargo test`.

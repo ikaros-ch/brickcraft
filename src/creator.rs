@@ -3416,10 +3416,14 @@ impl crate::editor::Editor {
             }
             lib.and_then(|l| l.custom.get(&k)).map(|b| String::from_utf8_lossy(b).to_string())
         };
+        // The main colour (the first brick's) is written as 16, so the part takes the colour
+        // it's placed in; components in other colours keep theirs.
+        let main = first.map(|e| e.color);
         for &i in &idx {
             let e = &self.creator.elems[i];
+            let col = if Some(e.color) == main { 16 } else { e.color };
             for (_, t) in pieces(e, &cuts) {
-                transform_text(&t, Mat4::from_translation(-origin), e.color, &local, &mut s, 0);
+                transform_text(&t, Mat4::from_translation(-origin), col, &local, &mut s, 0);
             }
         }
         s

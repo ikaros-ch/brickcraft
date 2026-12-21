@@ -1238,6 +1238,17 @@ fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn]) {
     if !has_studs && tubes.is_empty() {
         return;
     }
+    // The underside's own outline: the points at the bottom face's height (a handle or arm
+    // sticking out higher up doesn't widen it), else the whole body.
+    let mut foot = Aabb::empty();
+    for (v, _) in &g.tris {
+        for p in v {
+            if (p.y - b.max.y).abs() < 0.5 && (0..3).all(|k| p[k] >= b.min[k] - 0.01 && p[k] <= b.max[k] + 0.01) {
+                foot.add(*p);
+            }
+        }
+    }
+    let b = if foot.is_empty() { b } else { Aabb { min: Vec3::new(foot.min.x, b.min.y, foot.min.z), max: Vec3::new(foot.max.x, b.max.y, foot.max.z) } };
     let (w, d) = (b.max.x - b.min.x, b.max.z - b.min.z);
     let whole = |v: f32| (v / 20.0).round() >= 1.0 && (v - (v / 20.0).round() * 20.0).abs() < 1.5;
     if !whole(w) || !whole(d) {

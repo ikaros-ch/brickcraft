@@ -1770,6 +1770,10 @@ pub fn compare_verdicts(lib: &mut Library, inst: &[Instance]) -> Vec<Verdict> {
 
 /// Connectivity, collision and missing-part warnings for the given instances.
 pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
+    // Flexible parts (cables, hoses, bands) bend round and into other parts on purpose and
+    // hold on by their ends: the checks leave them out.
+    let kept: Vec<Instance> = inst.iter().filter(|i| !crate::flex::is_flex(&i.name)).cloned().collect();
+    let inst = &kept[..];
     let mut w = Vec::new();
     let n = inst.len();
     for i in inst {
@@ -1889,7 +1893,8 @@ pub fn gear_teeth(desc: &str) -> Option<u32> {
 /// Gears side by side on parallel axles that don't mesh: LEGO gears mesh when their axles are
 /// the sum of their pitch radii apart (1.25 LDU a tooth: 8 → 10, 16 → 20, 24 → 30, 40 → 50).
 /// A pair a little further apart or closer than that looks built but would slip or jam.
-pub fn gear_gaps(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
+/// Every gear in `inst`: line, name, teeth, centre and axis (world).
+fn find_gears(lib: &mut Library, inst: &[Instance]) -> Vec<(usize, String, u32, Vec3, Vec3)> {
     let mut gears = Vec::new();
     for i in inst {
         let desc = lib.description(&i.name);
@@ -1899,6 +1904,104 @@ pub fn gear_gaps(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
         let centre = holes.iter().map(|c| c.pos).sum::<Vec3>() / holes.len() as f32;
         gears.push((i.line, desc, t, centre, first.axis.normalize_or_zero()));
     }
+    gears
+}
+
+/// One gear in a gear report: where it is, its train, and how fast and which way it turns
+/// for one turn of its train's driver (negative = the other way round).
+#[derive(Clone, Debug)]
+pub struct GearNode {
+    pub line: usize,
+    pub name: String,
+    pub teeth: u32,
+    pub centre: Vec3,
+    pub axis: Vec3,
+    pub train: usize,
+    pub speed: f32,
+    pub driver: bool,
+}
+
+/// The model's gear trains: gears that mesh (side by side at the right distance) or share an
+/// axle turn together; each train is driven by the gear on a motor's axle (else its first gear).
+#[derive(Clone, Debug, Default)]
+pub struct GearReport {
+    pub gears: Vec<GearNode>,
+    /// Meshing pairs (indices into `gears`).
+    pub meshes: Vec<(usize, usize)>,
+    /// Gears on one axle (indices into `gears`).
+    pub shared: Vec<(usize, usize)>,
+    /// Per train: its driver (index into `gears`) and whether a motor drives it.
+    pub trains: Vec<(usize, bool)>,
+}
+
+impl GearReport {
+    /// A train's slowest and fastest gear (indices), for its overall ratio.
+    pub fn output(&self, train: usize) -> Option<usize> {
+        let (d, _) = *self.trains.get(train)?;
+        // The output: the gear furthest (in links) from the driver, else the last one.
+        let ids: Vec<usize> = (0..self.gears.len()).filter(|k| self.gears[*k].train == train && *k != d).collect();
+        ids.into_iter().max_by(|a, b| (self.gears[*a].speed.abs() - 1.0).abs().total_cmp(&(self.gears[*b].speed.abs() - 1.0).abs()))
+    }
+}
+
+pub fn gear_report(lib: &mut Library, inst: &[Instance]) -> GearReport {
+    let found = find_gears(lib, inst);
+    let mut r = GearReport { gears: found.iter().map(|g| GearNode { line: g.0, name: g.1.clone(), teeth: g.2, centre: g.3, axis: g.4, train: usize::MAX, speed: 0.0, driver: false }).collect(), ..Default::default() };
+    let n = r.gears.len();
+    for a in 0..n {
+        for b in a + 1..n {
+            let (ga, gb) = (&r.gears[a], &r.gears[b]);
+            if ga.axis.dot(gb.axis).abs() < 0.99 {
+                continue;
+            }
+            let d = gb.centre - ga.centre;
+            let along = d.dot(ga.axis);
+            let apart = (d - ga.axis * along).length();
+            if apart < 1.0 {
+                r.shared.push((a, b));
+            } else if along.abs() <= 8.0 && (apart - 1.25 * (ga.teeth + gb.teeth) as f32).abs() <= 2.0 {
+                r.meshes.push((a, b));
+            }
+        }
+    }
+    // Motors' output holes: a gear on that line is driven.
+    let mut motors: Vec<Conn> = Vec::new();
+    for i in inst {
+        if lib.description(&i.name).to_lowercase().contains("motor") {
+            motors.extend(world_conns(lib, i).into_iter().filter(|c| c.kind == ConnKind::AxleHole));
+        }
+    }
+    let on_motor = |g: &GearNode| motors.iter().any(|m| m.axis.dot(g.axis).abs() > 0.99 && { let d = g.centre - m.pos; (d - g.axis * d.dot(g.axis)).length() < 1.0 });
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|k| (!on_motor(&r.gears[*k]), r.gears[*k].line));
+    for start in order {
+        if r.gears[start].train != usize::MAX {
+            continue;
+        }
+        let t = r.trains.len();
+        r.trains.push((start, on_motor(&r.gears[start])));
+        r.gears[start].train = t;
+        r.gears[start].speed = 1.0;
+        r.gears[start].driver = true;
+        let mut todo = vec![start];
+        while let Some(a) = todo.pop() {
+            let links: Vec<(usize, f32)> = r.meshes.iter().filter_map(|&(x, y)| if x == a { Some((y, -(r.gears[x].teeth as f32) / r.gears[y].teeth as f32)) } else if y == a { Some((x, -(r.gears[y].teeth as f32) / r.gears[x].teeth as f32)) } else { None })
+                .chain(r.shared.iter().filter_map(|&(x, y)| if x == a { Some((y, 1.0)) } else if y == a { Some((x, 1.0)) } else { None }))
+                .collect();
+            for (b, k) in links {
+                if r.gears[b].train == usize::MAX {
+                    r.gears[b].train = t;
+                    r.gears[b].speed = r.gears[a].speed * k;
+                    todo.push(b);
+                }
+            }
+        }
+    }
+    r
+}
+
+pub fn gear_gaps(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
+    let gears = find_gears(lib, inst);
     let mut w = Vec::new();
     for (k, a) in gears.iter().enumerate() {
         for b in &gears[k + 1..] {

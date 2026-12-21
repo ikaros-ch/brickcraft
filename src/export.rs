@@ -274,7 +274,8 @@ pub struct PicCache {
 impl PicCache {
     pub fn get(&mut self, lib: &mut Library, doc: &Document, steps: &[FlatStep], ins: &Ins, pic: &Pic, w: u32, h: u32) -> &image::RgbImage {
         let (w, h) = (w.clamp(8, 2400), h.clamp(8, 2400));
-        let key = format!("{pic:?}/{w}x{h}");
+        let fade = matches!(pic, Pic::Step(..)) && ins.highlight_new();
+        let key = format!("{pic:?}/{w}x{h}/{fade}");
         self.map.entry(key).or_insert_with(|| {
             let white = [255, 255, 255];
             match pic {
@@ -298,7 +299,15 @@ impl PicCache {
                         Pic::Step(k, Some(v)) if v.zoom > 1.0 => insts.iter().filter(|i| i.step == steps[*k].step).map(|i| lib.part(&i.name).body().transformed(&i.m)).reduce(|a, b| crate::ldraw::Aabb { min: a.min.min(b.min), max: a.max.max(b.max) }),
                         _ => None,
                     };
-                    let items: Vec<_> = insts.into_iter().map(|i| (i, Look::Normal)).collect();
+                    // Earlier steps paler when the layout asks for it: the new parts stand out.
+                    let now = match pic {
+                        Pic::Step(k, _) => steps[*k].step,
+                        _ => 0,
+                    };
+                    let items: Vec<_> = insts.into_iter().map(|i| {
+                        let look = if fade && i.step < now { Look::Faded } else { Look::Normal };
+                        (i, look)
+                    }).collect();
                     let (yaw, pitch, zoom) = match pic {
                         Pic::Step(_, Some(v)) => (v.yaw.to_radians(), v.pitch.to_radians(), v.zoom),
                         _ => (VIEW_YAW, VIEW_PITCH, 1.0),

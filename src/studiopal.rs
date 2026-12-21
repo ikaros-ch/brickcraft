@@ -293,6 +293,13 @@ impl crate::editor::Editor {
             }
             g.items.push((it.clone(), sub));
         }
+        // Gears get a heading of their own near the top (they stay in their own category too):
+        // spur gears, bevels, worms, racks and differentials, sorted by tooth count.
+        let mut gears: Vec<(Item, String)> = items.iter().filter(|it| is_gear_part(&it.desc)).map(|it| (it.clone(), String::new())).collect();
+        if !gears.is_empty() {
+            gears.sort_by_key(|g| (crate::ldraw::gear_teeth(&g.0.desc).unwrap_or(999), g.0.desc.clone()));
+            groups.push(Group { name: GEARS.to_string(), order: i32::MIN + 1, subs: Vec::new(), items: gears });
+        }
         for g in &mut groups {
             g.subs.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
         }
@@ -301,9 +308,27 @@ impl crate::editor::Editor {
     }
 }
 
+/// The palette heading that gathers every gear.
+pub const GEARS: &str = "Gears";
+
+/// Whether a part is a gear of some kind (by its name).
+pub fn is_gear_part(desc: &str) -> bool {
+    let d = desc.to_lowercase();
+    (d.contains("gear") && !d.contains("landing gear") && !d.contains("gearbox")) || d.contains("worm") || d.contains("differential")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gears_are_recognised() {
+        assert!(is_gear_part("Technic Gear 24 Tooth"));
+        assert!(is_gear_part("Technic Gear Worm Screw, Long"));
+        assert!(is_gear_part("Technic Gear Rack 1 x 4"));
+        assert!(!is_gear_part("Brick 2 x 4"));
+        assert!(!is_gear_part("Aircraft Landing Gear"));
+    }
 
     #[test]
     fn reads_palette_and_categories() {

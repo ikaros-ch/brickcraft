@@ -158,12 +158,19 @@ impl crate::App {
 
     /// The parts the render shows: this model's visible parts (with their lights) and the
     /// other models in the scene where they stand.
-    fn render_parts(&self) -> Vec<(Instance, Option<Glow>)> {
+    fn render_parts(&mut self) -> Vec<(Instance, Option<Glow>)> {
         let glows = self.ed.glows();
         let mut parts: Vec<(Instance, Option<Glow>)> = self.ed.visible_instances().into_iter().map(|i| {
             let g = glows.get(&i.line).copied();
             (i, g)
         }).collect();
+        if self.photo.ui.set.settle {
+            let insts: Vec<Instance> = parts.iter().map(|p| p.0.clone()).collect();
+            let ms = super::settle_each(&mut self.ed.lib, &insts);
+            for (p, m) in parts.iter_mut().zip(ms) {
+                p.0.m = m * p.0.m;
+            }
+        }
         for e in &self.photo.ui.models {
             parts.extend(e.placed());
         }
@@ -181,7 +188,7 @@ impl crate::App {
             self.ed.doc.lines.len(),
             self.ed.glows().len(),
             r.models.iter().map(|m| (m.path.clone(), m.pos.to_array().map(|v| v.round() as i64), (m.yaw * 10.0).round() as i64)).collect::<Vec<_>>(),
-            r.surround.as_ref().map(Surround::key).unwrap_or_default()
+            r.surround.as_ref().map(Surround::key).unwrap_or_default() + if r.set.settle { "|settle" } else { "" }
         )
     }
 
@@ -630,6 +637,7 @@ impl crate::App {
                 });
             }
             ui.checkbox(&mut r.set.floor, crate::i18n::t("Floor shadow"));
+            ui.checkbox(&mut r.set.settle, crate::i18n::t("Fall to the ground")).on_hover_text(crate::i18n::t("The model drops onto the floor and tips over until it rests the way it would really land"));
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::t("Lighting"));
                 egui::ComboBox::from_id_salt("light-kind").selected_text(crate::i18n::t(r.set.lighting.label())).show_ui(ui, |ui| {

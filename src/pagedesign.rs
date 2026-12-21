@@ -568,6 +568,11 @@ impl App {
                 let r = self.ed.layout(|ins, n| ins.set_setup(n, &paper, portrait, margin));
                 self.apply(r);
             }
+            let mut hl = self.ed.ins.highlight_new();
+            if ui.checkbox(&mut hl, crate::i18n::t("Highlight new parts")).on_hover_text(crate::i18n::t("Draw the parts from earlier steps paler, so each step's new parts stand out")).changed() {
+                let r = self.ed.layout(|ins, n| ins.set_highlight_new(n, hl));
+                self.apply(r);
+            }
         });
         ui.separator();
         ui.label(crate::i18n::t("Add to this page"));

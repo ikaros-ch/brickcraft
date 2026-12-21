@@ -36,6 +36,8 @@ pub enum Look {
     Paint(u32),
     /// Gives off light of this colour: drawn bright and unshaded.
     Glow([u8; 3]),
+    /// An earlier step's part in an instruction picture: paler, so the new parts stand out.
+    Faded,
 }
 
 /// Selection colour: the theme's blue accent.
@@ -105,6 +107,11 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
                     }
                 }
                 Look::Ghost => col[3] = col[3].min(0.55),
+                Look::Faded => {
+                    for k in 0..3 {
+                        col[k] = col[k] * 0.4 + 0.6;
+                    }
+                }
                 Look::Colliding => {
                     for k in 0..3 {
                         col[k] = col[k] * 0.45 + COLLIDE[k] * 0.55;

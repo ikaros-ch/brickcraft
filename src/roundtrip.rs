@@ -107,6 +107,16 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
         let mesh = build_mesh(lib, &items, true);
         let thumb = export::png_bytes(&export::raster(&mesh, 256, 256, export::VIEW_YAW, export::VIEW_PITCH, [255, 255, 255]));
         io.update_model(&ldr, items.len(), Some(thumb));
+        // Flexible parts (cables, hoses, bands) travel inside the file as custom parts too.
+        let used: Vec<String> = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.name.clone()) } else { None }).filter(|n| crate::flex::is_flex(n)).collect();
+        for n in used {
+            let entry = format!("CustomParts/parts/{n}");
+            if io.get(&entry).is_none() {
+                if let Some(bytes) = lib.custom.get(&n.to_lowercase()).or_else(|| lib.custom.get(&n)).cloned() {
+                    io.entries.push((entry, bytes));
+                }
+            }
+        }
         // Parts made in the Brick Creator travel inside the file, like Studio's custom parts.
         if let Some(root) = lib.designer_root.clone() {
             let names = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.name.clone()) } else { None });

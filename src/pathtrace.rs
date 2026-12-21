@@ -84,11 +84,14 @@ pub struct Settings {
     pub light_strength: f32,
     /// Live preview: report pictures often.
     pub preview: bool,
+    /// Fall to the ground: the model drops onto the floor and tips over until it rests the way
+    /// it would really land.
+    pub settle: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false }
+        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false, settle: false }
     }
 }
 
@@ -1061,6 +1064,7 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
         exposure: a.get("exposure").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         gpu: a.get("gpu").and_then(|v| v.as_bool()).unwrap_or(true),
         gpu_index: a.get("gpu_index").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        settle: a.get("fall_to_ground").and_then(|v| v.as_bool()).unwrap_or(false),
         ..Default::default()
     }
 }
@@ -1097,7 +1101,13 @@ impl crate::editor::Editor {
 
     /// `photoreal` inside surroundings (the showroom, or an OBJ file).
     pub fn photoreal_in(&mut self, set: Settings, surround: &env::Surround) -> (image::RgbaImage, String) {
-        let insts = self.visible_instances();
+        let mut insts = self.visible_instances();
+        if set.settle {
+            let ms = settle_each(&mut self.lib, &insts);
+            for (i, m) in insts.iter_mut().zip(ms) {
+                i.m = m * i.m;
+            }
+        }
         let cam = self.cam;
         let glows = self.glows();
         let sf = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
@@ -1110,6 +1120,139 @@ impl crate::editor::Editor {
         });
         (img, device)
     }
+}
+
+// ---------------------------------------------------------------- falling to the ground
+
+/// Where a model comes to rest if it is let go above a floor: a transform that drops it onto
+/// the floor (its lowest point stays at the floor's height) and tips it, over and over, about
+/// the edge its centre of mass hangs past, until the centre is above what it stands on. Parts
+/// count by their box: the centre of mass is their box centres weighted by box volume, the
+/// points it can stand on are the box corners. LDraw axes: y points down.
+pub fn settle(lib: &mut Library, insts: &[Instance]) -> glam::Mat4 {
+    let mut pts: Vec<Vec3> = Vec::new();
+    let (mut com, mut mass) = (Vec3::ZERO, 0.0f32);
+    for i in insts {
+        let b = lib.part(&i.name).body().transformed(&i.m);
+        let v = (b.max - b.min).max(Vec3::splat(1.0));
+        let w = v.x * v.y * v.z;
+        com += b.center() * w;
+        mass += w;
+        pts.extend(b.corners());
+    }
+    if pts.is_empty() || mass <= 0.0 {
+        return glam::Mat4::IDENTITY;
+    }
+    let com = com / mass;
+    let floor = pts.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    let mut m = glam::Mat4::IDENTITY;
+    let tf = |m: &glam::Mat4, p: Vec3| m.transform_point3(p);
+    for _ in 0..12 {
+        // Drop: the lowest point onto the floor.
+        let low = pts.iter().map(|p| tf(&m, *p).y).fold(f32::MIN, f32::max);
+        m = glam::Mat4::from_translation(Vec3::new(0.0, floor - low, 0.0)) * m;
+        let c = tf(&m, com);
+        let touch: Vec<Vec3> = pts.iter().map(|p| tf(&m, *p)).filter(|p| (p.y - floor).abs() < 0.5).collect();
+        // The support polygon (convex hull of the touching points, seen from above).
+        let hull = hull_xz(&touch);
+        let inside = hull.len() >= 3 && (0..hull.len()).all(|k| {
+            let (a, b) = (hull[k], hull[(k + 1) % hull.len()]);
+            (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x) >= -0.01
+        });
+        if inside {
+            break;
+        }
+        // The pivot: the hull edge (or point) nearest the centre of mass, from above.
+        let (pivot, axis) = if hull.len() == 1 {
+            let out = Vec3::new(c.x - hull[0].x, 0.0, c.z - hull[0].z);
+            (hull[0], Vec3::Y.cross(out).normalize_or(Vec3::X))
+        } else {
+            let mut best = (f32::MAX, hull[0], Vec3::X);
+            for k in 0..hull.len() {
+                let (a, b) = (hull[k], hull[(k + 1) % hull.len()]);
+                let e = Vec3::new(b.x - a.x, 0.0, b.z - a.z);
+                let t = ((Vec3::new(c.x - a.x, 0.0, c.z - a.z)).dot(e) / e.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                let q = a + e * t;
+                let d = Vec3::new(c.x - q.x, 0.0, c.z - q.z).length();
+                let outside = e.x * (c.z - a.z) - e.z * (c.x - a.x) < 0.0 || hull.len() == 2;
+                if outside && d < best.0 {
+                    best = (d, q, e.normalize_or(Vec3::X));
+                }
+            }
+            (best.1, best.2)
+        };
+        // Turn about it the way that lowers the centre of mass, until another point lands.
+        let rot = |ang: f32| glam::Mat4::from_translation(pivot) * glam::Mat4::from_axis_angle(axis, ang) * glam::Mat4::from_translation(-pivot);
+        let dir = if tf(&rot(0.01), c).y > c.y { 1.0 } else { -1.0 };
+        let lands = |ang: f32| pts.iter().any(|p| {
+            let q = tf(&(rot(dir * ang) * m), *p);
+            q.y > floor + 0.5
+        });
+        let (mut lo, mut hi) = (0.0f32, std::f32::consts::PI);
+        let mut step = 0.0;
+        while step < std::f32::consts::PI {
+            step += 0.01;
+            if lands(step) {
+                hi = step;
+                break;
+            }
+            lo = step;
+        }
+        for _ in 0..30 {
+            let mid = (lo + hi) / 2.0;
+            if lands(mid) { hi = mid } else { lo = mid }
+        }
+        m = rot(dir * lo) * m;
+    }
+    m
+}
+
+/// `settle` for every connected group of parts on its own (loose pieces fall by themselves),
+/// all onto the same floor: the lowest point of the whole model. One transform per part.
+pub fn settle_each(lib: &mut Library, insts: &[Instance]) -> Vec<glam::Mat4> {
+    let (roots, _) = crate::ldraw::connectivity(lib, insts);
+    let floor = insts.iter().flat_map(|i| lib.part(&i.name).body().transformed(&i.m).corners()).map(|p| p.y).fold(f32::MIN, f32::max);
+    let mut out = vec![glam::Mat4::IDENTITY; insts.len()];
+    let mut done: std::collections::HashSet<usize> = Default::default();
+    for &r in &roots {
+        if !done.insert(r) {
+            continue;
+        }
+        let ids: Vec<usize> = (0..insts.len()).filter(|k| roots[*k] == r).collect();
+        let group: Vec<Instance> = ids.iter().map(|k| insts[*k].clone()).collect();
+        let m = settle(lib, &group);
+        // `settle` lands the group on its own lowest point: lower it the rest of the way.
+        let low = group.iter().flat_map(|i| lib.part(&i.name).body().transformed(&(m * i.m)).corners()).map(|p| p.y).fold(f32::MIN, f32::max);
+        let m = glam::Mat4::from_translation(Vec3::new(0.0, floor - low, 0.0)) * m;
+        for k in ids {
+            out[k] = m;
+        }
+    }
+    out
+}
+
+/// The convex hull of points seen from above (x, z), anticlockwise.
+fn hull_xz(points: &[Vec3]) -> Vec<Vec3> {
+    let mut p: Vec<Vec3> = points.to_vec();
+    p.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
+    p.dedup_by(|a, b| (a.x - b.x).abs() < 0.01 && (a.z - b.z).abs() < 0.01);
+    if p.len() < 3 {
+        return p;
+    }
+    let cross = |o: Vec3, a: Vec3, b: Vec3| (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+    let mut h: Vec<Vec3> = Vec::new();
+    for pass in 0..2 {
+        let start = h.len();
+        let it: Vec<Vec3> = if pass == 0 { p.clone() } else { p.iter().rev().copied().collect() };
+        for q in it {
+            while h.len() >= start + 2 && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
+                h.pop();
+            }
+            h.push(q);
+        }
+        h.pop();
+    }
+    h
 }
 
 // ---------------------------------------------------------------- the window
@@ -1282,6 +1425,28 @@ mod tests {
         assert_eq!(material("Rubber Black", [33, 33, 33, 255]).kind, Kind::Rubber);
         assert_eq!(material("Pearl Gold", [170, 127, 46, 255]).kind, Kind::Plastic);
         assert_eq!(material("Rubber Black", [33, 33, 33, 255]).f0, 0.0);
+    }
+
+    /// A long beam on one small brick at its end, held in the air: let go, it lands on the
+    /// floor and tips over the brick's edge until it rests, its centre of mass over its feet.
+    #[test]
+    fn a_top_heavy_model_falls_over_and_rests() {
+        let mut lib = Library::new(None);
+        let brick = Instance { line: 0, step: 0, m: glam::Mat4::from_translation(Vec3::new(0.0, -100.0, 0.0)), color: 4, name: "3005.dat".into() };
+        let plate = Instance { line: 1, step: 0, m: glam::Mat4::from_translation(Vec3::new(150.0, -124.0, 0.0)), color: 1, name: "3001.dat".into() };
+        let wide = Instance { line: 2, step: 0, m: glam::Mat4::from_translation(Vec3::new(300.0, -148.0, 0.0)), color: 1, name: "3001.dat".into() };
+        let insts = [brick, plate, wide];
+        let m = settle(&mut lib, &insts);
+        let corners: Vec<Vec3> = insts.iter().flat_map(|i| lib.part(&i.name).body().transformed(&(m * i.m)).corners()).collect();
+        let low = corners.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        let before = insts.iter().flat_map(|i| lib.part(&i.name).body().transformed(&i.m).corners()).map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!((low - before).abs() < 0.6, "it lands on the floor ({low} vs {before})");
+        assert!(m.transform_vector3(Vec3::Y).y < 0.999, "it tipped over");
+        // Resting: more than one point touches the floor.
+        assert!(corners.iter().filter(|p| (p.y - low).abs() < 0.6).count() >= 3);
+        // A model already standing on its own base stays as it is.
+        let base = [Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() }];
+        assert!(settle(&mut lib, &base).abs_diff_eq(glam::Mat4::IDENTITY, 1e-3));
     }
 
     /// The graphics card and the CPU draw the same picture (skipped without a card).

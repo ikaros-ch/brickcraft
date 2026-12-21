@@ -1060,6 +1060,25 @@ impl Ins {
         Ok(())
     }
 
+    /// Whether step pictures draw the earlier steps' parts paler, so the new ones stand out
+    /// (BrickCraft's own setting, kept in the layout; Studio ignores it).
+    pub fn highlight_new(&self) -> bool {
+        self.doc.as_ref().and_then(|d| d.root.child("GlobalSetting")).and_then(|g| g.child("BcHighlightNew")).is_some_and(|e| e.text() == "True")
+    }
+
+    pub fn set_highlight_new(&mut self, steps: usize, on: bool) -> Result<(), String> {
+        let root = self.edit(steps)?;
+        if root.child("GlobalSetting").is_none() {
+            root.insert(0, El::new("GlobalSetting"));
+        }
+        let gs = root.child_mut("GlobalSetting").unwrap();
+        if gs.child("BcHighlightNew").is_none() {
+            gs.push(El::new("BcHighlightNew"));
+        }
+        gs.child_mut("BcHighlightNew").unwrap().set_text(if on { "True" } else { "False" });
+        Ok(())
+    }
+
     /// Back to the default layout (Reset Layout); saving then writes it.
     pub fn reset(&mut self, steps: usize) -> Result<(), String> {
         if self.unreadable.is_some() {

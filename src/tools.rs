@@ -27,6 +27,8 @@ pub enum Tool {
     Paint,
     /// Eyedropper: click a part to make its colour the current one.
     Eyedrop,
+    /// Flexible part: click two connectors to run a cable, hose, string or band between them.
+    Flex,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,6 +168,10 @@ pub struct Tools {
     pub clone_stack: bool,
     pub clone_offset: [f32; 3],
     pub connect_first: Option<(usize, Conn)>,
+    /// Flexible tool: the kind, its slack (0..1) and the first end picked.
+    pub flex_kind: crate::flex::FlexKind,
+    pub flex_slack: f32,
+    pub flex_first: Option<(usize, Conn)>,
     pub render_bg: RenderBg,
     pub render_scale: u32,
     pub unstable: Option<HashSet<usize>>,
@@ -175,6 +181,10 @@ pub struct Tools {
     /// Centre-of-mass test result, one entry per connected structure (part indices are into
     /// `instances`).
     pub tipping: Option<Vec<crate::clutch::Tipping>>,
+    /// Gear Ratios is on: gears coloured by train with their ratios drawn over the view.
+    pub gears_on: bool,
+    /// The gear report and the model state it was made for.
+    pub gear_cache: Option<(String, crate::ldraw::GearReport)>,
     pub mosaic_img: Option<image::RgbaImage>,
     pub mosaic_name: String,
     pub mosaic_width: u32,
@@ -204,11 +214,16 @@ impl Default for Tools {
             clone_stack: true,
             clone_offset: [STUD, 0.0, 0.0],
             connect_first: None,
+            flex_kind: crate::flex::FlexKind::Cable,
+            flex_slack: 0.25,
+            flex_first: None,
             render_bg: RenderBg::White,
             render_scale: 2,
             unstable: None,
             clutch: None,
             tipping: None,
+            gears_on: false,
+            gear_cache: None,
             mosaic_img: None,
             mosaic_name: String::new(),
             mosaic_width: 32,
@@ -239,6 +254,17 @@ pub(crate) const AXIS_COLOURS: [Color32; 3] = [Color32::from_rgb(245, 120, 70), 
 const PIVOT_COLOUR: Color32 = Color32::from_rgb(250, 215, 30);
 const AXIS_NAMES: [&str; 3] = ["X", "Y (up)", "Z"];
 
+/// Gear Ratios: each train's colour, on screen and as the LDraw colour its gears are painted.
+pub const GEAR_TRAIN_RGB: [Color32; 6] = [
+    Color32::from_rgb(255, 138, 24),
+    Color32::from_rgb(54, 174, 220),
+    Color32::from_rgb(220, 70, 160),
+    Color32::from_rgb(110, 200, 70),
+    Color32::from_rgb(250, 210, 40),
+    Color32::from_rgb(150, 110, 230),
+];
+pub const GEAR_TRAIN_CODES: [u32; 6] = [25, 322, 26, 10, 14, 22];
+
 // ---------------------------------------------------------------- icons
 
 #[derive(Clone, Copy)]
@@ -268,6 +294,7 @@ pub(crate) enum Icon {
     Home,
     Fit,
     Steps,
+    Flex,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -340,6 +367,15 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.rect_stroke(Rect::from_min_max(at(-0.85, -0.45), at(0.85, 0.7)), 2.0, st, egui::StrokeKind::Middle);
             p.rect_filled(Rect::from_min_max(at(-0.35, -0.7), at(0.2, -0.45)), 1.0, col);
             p.circle_stroke(at(0.0, 0.12), s * 0.32, st);
+        }
+        Icon::Flex => {
+            let pts: Vec<Pos2> = (0..=24).map(|k| {
+                let x = -0.9 + 1.8 * k as f32 / 24.0;
+                at(x, 0.45 * (x * 3.4).sin() + 0.1)
+            }).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(2.6, col)));
+            p.circle_filled(at(-0.9, 0.1 + 0.45 * (-0.9f32 * 3.4).sin()), 2.6, col);
+            p.circle_filled(at(0.9, 0.1 + 0.45 * (0.9f32 * 3.4).sin()), 2.6, col);
         }
         Icon::Stability => {
             p.rect_stroke(Rect::from_min_max(at(-0.55, -0.15), at(0.55, 0.5)), 1.0, st, egui::StrokeKind::Middle);
@@ -518,6 +554,26 @@ impl App {
                         self.show_all();
                     }
                     ui.label(format!("{} hidden. Click a part to hide it.", self.hidden_count()));
+                });
+            }
+            Tool::Flex => {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("flex-kind").selected_text(crate::i18n::t(self.tools.flex_kind.label())).show_ui(ui, |ui| {
+                        for k in crate::flex::FlexKind::ALL {
+                            ui.selectable_value(&mut self.tools.flex_kind, k, crate::i18n::t(k.label()));
+                        }
+                    });
+                    if self.tools.flex_kind != crate::flex::FlexKind::Band {
+                        ui.add(egui::Slider::new(&mut self.tools.flex_slack, 0.0..=1.0).text(crate::i18n::t("Slack")));
+                    }
+                    ui.label(match &self.tools.flex_first {
+                        None if self.tools.flex_kind == crate::flex::FlexKind::Band => crate::i18n::t("Click the axle or pulley at one end (a dot), then the one at the other end.").to_string(),
+                        None => crate::i18n::t("Click a connector (dot) where it starts, then one where it ends.").to_string(),
+                        Some(_) => crate::i18n::t("Now click the connector at the other end.").to_string(),
+                    });
+                    if self.tools.flex_first.is_some() && ui.button(crate::i18n::t("Cancel")).clicked() {
+                        self.tools.flex_first = None;
+                    }
                 });
             }
             Tool::Connect => {
@@ -709,6 +765,9 @@ impl App {
                     Tool::Connect => {
                         self.connect_click(p);
                     }
+                    Tool::Flex => {
+                        self.flex_click(p);
+                    }
                     Tool::Measure => self.measure_click(p),
                     Tool::Paint | Tool::Eyedrop => {
                         let (o, d) = self.ray_at(p);
@@ -733,7 +792,7 @@ impl App {
                 }
             }
         }
-        if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
+        if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Flex | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
             if let Some(p) = press {
                 match self.handle_at(p) {
                     Some(Handle::Axis(a)) => self.start_axis_drag(a, p),
@@ -1203,6 +1262,42 @@ impl crate::editor::Editor {
         best.map(|b| (b.1, b.2))
     }
 
+    /// Flexible tool click: the first connector, then the second makes the part between them.
+    pub fn flex_click(&mut self, pos: Pos2) -> Option<usize> {
+        let Some((line, c)) = self.connector_at(pos) else {
+            self.status = "No connector there; click one of the dots.".into();
+            return None;
+        };
+        let Some((first_line, a)) = self.tools.flex_first.take() else {
+            self.tools.flex_first = Some((line, c));
+            return None;
+        };
+        let (ra, rb) = (self.band_radius(first_line, a), self.band_radius(line, c));
+        let spec = crate::flex::FlexSpec { kind: self.tools.flex_kind, a: a.pos, da: a.axis, b: c.pos, db: c.axis, slack: self.tools.flex_slack, ra, rb };
+        let col = self.cur_color;
+        Some(self.add_flexible(&spec, col))
+    }
+
+    /// How far a band wrapped round the part at a connector sits from its axle: just inside
+    /// the rim of a pulley or wheel, snug round a bare axle.
+    pub fn band_radius(&mut self, line: usize, c: Conn) -> f32 {
+        let Some(i) = self.instances.iter().find(|i| i.line == line).cloned() else { return 4.0 };
+        let b = self.lib.part(&i.name).body().transformed(&i.m);
+        let e = b.max - b.min;
+        let ax = c.axis.normalize_or(Vec3::Z).abs();
+        let across = (e - ax * e.dot(ax)).max_element();
+        (across * 0.5 * 0.85).max(4.0)
+    }
+
+    /// Make a flexible part and place it in the current step (one undo step).
+    pub fn add_flexible(&mut self, spec: &crate::flex::FlexSpec, color: u32) -> usize {
+        let (name, bytes, len) = crate::flex::part_file(spec);
+        self.lib.custom.insert(name.clone(), bytes);
+        let line = self.add_part(&name, Mat4::from_translation(spec.a), color);
+        self.status = format!("Added a {} {:.1} studs long", crate::i18n::t(spec.kind.label()).to_lowercase(), len);
+        line
+    }
+
     /// Connect tool click. Returns true when two parts were joined.
     pub fn connect_click(&mut self, pos: Pos2) -> bool {
         let Some((line, c)) = self.connector_at(pos) else {
@@ -1286,7 +1381,8 @@ impl crate::editor::Editor {
 
     /// Marks every visible part that isn't attached to the main (largest) connected group.
     pub fn run_stability(&mut self) -> usize {
-        let vis = self.visible_instances();
+        // Flexible parts hang on by their ends: they never count as loose.
+        let vis: Vec<Instance> = self.visible_instances().into_iter().filter(|i| !crate::flex::is_flex(&i.name)).collect();
         let (roots, _) = connectivity(&mut self.lib, &vis);
         let mut sizes: HashMap<usize, usize> = HashMap::new();
         for r in &roots {
@@ -1537,6 +1633,109 @@ impl crate::editor::Editor {
             }
         }
         None
+    }
+
+    /// The gear report for the model as it is now (made again after edits).
+    pub fn gear_report_now(&mut self) -> &crate::ldraw::GearReport {
+        let key = format!("{}/{}/{}/{}", self.undo.len(), self.redo.len(), self.doc.lines.len(), self.instances.len());
+        if self.tools.gear_cache.as_ref().is_none_or(|c| c.0 != key) {
+            let r = crate::ldraw::gear_report(&mut self.lib, &self.instances);
+            self.tools.gear_cache = Some((key, r));
+        }
+        &self.tools.gear_cache.as_ref().unwrap().1
+    }
+
+    /// Gear Ratios overlay: each gear's pitch circle in its train's colour with arrows running
+    /// round it the way and as fast as it turns, a tag on every meshing pair with its ratio, a
+    /// badge on each gear, and a legend with each train's overall ratio.
+    pub fn draw_gears(&self, painter: &egui::Painter, view: Rect) {
+        if !self.tools.gears_on {
+            return;
+        }
+        let Some((_, r)) = self.tools.gear_cache.as_ref() else { return };
+        let ctx = painter.ctx();
+        let t = ctx.input(|i| i.time) as f32;
+        ctx.request_repaint();
+        let font = |s: f32| egui::FontId::proportional(s);
+        let pill = |p: Pos2, text: &str, accent: Color32, size: f32| {
+            let g = painter.layout_no_wrap(text.to_string(), font(size), Color32::WHITE);
+            let rect = Rect::from_center_size(p, g.size() + EVec2::new(16.0, 8.0));
+            painter.rect_filled(rect.translate(EVec2::new(0.0, 2.0)), 10.0, Color32::from_black_alpha(60));
+            painter.rect_filled(rect, 10.0, Color32::from_rgba_unmultiplied(22, 24, 30, 235));
+            painter.rect_stroke(rect, 10.0, Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+            painter.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+        };
+        let col = |train: usize| GEAR_TRAIN_RGB[train % GEAR_TRAIN_RGB.len()];
+        for g in &r.gears {
+            let c = col(g.train);
+            let radius = 1.25 * g.teeth as f32;
+            let u = g.axis.any_orthonormal_vector();
+            let v = g.axis.cross(u);
+            let ring = |rad: f32, a: f32| g.centre + (u * a.cos() + v * a.sin()) * rad;
+            let pts: Vec<Pos2> = (0..=48).filter_map(|k| self.to_screen(ring(radius, k as f32 / 48.0 * std::f32::consts::TAU)).map(|p| p.0)).collect();
+            if pts.len() > 2 {
+                painter.add(egui::Shape::line(pts.clone(), Stroke::new(6.0, c.gamma_multiply(0.25))));
+                painter.add(egui::Shape::line(pts, Stroke::new(2.0, c)));
+            }
+            // Three arrows chasing round the pitch circle: direction and speed.
+            let spin = t * 1.6 * g.speed.clamp(-6.0, 6.0);
+            for k in 0..3 {
+                let a0 = spin + k as f32 * std::f32::consts::TAU / 3.0;
+                let arcp: Vec<Pos2> = (0..=6).filter_map(|j| self.to_screen(ring(radius + 4.0, a0 + j as f32 * 0.12 * g.speed.signum())).map(|p| p.0)).collect();
+                if arcp.len() >= 2 {
+                    let (a, b) = (arcp[arcp.len() - 2], arcp[arcp.len() - 1]);
+                    painter.add(egui::Shape::line(arcp.clone(), Stroke::new(3.0, c)));
+                    if (b - a).length() > 0.5 {
+                        arrow_head(painter, b, b - a, 8.0, c);
+                    }
+                }
+            }
+            // The badge sits just above the gear's rim (LDraw up is -y).
+            if let Some((p, _)) = self.to_screen(g.centre - Vec3::Y * (radius + 6.0)) {
+                let label = if g.driver { format!("{}T  DRIVER", g.teeth) } else { format!("{}T  ×{:.2}", g.teeth, g.speed.abs()) };
+                pill(p + EVec2::new(0.0, -12.0), &label, c, 12.0);
+            }
+        }
+        for &(a, b) in &r.meshes {
+            let (ga, gb) = (&r.gears[a], &r.gears[b]);
+            // The pair's tag where their teeth meet, as driving → driven.
+            let (from, to) = if ga.speed.abs() >= gb.speed.abs() && !gb.driver || ga.driver { (ga, gb) } else { (gb, ga) };
+            let ratio = to.teeth as f32 / from.teeth as f32;
+            let meet = from.centre + (to.centre - from.centre) * (1.25 * from.teeth as f32 / (1.25 * (from.teeth + to.teeth) as f32));
+            if let Some((p, _)) = self.to_screen(meet) {
+                let text = if (ratio - 1.0).abs() < 0.01 { format!("{}T → {}T  1 : 1", from.teeth, to.teeth) } else if ratio > 1.0 { format!("{}T → {}T  {:.2} : 1 slower", from.teeth, to.teeth, ratio) } else { format!("{}T → {}T  1 : {:.2} faster", from.teeth, to.teeth, 1.0 / ratio) };
+                pill(p, &text, Color32::from_rgb(255, 214, 90), 12.5);
+            }
+        }
+        // Legend.
+        let w = 300.0;
+        let rows = r.trains.len().max(1) as f32;
+        // Top left, under the step title (the orientation cube is top right).
+        let panel = Rect::from_min_size(view.left_top() + EVec2::new(14.0, 48.0), EVec2::new(w, 44.0 + rows * 40.0));
+        painter.rect_filled(panel.translate(EVec2::new(0.0, 3.0)), 12.0, Color32::from_black_alpha(70));
+        painter.rect_filled(panel, 12.0, Color32::from_rgba_unmultiplied(20, 22, 28, 240));
+        painter.text(panel.left_top() + EVec2::new(16.0, 12.0), egui::Align2::LEFT_TOP, "GEAR RATIOS", font(13.0), Color32::from_rgb(255, 214, 90));
+        if r.trains.is_empty() {
+            painter.text(panel.left_top() + EVec2::new(16.0, 40.0), egui::Align2::LEFT_TOP, "No gears in this model.", font(12.5), Color32::from_gray(210));
+        }
+        for (k, &(d, motor)) in r.trains.iter().enumerate() {
+            let y = panel.top() + 40.0 + k as f32 * 40.0;
+            let c = col(k);
+            painter.rect_filled(Rect::from_min_size(Pos2::new(panel.left() + 14.0, y + 2.0), EVec2::new(5.0, 30.0)), 2.0, c);
+            let n = r.gears.iter().filter(|g| g.train == k).count();
+            let driver = &r.gears[d];
+            let head = format!("{} {}T · {} gear{}", if motor { "Motor →" } else { "Driver" }, driver.teeth, n, if n == 1 { "" } else { "s" });
+            painter.text(Pos2::new(panel.left() + 28.0, y), egui::Align2::LEFT_TOP, head, font(12.5), Color32::WHITE);
+            let line = match r.output(k) {
+                None => "Single gear".to_string(),
+                Some(o) => {
+                    let s = r.gears[o].speed.abs();
+                    let dir = if r.gears[o].speed < 0.0 { "turns the other way" } else { "same direction" };
+                    if (s - 1.0).abs() < 0.01 { format!("Output {}T: 1 : 1, {dir}", r.gears[o].teeth) } else if s < 1.0 { format!("Output {}T: {:.2} : 1 slower, ×{:.2} torque, {dir}", r.gears[o].teeth, 1.0 / s, 1.0 / s) } else { format!("Output {}T: ×{:.2} faster, {dir}", r.gears[o].teeth, s) }
+                }
+            };
+            painter.text(Pos2::new(panel.left() + 28.0, y + 17.0), egui::Align2::LEFT_TOP, line, font(11.5), Color32::from_gray(200));
+        }
     }
 
     /// Centre-of-mass overlay: each structure's floor box (green when balanced, red when it

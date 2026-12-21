@@ -25,6 +25,7 @@ pub enum FlagId {
     Collision,
     Snap,
     Grid,
+    Gears,
 }
 
 /// One thing in a ribbon group.
@@ -83,9 +84,9 @@ pub const BUILD: &[Tab] = &[
             Group { name: "Edit", items: &[Cmd("HandleCut", ""), Cmd("HandleCopy", ""), Cmd("HandlePaste", ""), Cmd("HandleDelete", ""), Cmd("bc:SelectAll", ""), Cmd("InvertSelection", "")] },
             Group {
                 name: "Analyze",
-                items: &[Tool(tid::STABILITY, Icon::Stability, "Stability", "Stability: mark parts that aren't attached to the main build"), Tool(tid::MEASURE, Icon::Measure, "Measure", "Measure: click two points (studs, holes or surfaces) to see the distance")],
+                items: &[Tool(tid::STABILITY, Icon::Stability, "Stability", "Stability: mark parts that aren't attached to the main build"), Tool(tid::MEASURE, Icon::Measure, "Measure", "Measure: click two points (studs, holes or surfaces) to see the distance"), Flag(FlagId::Gears, Icon::Gear, "Gear Ratios", "Gear Ratios: colour each gear train, show the ratio between meshing gears and which way and how fast every gear turns")],
             },
-            Group { name: "Make", items: &[Tool(tid::MOSAIC, Icon::Mosaic, "Mosaic", "Mosaic: turn a picture into a flat plate mosaic"), Render] },
+            Group { name: "Make", items: &[Tool(tid::FLEX, Icon::Flex, "Flexible", "Flexible: click two connectors to run a cable, hose, string or rubber band between them"), Tool(tid::MOSAIC, Icon::Mosaic, "Mosaic", "Mosaic: turn a picture into a flat plate mosaic"), Render] },
         ],
     },
     Tab {
@@ -184,6 +185,7 @@ pub mod tid {
     pub const CLONE: ToolId = ToolId::Clone;
     pub const HIDE: ToolId = ToolId::Hide;
     pub const CONNECT: ToolId = ToolId::Connect;
+    pub const FLEX: ToolId = ToolId::Flex;
     pub const STABILITY: ToolId = ToolId::Stability;
     pub const MEASURE: ToolId = ToolId::Measure;
     pub const MOSAIC: ToolId = ToolId::Mosaic;
@@ -900,6 +902,7 @@ impl App {
                     FlagId::Collision => self.tools.collisions_on,
                     FlagId::Snap => self.tools.snap_on,
                     FlagId::Grid => self.tools.grid_on,
+                    FlagId::Gears => self.tools.gears_on,
                 };
                 if big_button(ui, *icon, &crate::i18n::t(label), on, true, tip).clicked() {
                     match flag {
@@ -909,6 +912,10 @@ impl App {
                         }
                         FlagId::Snap => self.tools.snap_on = !self.tools.snap_on,
                         FlagId::Grid => self.tools.grid_on = !self.tools.grid_on,
+                        FlagId::Gears => {
+                            self.tools.gears_on = !self.tools.gears_on;
+                            self.mesh_dirty = true;
+                        }
                     }
                 }
             }

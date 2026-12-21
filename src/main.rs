@@ -13,6 +13,7 @@ mod colorcheck;
 mod commands;
 mod creator;
 mod exchange;
+mod flex;
 mod export;
 mod designer;
 mod editor;
@@ -691,6 +692,7 @@ impl App {
             let ctx = ui.ctx().clone();
             self.view_widgets(&ctx, rect);
             self.draw_tipping(&painter);
+            self.draw_gears(&painter, rect);
             self.draw_handles(&painter);
             self.draw_measure(&painter);
             if let (Some(a), Some(b)) = (self.tools.box_start, hover) {
@@ -699,8 +701,8 @@ impl App {
                 painter.rect_filled(r, 0.0, accent.gamma_multiply(0.15));
                 painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
             }
-            if self.tools.tool == tools::Tool::Connect {
-                let first = self.tools.connect_first.map(|f| f.1.pos);
+            if matches!(self.tools.tool, tools::Tool::Connect | tools::Tool::Flex) {
+                let first = if self.tools.tool == tools::Tool::Flex { self.tools.flex_first.map(|f| f.1.pos) } else { self.tools.connect_first.map(|f| f.1.pos) };
                 for (_, c) in self.visible_connectors() {
                     if let Some((sp, _)) = self.to_screen(c.pos) {
                         let col = match c.kind {
@@ -2462,6 +2464,11 @@ impl crate::editor::Editor {
     fn view_items(&mut self) -> Vec<(Instance, Look)> {
         let sel: HashSet<usize> = self.selection.iter().copied().collect();
         let colliding = self.colliding_lines();
+        // Gear Ratios: gears in their train's colour, everything else faded behind them.
+        let gear_paint: Option<HashMap<usize, u32>> = self.tools.gears_on.then(|| {
+            let r = self.gear_report_now();
+            r.gears.iter().map(|g| (g.line, crate::tools::GEAR_TRAIN_CODES[g.train % crate::tools::GEAR_TRAIN_CODES.len()])).collect()
+        });
         let mut items: Vec<(Instance, Look)> = self
             .instances
             .iter()
@@ -2471,6 +2478,10 @@ impl crate::editor::Editor {
                 let look = match (self.look_at(k, &sel, &colliding), self.doc.part(i.line).and_then(|p| p.glow)) {
                     (Look::Normal, Some(g)) => Look::Glow(g.color),
                     (l, _) => l,
+                };
+                let look = match (&gear_paint, look) {
+                    (Some(gp), Look::Normal | Look::Glow(_)) => gp.get(&i.line).map(|c| Look::Paint(*c)).unwrap_or(Look::Ghost),
+                    (_, l) => l,
                 };
                 (i.clone(), look)
             })
@@ -2674,6 +2685,7 @@ fn main() -> eframe::Result {
     let mut window_size: Option<[f32; 2]> = None;
     let mut start_validator = false;
     let mut start_select = false;
+    let mut start_gears = false;
     let mut start_photo = false;
     let mut start_showroom = false;
     // `--mcp`: an MCP server on stdin/stdout with no window; with `--window`, the window opens
@@ -2712,6 +2724,8 @@ fn main() -> eframe::Result {
             "--color-validator" => start_validator = true,
             // `--select-all`: start with every part selected (pictures of the handles).
             "--select-all" => start_select = true,
+            // `--gear-ratios`: start with Build > Gear Ratios on (pictures of the overlay).
+            "--gear-ratios" => start_gears = true,
             // `--photoreal`: open the Render tool and start a draft photo-real render.
             "--photoreal" => start_photo = true,
             // `--render-showroom`: the render window with the showroom around the model.
@@ -2824,6 +2838,10 @@ fn main() -> eframe::Result {
                 if start_showroom {
                     app.photo.ui.surround = Some(pathtrace::env::Surround::Showroom);
                 }
+            }
+            if start_gears {
+                app.tools.gears_on = true;
+                app.mesh_dirty = true;
             }
             if start_select {
                 app.selection = app.instances.iter().map(|i| i.line).collect();

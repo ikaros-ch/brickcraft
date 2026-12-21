@@ -288,7 +288,9 @@ pub struct Gpu {
     bind: wgpu::BindGroup,
     targets: Option<Targets>,
     tex_id: Option<egui::TextureId>,
-    vb: [Option<(wgpu::Buffer, u32)>; 3],
+    /// Solid, line and see-through vertices, each split into buffers under the card's
+    /// largest buffer size (a big model's mesh is several hundred MB).
+    vb: [Vec<(wgpu::Buffer, u32)>; 3],
 }
 
 impl Gpu {
@@ -372,7 +374,7 @@ impl Gpu {
         let tri = make(wgpu::PrimitiveTopology::TriangleList, "fs", false, 2);
         let tri_blend = make(wgpu::PrimitiveTopology::TriangleList, "fs", true, 2);
         let line = make(wgpu::PrimitiveTopology::LineList, "fs_line", false, 0);
-        Gpu { tri, tri_blend, line, ubuf, bind, targets: None, tex_id: None, vb: [None, None, None] }
+        Gpu { tri, tri_blend, line, ubuf, bind, targets: None, tex_id: None, vb: [Vec::new(), Vec::new(), Vec::new()] }
     }
 
     pub fn upload(&mut self, rs: &egui_wgpu::RenderState, mesh: &Mesh) {
@@ -380,17 +382,17 @@ impl Gpu {
     }
 
     pub fn upload_on(&mut self, dev: &wgpu::Device, mesh: &Mesh) {
+        // Whole triangles and lines per buffer: a multiple of 6 vertices.
+        let max = dev.limits().max_buffer_size as usize / std::mem::size_of::<Vertex>();
+        let per = (max.min(1 << 24) / 6 * 6).max(6);
         for (k, data) in [&mesh.opaque, &mesh.lines, &mesh.trans].into_iter().enumerate() {
-            self.vb[k] = if data.is_empty() {
-                None
-            } else {
-                let b = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: None,
-                    contents: bytemuck::cast_slice(data),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                Some((b, data.len() as u32))
-            };
+            self.vb[k] = data
+                .chunks(per)
+                .map(|part| {
+                    let b = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(part), usage: wgpu::BufferUsages::VERTEX });
+                    (b, part.len() as u32)
+                })
+                .collect();
         }
     }
 
@@ -465,8 +467,10 @@ impl Gpu {
             });
             rp.set_bind_group(0, &self.bind, &[]);
             for (k, pipe) in [(0, &self.tri), (1, &self.line), (2, &self.tri_blend)] {
-                if let Some((b, n)) = &self.vb[k] {
+                if !self.vb[k].is_empty() {
                     rp.set_pipeline(pipe);
+                }
+                for (b, n) in &self.vb[k] {
                     rp.set_vertex_buffer(0, b.slice(..));
                     rp.draw(0..*n, 0..1);
                 }

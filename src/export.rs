@@ -25,7 +25,31 @@ pub fn raster_zoom(mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32,
 #[allow(clippy::too_many_arguments)]
 pub fn raster_focus(mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32, bg: [u8; 3], focus: Option<crate::ldraw::Aabb>) -> image::RgbImage {
     let (sw, sh) = (w * 2, h * 2);
-    let Some(bb) = mesh.bbox else { return image::RgbImage::from_pixel(w, h, image::Rgb(bg)) };
+    let Some(f) = frame(mesh, sw, sh, yaw, pitch, zoom, focus) else { return image::RgbImage::from_pixel(w, h, image::Rgb(bg)) };
+    let (view, s, cx, cy) = (f.view, f.s, f.cx, f.cy);
+    let proj = |p: [f32; 3]| {
+        let v = view.transform_point3(Vec3::from(p));
+        Some(Vec3::new(cx + v.x * s, cy - v.y * s, -v.z))
+    };
+    let img = raster_core(mesh, sw, sh, &proj, [bg[0], bg[1], bg[2], 255]);
+    let rgb = image::DynamicImage::ImageRgba8(img).into_rgb8();
+    image::imageops::resize(&rgb, w, h, image::imageops::FilterType::Triangle)
+}
+
+/// How a picture `sw` x `sh` frames the mesh: the view, the scale (pixels per LDU), the
+/// screen point of the view's origin, and the view-space depth range.
+pub struct Frame {
+    pub view: Mat4,
+    pub s: f32,
+    pub cx: f32,
+    pub cy: f32,
+    pub zlo: f32,
+    pub zhi: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn frame(mesh: &Mesh, sw: u32, sh: u32, yaw: f32, pitch: f32, zoom: f32, focus: Option<crate::ldraw::Aabb>) -> Option<Frame> {
+    let bb = mesh.bbox?;
     let dir = Vec3::new(pitch.cos() * yaw.sin(), -pitch.sin(), pitch.cos() * yaw.cos());
     let c = bb.center();
     let view = glam::camera::rh::view::look_at_mat4(c + dir * 1000.0, c, Vec3::NEG_Y);
@@ -49,13 +73,28 @@ pub fn raster_focus(mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32
         mid.1 += ((flo.y + fhi.y) / 2.0 - mid.1) * k;
     }
     let (cx, cy) = (sw as f32 / 2.0 - mid.0 * s, sh as f32 / 2.0 + mid.1 * s);
-    let proj = |p: [f32; 3]| {
-        let v = view.transform_point3(Vec3::from(p));
-        Some(Vec3::new(cx + v.x * s, cy - v.y * s, -v.z))
-    };
-    let img = raster_core(mesh, sw, sh, &proj, [bg[0], bg[1], bg[2], 255]);
+    Some(Frame { view, s, cx, cy, zlo: lo.z, zhi: hi.z })
+}
+
+/// `raster_focus` on the graphics card (the same framing, drawn by the GPU at twice the size
+/// and shrunk); `None` when there is no card or it can't draw that big.
+#[allow(clippy::too_many_arguments)]
+pub fn gpu_focus(gpu: &mut crate::render::Headless, mesh: &Mesh, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32, bg: [u8; 3], focus: Option<crate::ldraw::Aabb>) -> Option<image::RgbImage> {
+    let (sw, sh) = (w * 2, h * 2);
+    let f = frame(mesh, sw, sh, yaw, pitch, zoom, focus)?;
+    // Screen (cx + x*s, cy - y*s) as clip space; depth: nearest point 0, farthest 1.
+    let m = 10.0;
+    let d = (f.zhi - f.zlo + 2.0 * m).max(1.0);
+    let proj = Mat4::from_cols(
+        glam::Vec4::new(2.0 * f.s / sw as f32, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 2.0 * f.s / sh as f32, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, -1.0 / d, 0.0),
+        glam::Vec4::new(2.0 * f.cx / sw as f32 - 1.0, 1.0 - 2.0 * f.cy / sh as f32, (f.zhi + m) / d, 1.0),
+    );
+    let c = |v: u8| v as f32 / 255.0;
+    let img = gpu.picture(mesh, [sw, sh], proj * f.view, [c(bg[0]), c(bg[1]), c(bg[2]), 1.0]).ok()?;
     let rgb = image::DynamicImage::ImageRgba8(img).into_rgb8();
-    image::imageops::resize(&rgb, w, h, image::imageops::FilterType::Triangle)
+    Some(image::imageops::resize(&rgb, w, h, image::imageops::FilterType::Triangle))
 }
 
 /// Picture of a mesh through a perspective view-projection (the editor's own camera).
@@ -269,6 +308,8 @@ const PT_PER_MM: f32 = 72.0 / 25.4;
 #[derive(Default)]
 pub struct PicCache {
     map: HashMap<String, image::RgbImage>,
+    /// The graphics card for step pictures, opened on first use (`Err` = none: software).
+    gpu: Option<Result<crate::render::Headless, String>>,
 }
 
 impl PicCache {
@@ -276,6 +317,7 @@ impl PicCache {
         let (w, h) = (w.clamp(8, 2400), h.clamp(8, 2400));
         let fade = matches!(pic, Pic::Step(..)) && ins.highlight_new();
         let key = format!("{pic:?}/{w}x{h}/{fade}");
+        let gpu = &mut self.gpu;
         self.map.entry(key).or_insert_with(|| {
             let white = [255, 255, 255];
             match pic {
@@ -312,7 +354,16 @@ impl PicCache {
                         Pic::Step(_, Some(v)) => (v.yaw.to_radians(), v.pitch.to_radians(), v.zoom),
                         _ => (VIEW_YAW, VIEW_PITCH, 1.0),
                     };
-                    raster_focus(&build_mesh(lib, &items, true), w, h, yaw, pitch, zoom, white, focus)
+                    let mesh = build_mesh(lib, &items, true);
+                    // BRICKCRAFT_SOFTWARE_PICTURES=1 draws them on the processor (checks, comparisons).
+                    if std::env::var_os("BRICKCRAFT_SOFTWARE_PICTURES").is_none() {
+                        if let Ok(g) = gpu.get_or_insert_with(crate::render::Headless::new) {
+                            if let Some(img) = gpu_focus(g, &mesh, w, h, yaw, pitch, zoom, white, focus) {
+                                return img;
+                            }
+                        }
+                    }
+                    raster_focus(&mesh, w, h, yaw, pitch, zoom, white, focus)
                 }
             }
         })

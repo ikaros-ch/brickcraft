@@ -49,6 +49,19 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.0.5
+
+- **Flexible parts** (Build > Make > Flexible): click two connectors to run a cable, a ribbed hose, a string or a rubber band between them. Cables sag with a Slack slider; bands wrap round two axles or pulleys. They are saved inside the .io file.
+- **Gears:** a Gears heading in the parts palette, and **Gear Ratios** (Build > Analyze): each gear train in its own colour, spinning arrows showing which way and how fast every gear turns, the ratio on every meshing pair, and each train's overall ratio and torque.
+- **The model check warns when gears don't mesh** (too close and jamming, or too far apart).
+- **Render: Fall to the ground** drops the model onto the floor and tips it over until it rests the way it would really land.
+- **Instructions:**
+  - *Highlight new parts* (page setup) draws earlier steps paler.
+  - Text boxes wrap.
+  - Part names in the parts list are readable.
+  - Zooming a step's picture keeps the new parts in view.
+- **For AI assistants (MCP):** `add_flexible`, `gear_ratios`, `fall_to_ground`, and clearer messages when a part isn't connected.
+
 ## What's new in 5.0.4
 
 - **New render surroundings** (File > Render Image > Surroundings):

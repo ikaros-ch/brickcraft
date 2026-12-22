@@ -1,11 +1,64 @@
-//! Saving an .io (shared by the editor and `--roundtrip`), and the headless
-//! open-and-resave check: `--roundtrip <file or folder>...`.
+//! Saving an .io, .ldr or .mpd and reading an .ldr or .mpd (shared by the editor and
+//! `--roundtrip`), and the headless open-and-resave check: `--roundtrip <file or folder>...`.
 
+use crate::designer::own_files_for;
 use crate::iofile::{IoFile, LDRAW_ENTRIES};
-use crate::ldraw::{collect_instances, Document, Library, Line};
+use crate::ldraw::{collect_instances, norm_name, Document, Library, Line};
 use crate::render::{build_mesh, Look};
 use crate::export;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+/// Stands in every part file that `ldraw_for_save` writes after a model: the block is a part, not
+/// a submodel. Other programs read it as a comment.
+const PART_MARK: &str = "0 !BRICKCRAFT PART";
+
+/// The model as an .ldr or .mpd saved at `path`. Parts that other computers don't have (flexible
+/// ones, custom ones, the Brick Creator's) follow the model as `0 FILE` blocks, the LDraw way;
+/// a model without any is written as it is.
+pub fn ldraw_for_save(lib: &Library, doc: &Document, path: &Path) -> Vec<u8> {
+    let parts = own_files_for(lib, doc);
+    if parts.is_empty() {
+        return doc.serialize();
+    }
+    let mut d = doc.clone();
+    d.final_eol = true;
+    if !d.lines.iter().any(|l| matches!(l, Line::Raw(r) if is_file_line(r))) {
+        let stem = path.file_stem().map(|s| s.to_string_lossy()).unwrap_or("main".into());
+        d.lines.insert(0, Line::Raw(format!("0 FILE {stem}.ldr")));
+    }
+    for (n, bytes) in parts {
+        // In the document's own encoding, so the file stays one that reads back exactly.
+        let text = if d.latin1 { bytes.iter().map(|&b| b as char).collect() } else { String::from_utf8_lossy(&bytes).into_owned() };
+        d.lines.push(Line::Raw(format!("0 FILE {}", n.replace('/', "\\"))));
+        // Studio's custom parts start with a `0 FILE` of their own, which would end this block.
+        d.lines.extend(text.trim_start_matches('\u{feff}').lines().filter(|l| !is_file_line(l)).map(|l| Line::Raw(l.to_string())));
+        d.lines.extend([PART_MARK, "0 NOFILE"].map(|l| Line::Raw(l.to_string())));
+    }
+    d.serialize()
+}
+
+/// `0 FILE ...` or `0 NOFILE`.
+fn is_file_line(l: &str) -> bool {
+    let mut t = l.split_whitespace();
+    t.next() == Some("0") && matches!(t.next(), Some("FILE" | "NOFILE"))
+}
+
+/// An .ldr or .mpd: the model, and the part files `ldraw_for_save` wrote after it by name (for
+/// `Library::custom`). Blocks other programs wrote stay in the model, as they are.
+pub fn parse_ldraw(bytes: &[u8]) -> (Document, HashMap<String, Vec<u8>>) {
+    let mut doc = Document::parse(bytes);
+    let mut custom = HashMap::new();
+    let is_mark = |l: &Line| matches!(l, Line::Raw(r) if r.trim() == PART_MARK);
+    // The first block is the model itself.
+    for sm in doc.submodels().into_iter().skip(1).rev() {
+        if crate::flex::is_flex(&sm.name) || doc.lines[sm.start..sm.end].iter().any(is_mark) {
+            let lines = doc.lines.drain(sm.start..sm.end).filter(|l| !is_mark(l) && !matches!(l, Line::Raw(r) if is_file_line(r))).collect();
+            custom.insert(norm_name(&sm.name), Document { lines, bom: false, final_eol: true, ..doc }.serialize());
+        }
+    }
+    (doc, custom)
+}
 
 /// `--check <model>`: print the connectivity / collision warnings for a model without a
 /// window. Reads only; the model file is never written.
@@ -15,7 +68,9 @@ pub fn check_model(path: &Path, lib: &mut Library) -> Result<Vec<crate::ldraw::W
         lib.set_custom(io.custom_parts());
         Document::parse(io.get(io.primary_ldraw().ok_or("no model inside")?).unwrap())
     } else {
-        Document::parse(&std::fs::read(path).map_err(|e| e.to_string())?)
+        let (doc, custom) = parse_ldraw(&std::fs::read(path).map_err(|e| e.to_string())?);
+        lib.set_custom(custom);
+        doc
     };
     let sm = doc.submodels()[0].clone();
     let inst = collect_instances(&doc, &sm);
@@ -40,7 +95,6 @@ pub fn check_model(path: &Path, lib: &mut Library) -> Result<Vec<crate::ldraw::W
 /// collider boxes on the part pairs of real models (as placed and nudged). Returns
 /// (agreeing, judged).
 pub fn compare_collisions(paths: &[PathBuf], lib: &mut Library) -> (usize, usize) {
-    use std::collections::HashMap;
     let (mut agree, mut total) = (0, 0);
     let mut by_depth = vec![0usize; crate::ldraw::DEPTHS.len()];
     let mut alarms = vec![0usize; crate::ldraw::DEPTHS.len()];
@@ -57,7 +111,9 @@ pub fn compare_collisions(paths: &[PathBuf], lib: &mut Library) -> (usize, usize
             Document::parse(io.get(name).unwrap())
         } else {
             let Ok(b) = std::fs::read(path) else { continue };
-            Document::parse(&b)
+            let (doc, custom) = parse_ldraw(&b);
+            lib.set_custom(custom);
+            doc
         };
         let sm = doc.submodels()[0].clone();
         let inst = collect_instances(&doc, &sm);
@@ -107,31 +163,20 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
         let mesh = build_mesh(lib, &items, true);
         let thumb = export::png_bytes(&export::raster(&mesh, 256, 256, export::VIEW_YAW, export::VIEW_PITCH, [255, 255, 255]));
         io.update_model(&ldr, items.len(), Some(thumb));
-        // Flexible parts (cables, hoses, bands) travel inside the file as custom parts too.
-        let used: Vec<String> = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.name.clone()) } else { None }).filter(|n| crate::flex::is_flex(n)).collect();
-        for n in used {
-            let entry = format!("CustomParts/parts/{n}");
-            if io.get(&entry).is_none() {
-                if let Some(bytes) = lib.custom.get(&n.to_lowercase()).or_else(|| lib.custom.get(&n)).cloned() {
-                    io.entries.push((entry, bytes));
-                }
+        // Flexible parts and parts made in the Brick Creator travel inside the file, like
+        // Studio's custom parts (which it may already have, in any CustomParts folder).
+        let have = io.custom_parts();
+        for (n, bytes) in own_files_for(lib, doc).into_iter().filter(|p| !have.contains_key(&p.0)) {
+            io.entries.push((format!("CustomParts/parts/{n}"), bytes));
+            if crate::flex::is_flex(&n) {
+                continue;
             }
-        }
-        // Parts made in the Brick Creator travel inside the file, like Studio's custom parts.
-        if let Some(root) = lib.designer_root.clone() {
-            let names = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.name.clone()) } else { None });
-            for (n, bytes) in crate::designer::designer_files_for(&root, names) {
-                let entry = format!("CustomParts/parts/{n}");
-                if io.get(&entry).is_none() {
-                    io.entries.push((entry, bytes));
-                    // Studio's connection and collider files for it, as PartDesigner writes them.
-                    let stem = n.trim_end_matches(".dat");
-                    for (sub, ext) in crate::designer::STUDIO_SIDE_FILES {
-                        let side = format!("CustomParts/{sub}/{stem}.{ext}");
-                        if io.get(&side).is_none() {
-                            io.entries.push((side, Vec::new()));
-                        }
-                    }
+            // Studio's connection and collider files for it, as PartDesigner writes them.
+            let stem = n.trim_end_matches(".dat");
+            for (sub, ext) in crate::designer::STUDIO_SIDE_FILES {
+                let side = format!("CustomParts/{sub}/{stem}.{ext}");
+                if io.get(&side).is_none() {
+                    io.entries.push((side, lib.side_file(&n, sub, ext).unwrap_or_default()));
                 }
             }
         }
@@ -164,8 +209,10 @@ pub fn check_file(path: &Path, tmp_dir: &Path) -> Result<String, String> {
     let tmp = tmp_dir.join(format!("resaved.{ext}"));
     if ext != "io" {
         let orig = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
-        let doc = Document::parse(&orig);
-        std::fs::write(&tmp, doc.serialize()).map_err(|e| e.to_string())?;
+        let (doc, custom) = parse_ldraw(&orig);
+        let mut lib = Library::new(None);
+        lib.set_custom(custom);
+        std::fs::write(&tmp, ldraw_for_save(&lib, &doc, path)).map_err(|e| e.to_string())?;
         let again = std::fs::read(&tmp).map_err(|e| e.to_string())?;
         if again != orig {
             return Err("re-saved file differs from the original".into());
@@ -248,4 +295,100 @@ pub fn run(targets: &[String]) -> usize {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     println!("{} files checked, {} passed, {failed} failed", files.len(), files.len() - failed);
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: &str = "0 0 0 1 0 0 0 1 0 0 0 1";
+
+    fn lib(parts: &[(&str, &[u8])]) -> Library {
+        let mut l = Library::new(None);
+        l.set_custom(parts.iter().map(|(n, b)| (n.to_string(), b.to_vec())).collect());
+        l
+    }
+
+    #[test]
+    fn custom_parts_follow_the_model_and_come_back_as_parts() {
+        // A Studio custom part (a FILE line of its own, a sub-part in s/) and a cable inside a combined part.
+        let l = lib(&[
+            ("studio.dat", format!("0 FILE studio.dat\r\n0 Studio Part\r\n1 16 {AT} s\\sub.dat\r\n0 NOFILE\r\n").as_bytes()),
+            ("s/sub.dat", b"0 Sub\n3 16 0 0 0 10 0 0 0 0 10\n"),
+            ("both.dat", format!("0 Both\n1 16 {AT} bc-flex-1.dat\n1 16 {AT} 3001.dat\n").as_bytes()),
+            ("bc-flex-1.dat", b"0 Flexible Hose 1.0 Studs\n3 16 0 0 0 10 0 0 0 0 10\n"),
+            ("bc-flex-old.dat", b"0 Flexible Hose 2.0 Studs\n3 16 0 0 0 10 0 0 0 0 10\n"),
+        ]);
+        for (eol, head) in [("\r\n", "\u{feff}0 T\u{e9}st"), ("\n", "0 FILE main.ldr"), ("\n", "0 plain")] {
+            // Without a last line end, and with a submodel when the model is already multi-part.
+            let mut src = format!("{head}{eol}1 4 {AT} Studio.dat{eol}1 4 {AT} both.dat");
+            if head.contains("FILE") {
+                src += &format!("{eol}1 4 {AT} sub.ldr{eol}0 NOFILE{eol}0 FILE sub.ldr{eol}1 4 {AT} both.dat");
+            }
+            let saved = ldraw_for_save(&l, &Document::parse(src.as_bytes()), Path::new("dir/My Model.mpd"));
+            let text = String::from_utf8(saved.clone()).unwrap();
+            let files: Vec<&str> = text.lines().filter_map(|l| l.trim_start_matches('\u{feff}').strip_prefix("0 FILE ")).collect();
+            let model: &[&str] = if head.contains("FILE") { &["main.ldr", "sub.ldr"] } else { &["My Model.ldr"] };
+            assert_eq!(files, [model, &["bc-flex-1.dat", "both.dat", "s\\sub.dat", "studio.dat"]].concat());
+
+            let (doc, custom) = parse_ldraw(&saved);
+            assert_eq!(doc.submodels().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), model);
+            let mut back = lib(&[]);
+            back.set_custom(custom);
+            assert_eq!(collect_instances(&doc, &doc.submodels()[0]).len(), collect_instances(&Document::parse(src.as_bytes()), &Document::parse(src.as_bytes()).submodels()[0]).len());
+            for (n, desc, tris) in [("studio.dat", "Studio Part", 1), ("bc-flex-1.dat", "Flexible Hose 1.0 Studs", 1)] {
+                let g = back.part(n);
+                assert!(!g.missing && g.desc == desc && g.tris.len() == tris, "{n}: {} {}", g.desc, g.tris.len());
+            }
+            assert!(ldraw_for_save(&back, &doc, Path::new("other.ldr")) == saved, "saved again: the same bytes");
+        }
+    }
+
+    #[test]
+    fn an_old_latin1_model_keeps_its_letters_and_its_parts() {
+        let part = "0 Größe\n3 16 0 0 0 10 0 0 0 0 10\n".as_bytes();
+        let l = lib(&[("p.dat", part)]);
+        let src = [b"0 Caf\xE9\n1 4 ".as_slice(), AT.as_bytes(), b" p.dat\n"].concat();
+        let saved = ldraw_for_save(&l, &Document::parse(&src), Path::new("m.ldr"));
+        let (doc, custom) = parse_ldraw(&saved);
+        assert_eq!(doc.serialize(), [b"0 FILE m.ldr\n".as_slice(), &src].concat());
+        assert_eq!(custom["p.dat"], part);
+    }
+
+    #[test]
+    fn other_programs_blocks_and_models_without_own_parts_stay_as_they_are() {
+        // Studio writes shapes as FILE blocks too: they are part of the document, byte for byte.
+        let src = format!("0 FILE m.ldr\r\n1 16 {AT} a7606db4\r\n1 16 {AT} x.dat\r\n0 NOFILE\r\n0 FILE a7606db4\r\n3 15 0 0 0 1 0 0 0 0 1 \r\n0 NOFILE\r\n0 FILE x.dat\r\n1 16 {AT} stud.dat\r\n0 NOFILE");
+        let (doc, custom) = parse_ldraw(src.as_bytes());
+        assert!(custom.is_empty() && doc.submodels().len() == 3);
+        // Not even a part of the same name replaces or doubles the file's own block.
+        assert_eq!(ldraw_for_save(&lib(&[("x.dat", b"0 Other\n")]), &doc, Path::new("m.ldr")), src.as_bytes());
+    }
+
+    #[test]
+    fn an_io_gets_each_part_once() {
+        let mut l = lib(&[("bc-flex-1.dat", b"0 Flexible Hose 1.0 Studs\n3 16 0 0 0 10 0 0 0 0 10\n"), ("p.dat", b"0 P\n3 16 0 0 0 10 0 0 0 0 10\n"), ("connectivity/p.conn", b"conn")]);
+        let doc = Document::parse(format!("1 4 {AT} bc-flex-1.dat\n1 4 {AT} p.dat\n").as_bytes());
+        let names = |io: &IoFile| -> Vec<String> { io.entries.iter().map(|e| e.0.clone()).filter(|n| n.starts_with("CustomParts/")).collect() };
+        let io = io_for_save(&mut l, &doc, None, None);
+        assert_eq!(names(&io), ["CustomParts/parts/bc-flex-1.dat", "CustomParts/parts/p.dat", "CustomParts/connectivity/p.conn", "CustomParts/collider/p.col"]);
+        assert_eq!(io.get("CustomParts/connectivity/p.conn"), Some(b"conn".as_slice()));
+        // Studio keeps some of its custom files in p/: those aren't written a second time.
+        let mut old = IoFile::default();
+        old.set_entry("CustomParts/p/p.dat", b"0 P\n".to_vec());
+        l.custom = old.custom_parts();
+        assert_eq!(names(&io_for_save(&mut l, &Document::parse(format!("1 4 {AT} p.dat\n").as_bytes()), Some(old), None)), ["CustomParts/p/p.dat"]);
+    }
+
+    #[test]
+    fn a_saved_ldr_with_a_cable_can_be_imported_into_another_model() {
+        let l = lib(&[("bc-flex-1.dat", b"0 Flexible Hose 1.0 Studs\n3 16 0 0 0 10 0 0 0 0 10\n")]);
+        let p = std::env::temp_dir().join(format!("brickcraft-import-{}.ldr", std::process::id()));
+        std::fs::write(&p, ldraw_for_save(&l, &Document::parse(format!("1 4 {AT} bc-flex-1.dat\n").as_bytes()), &p)).unwrap();
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let n = ed.import_model(&p);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(n, Ok(1));
+        assert!(!ed.lib.part("bc-flex-1.dat").missing);
+    }
 }

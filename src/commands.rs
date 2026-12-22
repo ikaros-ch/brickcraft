@@ -1460,7 +1460,7 @@ impl crate::editor::Editor {
             let primary = io.primary_ldraw().ok_or("the file has no model inside")?;
             (Document::parse(io.get(primary).unwrap()), io.custom_parts())
         } else {
-            (Document::parse(&std::fs::read(path).map_err(|e| e.to_string())?), Default::default())
+            crate::roundtrip::parse_ldraw(&std::fs::read(path).map_err(|e| e.to_string())?)
         };
         if doc.submodels().len() > 1 {
             return Err("it has submodels: open it instead, or save its main model as a single file".into());
@@ -1507,7 +1507,7 @@ impl crate::editor::Editor {
             return Err("nothing is selected".into());
         }
         let bytes = match kind {
-            "ldraw" | "ldr" | "mpd" => self.doc.serialize(),
+            "ldraw" | "ldr" | "mpd" => crate::roundtrip::ldraw_for_save(&self.lib, &self.doc, p),
             "dae" => collada_export(&mut self.lib, &self.doc).into_bytes(),
             "pov" => povray_export(&mut self.lib, &self.doc).into_bytes(),
             "csv" => parts_csv(&mut self.lib, &self.doc).into(),

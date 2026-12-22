@@ -2108,8 +2108,9 @@ impl crate::editor::Editor {
             self.set_doc(doc, Some(path.to_path_buf()), Some(io), title);
         } else {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-            self.lib.set_custom(HashMap::new());
-            self.set_doc(Document::parse(&bytes), Some(path.to_path_buf()), None, title);
+            let (doc, custom) = roundtrip::parse_ldraw(&bytes);
+            self.lib.set_custom(custom);
+            self.set_doc(doc, Some(path.to_path_buf()), None, title);
         }
         Ok(())
     }
@@ -2137,7 +2138,7 @@ impl crate::editor::Editor {
             io.write(path)?;
             self.io = Some(io);
         } else {
-            std::fs::write(path, self.doc.serialize()).map_err(|e| e.to_string())?;
+            std::fs::write(path, roundtrip::ldraw_for_save(&self.lib, &self.doc, path)).map_err(|e| e.to_string())?;
         }
         self.path = Some(path.to_path_buf());
         self.title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();

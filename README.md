@@ -56,7 +56,7 @@ or only the library: `brickcraft --download-library <folder>`.
 - **Servo and motor cables:** *Flexible > Servo cable* runs a servo's brown, red and yellow wires to a port S1-S4 on the Nezha board, *Motor cable* a DC motor's red and black wires to M1-M4, each with its own plug.
 - **Pictures on custom parts:** the pictures Studio's PartDesigner puts on a custom part now show, so the Nezha board has its blue and red labels, gold motor sockets and coloured servo pins. Its contacts, pins and power light are coloured too.
 - **Cables in LDraw files:** cables, hoses, strings, bands and custom parts are saved inside `.ldr` and `.mpd` files too, as parts after the model, so they are still there when the file is opened again or on another computer.
-- **Custom parts from Stud.io's folder travel with the model:** `.io`, `.ldr` and `.mpd` files now hold the ones the model uses. Detailed parts make the file larger.
+- **Custom parts from Stud.io's folder travel with the model:** `.io`, `.ldr` and `.mpd` files now hold the ones the model uses, with their snap points. Detailed parts make the file larger.
 - **Axis ball:** the ball at the top right of the 3D view now has both ends of every axis. Click an end to look along it, click it again to look from the other side, or drag anywhere on the ball to turn the view.
 
 ## What's new in 5.1.0

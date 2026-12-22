@@ -81,11 +81,12 @@ conn 哪吒扩展板V1 = Rj11 75 -44.9 43.75  1 0 0
 conn 哪吒扩展板V1 = Rj11 -75 -44.9 -52.55  -1 0 0
 conn 哪吒扩展板V1 = Rj11 -75 -44.9 -20.45  -1 0 0
 conn 哪吒扩展板V1 = Rj11 -75 -44.9 11.65  -1 0 0
-# Its pin headers S1-S4 (servos) and M1-M4 (DC motors), in that order.
-conn 哪吒扩展板V1 = ServoPort -19.2 -61.1 -4.9  0 -1 0
-conn 哪吒扩展板V1 = ServoPort -6.5 -61.1 -4.9  0 -1 0
-conn 哪吒扩展板V1 = ServoPort 6.3 -61.1 -4.9  0 -1 0
-conn 哪吒扩展板V1 = ServoPort 19 -61.1 -4.9  0 -1 0
+# Its pin headers S1-S4 (servos; the plug lies along the slot, yellow at the S labels) and M1-M4
+# (DC motors), in that order.
+conn 哪吒扩展板V1 = ServoPort -19.2 -61.1 -4.9  0 -1 0  1
+conn 哪吒扩展板V1 = ServoPort -6.5 -61.1 -4.9  0 -1 0  1
+conn 哪吒扩展板V1 = ServoPort 6.3 -61.1 -4.9  0 -1 0  1
+conn 哪吒扩展板V1 = ServoPort 19 -61.1 -4.9  0 -1 0  1
 conn 哪吒扩展板V1 = MotorPort -37.7 -61.1 -89.3  0 -1 0
 conn 哪吒扩展板V1 = MotorPort -12.6 -61.1 -89.3  0 -1 0
 conn 哪吒扩展板V1 = MotorPort 12.5 -61.1 -89.3  0 -1 0

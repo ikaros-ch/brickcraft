@@ -338,7 +338,7 @@ const PITCH: f32 = 6.35;
 fn wires(kind: FlexKind) -> &'static [u32] {
     match kind {
         FlexKind::Servo => &[308, 4, 191],
-        FlexKind::Motor => &[4, 0],
+        FlexKind::Motor => &[0, 4],
         _ => &[16],
     }
 }
@@ -628,6 +628,35 @@ mod tests {
             assert!(k.check_ends(&a, &b).is_err());
         }
         assert!(!sw.kind.mates(sp.kind) && !mw.kind.mates(mp.kind), "a wire never snaps a motor onto the board");
+    }
+
+    /// On the Nezha board each wire ends over its own pin: a servo's yellow at the S labels (+z),
+    /// red in the middle, brown nearest the round sockets; a motor's black left of its red.
+    #[test]
+    fn every_wire_meets_its_own_pin_on_the_nezha_board() {
+        let mut lib = crate::ldraw::Library::new(None);
+        lib.put_virtual("nz.dat", "0 哪吒扩展板V1\n3 16 0 0 0 10 0 0 0 0 10\n".as_bytes().to_vec());
+        let turned = Mat4::from_translation(Vec3::new(70.0, -8.0, 30.0)) * Mat4::from_rotation_y(0.9);
+        let mut n = 0;
+        for c in lib.part("nz.dat").conns.iter() {
+            let (kind, want): (_, &[(u32, Vec3)]) = match c.kind.wire_end() {
+                Some("ServoPort") => (FlexKind::Servo, &[(191, Vec3::Z * PITCH), (4, Vec3::ZERO), (308, Vec3::Z * -PITCH)]),
+                Some("MotorPort") => (FlexKind::Motor, &[(0, Vec3::X * -PITCH / 2.0), (4, Vec3::X * PITCH / 2.0)]),
+                _ => continue,
+            };
+            n += 1;
+            for m in [Mat4::IDENTITY, turned] {
+                let axis = m.transform_vector3(c.axis);
+                let s = FlexSpec { b: m.transform_point3(c.pos), db: axis, ub: plug_up(&m, &crate::ldraw::Conn { axis, ..*c }), ..spec(kind, 0.25) };
+                let paths = wire_paths(&s).0;
+                for (color, off) in want {
+                    let i = wires(kind).iter().position(|w| w == color).unwrap();
+                    let pin = m.transform_point3(c.pos + c.axis * kind.plug().1 + *off);
+                    assert!(paths[i].last().unwrap().distance(pin) < 0.2, "{kind:?} wire {color}");
+                }
+            }
+        }
+        assert_eq!(n, 8);
     }
 
     #[test]

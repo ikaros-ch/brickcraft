@@ -504,9 +504,10 @@ impl ConnKind {
         matches!(self, ConnKind::Hinge | ConnKind::Joint(..))
     }
 
-    /// An RJ11 socket. Two sockets never join; a flexible RJ11 cable runs between them.
-    pub fn rj11(self) -> bool {
-        self == ConnKind::Joint(RJ11_JOINT, 0)
+    /// The `!BC_CONN` name of a place a cable plugs into or leaves from. These never join each
+    /// other; a flexible cable runs between them.
+    pub fn wire_end(self) -> Option<&'static str> {
+        WIRE_ENDS.iter().find(|(_, t)| self == ConnKind::Joint(*t, 0)).map(|w| w.0)
     }
 
     pub fn mates(self, other: ConnKind) -> bool {
@@ -743,13 +744,15 @@ pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
 // hole and get read as an axle; tell them apart by surrounding geometry if that matters.
 /// The joint type of an edge connector and its slot (not one of Studio's).
 pub const EDGE_JOINT: i16 = 77;
-/// The joint type of an RJ11 socket (not one of Studio's). Only side 0 exists.
-pub const RJ11_JOINT: i16 = 78;
+/// Where cables plug in or start, with their joint types (not Studio's; only side 0 exists).
+const WIRE_ENDS: [(&str, i16); 5] = [("Rj11", 78), ("ServoWire", 79), ("ServoPort", 80), ("MotorWire", 81), ("MotorPort", 82)];
 
-/// English names and extra connections for custom parts, by description (assets/part-extras.txt).
+/// English names, extra connections and colours for custom parts, by description (assets/part-extras.txt).
 pub struct PartExtra {
     pub name: Option<String>,
     pub conns: Vec<String>,
+    /// Colours for the pieces of the part that lie in a box (its two corners).
+    pub colors: Vec<(u32, Vec3, Vec3)>,
 }
 
 pub fn part_extras() -> &'static HashMap<String, PartExtra> {
@@ -759,13 +762,20 @@ pub fn part_extras() -> &'static HashMap<String, PartExtra> {
         for l in include_str!("../assets/part-extras.txt").lines() {
             let l = l.trim();
             let (kind, rest) = match l.split_once(' ') {
-                Some((k @ ("name" | "conn"), r)) => (k, r),
+                Some((k @ ("name" | "conn" | "color"), r)) => (k, r),
                 _ => continue,
             };
             let Some((desc, value)) = rest.split_once(" = ") else { continue };
-            let e = m.entry(desc.trim().to_string()).or_insert(PartExtra { name: None, conns: Vec::new() });
+            let e = m.entry(desc.trim().to_string()).or_insert(PartExtra { name: None, conns: Vec::new(), colors: Vec::new() });
             if kind == "name" {
                 e.name = Some(value.trim().to_string());
+            } else if kind == "color" {
+                let mut t = value.split_whitespace();
+                let c = t.next().and_then(parse_color);
+                let f: Vec<f32> = t.filter_map(|v| v.parse().ok()).collect();
+                if let (Some(c), 6) = (c, f.len()) {
+                    e.colors.push((c, Vec3::from_slice(&f), Vec3::from_slice(&f[3..])));
+                }
             } else {
                 e.conns.push(format!("!BC_CONN {}", value.trim()));
             }
@@ -790,8 +800,7 @@ pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
         // An edge connector (a board's gold fingers) and the slot it plugs into.
         "Edge" => ConnKind::Joint(EDGE_JOINT, 0),
         "EdgeSlot" => ConnKind::Joint(EDGE_JOINT, 1),
-        "Rj11" => ConnKind::Joint(RJ11_JOINT, 0),
-        _ => return None,
+        n => ConnKind::Joint(WIRE_ENDS.iter().find(|w| w.0 == n)?.1, 0),
     };
     let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();
     if f.len() < 6 {
@@ -1113,8 +1122,13 @@ impl Library {
         let mut bbox = Aabb::empty();
         let mut body = Aabb::empty();
         let mut tubes: Vec<Conn> = Vec::new();
+        let mut pictures: Vec<String> = Vec::new();
         if let Some(cmds) = self.commands(&n) {
             g.desc = description_of(&cmds);
+            pictures.extend(cmds.iter().filter_map(|c| match c {
+                weldr::Command::Comment(c) if c.text.trim_start().starts_with("PE_TEX_INFO ") => Some(c.text.to_string()),
+                _ => None,
+            }));
             self.flatten(&cmds, Mat4::IDENTITY, 16, false, false, 0, &mut g, &mut bbox, &mut body, &mut tubes);
         }
         if g.tris.is_empty() && g.edges.is_empty() {
@@ -1156,7 +1170,12 @@ impl Library {
             }
         }
         // Known custom parts: an English name and the connections their own files lack.
-        if let Some(x) = part_extras().get(g.desc.trim()) {
+        if let Some(x) = part_extras().get(g.desc.trim()).or_else(|| part_extras().get(n.trim_end_matches(".dat"))) {
+            for (v, col) in g.tris.iter_mut().filter(|t| t.1 == 16) {
+                if let Some(c) = x.colors.iter().find(|c| v.iter().all(|p| p.cmpge(c.1).all() && p.cmple(c.2).all())) {
+                    *col = c.0;
+                }
+            }
             for c in &x.conns {
                 if let Some(k) = bc_conn_line(c, &Mat4::IDENTITY) {
                     g.conns.push(k);
@@ -1165,6 +1184,9 @@ impl Library {
             if let Some(en) = &x.name {
                 g.desc = if g.desc.is_ascii() { en.clone() } else { format!("{en} ({})", g.desc.trim()) };
             }
+        }
+        for p in &pictures {
+            crate::partpic::paint(&mut g, p);
         }
         dedupe_conns(&mut g.conns);
         // A collision box drawn up over the part's studs (some custom parts' Studio files) would
@@ -2203,10 +2225,23 @@ mod extras_tests {
         for (i, (desc, n)) in [("哪吒扩展板V1", 7), ("电位器", 1), ("LED-黄", 1), ("LED-绿", 1), ("LED-红", 1), ("超声波", 1), ("碰撞传感器", 1), ("巡线传感器", 1), ("土壤", 1)].into_iter().enumerate() {
             let f = format!("rj{i}.dat");
             lib.put_virtual(&f, format!("0 {desc}\n4 16 -60 0 -50 60 0 -50 60 0 50 -60 0 50\n").into_bytes());
-            let c: Vec<Conn> = lib.part(&f).conns.iter().filter(|c| c.kind.rj11()).copied().collect();
+            let c: Vec<Conn> = lib.part(&f).conns.iter().filter(|c| c.kind.wire_end() == Some("Rj11")).copied().collect();
             assert_eq!(c.len(), n, "{desc}");
             assert!(c.iter().all(|c| c.pos.dot(c.axis) > 0.0), "{desc}: sockets open outwards");
             assert!(!c[0].kind.mates(c[0].kind));
+        }
+        // Every socket listed opens away from its part's middle; one lying on its side turns its plug.
+        let all: Vec<Conn> = part_extras().values().flat_map(|x| &x.conns).filter_map(|c| bc_conn_line(c, &Mat4::IDENTITY)).filter(|c| c.kind.wire_end() == Some("Rj11")).collect();
+        assert_eq!(all.len(), 7 + 8 + 24 + 4 + 12);
+        assert!(all.iter().all(|c| c.pos.dot(c.axis) > 30.0));
+        let up = |x: f32, turn: f32| crate::flex::plug_up(&Mat4::IDENTITY, &Conn { axis: Vec3::X * x, lo: turn, ..all[0] });
+        assert!(up(1.0, 0.0).distance(-Vec3::Y) < 1e-5 && up(-1.0, 1.0).distance(Vec3::Z) < 1e-5 && up(1.0, 3.0).distance(Vec3::Z) < 1e-5);
+        lib.put_virtual("me67ba613_2024626_090145.dat", b"0 Untitled Model\n3 16 0 0 0 10 0 0 0 0 10\n".to_vec());
+        assert_eq!(lib.part("me67ba613_2024626_090145.dat").desc, "Nezha Pro Smart Motor");
+        // S1-S4 and M1-M4 on the board open upwards.
+        for k in ["ServoPort", "MotorPort"] {
+            let c: Vec<Conn> = lib.part("rj0.dat").conns.iter().filter(|c| c.kind.wire_end() == Some(k)).copied().collect();
+            assert!(c.len() == 4 && c.iter().all(|c| c.axis == -Vec3::Y), "{k}");
         }
     }
 

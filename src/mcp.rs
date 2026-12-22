@@ -116,7 +116,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("remove_reference_image", "Remove a reference image (1-based index).", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (world LDU, where the part now stands, LDraw axes: y points down), axis, and length: how far a pin, axle or hole runs along its axis from the position ([from, to] in LDU; a gear can go anywhere along an axle). Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole).", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
-        tool("add_flexible", "Model > Flexible part: a cable, hose, string or rubber band bent between two connectors (indices from list_parts, connector numbers from list_connectors). A cable/hose/string leaves each end along its connector and sags with slack (0..1). A band loops round the two axles or pulleys (its size from the parts there). rj11 is a flat cable with plugs between two Rj11 sockets (the ELECFREAKS Nezha board and its sensors); it bends again when a part it plugs into moves. Returns the new part's index, its file name and its length in studs. Flexible parts are left out of the connection and collision checks.", json!({ "kind": { "type": "string", "enum": ["cable", "hose", "string", "band", "rj11"] }, "from_index": { "type": "integer" }, "from_connector": { "type": "integer" }, "to_index": { "type": "integer" }, "to_connector": { "type": "integer" }, "slack": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["kind", "from_index", "from_connector", "to_index", "to_connector"]),
+        tool("add_flexible", "Model > Flexible part: a cable, hose, string or rubber band bent between two connectors (indices from list_parts, connector numbers from list_connectors). A cable/hose/string leaves each end along its connector and sags with slack (0..1). A band loops round the two axles or pulleys (its size from the parts there). rj11 is a flat cable with plugs between two Rj11 sockets (the ELECFREAKS Nezha board and its sensors); servo is a servo's 3-wire cable from its ServoWire to a ServoPort (S1-S4), motor a DC motor's 2-wire cable from its MotorWire to a MotorPort (M1-M4). These three bend again when a part they plug into moves. Returns the new part's index, its file name and its length in studs. Flexible parts are left out of the connection and collision checks.", json!({ "kind": { "type": "string", "enum": ["cable", "hose", "string", "band", "rj11", "servo", "motor"] }, "from_index": { "type": "integer" }, "from_connector": { "type": "integer" }, "to_index": { "type": "integer" }, "to_connector": { "type": "integer" }, "slack": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["kind", "from_index", "from_connector", "to_index", "to_connector"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, the gears sharing an axle, and each train's driver and overall ratio.", json!({}), &[]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
@@ -572,7 +572,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
         "page_list" => page_list(ed),
         "list_connectors" => {
             let l = a.get("index").and_then(Value::as_u64).ok_or("index is required")? as usize;
-            let rows: Vec<Value> = part_conns(ed, l)?.iter().enumerate().map(|(k, c)| json!({ "connector": k, "kind": if c.kind.rj11() { "Rj11".to_string() } else { format!("{:?}", c.kind) }, "pos": [c.pos.x, c.pos.y, c.pos.z], "axis": [c.axis.x, c.axis.y, c.axis.z], "length": [c.lo, c.hi] })).collect();
+            let rows: Vec<Value> = part_conns(ed, l)?.iter().enumerate().map(|(k, c)| json!({ "connector": k, "kind": c.kind.wire_end().map_or_else(|| format!("{:?}", c.kind), str::to_string), "pos": [c.pos.x, c.pos.y, c.pos.z], "axis": [c.axis.x, c.axis.y, c.axis.z], "length": [c.lo, c.hi] })).collect();
             // The part's box too (world LDU), so its real width (a rim, a tyre) can be read.
             let bounds = ed.instances.iter().find(|i| i.line == l).cloned().map(|i| ed.lib.part(&i.name).body().transformed(&i.m));
             ok(json!({ "index": l, "connectors": rows, "bounds": bounds.map(|b| json!({ "min": [b.min.x, b.min.y, b.min.z], "max": [b.max.x, b.max.y, b.max.z] })) }))
@@ -597,14 +597,12 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ok(out)
         }
         "add_flexible" => {
-            let kind = crate::flex::FlexKind::parse(need(a, "kind")?).ok_or("kind is cable, hose, string, band or rj11")?;
+            let kind = crate::flex::FlexKind::parse(need(a, "kind")?).ok_or("kind is cable, hose, string, band, rj11, servo or motor")?;
             let n = |k: &str| a.get(k).and_then(Value::as_u64).map(|v| v as usize).ok_or(format!("{k} is required"));
             let (fi, fc, ti, tc) = (n("from_index")?, n("from_connector")?, n("to_index")?, n("to_connector")?);
             let ca = *part_conns(ed, fi)?.get(fc).ok_or("no such connector on the first part (see list_connectors)")?;
             let cb = *part_conns(ed, ti)?.get(tc).ok_or("no such connector on the second part")?;
-            kind.check_ends(&ca, &cb)?;
-            let (ra, rb) = (ed.band_radius(fi, ca), ed.band_radius(ti, cb));
-            let spec = crate::flex::FlexSpec { kind, a: ca.pos, da: ca.axis, b: cb.pos, db: cb.axis, slack: num(a, "slack").unwrap_or(0.25), ra, rb };
+            let spec = ed.flex_spec(kind, (fi, ca), (ti, cb), num(a, "slack").unwrap_or(0.25))?;
             let c = colour(ed, a.get("color"))?.unwrap_or(ed.cur_color);
             let line = ed.add_flexible(&spec, c);
             let name = ed.doc.part(line).map(|p| p.name.clone()).unwrap_or_default();

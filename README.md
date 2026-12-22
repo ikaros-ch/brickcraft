@@ -49,9 +49,12 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+
 ## Not released yet
 
-- **RJ11 cables:** the ELECFREAKS Nezha board has its 7 RJ11 sockets and the kit's LEDs, trimpot and sensors have theirs. *Flexible > RJ11 cable* (or the cable in a palette) runs a flat cable with plugs between two sockets; when a module moves, its cable bends with it.
+- **RJ11 cables:** the ELECFREAKS Nezha board has its 7 RJ11 sockets and the other ELECFREAKS modules, the Nezha Pro board and its smart motor have theirs. *Flexible > RJ11 cable* (or the cable in a palette) runs a flat cable with plugs between two sockets; when a module moves, its cable bends with it.
+- **Servo and motor cables:** *Flexible > Servo cable* runs a servo's brown, red and yellow wires to a port S1-S4 on the Nezha board, *Motor cable* a DC motor's red and black wires to M1-M4, each with its own plug.
+- **Pictures on custom parts:** the pictures Studio's PartDesigner puts on a custom part now show, so the Nezha board has its blue and red labels, gold motor sockets and coloured servo pins. Its contacts, pins and power light are coloured too.
 
 ## What's new in 5.1.0
 

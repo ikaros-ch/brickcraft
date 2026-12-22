@@ -27,6 +27,7 @@ mod mcp;
 mod measure;
 mod pagedesign;
 mod palette;
+mod partpic;
 mod pathtrace;
 mod ldraw;
 mod refimg;
@@ -824,12 +825,12 @@ impl App {
                     if let Some(c) = it.colour {
                         self.cur_color = c;
                     }
-                    if flex::is_rj11(name) {
+                    if let Some(kind) = flex::cable_kind(name) {
                         // A cable has no shape of its own: it is run between two sockets.
                         self.set_tool(tools::Tool::Flex);
-                        self.tools.flex_kind = flex::FlexKind::Rj11;
+                        self.tools.flex_kind = kind;
                         self.tools.flex_first = None;
-                        self.status = i18n::t("Click an RJ11 socket (dot) on the Nezha board or a sensor, then the one at the other end.").into();
+                        self.status = i18n::t(kind.hint()).into();
                         continue;
                     }
                     if self.tools.replace_mode {

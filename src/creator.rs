@@ -3421,8 +3421,8 @@ impl crate::editor::Editor {
                                 m.dir = c.axis;
                                 m
                             }),
-                            k if k.rj11() => Some({
-                                let mut m = Elem::new(Kind::Mark("Rj11".into()), c.pos - Vec3::splat(1.0), c.pos + Vec3::splat(1.0), e.color);
+                            k if k.wire_end().is_some() => Some({
+                                let mut m = Elem::new(Kind::Mark(k.wire_end().unwrap_or_default().into()), c.pos - Vec3::splat(1.0), c.pos + Vec3::splat(1.0), e.color);
                                 m.dir = c.axis;
                                 m
                             }),

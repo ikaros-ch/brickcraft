@@ -567,9 +567,7 @@ impl App {
                         ui.add(egui::Slider::new(&mut self.tools.flex_slack, 0.0..=1.0).text(crate::i18n::t("Slack")));
                     }
                     ui.label(match &self.tools.flex_first {
-                        None if self.tools.flex_kind == crate::flex::FlexKind::Band => crate::i18n::t("Click the axle or pulley at one end (a dot), then the one at the other end.").to_string(),
-                        None if self.tools.flex_kind == crate::flex::FlexKind::Rj11 => crate::i18n::t("Click an RJ11 socket (dot) on the Nezha board or a sensor, then the one at the other end.").to_string(),
-                        None => crate::i18n::t("Click a connector (dot) where it starts, then one where it ends.").to_string(),
+                        None => crate::i18n::t(self.tools.flex_kind.hint()).to_string(),
                         Some(_) => crate::i18n::t("Now click the connector at the other end.").to_string(),
                     });
                     if self.tools.flex_first.is_some() && ui.button(crate::i18n::t("Cancel")).clicked() {
@@ -1235,14 +1233,14 @@ impl crate::editor::Editor {
         self.set_hidden(&lines, false);
     }
 
-    /// Connectors of every visible part, in world space, with their line (only the RJ11
-    /// sockets while running an RJ11 cable).
+    /// Connectors of every visible part, in world space, with their line (only the
+    /// ones it fits while running a cable with plugs).
     pub fn visible_connectors(&mut self) -> Vec<(usize, Conn)> {
-        let rj11 = self.tools.tool == Tool::Flex && self.tools.flex_kind == crate::flex::FlexKind::Rj11;
+        let ends = if self.tools.tool == Tool::Flex { self.tools.flex_kind.ends() } else { None };
         let mut out = Vec::new();
         for i in self.visible_instances() {
             for c in world_conns(&mut self.lib, &i) {
-                if rj11 && !c.kind.rj11() {
+                if ends.is_some_and(|(a, b)| !c.kind.wire_end().is_some_and(|w| w == a || w == b)) {
                     continue;
                 }
                 out.push((i.line, c));
@@ -1278,14 +1276,32 @@ impl crate::editor::Editor {
             self.tools.flex_first = Some((line, c));
             return None;
         };
-        if let Err(e) = self.tools.flex_kind.check_ends(&a, &c) {
-            self.status = e;
-            return None;
-        }
-        let (ra, rb) = (self.band_radius(first_line, a), self.band_radius(line, c));
-        let spec = crate::flex::FlexSpec { kind: self.tools.flex_kind, a: a.pos, da: a.axis, b: c.pos, db: c.axis, slack: self.tools.flex_slack, ra, rb };
+        let spec = match self.flex_spec(self.tools.flex_kind, (first_line, a), (line, c), self.tools.flex_slack) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = e;
+                return None;
+            }
+        };
         let col = self.cur_color;
         Some(self.add_flexible(&spec, col))
+    }
+
+    /// What to bend between two parts' connectors, or why that can't be done.
+    pub fn flex_spec(&mut self, kind: crate::flex::FlexKind, mut from: (usize, Conn), mut to: (usize, Conn), slack: f32) -> Result<crate::flex::FlexSpec, String> {
+        if kind.check_ends(&from.1, &to.1)? {
+            std::mem::swap(&mut from, &mut to);
+        }
+        let ((fl, a), (tl, b)) = (from, to);
+        let (ra, rb) = (self.band_radius(fl, a), self.band_radius(tl, b));
+        let mut up = |line: usize, c: &Conn| {
+            // A submodel's parts share its line: the one that has this connector.
+            let of: Vec<Instance> = self.instances.iter().filter(|i| i.line == line).cloned().collect();
+            let i = of.iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5));
+            crate::flex::plug_up(&i.map_or(Mat4::IDENTITY, |i| i.m), c)
+        };
+        let (ua, ub) = (up(fl, &a), up(tl, &b));
+        Ok(crate::flex::FlexSpec { kind, a: a.pos, da: a.axis, b: b.pos, db: b.axis, slack, ra, rb, ua, ub })
     }
 
     /// How far a band wrapped round the part at a connector sits from its axle: just inside
@@ -1304,16 +1320,16 @@ impl crate::editor::Editor {
         let (name, bytes, len) = crate::flex::part_file(spec);
         self.lib.custom.insert(name.clone(), bytes);
         let line = self.add_part(&name, Mat4::from_translation(spec.a), color);
-        self.status = format!("Added a {} {:.1} studs ({:.0} cm) long", crate::i18n::t(spec.kind.label()).to_lowercase(), len, len * 0.8);
+        self.status = format!("Added: {}, {:.1} studs ({:.0} cm) long", crate::i18n::t(spec.kind.label()), len, len * 0.8);
         line
     }
 
-    /// Bends RJ11 cables again when an edit moved a socket they are plugged into. `undo` holds
+    /// Bends cables with plugs again when an edit moved a part they are plugged into. `undo` holds
     /// the model as it was before the edit, so undoing brings the old bend back with the part.
     pub fn follow_cables(&mut self) {
         let Some(prev) = self.undo.last() else { return };
         // The same lines, moved: adding or removing parts moves nothing.
-        if prev.lines.len() != self.doc.lines.len() || !self.doc.lines.iter().any(|l| matches!(l, Line::Part(p) if crate::flex::is_rj11(&p.name))) {
+        if prev.lines.len() != self.doc.lines.len() || !self.doc.lines.iter().any(|l| matches!(l, Line::Part(p) if crate::flex::cable_kind(&p.name).is_some())) {
             return;
         }
         let sm = self.sm();
@@ -1325,28 +1341,29 @@ impl crate::editor::Editor {
         let (mut now, mut moved) = (Vec::new(), Vec::new());
         for (o, n) in old.iter().zip(&new).filter(|(o, n)| o.name == n.name) {
             let was = world_conns(&mut self.lib, o);
-            for (w, c) in was.into_iter().zip(world_conns(&mut self.lib, n)).filter(|(w, _)| w.kind.rj11()) {
+            for (w, c) in was.into_iter().zip(world_conns(&mut self.lib, n)).filter(|(w, _)| w.kind.wire_end().is_some()) {
                 now.push(c);
                 if o.m != n.m {
-                    moved.push((w, c));
+                    moved.push((w, c, crate::flex::plug_up(&n.m, &c)));
                 }
             }
         }
         if moved.is_empty() {
             return;
         }
-        for n in new.iter().filter(|n| crate::flex::is_rj11(&n.name)) {
+        for n in new.iter().filter(|n| crate::flex::cable_kind(&n.name).is_some()) {
             let text = self.lib.read_file(&n.name).unwrap_or_default();
-            let Some(mut s) = crate::flex::rj11_spec(&String::from_utf8_lossy(&text), &n.m) else { continue };
-            let follow = |p: &mut Vec3, d: &mut Vec3| {
-                if now.iter().any(|c| same(c, *p, *d)) {
-                    return false; // still plugged in
+            let Some(mut s) = crate::flex::cable_spec(&n.name, &String::from_utf8_lossy(&text), &n.m) else { continue };
+            let follow = |p: &mut Vec3, d: &mut Vec3, u: &mut Vec3| {
+                let Some((_, c, up)) = moved.iter().find(|(w, _, _)| same(w, *p, *d)) else { return false };
+                // Still plugged in, unless its own part turned about the plug.
+                if now.iter().any(|c| same(c, *p, *d)) && !same(c, *p, *d) {
+                    return false;
                 }
-                let Some((_, c)) = moved.iter().find(|(w, _)| same(w, *p, *d)) else { return false };
-                (*p, *d) = (c.pos, c.axis);
+                (*p, *d, *u) = (c.pos, c.axis, *up);
                 true
             };
-            let (a, b) = (follow(&mut s.a, &mut s.da), follow(&mut s.b, &mut s.db));
+            let (a, b) = (follow(&mut s.a, &mut s.da, &mut s.ua), follow(&mut s.b, &mut s.db, &mut s.ub));
             // A cable inside a submodel shares the submodel's line: only its own line is rewritten.
             if (a || b) && self.doc.part(n.line).is_some_and(|p| p.name == n.name) {
                 let (name, bytes, _) = crate::flex::part_file(&s);

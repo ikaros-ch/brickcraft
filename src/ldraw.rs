@@ -510,6 +510,20 @@ impl ConnKind {
         WIRE_ENDS.iter().find(|(_, t)| self == ConnKind::Joint(*t, 0)).map(|w| w.0)
     }
 
+    /// The `!BC_CONN` name of a connection Studio doesn't have: a cable's end, a plug or its socket.
+    pub fn mark(self) -> Option<&'static str> {
+        self.wire_end().or_else(|| PLUGS.iter().find_map(|(plug, socket, t)| match self {
+            ConnKind::Joint(u, 0) if u == *t => Some(*plug),
+            ConnKind::Joint(u, 1) if u == *t => Some(*socket),
+            _ => None,
+        }))
+    }
+
+    /// A plug or socket that goes together one way round only (`flex::plug_turn`).
+    pub fn keyed(self) -> bool {
+        self.mark().is_some() && self.wire_end().is_none()
+    }
+
     pub fn mates(self, other: ConnKind) -> bool {
         use ConnKind::*;
         matches!(
@@ -742,10 +756,11 @@ pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
 /// names overlap: `axlehol8.dat` ("Technic Axle Perimeter") is the body of an axle.
 // ponytail: a few parts (e.g. bricks with an axle hole) use the axle perimeter shape for a
 // hole and get read as an axle; tell them apart by surrounding geometry if that matters.
-/// The joint type of an edge connector and its slot (not one of Studio's).
-pub const EDGE_JOINT: i16 = 77;
+/// A plug, the socket it pushes into and their joint type (not one of Studio's): a board's edge
+/// connector (its gold fingers) and slot, a module's four I2C pins and a board's I2C header.
+const PLUGS: [(&str, &str, i16); 2] = [("Edge", "EdgeSlot", 77), ("I2cPins", "I2cPort", 83)];
 /// Where cables plug in or start, with their joint types (not Studio's; only side 0 exists).
-const WIRE_ENDS: [(&str, i16); 5] = [("Rj11", 78), ("ServoWire", 79), ("ServoPort", 80), ("MotorWire", 81), ("MotorPort", 82)];
+const WIRE_ENDS: [(&str, i16); 5] = [("Rj11", 78), ("ServoWire", 79), ("ThreePin", 80), ("MotorWire", 81), ("MotorPort", 82)];
 
 /// English names, extra connections and colours for custom parts, by description (assets/part-extras.txt).
 pub struct PartExtra {
@@ -797,10 +812,10 @@ pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
         "AxleHole" => ConnKind::AxleHole,
         "Stud" => ConnKind::Stud,
         "AntiStud" => ConnKind::AntiStud,
-        // An edge connector (a board's gold fingers) and the slot it plugs into.
-        "Edge" => ConnKind::Joint(EDGE_JOINT, 0),
-        "EdgeSlot" => ConnKind::Joint(EDGE_JOINT, 1),
-        n => ConnKind::Joint(WIRE_ENDS.iter().find(|w| w.0 == n)?.1, 0),
+        n => match PLUGS.iter().find(|p| p.0 == n || p.1 == n) {
+            Some(p) => ConnKind::Joint(p.2, (p.1 == n) as i16),
+            None => ConnKind::Joint(WIRE_ENDS.iter().find(|w| w.0 == n)?.1, 0),
+        },
     };
     let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();
     if f.len() < 6 {
@@ -2232,16 +2247,19 @@ mod extras_tests {
         }
         // Every socket listed opens away from its part's middle; one lying on its side turns its plug.
         let all: Vec<Conn> = part_extras().values().flat_map(|x| &x.conns).filter_map(|c| bc_conn_line(c, &Mat4::IDENTITY)).filter(|c| c.kind.wire_end() == Some("Rj11")).collect();
-        assert_eq!(all.len(), 7 + 8 + 24 + 4 + 12);
+        assert_eq!(all.len(), 7 + 8 + 24 + 4 + 12 + 4);
         assert!(all.iter().all(|c| c.pos.dot(c.axis) > 30.0));
         let up = |x: f32, turn: f32| crate::flex::plug_up(&Mat4::IDENTITY, &Conn { axis: Vec3::X * x, lo: turn, ..all[0] });
         assert!(up(1.0, 0.0).distance(-Vec3::Y) < 1e-5 && up(-1.0, 1.0).distance(Vec3::Z) < 1e-5 && up(1.0, 3.0).distance(Vec3::Z) < 1e-5);
         lib.put_virtual("me67ba613_2024626_090145.dat", b"0 Untitled Model\n3 16 0 0 0 10 0 0 0 0 10\n".to_vec());
         assert_eq!(lib.part("me67ba613_2024626_090145.dat").desc, "Nezha Pro Smart Motor");
-        // S1-S4 and M1-M4 on the board open upwards.
-        for k in ["ServoPort", "MotorPort"] {
-            let c: Vec<Conn> = lib.part("rj0.dat").conns.iter().filter(|c| c.kind.wire_end() == Some(k)).copied().collect();
-            assert!(c.len() == 4 && c.iter().all(|c| c.axis == -Vec3::Y), "{k}");
+        // Every board has all its ports: none is lost where they lie close together.
+        for (i, (desc, rj11, three, motor, i2c)) in [("哪吒扩展板V1", 7, 4, 4, 0), ("wukong~2", 0, 16, 2, 1), ("TPBOT", 4, 4, 0, 0), ("Cutebot Pro", 0, 0, 0, 1), ("Cutebot Pro with Ports", 0, 8, 1, 1)].into_iter().enumerate() {
+            let f = format!("board{i}.dat");
+            lib.put_virtual(&f, format!("0 {desc}\n4 16 -60 0 -50 60 0 -50 60 0 50 -60 0 50\n").into_bytes());
+            let g = lib.part(&f);
+            let count = |k: &str| g.conns.iter().filter(|c| c.kind.mark() == Some(k)).count();
+            assert_eq!((count("Rj11"), count("ThreePin"), count("MotorPort"), count("I2cPort"), count("EdgeSlot")), (rj11, three, motor, i2c, 1), "{desc}");
         }
     }
 
@@ -2257,8 +2275,8 @@ mod extras_tests {
 ".as_bytes().to_vec());
         assert_eq!(lib.description("mb.dat"), "BBC micro:bit");
         assert_eq!(lib.description("nz.dat"), "Nezha Expansion Board V1 (哪吒扩展板V1)");
-        let edge = lib.part("mb.dat").conns.iter().find(|c| c.kind == ConnKind::Joint(EDGE_JOINT, 0)).copied().expect("the micro:bit's edge");
-        let slot = lib.part("nz.dat").conns.iter().find(|c| c.kind == ConnKind::Joint(EDGE_JOINT, 1)).copied().expect("the board's slot");
+        let edge = lib.part("mb.dat").conns.iter().find(|c| c.kind.mark() == Some("Edge")).copied().expect("the micro:bit's edge");
+        let slot = lib.part("nz.dat").conns.iter().find(|c| c.kind.mark() == Some("EdgeSlot")).copied().expect("the board's slot");
         assert!(edge.kind.mates(slot.kind));
         // Placed as in a model where it sits in the slot: they join, and their overlap is no collision.
         let board = Instance { line: 0, step: 0, m: Mat4::IDENTITY, color: 15, name: "nz.dat".into() };

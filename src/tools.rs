@@ -584,7 +584,7 @@ impl App {
                     if self.tools.connect_first.is_some() && ui.button(crate::i18n::t("Cancel")).clicked() {
                         self.tools.connect_first = None;
                     }
-                    ui.label(crate::i18n::t("Dots: yellow stud, blue anti-stud, green pin/axle, purple hole."));
+                    ui.label(crate::i18n::t("Dots: yellow stud, blue anti-stud, green pin/axle, purple hole, orange plug or socket."));
                 });
             }
             Tool::Render => {
@@ -1255,7 +1255,7 @@ impl crate::editor::Editor {
     fn connector_at(&mut self, pos: Pos2) -> Option<(usize, Conn)> {
         let mut best: Option<(f32, usize, Conn)> = None;
         for (l, c) in self.visible_connectors() {
-            if let Some((sp, depth)) = self.to_screen(c.pos) {
+            if let Some((sp, depth)) = self.to_screen(crate::flex::dot(&c)) {
                 let d = sp.distance(pos);
                 let score = d + depth * 0.001;
                 if d < 12.0 && best.as_ref().is_none_or(|b| score < b.0) {
@@ -1294,14 +1294,16 @@ impl crate::editor::Editor {
         }
         let ((fl, a), (tl, b)) = (from, to);
         let (ra, rb) = (self.band_radius(fl, a), self.band_radius(tl, b));
-        let mut up = |line: usize, c: &Conn| {
-            // A submodel's parts share its line: the one that has this connector.
-            let of: Vec<Instance> = self.instances.iter().filter(|i| i.line == line).cloned().collect();
-            let i = of.iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5));
-            crate::flex::plug_up(&i.map_or(Mat4::IDENTITY, |i| i.m), c)
-        };
-        let (ua, ub) = (up(fl, &a), up(tl, &b));
+        let (ua, ub) = (self.up_at(fl, &a), self.up_at(tl, &b));
         Ok(crate::flex::FlexSpec { kind, a: a.pos, da: a.axis, b: b.pos, db: b.axis, slack, ra, rb, ua, ub })
+    }
+
+    /// Which way is up for a plug at connector `c` of the part on `line` (`flex::plug_up`).
+    fn up_at(&mut self, line: usize, c: &Conn) -> Vec3 {
+        // A submodel's parts share its line: the one that has this connector.
+        let of: Vec<Instance> = self.instances.iter().filter(|i| i.line == line).cloned().collect();
+        let i = of.iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5));
+        crate::flex::plug_up(&i.map_or(Mat4::IDENTITY, |i| i.m), c)
     }
 
     /// How far a band wrapped round the part at a connector sits from its axle: just inside
@@ -1395,18 +1397,19 @@ impl crate::editor::Editor {
             self.status = format!("A {:?} doesn't fit a {:?}: pick a stud and an anti-stud, or a pin/axle and a hole.", a.kind, c.kind);
             return false;
         }
-        self.join_connectors(first_line, a, c);
+        self.join_connectors((first_line, a), (line, c));
         true
     }
 
-    /// Move part `line` so its connector `a` sits on connector `b`, turned to match.
-    pub fn join_connectors(&mut self, line: usize, a: Conn, b: Conn) {
-        let want = if a.kind.axial() {
-            if a.axis.dot(b.axis) >= 0.0 { b.axis } else { -b.axis }
+    /// Move part `line` so its connector `a` sits on connector `b` of the part on `onto`, turned to match.
+    pub fn join_connectors(&mut self, (line, a): (usize, Conn), (onto, b): (usize, Conn)) {
+        let rot = Mat4::from_quat(if a.kind.keyed() {
+            let (ua, ub) = (self.up_at(line, &a), self.up_at(onto, &b));
+            crate::flex::plug_turn(&a, ua, &b, ub)
         } else {
-            -b.axis
-        };
-        let rot = Mat4::from_quat(Quat::from_rotation_arc(a.axis.normalize(), want.normalize()));
+            let want = if a.kind.axial() && a.axis.dot(b.axis) >= 0.0 { b.axis } else { -b.axis };
+            Quat::from_rotation_arc(a.axis.normalize(), want.normalize())
+        });
         let mut t = Mat4::from_translation(b.pos) * rot * Mat4::from_translation(-a.pos);
         if a.kind.axial() {
             // `a` now sits on `b`. A shaft whose end only touches the hole's face is pushed through.
@@ -2044,6 +2047,57 @@ mod tests {
         let r = Mat4::from_axis_angle(hinge_axis(1), FRAC_PI_2);
         let p = r.transform_point3(Vec3::new(10.0, 0.0, 0.0));
         assert!((p - Vec3::new(0.0, 0.0, -10.0)).length() < 1e-4, "{p:?}");
+    }
+
+    /// Dragged near a board's slot or joined with Connect, the micro:bit goes in tip first with its
+    /// lights on the right side, however it (or the board) was turned before. So does the OLED.
+    #[test]
+    fn a_micro_bit_goes_into_every_board_the_one_way_it_fits() {
+        // Which way the micro:bit's lights (or the OLED's far edge) face on the board.
+        let boards = [
+            ("microbit", "哪吒扩展板V1", -Vec3::Y),
+            ("microbit", "me67ba613_2024627_030005", -Vec3::Y),
+            ("microbit", "wukong~2", Vec3::Z),
+            ("microbit", "Cutebot Pro", Vec3::Z),
+            ("microbit", "Cutebot Pro with Ports", Vec3::Z),
+            ("microbit", "TPBOT", Vec3::X),
+            ("Octopus OLED Display", "wukong~2", -Vec3::Z),
+            ("Octopus OLED Display", "Cutebot Pro", Vec3::Z),
+        ];
+        for (plug, board, faces) in boards {
+            let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+            for (f, d) in [("plug.dat", plug), ("board.dat", board)] {
+                ed.lib.put_virtual(f, format!("0 {d}\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n").into_bytes());
+            }
+            let own = *ed.lib.part("plug.dat").conns.iter().find(|c| c.kind.keyed()).expect(plug);
+            for (yaw, tilt) in [(0.0, 0.0), (1.1, 0.0), (0.4, 1.3)] {
+                let bm = Mat4::from_translation(Vec3::new(30.0, -90.0, 10.0)) * Mat4::from_rotation_y(yaw) * Mat4::from_rotation_x(tilt);
+                ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+                let on = ed.add_part("board.dat", bm, 15);
+                let inst = ed.instances.iter().find(|i| i.line == on).cloned().unwrap();
+                let slot = world_conns(&mut ed.lib, &inst).into_iter().find(|c| c.kind.mates(own.kind)).expect(board);
+                ed.cam.target = slot.pos;
+                let at = ed.to_screen(slot.pos).unwrap().0;
+                for k in 0..12 {
+                    let rot = Mat4::from_rotation_z(FRAC_PI_2 * (k / 4) as f32) * Mat4::from_rotation_y(FRAC_PI_2 * (k % 4) as f32 + 0.2);
+                    let check = |m: Mat4, how: &str| {
+                        let (p, d) = (m.transform_point3(own.pos), m.transform_vector3(own.axis));
+                        let up = crate::flex::plug_up(&m, &Conn { axis: d, ..own });
+                        assert!(p.distance(slot.pos) < 0.01, "{how} {plug} on {board}: {p} not at {}", slot.pos);
+                        assert!(d.dot(slot.axis) < -0.999, "{how} {plug} on {board}: tip first");
+                        assert!(up.dot(bm.transform_vector3(faces)) > 0.999, "{how} {plug} on {board}: faces {up}");
+                    };
+                    check(ed.snap("plug.dat", rot, at, None, &[]).unwrap(), "dragged");
+                    let line = ed.add_part("plug.dat", Mat4::from_translation(Vec3::new(500.0, -40.0, 0.0)) * rot, 15);
+                    let mine = ed.instances.iter().find(|i| i.line == line).cloned().unwrap();
+                    let a = world_conns(&mut ed.lib, &mine).into_iter().find(|c| c.kind == own.kind).unwrap();
+                    ed.join_connectors((line, a), (on, slot));
+                    check(ed.doc.part(line).unwrap().m, "joined");
+                    ed.undo();
+                    ed.undo();
+                }
+            }
+        }
     }
 }
 

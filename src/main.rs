@@ -705,7 +705,7 @@ impl App {
             if matches!(self.tools.tool, tools::Tool::Connect | tools::Tool::Flex) {
                 let first = if self.tools.tool == tools::Tool::Flex { self.tools.flex_first.map(|f| f.1.pos) } else { self.tools.connect_first.map(|f| f.1.pos) };
                 for (_, c) in self.visible_connectors() {
-                    if let Some((sp, _)) = self.to_screen(c.pos) {
+                    if let Some((sp, _)) = self.to_screen(flex::dot(&c)) {
                         let col = match c.kind {
                             ConnKind::Stud => Color32::from_rgb(250, 200, 20),
                             ConnKind::AntiStud => Color32::from_rgb(60, 150, 255),
@@ -2367,7 +2367,8 @@ impl crate::editor::Editor {
             .iter()
             .map(|c| Conn { pos: rot.transform_point3(c.pos), axis: rot.transform_vector3(c.axis).normalize_or_zero(), ..*c })
             .collect();
-        let mut best: Option<(f32, Conn)> = None;
+        // The spot to snap to, and which way is up for a plug there.
+        let mut best: Option<(f32, Conn, Vec3)> = None;
         // Snap off: skip the connectors and go straight to the ground grid.
         let candidates = if self.tools.snap_on { self.instances.clone() } else { Vec::new() };
         // Studs and anti-studs on a face turned away from you (a plate's underside seen from
@@ -2387,29 +2388,32 @@ impl crate::editor::Editor {
                     let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
                     let score = px + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
                     if px < SNAP_RADIUS_PX && best.as_ref().map(|b| score < b.0).unwrap_or(true) {
-                        best = Some((score, t));
+                        best = Some((score, t, flex::plug_up(&i.m, &t)));
                     }
                 }
             }
         }
-        if let Some((_, t)) = best {
+        if let Some((_, t, up)) = best {
             let o = own
                 .iter()
                 .filter(|o| {
                     let d = o.axis.dot(t.axis).abs();
-                    o.kind.mates(t.kind) && if o.kind.axial() { d >= SHAFT_TURN_COS } else { d > 0.9 }
+                    o.kind.mates(t.kind) && (o.kind.keyed() || if o.kind.axial() { d >= SHAFT_TURN_COS } else { d > 0.9 })
                 })
                 .min_by(|a, b| a.pos.distance(grab).total_cmp(&b.pos.distance(grab)));
             if let Some(o) = o {
                 // Pins, axles and holes up to ~45° off the other's axis are turned onto it, by the
-                // smaller turn (either end first), about the connection point.
-                let turn = if o.kind.axial() {
+                // smaller turn (either end first), about the connection point. A plug turns to go
+                // into its socket whichever way the part is held.
+                let q = if o.kind.keyed() {
+                    flex::plug_turn(o, flex::plug_up(&rot, o), &t, up)
+                } else if o.kind.axial() {
                     let want = if o.axis.dot(t.axis) >= 0.0 { t.axis } else { -t.axis };
-                    let q = glam::Quat::from_rotation_arc(o.axis.normalize(), want.normalize());
-                    Mat4::from_translation(o.pos) * Mat4::from_quat(q) * Mat4::from_translation(-o.pos)
+                    glam::Quat::from_rotation_arc(o.axis.normalize(), want.normalize())
                 } else {
-                    Mat4::IDENTITY
+                    glam::Quat::IDENTITY
                 };
+                let turn = Mat4::from_translation(o.pos) * Mat4::from_quat(q) * Mat4::from_translation(-o.pos);
                 let shift = t.pos - o.pos;
                 // A shaft whose end only touches the hole's face is pushed through it.
                 let slide = if o.kind.axial() {

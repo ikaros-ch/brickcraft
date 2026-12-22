@@ -353,7 +353,7 @@ impl Elem {
             Kind::Conn(c) => format!("{c:?} connectivity"),
             Kind::Import(n) => n.clone(),
             Kind::Decal(_) => "Decal".into(),
-            Kind::Mark(k) => format!("{k} connection"),
+            Kind::Mark(k) => format!("{} connection", k.split(':').next().unwrap_or(k)),
         }
     }
 }
@@ -854,7 +854,13 @@ pub fn pieces(e: &Elem, cuts: &[Cut]) -> Vec<(Piece, String)> {
             sub(&mut s, m.w_axis.truncate(), m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate(), name);
         }
         Kind::Decal(png) => decal_text(&mut s, e, png),
-        Kind::Mark(k) => conn_marker(&mut s, k, e.center(), e.dir, 0.0, 0.0),
+        // "ThreePin:1:12": its name, how it is turned and where its dot is.
+        Kind::Mark(k) => {
+            let mut t = k.split(':');
+            let name = t.next().unwrap_or(k);
+            let mut n = || t.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            conn_marker(&mut s, name, e.center(), e.dir, n(), n());
+        }
     }
     out.push((Piece::Whole, s));
     out
@@ -3414,23 +3420,21 @@ impl crate::editor::Editor {
                                 x.dir = -inward;
                                 Some(x)
                             }
-                            // Anti-studs: the block's tubes. Edge connectors and slots: kept as marks.
+                            // The block's tubes.
                             ConnKind::AntiStud => None,
-                            ConnKind::Joint(crate::ldraw::EDGE_JOINT, side) => Some({
-                                let mut m = Elem::new(Kind::Mark(if side == 0 { "Edge" } else { "EdgeSlot" }.into()), c.pos - Vec3::splat(1.0), c.pos + Vec3::splat(1.0), e.color);
-                                m.dir = c.axis;
-                                m
-                            }),
-                            k if k.wire_end().is_some() => Some({
-                                let mut m = Elem::new(Kind::Mark(k.wire_end().unwrap_or_default().into()), c.pos - Vec3::splat(1.0), c.pos + Vec3::splat(1.0), e.color);
-                                m.dir = c.axis;
-                                m
-                            }),
-                            // Studio's own joints (hinges, ball joints) have no shape to rebuild.
-                            _ => {
-                                kept -= 1;
-                                None
-                            }
+                            // BrickCraft's own plugs and sockets are kept as marks. Studio's joints
+                            // (hinges, ball joints) have no shape to rebuild.
+                            k => match k.mark() {
+                                Some(k) => Some({
+                                    let mut m = Elem::new(Kind::Mark(format!("{k}:{}:{}", c.lo, c.hi)), c.pos - Vec3::splat(1.0), c.pos + Vec3::splat(1.0), e.color);
+                                    m.dir = c.axis;
+                                    m
+                                }),
+                                None => {
+                                    kept -= 1;
+                                    None
+                                }
+                            },
                         };
                         kept += 1;
                         if let Some(el) = el {

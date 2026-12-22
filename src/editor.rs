@@ -31,6 +31,8 @@ pub struct Editor {
     pub cur_color: u32,
     /// (file name, description, category) of every part in the palette.
     pub catalogue: Vec<Entry>,
+    /// Goes up with every new list, so what was worked out from the old one is done again.
+    pub catalogue_no: usize,
     pub lib_entries: Vec<Entry>,
     pub custom_entries: Vec<Entry>,
     pub custom_names: HashSet<String>,
@@ -65,6 +67,8 @@ pub struct Editor {
     /// The windowless GPU renderer for render_view, made on first use.
     pub offscreen: Option<Result<crate::render::Headless, String>>,
     /// Headless runs read the parts library on a thread: (library, custom parts).
+    /// How many bundle changes it has taken in (`take_bundles`).
+    pub bundles_seen: u64,
     pub catalogue_job: Option<std::thread::JoinHandle<(Vec<Entry>, Option<Vec<Entry>>)>>,
     /// Split and Merge: palette parts by (family, smaller side, larger side), valid for a
     /// catalogue of that many entries.
@@ -104,6 +108,7 @@ impl Editor {
             place_rot: Mat4::IDENTITY,
             cur_color: 4,
             catalogue: Vec::new(),
+            catalogue_no: 0,
             lib_entries: Vec::new(),
             custom_entries: Vec::new(),
             custom_names: HashSet::new(),
@@ -126,6 +131,7 @@ impl Editor {
             palette_folders: Vec::new(),
             remember: false,
             offscreen: None,
+            bundles_seen: 0,
             catalogue_job: None,
             block_index: None,
             split_table: None,
@@ -165,7 +171,7 @@ impl Editor {
     }
 
     /// Takes the headless library scan into the palette once it is done (`wait`: until it is).
-    /// The window scans on its own threads and never sets `catalogue_job`.
+    /// The window's first scan is on its own threads; later ones (a new bundle) come this way too.
     pub fn ensure_catalogue(&mut self, wait: bool) {
         if !self.catalogue_job.as_ref().is_some_and(|j| wait || j.is_finished()) {
             return;
@@ -173,10 +179,20 @@ impl Editor {
         let (lib, custom) = self.catalogue_job.take().unwrap().join().unwrap_or_default();
         self.lib_entries = lib;
         if let Some(list) = custom {
-            self.custom_names = list.iter().map(|e| e.0.clone()).collect();
-            self.custom_entries = list.into_iter().map(|(n, d, _)| (n, d, "Custom".to_string())).collect();
+            self.set_custom(list);
         }
         self.rebuild_catalogue();
+    }
+
+    /// Takes in the custom parts folder's list, by the names the parts are shown under.
+    pub fn set_custom(&mut self, list: Vec<Entry>) {
+        self.custom_names = list.iter().map(|e| e.0.clone()).collect();
+        let shown = |(n, d, _): Entry| {
+            let d = crate::ldraw::shown_name(&n, &d);
+            (n, d, "Custom".to_string())
+        };
+        self.custom_entries = list.into_iter().map(shown).collect();
+        self.custom_entries.sort_by(|a, b| a.1.cmp(&b.1));
     }
 }
 

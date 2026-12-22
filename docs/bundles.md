@@ -1,0 +1,192 @@
+# Bundles: `.brick` files
+
+A bundle is one file that adds a set of parts to BrickCraft, with what the parts' own files can't say: English
+names, sockets, colours, and the cables that go into those sockets. [BUNDLES.md](../BUNDLES.md) lists the ones there
+are.
+
+- [Install or remove one](#install-or-remove-one)
+- [Make one](#make-one)
+- [What is in it](#what-is-in-it)
+- [Publish it](#publish-it)
+- [Your own cables and sockets, without a bundle](#your-own-cables-and-sockets-without-a-bundle)
+
+## Install or remove one
+
+Any of these installs a bundle, or brings the one you have up to date:
+
+- Double-click the `.brick` file in File Explorer. BrickCraft sets itself up for these files the first time it starts.
+- Drop it on BrickCraft's window, or use *File > Open*.
+- *File > Import > Bundles of parts (.brick)…* also lists the bundles on GitHub, with an *Install* button each.
+- Ask an AI assistant that is connected to BrickCraft (its `bundles` tool).
+- In a terminal: `brickcraft --install-brick <file>`.
+
+The parts go into your custom parts folder (`%LOCALAPPDATA%\Stud.io\CustomParts`, unless you chose another in
+Settings), so BrickLink Studio has them too after a restart. The rest goes into `%APPDATA%\brickcraft\bundles\<id>`.
+If you already had a different file with the same name, yours is kept there, in `replaced`.
+
+*Remove* in the same window (or `brickcraft --remove-brick <id>`) takes away what came with the bundle and puts your
+own files back. A file you changed since stays. Parts and cables in a model you saved stay in that model; the cables
+only bend again when the bundle is there.
+
+Nothing in a bundle is run: it is only parts and text.
+
+## Make one
+
+1. Make a folder with a `bundle.json` and your parts in it, as [below](#what-is-in-it).
+2. *File > Import > Bundles of parts (.brick)… > Make a .brick file…* and choose the folder. The file is written
+   beside it. (Or `brickcraft --make-brick <folder> [file.brick]`, or ask an AI assistant.)
+3. Try it: install it, place its parts, then remove it.
+
+BrickCraft checks everything first and says what is wrong, and which files it left out because it has no use for them.
+
+## What is in it
+
+A `.brick` is an ordinary zip file with another ending:
+
+| In the bundle | What it is |
+|---|---|
+| `bundle.json` | Its name and version. The only file it must have |
+| `parts/*.dat` | The parts, as LDraw files (`parts/s/` for pieces of parts, `p/` for primitives) |
+| `connectivity/*.conn` | Studio's connection points, named like the part |
+| `collider/*.col` | Studio's collision boxes, named like the part |
+| `part-extras.txt` | English names, sockets and colours |
+| `flexible/*.json` | Kinds of cable or hose |
+| `flexible/*.dat` | The plugs of those cables |
+| `README.md`, `LICENSE`, other `.txt` and `.md` | Kept with it |
+
+Parts you export from the Brick Creator are in `%LOCALAPPDATA%\BrickCraft\CustomParts`, those from Studio's PartDesigner
+in `%LOCALAPPDATA%\Stud.io\CustomParts`, both already in these folders. Copy `.conn` files from there, not from inside an
+`.io` file: Stud.io uses another layout in a model, and stops responding when it finds that one in its folder.
+BrickCraft refuses a bundle that has one.
+
+Limits: 50,000 files, 256 MB for one file, 2 GB in all.
+
+### `bundle.json`
+
+```json
+{
+  "format": 1,
+  "id": "robot-lamps",
+  "name": "Robot lamps",
+  "version": "1.0.0",
+  "author": "You",
+  "about": "One line that says what is in it",
+  "page": "https://github.com/you/robot-lamps",
+  "brickcraft": "5.3.0"
+}
+```
+
+It needs `format` (always 1), `id`, `name` and `version`. The `id` has small letters, digits and `-` only, 40 at most.
+Never change it: installing a bundle replaces the one with the same `id`. `brickcraft` is the oldest version that can
+use the bundle.
+
+### `part-extras.txt`
+
+One line for each thing to say about a part. Lines that start with `#` are notes.
+
+```
+name <part> = <English name>
+conn <part> = <socket> x y z  ax ay az  [turn] [dot]
+conn <part> = <connection> x y z  ax ay az  [from to]
+color <part> = <LDraw colour>  x y z  x y z
+plug <name> = <socket>
+```
+
+`<part>` is the part's file name without `.dat`, or its description (the first line of the file, without the `0`).
+Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a millimetre, and y points down.
+
+- **`name`**: the name BrickCraft shows, and finds the part by. A part's own name in Chinese or another script follows
+  in brackets; one in Latin letters is replaced.
+- **`conn` with a socket**: a place where a cable plugs in. `x y z` is where, and `ax ay az` the way it opens, towards
+  the cable. The plug's top is at the part's top (at its -z side when the socket opens up or down); `turn` turns it by
+  quarter turns. `dot` moves the dot you click that far back into the part.
+- **`conn` with a connection**: `Stud`, `AntiStud`, `Pin`, `PinHole`, `Axle`, `AxleHole`, `Bar` or `Clip`, for a part
+  whose own files lack it. `from` and `to` say how far a pin, axle or hole runs along its direction.
+- **`color`**: gives a colour to the uncoloured faces inside a box, from its low corner to its high one.
+- **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
+  snaps into the part with the second.
+
+A socket's name has letters, digits, `-` and `_`, and starts with a letter. Any name works; cables ask for it by name.
+Use one of these when the same cable fits, and your part works with the cables that are already there:
+
+| Socket | What it is | Its place |
+|---|---|---|
+| `Ev3` | EV3 and NXT socket (built in) | The middle of its mouth |
+| `PoweredUpPort` | WeDo 2.0, SPIKE and Powered Up port (built in) | The middle of its mouth |
+| `PowerFunctionsPort` | 2 x 2 Power Functions port (built in) | Over its middle, as high as its plug's cable, pointing the way that leaves |
+| `PoweredUpWire`, `PowerFunctionsWire` | The end of a motor's or sensor's own wire (built in) | Where the wire ends, pointing on |
+| `Rj11` | RJ11 socket | The middle of its mouth |
+| `ThreePin` | 3 pins: ground, power, signal | 28 out from the foot of the middle pin |
+| `MotorPort` | 2-pin motor port | 26 out from between the feet of its pins |
+| `I2cPort`, `I2cPins` | 4-pin I2C header, and a module's pins that push into it | The spot in the header the pins' tips reach. The header points out, the pins to their tips |
+| `EdgeSlot`, `Edge` | micro:bit slot, and the edge that pushes into it | The same way: the spot the edge reaches |
+| `ServoWire`, `MotorWire` | A servo's or motor's own wires | Where they leave it, pointing away |
+
+The last six rows belong to the [Robotic bricks](https://github.com/ikaros-ch/robotic-bricks-bundle) bundle, which has
+their cables.
+
+### `flexible/<id>.json`
+
+A kind of cable or hose for the Flexible tool. The file's name is its `id`: small letters, digits and `-`.
+
+```json
+{
+  "name": "Lamp lead",
+  "hint": "Click a lamp (dot), then the battery (dot).",
+  "start": { "sockets": ["LampPort"], "plug": "lamp-plug.dat", "sticks_out": 12 },
+  "end": { "sockets": ["BatteryPort"] },
+  "wires": [0, 4],
+  "thickness": 3,
+  "pitch": 5
+}
+```
+
+| Field | What it says |
+|---|---|
+| `name` | Its name in the list. The only field it must have |
+| `hint` | What the tool asks for before the first click |
+| `wrong` | What it says when a click doesn't fit |
+| `also` | Other names an assistant may use for it |
+| `el` | Greek `name` and `hint` |
+| `start`, `end` | What each end goes into. Without `end`, both ends are alike. Without `start`, it goes between any two connectors and hangs loose |
+| `wires` | Its wires' colours from left to right: LDraw numbers, or `"0x2RRGGBB"` for any other. 16 is the colour it is placed in |
+| `thickness` | Of one wire |
+| `flat` | How many times as wide as it is thick (1 is round) |
+| `pitch` | From wire to wire at a plug |
+| `twist` | The length in which the wires go round each other once (0: they don't) |
+| `ribs` | `true` for a ribbed hose |
+
+For `start` and `end`: `sockets` are the names it fits, `plug` is a file beside this one (nothing for bare wires), and
+`sticks_out` is how far from the socket's place the wires begin. All sizes are in LDraw units.
+
+A plug's file is a small LDraw part. In it, `0 0 0` is the socket's place, x points right, y down and z out of the
+socket, towards the cable. It may use parts from the library. Colour 16 is the cable's colour.
+
+If two bundles have a cable with the same `id`, BrickCraft uses one of them. One of your own always wins.
+
+## Publish it
+
+1. Put the folder in a GitHub repository, and make a release with the `.brick` attached. Name the file `<id>.brick`.
+2. This address then always gives the newest version:
+   `https://github.com/<you>/<repository>/releases/latest/download/<id>.brick`
+3. BrickCraft's Bundles window shows the table in [BUNDLES.md](../BUNDLES.md). To get your bundle into it, open an issue
+   with that address.
+
+Only pack parts you may share, and say in its README where they come from.
+
+## Your own cables and sockets, without a bundle
+
+Choose *Build > Make > Flexible*, then *My own…*:
+
+1. **Sockets on parts:** type a name such as `LampPort`, press *Click a part to put it there*, and click the face of the
+   part. Every copy of that part then has the socket, in every model. The numbers move it, and *↻* turns the plug.
+2. **Cables and hoses > Make a new one…:** give it a name, colours and sizes. For *Between sockets*, type the socket's
+   name. To give it a plug, select any part in the model and press *Use the selected part as its plug*, then choose the
+   side the cable leaves from and how deep it goes in.
+3. *Save*. The cable is in the Flexible tool's list and chosen: click one socket, then the other.
+
+An AI assistant can do the same with the tools `cable_socket` and `flexible_kind`, for example: "Give the 2 x 4 brick a
+socket called LampPort on its front, and make a red and black lamp cable for it."
+
+They are kept in `%APPDATA%\brickcraft\bundles\mine`. To share them, copy `flexible` and `part-extras.txt` from there into
+your bundle's folder.

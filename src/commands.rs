@@ -60,6 +60,7 @@ pub const WINDOW_ONLY: &[(&str, &str)] = &[
     ("bc:ExportStl", "export"),
     ("bc:ExportPdf", "export"),
     ("bc:ImportExchange", "exchange_import"),
+    ("bc:Bundles", "bundles"),
     ("bc:ExportExchange", "exchange_export"),
     ("HandleRenderImage_Eyesight", "render_view"),
     ("HandleModelInfo", "model_info"),
@@ -125,6 +126,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("File/Import", "3D model (OBJ, STL) as bricks…", "HandleImport3DModel", "", Partial, "Studio's sculpture: same grid, walls, base, bricks, colours and steps; bricks are merged by BrickCraft's own rule"),
     c("File/Import", "Picture as mosaic…", "HandleImportMosaic", "", Partial, "Opens the Mosaic tool: flat mosaics from a picture"),
     c("File/Import", "Palettes and custom parts (.bcpack.json)…", "bc:ImportExchange", "", Done, "Palette folders of the same name are replaced"),
+    c("File/Import", "Bundles of parts (.brick)…", "bc:Bundles", "", Done, "Sets of parts with their sockets and cables: install, update, remove or make one"),
     c("File/Import", "LEGO set by number…", "HandleImportLEGOSet", "", Online, ""),
     c("File/Export As", "LDraw (.ldr, .mpd)…", "HandleExportAsLDraw", "", Done, ""),
     c("File/Export As", "LDD (.lxf)…", "HandleExportAsLxf", "", Done, "Writes LXFML the way Studio does; submodels are flattened"),
@@ -573,6 +575,7 @@ impl App {
             }
             "HandleAddSelectedBricksToFolder" => self.folder_prompt = Some(String::new()),
             "bc:SetPalette" => self.set_prompt = Some((String::new(), None)),
+            "bc:Bundles" => self.bundles.open = true,
             "HandleSetRecentWidget" => self.view.recent = !self.view.recent,
             "HandleExpandOrCollapseAllBuckets" => {
                 self.buckets_open = !self.buckets_open;

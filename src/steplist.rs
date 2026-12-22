@@ -93,7 +93,7 @@ impl App {
         save_settings(&s);
     }
 
-    fn swatch(&mut self, ui: &mut egui::Ui, code: u32, size: f32) -> egui::Response {
+    pub fn swatch(&mut self, ui: &mut egui::Ui, code: u32, size: f32) -> egui::Response {
         let (r, resp) = ui.allocate_exact_size(EVec2::splat(size), Sense::click());
         let col = self.lib.colours.get(code);
         ui.painter().rect_filled(r, 2.0, rgba(col));

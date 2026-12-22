@@ -1,0 +1,30 @@
+{
+  "name": "4-pin cable",
+  "hint": "Click a 4-pin I2C port (dot) on a board or a screen, then the one at the other end.",
+  "wrong": "A 4-pin cable runs between two I2C ports, such as a screen's pins and a board's header",
+  "also": [
+    "4-pin",
+    "4-pin cable",
+    "i2c"
+  ],
+  "el": {
+    "name": "Καλώδιο 4 ακίδων",
+    "hint": "Κάνε κλικ σε μια θύρα I2C 4 ακίδων (τελεία) σε πλακέτα ή οθόνη και μετά σε αυτή στην άλλη άκρη."
+  },
+  "start": {
+    "sockets": [
+      "I2cPins",
+      "I2cPort"
+    ],
+    "plug": "4-pin-plug.dat",
+    "sticks_out": 35
+  },
+  "wires": [
+    0,
+    4,
+    14,
+    15
+  ],
+  "thickness": 3.2,
+  "pitch": 6.35
+}

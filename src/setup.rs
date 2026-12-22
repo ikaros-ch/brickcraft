@@ -137,6 +137,59 @@ fn reg(args: &[&str]) -> Result<(), String> {
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
+/// A key's default value; None when there is none.
+fn reg_value(key: &str) -> Option<String> {
+    let mut c = Command::new("reg");
+    c.args(["query", key, "/ve"]);
+    let out = quiet(c).output().ok().filter(|o| o.status.success())?;
+    let v = String::from_utf8_lossy(&out.stdout).split_once("REG_SZ")?.1.trim().to_string();
+    // "(value not set)", in the language of this Windows.
+    (!v.is_empty() && !v.starts_with('(')).then_some(v)
+}
+
+/// Where Windows keeps what opens which files, for this person only.
+const CLASSES: &str = r"HKCU\Software\Classes";
+/// BrickCraft's name for bundles there.
+const BRICK: &str = "BrickCraft.brick";
+
+/// Makes Windows open `.brick` files in the BrickCraft at `exe`, unless another copy that is still
+/// there does already. A program that has them already keeps them; "Open with" then offers BrickCraft.
+fn open_brick_files(root: &str, exe: &Path) -> Result<(), String> {
+    let (kind, ext) = (format!(r"{root}\{BRICK}"), format!(r"{root}\.brick"));
+    let command = format!(r"{kind}\shell\open\command");
+    if reg_value(&command).and_then(|c| Some(Path::new(c.split('"').nth(1)?).is_file())) == Some(true) {
+        return Ok(());
+    }
+    let set = |key: &str, v: &str| reg(&["add", key, "/ve", "/t", "REG_SZ", "/d", v, "/f"]);
+    set(&kind, "Bundle of parts for BrickCraft")?;
+    set(&format!(r"{kind}\DefaultIcon"), &format!("\"{}\",0", exe.display()))?;
+    set(&command, &format!("\"{}\" \"%1\"", exe.display()))?;
+    reg(&["add", &format!(r"{ext}\OpenWithProgids"), "/v", BRICK, "/t", "REG_SZ", "/f"])?;
+    if reg_value(&ext).is_none_or(|v| v == BRICK) {
+        set(&ext, BRICK)?;
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHChangeNotify(event: i32, flags: u32, a: *const u8, b: *const u8);
+        }
+        // SHCNE_ASSOCCHANGED: Explorer shows the icon at once.
+        unsafe { SHChangeNotify(0x0800_0000, 0, std::ptr::null(), std::ptr::null()) };
+    }
+    Ok(())
+}
+
+/// At the start of the person's own BrickCraft, so a copy that was only updated opens them too.
+pub fn brick_files_at_start() {
+    std::thread::spawn(|| {
+        // Not a copy that was just built.
+        if let Some(exe) = std::env::current_exe().ok().filter(|e| !e.iter().any(|p| p == "target")) {
+            let _ = open_brick_files(CLASSES, &exe);
+        }
+    });
+}
+
 const SHORTCUTS_PS: &str = r#"$w = New-Object -ComObject WScript.Shell
 foreach ($d in @([Environment]::GetFolderPath('Programs')) + $(if ($env:BC_DESKTOP) { @([Environment]::GetFolderPath('Desktop')) } else { @() })) {
   $s = $w.CreateShortcut((Join-Path $d 'BrickCraft.lnk')); $s.TargetPath = $env:BC_EXE; $s.WorkingDirectory = $env:BC_DIR; $s.IconLocation = $env:BC_EXE; $s.Save()
@@ -198,6 +251,9 @@ pub fn install(plan: &Plan, say: &dyn Fn(String, Option<f32>)) -> Result<PathBuf
             reg(&["add", UNINSTALL_KEY, "/v", k, "/t", "REG_DWORD", "/d", "1", "/f"])?;
         }
     }
+    if plan.shortcuts {
+        open_brick_files(CLASSES, &exe)?;
+    }
     say("BrickCraft is installed.".into(), Some(1.0));
     Ok(exe)
 }
@@ -215,6 +271,11 @@ fn uninstall() -> i32 {
     let drop_lib = lib.as_ref().is_some_and(|l| ask(&format!("Also delete the parts library BrickCraft downloaded ({})?", l.display())));
     let _ = powershell(REMOVE_SHORTCUTS_PS, &[]);
     let _ = reg(&["delete", UNINSTALL_KEY, "/f"]);
+    let _ = reg(&["delete", &format!(r"{CLASSES}\{BRICK}"), "/f"]);
+    let _ = reg(&["delete", &format!(r"{CLASSES}\.brick\OpenWithProgids"), "/v", BRICK, "/f"]);
+    if reg_value(&format!(r"{CLASSES}\.brick")).as_deref() == Some(BRICK) {
+        let _ = reg(&["delete", &format!(r"{CLASSES}\.brick"), "/ve", "/f"]);
+    }
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     // This program is running: a separate shell removes it once it has closed.
@@ -475,5 +536,39 @@ mod tests {
         // Already there: nothing is downloaded.
         assert!(download_library(&lib, &|_, _| {}).is_ok());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn brick_files_open_in_the_copy_that_is_there() {
+        // A key of its own, not the one Windows looks in.
+        let root = format!(r"HKCU\Software\BrickCraft-test-{}", std::process::id());
+        let dir = std::env::temp_dir().join(format!("bc assoc {}", std::process::id()));
+        let copy = |n: &str| {
+            let e = dir.join(n).join("brickcraft.exe");
+            std::fs::create_dir_all(e.parent().unwrap()).and_then(|_| std::fs::write(&e, b"")).unwrap();
+            e
+        };
+        let (a, b, c) = (copy("a"), copy("b"), copy("c"));
+        let opens = |e: &Path| reg_value(&format!(r"{root}\{BRICK}\shell\open\command")) == Some(format!("\"{}\" \"%1\"", e.display()));
+        let ext = format!(r"{root}\.brick");
+        open_brick_files(&root, &a).unwrap();
+        let first = (opens(&a), reg_value(&ext));
+        open_brick_files(&root, &b).unwrap();
+        let second = opens(&a);
+        std::fs::remove_file(&a).unwrap();
+        open_brick_files(&root, &b).unwrap();
+        let third = opens(&b);
+        // Another program has them.
+        reg(&["add", &ext, "/ve", "/t", "REG_SZ", "/d", "Other.brick", "/f"]).unwrap();
+        std::fs::remove_file(&b).unwrap();
+        open_brick_files(&root, &c).unwrap();
+        let fourth = (opens(&c), reg_value(&ext));
+        reg(&["delete", &root, "/f"]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(first, (true, Some(BRICK.to_string())));
+        assert!(second, "a copy that is still there keeps them");
+        assert!(third, "one that is gone does not");
+        assert_eq!(fourth, (true, Some("Other.brick".to_string())));
     }
 }

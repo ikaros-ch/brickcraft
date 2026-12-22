@@ -116,7 +116,9 @@ pub fn tool_list() -> Vec<Value> {
         tool("remove_reference_image", "Remove a reference image (1-based index).", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (world LDU, where the part now stands, LDraw axes: y points down), axis, and length: how far a pin, axle or hole runs along its axis from the position ([from, to] in LDU; a gear can go anywhere along an axle). Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole, a micro:bit's Edge in a board's EdgeSlot, a module's I2cPins in an I2cPort).", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
-        tool("add_flexible", "Model > Flexible part: a cable, hose, string or rubber band bent between two connectors (indices from list_parts, connector numbers from list_connectors). A cable/hose/string leaves each end along its connector and sags with slack (0..1). A band loops round the two axles or pulleys (its size from the parts there). rj11 is a flat cable with plugs between two Rj11 sockets (the ELECFREAKS Nezha boards, TPBot and their sensors); servo is a servo's 3-wire cable from its ServoWire to a ThreePin port (S1-S4), motor a DC motor's 2-wire cable from its MotorWire to a MotorPort (M1-M4), 3pin a yellow, red and black cable between two ThreePin ports (a sensor's and a board's), 4pin a black, red, yellow and white I2C cable between I2cPins and an I2cPort (a screen's and a board's) or two I2cPins. LEGO's: ev3 between two Ev3 sockets (EV3 and NXT bricks, motors, sensors); powered up for WeDo 2.0 and SPIKE, from a motor's or sensor's PoweredUpWire to a PoweredUpPort on a hub; power functions from a PowerFunctionsWire to a PowerFunctionsPort (battery box, receiver, switch, or the plug of another such cable). These take the colour of the wire they start at (EV3: black) unless color is given. All cables with plugs bend again when a part they plug into moves. Returns the new part's index, its file name and its length in studs. Flexible parts are left out of the connection and collision checks.", json!({ "kind": { "type": "string", "enum": ["cable", "hose", "string", "band", "rj11", "servo", "motor", "3pin", "4pin", "ev3", "powered up", "power functions"] }, "from_index": { "type": "integer" }, "from_connector": { "type": "integer" }, "to_index": { "type": "integer" }, "to_connector": { "type": "integer" }, "slack": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["kind", "from_index", "from_connector", "to_index", "to_connector"]),
+        tool("add_flexible", "Model > Flexible part: a cable, hose, string or rubber band bent between two connectors (indices from list_parts, connector numbers from list_connectors). A cable/hose/string leaves each end along its connector and sags with slack (0..1). A band loops round the two axles or pulleys (its size from the parts there). LEGO's cables: ev3 between two Ev3 sockets (EV3 and NXT bricks, motors, sensors); powered up for WeDo 2.0 and SPIKE, from a motor's or sensor's PoweredUpWire to a PoweredUpPort on a hub; power functions from a PowerFunctionsWire to a PowerFunctionsPort (battery box, receiver, switch, or the plug of another such cable). These take the colour of the wire they start at (EV3: black) unless color is given. Other kinds come with bundles (the bundles tool; the robotic-bricks bundle has the ELECFREAKS ones: rj11, servo, motor, 3pin, 4pin) or are made with the flexible_kind tool, which also lists every kind there is and the sockets each goes to. All cables with plugs bend again when a part they plug into moves. Returns the new part's index, its file name and its length in studs. Flexible parts are left out of the connection and collision checks.", json!({ "kind": { "type": "string", "description": "cable, hose, string, band, ev3, powered up, power functions, or a kind of a bundle or your own" }, "from_index": { "type": "integer" }, "from_connector": { "type": "integer" }, "to_index": { "type": "integer" }, "to_connector": { "type": "integer" }, "slack": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["kind", "from_index", "from_connector", "to_index", "to_connector"]),
+        tool("flexible_kind", "Your own kinds of cable or hose for add_flexible. action list: every kind there is, with the sockets each end goes to. save: makes one, or changes the one with the same id (made from its name when not given). remove: takes one of your own away (id); cables already in models stay. start and end: { sockets: names of the sockets that end fits (see cable_socket; the start and end may differ, and without end both are alike), plug: a part's file name, or LDraw lines (x right, y down, z out of the socket, its place at 0 0 0; 16 is the cable's colour), or nothing for loose wires, and for a part: cable_side: the side the cable leaves it from (x, -x, y, -y, z, -z), depth: LDU of it inside the socket, turn: quarter turns about the cable, color; sticks_out: how far out of the socket the cable starts (worked out for a part) }. Without start it goes between any two connectors and hangs with slack. wires: LDraw colours from left to right (16: the colour it is placed in; \"0x2RRGGBB\" for any other). Sizes in LDU (1 mm is 2.5): thickness of a wire, pitch from wire to wire at a plug, twist: the length they go once round each other in; flat: times as wide as thick; ribs: ribbed like a hose.", json!({ "action": { "type": "string", "enum": ["list", "save", "remove"] }, "id": { "type": "string" }, "name": { "type": "string" }, "hint": { "type": "string", "description": "What the Flexible tool asks for first" }, "start": { "type": "object" }, "end": { "type": "object" }, "wires": { "type": "array", "items": { "type": ["integer", "string"] } }, "thickness": { "type": "number" }, "flat": { "type": "number" }, "pitch": { "type": "number" }, "twist": { "type": "number" }, "ribs": { "type": "boolean" } }), &["action"]),
+        tool("cable_socket", "Your own sockets on a part (its file name, any part of the library or your own): where a cable plugs in. Every copy of the part has them, also in other models. action list: all its sockets, and which are your own. add: name (letters, digits, - and _; your cable's start and end ask for it), the place x y z and the way it opens ax ay az in the part's own LDraw coordinates (LDU, y down), turn: quarter turns that bring the plug's top up. remove: your own with that name, or only the one at x y z.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove"] }, "part": { "type": "string" }, "name": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "ax": { "type": "number" }, "ay": { "type": "number" }, "az": { "type": "number" }, "turn": { "type": "number" } }), &["action", "part"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, the gears sharing an axle, and each train's driver and overall ratio.", json!({}), &[]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
@@ -145,6 +147,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("palette_parts", "One palette's tiles under Studio's headings: tab shapes (default; Studio's Shapes categories with sub categories) or bl (BrickLink categories). category limits it to one heading, search filters by name or number. Each tile: part, description, colour and quantity (set palettes), sub category. limit = tiles per heading (default 200).", json!({ "palette": { "type": "string" }, "tab": { "type": "string", "enum": ["shapes", "bl"] }, "category": { "type": "string" }, "search": { "type": "string" }, "limit": { "type": "integer" } }), &[]),
         tool("palette_folder_add", "Add parts (default: the selected ones) to a palette folder, made when new.", json!({ "folder": { "type": "string" }, "parts": { "type": "array", "items": { "type": "string" } } }), &["folder"]),
         tool("palette_folder_remove", "Remove a part from a palette folder, or the whole folder when no part is given.", json!({ "folder": { "type": "string" }, "part": { "type": "string" } }), &["folder"]),
+        tool("bundles", "File > Import > Bundles of parts: a .brick file adds a set of parts with their English names, sockets, colours and cables. action list: the installed bundles, and those that can be installed from BrickCraft's list on GitHub (their url). install: a .brick file on this computer (path), or one from the list or any GitHub release (url); installing again brings it up to date. remove: take an installed one away (id). make: a .brick file from a folder (path) laid out as docs/bundles.md says, into out or beside the folder.", json!({ "action": { "type": "string", "enum": ["list", "install", "remove", "make"] }, "path": { "type": "string" }, "url": { "type": "string" }, "id": { "type": "string" }, "out": { "type": "string" } }), &["action"]),
         tool("exchange_import", "File > Import > Palettes and custom parts: read a *.bcpack.json (format brickcraft-exchange). Each palette becomes a palette folder, replacing a folder of the same name (any case); each customPart is written to the custom parts folder so it can be placed.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("exchange_export", "File > Export As > Palettes and custom parts: write a *.bcpack.json with the named palette folders (default all) and custom part files (default all).", json!({ "path": { "type": "string" }, "palettes": { "type": "array", "items": { "type": "string" } }, "custom_parts": { "type": "array", "items": { "type": "string" } } }), &["path"]),
         tool("creator_new", "Brick Creator: start a new, empty part design.", json!({}), &[]),
@@ -597,7 +600,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ok(out)
         }
         "add_flexible" => {
-            let kind = crate::flex::FlexKind::parse(need(a, "kind")?).ok_or("kind is cable, hose, string, band, rj11, servo, motor, 3pin, 4pin, ev3, powered up (WeDo 2.0, SPIKE) or power functions")?;
+            let kind = crate::flex::FlexKind::parse(need(a, "kind")?)?;
             let n = |k: &str| a.get(k).and_then(Value::as_u64).map(|v| v as usize).ok_or(format!("{k} is required"));
             let (fi, fc, ti, tc) = (n("from_index")?, n("from_connector")?, n("to_index")?, n("to_connector")?);
             let ca = *part_conns(ed, fi)?.get(fc).ok_or("no such connector on the first part (see list_connectors)")?;
@@ -608,6 +611,46 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let name = ed.doc.part(line).map(|p| p.name.clone()).unwrap_or_default();
             let len = crate::flex::length(&crate::flex::centre_line(&spec), kind == crate::flex::FlexKind::Band) / 20.0;
             ok(json!({ "index": line, "part": name, "length_studs": (len * 10.0).round() / 10.0 }))
+        }
+        "flexible_kind" => match need(a, "action")? {
+            "list" => ok(json!({ "kinds": crate::flex::FlexKind::all().iter().map(|k| k.json()).collect::<Vec<_>>() })),
+            "save" => {
+                let id = ed.save_own_kind(a)?;
+                ok(json!({ "saved": id, "kind": crate::flex::FlexKind::parse(&id)?.json() }))
+            }
+            "remove" => {
+                ed.remove_own_kind(need(a, "id")?)?;
+                ok(json!({ "removed": a["id"] }))
+            }
+            other => Err(format!("unknown action {other}")),
+        },
+        "cable_socket" => {
+            let part = need(a, "part")?;
+            let mut own = ed.own_sockets(part);
+            let at = |k: [&str; 3]| Some(Vec3::new(num(a, k[0])?, num(a, k[1])?, num(a, k[2])?));
+            match need(a, "action")? {
+                "list" => {}
+                "add" => {
+                    let axis = at(["ax", "ay", "az"]).map(Vec3::normalize_or_zero).filter(|v| *v != Vec3::ZERO).ok_or("ax, ay and az (the way the socket opens) are required")?;
+                    own.push(crate::ownflex::Socket { name: need(a, "name")?.trim().into(), pos: at(["x", "y", "z"]).ok_or("x, y and z are required")?, axis, turn: num(a, "turn").unwrap_or(0.0), dot: 0.0 });
+                    ed.set_own_sockets(part, &own)?;
+                }
+                "remove" => {
+                    let (name, pos, n) = (need(a, "name")?, at(["x", "y", "z"]), own.len());
+                    own.retain(|s| s.name != name || pos.is_some_and(|p| p.distance(s.pos) > 0.5));
+                    if own.len() == n {
+                        return Err(format!("{part} has no socket of your own called {name} there"));
+                    }
+                    ed.set_own_sockets(part, &own)?;
+                }
+                other => return Err(format!("unknown action {other}")),
+            }
+            if ed.lib.read_file(&norm_name(part)).is_none() {
+                return Err(format!("there is no part called {part:?}"));
+            }
+            let mine = |c: &Conn| own.iter().any(|s| s.pos.distance(c.pos) < 0.01 && Some(s.name.as_str()) == c.kind.mark());
+            let all: Vec<Value> = ed.lib.part(&norm_name(part)).conns.iter().filter(|c| c.kind.mark().is_some()).map(|c| json!({ "name": c.kind.mark(), "pos": [c.pos.x, c.pos.y, c.pos.z], "axis": [c.axis.x, c.axis.y, c.axis.z], "turn": c.lo, "own": mine(c) })).collect();
+            ok(json!({ "part": part, "sockets": all }))
         }
         "gear_ratios" => {
             let r = ed.gear_report_now().clone();
@@ -902,6 +945,25 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             };
             let n = ed.add_to_folder(&folder, &parts)?;
             ok(json!({ "folder": folder, "added": n }))
+        }
+        "bundles" => {
+            let quiet = |_: String| {};
+            let said = match need(a, "action")? {
+                "list" => {
+                    let have: Vec<Value> = crate::bundle::installed().iter().map(|b| json!({ "id": b.info.id, "name": b.info.name, "version": b.info.version, "author": b.info.author, "about": b.info.about, "page": b.info.page, "parts": b.parts, "flexible_kinds": b.kinds })).collect();
+                    let more: Vec<Value> = crate::bundle::listed().iter().map(|b| json!({ "id": b.id, "name": b.name, "about": b.about, "url": b.url, "installed": have.iter().any(|h| h["id"] == b.id.as_str()) })).collect();
+                    return ok(json!({ "installed": have, "on_github": more }));
+                }
+                "install" => match text(a, "url") {
+                    Some(u) => crate::bundle::fetch(u, &quiet)?,
+                    None => crate::bundle::install(Path::new(need(a, "path")?), &quiet)?,
+                },
+                "remove" => crate::bundle::remove(need(a, "id")?)?,
+                "make" => crate::bundle::make(Path::new(need(a, "path")?), text(a, "out").map(Path::new), &quiet)?.1,
+                other => return Err(format!("unknown action {other}")),
+            };
+            ed.take_bundles();
+            ok(json!({ "result": said }))
         }
         "exchange_import" => ok(json!({ "result": ed.exchange_import(Path::new(need(a, "path")?))? })),
         "exchange_export" => {
@@ -2024,6 +2086,7 @@ mod tests {
         assert!(e.contains(&format!("are {line}")), "{e}");
         let hub = ("19071c01.dat".to_string(), "Electric Power Functions 2.0 Hub with Battery Box".to_string(), "Electric".to_string());
         assert!(crate::catalogue_match(&hub, "wedo hub") && crate::catalogue_match(&hub, "45301"));
+        assert!(crate::catalogue_match(&("mb.dat".into(), "BBC micro:bit".into(), "Custom".into()), "microbit"));
     }
 
     /// The in-window HTTP transport really speaks MCP: initialize and tools/list over TCP, on

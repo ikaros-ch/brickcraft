@@ -1,0 +1,31 @@
+{
+  "name": "Motor cable",
+  "hint": "Click the dot on the DC motor, then a motor port (dot) on the board, such as M1.",
+  "wrong": "A motor cable runs from a DC motor to a motor port, such as M1",
+  "also": [
+    "motor cable"
+  ],
+  "el": {
+    "name": "Καλώδιο κινητήρα",
+    "hint": "Κάνε κλικ στην τελεία του κινητήρα DC και μετά σε μια θύρα κινητήρα (τελεία) στην πλακέτα, όπως η M1."
+  },
+  "start": {
+    "sockets": [
+      "MotorWire"
+    ]
+  },
+  "end": {
+    "sockets": [
+      "MotorPort"
+    ],
+    "plug": "motor-plug.dat",
+    "sticks_out": 4
+  },
+  "wires": [
+    0,
+    4
+  ],
+  "thickness": 4,
+  "pitch": 6.35,
+  "twist": 500
+}

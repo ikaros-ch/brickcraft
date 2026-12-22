@@ -7,6 +7,7 @@
 mod b64;
 mod builtin;
 mod cartoon;
+mod bundle;
 mod chat;
 mod clutch;
 mod colorcheck;
@@ -25,6 +26,7 @@ mod lxf;
 mod meshsimplify;
 mod mcp;
 mod measure;
+mod ownflex;
 mod pagedesign;
 mod palette;
 mod partpic;
@@ -126,6 +128,10 @@ pub struct App {
     show_debug: bool,
     /// Help > Check for Updates.
     pub upd: update::UpdateUi,
+    /// File > Bundles.
+    pub bundles: bundle::BundleUi,
+    /// Flexible tool > My own: cables, hoses and sockets the person makes.
+    pub own: ownflex::OwnUi,
     pub rb: ribbon::State,
     /// File > Render Image, Photo Realistic.
     pub photo: pathtrace::PhotoUi,
@@ -219,7 +225,8 @@ pub fn catalogue_match(e: &Entry, q: &str) -> bool {
     }
     let q = words.join(" ");
     let hay = format!("{} {} {}", e.0, e.1, e.2).to_lowercase();
-    let squeezed: String = hay.chars().filter(|c| !c.is_whitespace()).collect();
+    // "2x4" finds 2 x 4, and "microbit" the micro:bit.
+    let squeezed: String = hay.chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
     q.split_whitespace().all(|w| hay.contains(&w.to_lowercase()) || squeezed.contains(&w.to_lowercase()))
 }
 
@@ -255,6 +262,11 @@ pub type Entry = (String, String, String);
 /// runs use it so they never touch the person's own).
 pub fn data_dir() -> Option<PathBuf> {
     std::env::var_os("BRICKCRAFT_DATA_DIR").map(PathBuf::from)
+}
+
+/// Whether it is a bundle of parts (`bundle.rs`) and not a model.
+fn is_brick(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("brick"))
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -398,6 +410,7 @@ impl App {
         // real sessions only; automated checks (screenshot, self-test) never look in them.
         let allow_pc = shot.is_none() && selftest.is_none();
         let welcome_now = allow_pc && !mcp && file.is_none() && welcome::on_start();
+        let brick = file.clone().filter(|f| is_brick(f));
         let root = find_ldraw_dir(configured.as_deref(), allow_pc);
         let custom_root = find_custom_parts_dir(configured_custom.as_deref(), allow_pc);
         let mut scans = Vec::new();
@@ -436,6 +449,8 @@ impl App {
             show_about: false,
             show_debug: false,
             upd: Default::default(),
+            bundles: Default::default(),
+            own: Default::default(),
             rb: Default::default(),
             photo: Default::default(),
             sculpt_dlg: None,
@@ -476,11 +491,12 @@ impl App {
             }
         }
         match file {
-            Some(f) => app.open(&f),
+            Some(f) if !is_brick(&f) => app.open(&f),
             // Screenshots and the self-test keep the small house they were made against.
-            None if allow_pc => app.load_example(),
-            None => app.load_demo(),
+            _ if allow_pc => app.load_example(),
+            _ => app.load_demo(),
         }
+        app.bundles.wanted = brick;
         if app.lib.root.is_none() {
             app.status = "No parts library found: using the built-in starter parts. Choose one in Settings (the gear at the top).".into();
         }
@@ -506,6 +522,11 @@ impl App {
     // ------------------------------------------------------------ files
 
     pub fn open(&mut self, path: &Path) {
+        // A bundle of parts is installed, by the next frame; the model stays.
+        if is_brick(path) {
+            self.bundles.wanted = Some(path.to_path_buf());
+            return;
+        }
         match self.load_file(path) {
             Ok(()) => {
                 self.remember_recent(path);
@@ -543,6 +564,7 @@ impl App {
             .add_filter("Models", &["io", "ldr", "mpd", "dat", "lxf", "lxfml", "mo"])
             .add_filter("BrickCraft model (.io)", &["io"])
             .add_filter("LDraw model", &["ldr", "mpd", "dat"])
+            .add_filter("BrickCraft bundle", &["brick"])
             .pick_file()
         {
             self.open(&p);
@@ -714,6 +736,9 @@ impl App {
                             ConnKind::Hinge | ConnKind::Joint(..) => Color32::from_rgb(240, 120, 40),
                         };
                         painter.circle_filled(sp, 3.5, col);
+                        if let Some(name) = c.kind.mark().filter(|_| self.tools.all_sockets) {
+                            painter.text(sp + EVec2::new(6.0, -4.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(12.0), ui.visuals().strong_text_color());
+                        }
                         if first.is_some_and(|f| f.distance(c.pos) < 0.01) {
                             painter.circle_stroke(sp, 8.0, egui::Stroke::new(2.0, Color32::WHITE));
                         }
@@ -931,9 +956,9 @@ impl App {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(320));
         }
         let q = self.pal.applied.to_lowercase();
-        let key = format!("{}|{}|{}|{}|{q}", self.pal.name, self.pal.bl, self.catalogue.len(), self.palette_folders.iter().map(|f| f.1.len() + 1).sum::<usize>());
+        let key = format!("{}|{}|{}|{}|{q}", self.pal.name, self.pal.bl, self.catalogue_no, self.palette_folders.iter().map(|f| f.1.len() + 1).sum::<usize>());
         if self.pal.cache.as_ref().is_none_or(|c| c.0 != key) {
-            let base_key = format!("{}|{}|{}", self.pal.name, self.catalogue.len(), self.palette_folders.iter().map(|f| f.1.len() + 1).sum::<usize>());
+            let base_key = format!("{}|{}|{}", self.pal.name, self.catalogue_no, self.palette_folders.iter().map(|f| f.1.len() + 1).sum::<usize>());
             if self.pal.base.as_ref().is_none_or(|b| b.0 != base_key) {
                 let all = self.ed.palette_items(&self.pal.name).unwrap_or_default();
                 self.pal.base = Some((base_key, Arc::new(all)));
@@ -1408,8 +1433,7 @@ impl eframe::App for App {
         });
         for (list, custom) in got {
             if custom {
-                self.custom_names = list.iter().map(|e| e.0.clone()).collect();
-                self.custom_entries = list.into_iter().map(|(n, d, _)| (n, d, "Custom".to_string())).collect();
+                self.set_custom(list);
             } else {
                 self.lib_entries = list;
             }
@@ -1569,6 +1593,9 @@ impl eframe::App for App {
         self.designer_window(&ctx);
         self.prefs_windows(&ctx);
         self.update_window(&ctx);
+        self.bundle_changes(&ctx);
+        self.bundle_window(&ctx);
+        self.own_window(&ctx);
         self.render_window(&ctx);
         self.photo_window(&ctx);
         self.mcp_window(&ctx);
@@ -1584,7 +1611,8 @@ impl eframe::App for App {
         }
         if let Some(path) = self.shot.clone() {
             ctx.request_repaint();
-            if self.frames >= 120 && !self.shot_sent {
+            let clicks = std::env::var("BRICKCRAFT_SHOT_CLICKS").map_or(0, |s| s.split(';').count() as u64);
+            if self.frames >= 120.max(40 + 20 * clicks) && !self.shot_sent {
                 self.shot_sent = true;
                 let slot = self.shot_img.clone();
                 let c2 = ctx.clone();
@@ -1940,6 +1968,7 @@ impl crate::editor::Editor {
             }
         }
         self.catalogue = all;
+        self.catalogue_no += 1;
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for e in &self.catalogue {
             *counts.entry(e.2.clone()).or_default() += 1;
@@ -2643,7 +2672,8 @@ pub fn clipboard_events(ctx: &egui::Context) -> (bool, bool, bool) {
 
 const HELP: &str = "BrickCraft {v}: build brick models and their building instructions.
 
-Usage: brickcraft [model.io | .ldr | .mpd]       open the program (with a model)
+Usage: brickcraft [model.io | .ldr | .mpd | parts.brick]   open the program (with a model,
+                                                 or adding a bundle of parts)
 
 AI assistants (MCP):
   --mcp                 MCP server on stdin/stdout, one JSON-RPC message per line, no window
@@ -2657,6 +2687,11 @@ Checks:
   --roundtrip <file>... open, save to a temporary copy, reopen and compare
   --test-connections    snap every kind of connection pair and check it
   --self-test <report.json>   click through the program and write a report
+
+Bundles of parts (.brick files; see docs/bundles.md):
+  --install-brick <file.brick>     add a bundle's parts, sockets and cables
+  --remove-brick <id>              take a bundle away again
+  --make-brick <folder> [file.brick]   make a bundle from a folder
 
 Other:
   --screenshot <out.png> [model]   save a picture of the window and exit
@@ -2777,6 +2812,23 @@ fn main() -> eframe::Result {
         roundtrip::compare_collisions(&files, &mut lib);
         std::process::exit(0);
     }
+    // `--install-brick <file>`, `--remove-brick <id>`, `--make-brick <folder> [file.brick]`.
+    if let Some(k) = args.iter().position(|a| ["--install-brick", "--remove-brick", "--make-brick"].contains(&a.as_str())) {
+        let at = args.get(k + 1).map(String::as_str).unwrap_or("");
+        let r = match args[k].as_str() {
+            "--install-brick" => bundle::install(Path::new(at), &|_| {}),
+            "--remove-brick" => bundle::remove(at),
+            _ => bundle::make(Path::new(at), args.get(k + 2).map(Path::new), &|_| {}).map(|m| m.1),
+        };
+        match r {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        std::process::exit(0);
+    }
     // `--check <model>...`: print connectivity / collision warnings headlessly.
     if let Some(k) = args.iter().position(|a| a == "--check") {
         let mut lib = Library::new(find_ldraw_dir(load_settings().get("ldraw").and_then(|v| v.as_str()).map(Path::new), true));
@@ -2847,6 +2899,7 @@ fn main() -> eframe::Result {
             }
             if app.shot.is_none() && app.selftest.is_none() && !mcp_mode && data_dir().is_none() {
                 app.startup_update_check();
+                setup::brick_files_at_start();
             }
             if start_validator {
                 app.steplist.validator_tab = true;

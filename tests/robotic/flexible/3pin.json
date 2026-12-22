@@ -1,0 +1,28 @@
+{
+  "name": "3-pin cable",
+  "hint": "Click a 3-pin port (dot) on a board or a sensor, then the one at the other end.",
+  "wrong": "A 3-pin cable runs between two 3-pin ports, such as a sensor's and a board's",
+  "also": [
+    "3-pin",
+    "3-pin cable"
+  ],
+  "el": {
+    "name": "Καλώδιο 3 ακίδων",
+    "hint": "Κάνε κλικ σε μια θύρα 3 ακίδων (τελεία) σε πλακέτα ή αισθητήρα και μετά σε αυτή στην άλλη άκρη."
+  },
+  "start": {
+    "sockets": [
+      "ThreePin",
+      "ServoPort"
+    ],
+    "plug": "3-pin-plug.dat",
+    "sticks_out": 7
+  },
+  "wires": [
+    0,
+    4,
+    14
+  ],
+  "thickness": 3.2,
+  "pitch": 6.35
+}

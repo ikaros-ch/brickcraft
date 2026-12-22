@@ -63,7 +63,7 @@ fn quiet(mut c: Command) -> Command {
     c
 }
 
-fn run(c: Command) -> Result<Vec<u8>, String> {
+pub fn run(c: Command) -> Result<Vec<u8>, String> {
     let mut c = quiet(c);
     let out = c.output().map_err(|e| e.to_string())?;
     if out.status.success() {

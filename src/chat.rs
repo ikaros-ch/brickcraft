@@ -911,7 +911,7 @@ impl Chat {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
         // Pictures dropped on the window.
-        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
+        for f in ctx.input(|i| i.raw.dropped_files.clone()).into_iter().filter(|f| !crate::is_brick(f.path())) {
             match f.bytes() {
                 Ok(b) => self.add_picture(ctx, &b, f.path().file_name().and_then(|n| n.to_str()).unwrap_or("picture")),
                 Err(e) => self.push(Who::Err, e),

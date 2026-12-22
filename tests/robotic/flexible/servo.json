@@ -1,0 +1,32 @@
+{
+  "name": "Servo cable",
+  "hint": "Click the dot on the servo, then a servo port (dot) on the board, such as S1.",
+  "wrong": "A servo cable runs from a servo to a 3-pin port, such as S1",
+  "also": [
+    "servo cable"
+  ],
+  "el": {
+    "name": "Καλώδιο σέρβο",
+    "hint": "Κάνε κλικ στην τελεία του σέρβο και μετά σε μια θύρα σέρβο (τελεία) στην πλακέτα, όπως η S1."
+  },
+  "start": {
+    "sockets": [
+      "ServoWire"
+    ]
+  },
+  "end": {
+    "sockets": [
+      "ThreePin",
+      "ServoPort"
+    ],
+    "plug": "3-pin-plug.dat",
+    "sticks_out": 7
+  },
+  "wires": [
+    308,
+    4,
+    191
+  ],
+  "thickness": 3.2,
+  "pitch": 6.35
+}

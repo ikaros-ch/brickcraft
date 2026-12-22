@@ -1,0 +1,24 @@
+{
+  "name": "RJ11 cable",
+  "hint": "Click an RJ11 socket (dot) on a board or a sensor, then the one at the other end.",
+  "wrong": "An RJ11 cable runs between two RJ11 sockets",
+  "also": [
+    "rj11 cable"
+  ],
+  "el": {
+    "name": "Καλώδιο RJ11",
+    "hint": "Κάνε κλικ σε μια υποδοχή RJ11 (τελεία) σε πλακέτα ή αισθητήρα και μετά σε αυτή στην άλλη άκρη."
+  },
+  "start": {
+    "sockets": [
+      "Rj11"
+    ],
+    "plug": "rj11-plug.dat",
+    "sticks_out": 8
+  },
+  "wires": [
+    16
+  ],
+  "thickness": 6,
+  "flat": 2
+}

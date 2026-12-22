@@ -18,6 +18,14 @@ fn index(p: &Value) -> u64 {
     p["index"].as_u64().unwrap()
 }
 
+/// Installs the bundle the RJ11 cable comes in, without its parts (they are not in this repository).
+fn install_bundle(c: &mut Client) {
+    let brick = c.dir.join("robotic-bricks.brick");
+    c.call("bundles", json!({ "action": "make", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/tests/robotic"), "out": brick }));
+    let said = c.call("bundles", json!({ "action": "install", "path": brick }));
+    assert!(said["result"].as_str().unwrap().contains("RJ11 cable"), "{said}");
+}
+
 /// The FILE blocks of a saved model that hold a flexible part.
 fn flex_blocks(p: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(p).unwrap();
@@ -29,9 +37,15 @@ fn saved_and_opened_elsewhere(ext: &str) {
     let folder = home.join("CustomParts").join("parts");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("bctest-module.dat"), MODULE).unwrap();
+    let studio = home.join("Stud.io/CustomParts/parts");
+    std::fs::create_dir_all(&studio).unwrap();
+    std::fs::write(studio.join("bctest-board.dat"), "0 哪吒扩展板V1\n4 16 -70 0 -100 70 0 -100 70 0 100 -70 0 100\n").unwrap();
     let file = home.join(format!("cables.{ext}"));
 
     let mut c = start(&home);
+    install_bundle(&mut c);
+    let found = c.call("search_palette", json!({ "query": "Nezha Expansion" }));
+    assert_eq!(found["parts"][0]["part"], "bctest-board.dat", "found by the English name the bundle has: {found}");
     c.call("new_model", json!({}));
     for x in [0, 300] {
         c.call("place_part", json!({ "part": "bctest-module.dat", "x": x, "y": 0, "z": 0, "units": "ldu" }));
@@ -62,7 +76,9 @@ fn saved_and_opened_elsewhere(ext: &str) {
     c.call("save_model", json!({ "path": again }));
     assert!(std::fs::read(&again).unwrap() == std::fs::read(&file).unwrap(), "an unedited save changed the file");
 
-    // The cable still follows the module it is plugged into; the hose stays as it was.
+    // Without the bundle the cable was still there. With it, the cable follows the module it is
+    // plugged into, also in the model that was open already; the hose stays as it was.
+    install_bundle(&mut c);
     let flex = |v: &[Value], what: &str| v.iter().find(|p| p["description"].as_str().unwrap().starts_with(what)).unwrap()["part"].as_str().unwrap().to_string();
     c.call("select", json!({ "indices": [index(&back[1])] }));
     c.call("move_selection", json!({ "dx": 100, "dy": 0, "dz": 60, "units": "ldu" }));
@@ -85,6 +101,42 @@ fn saved_and_opened_elsewhere(ext: &str) {
     for d in [home, away] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// An assistant makes a kind of cable and its sockets, uses it, and takes both away again.
+#[test]
+fn a_cable_of_ones_own_between_two_bricks() {
+    let dir = data_dir("own-cable");
+    let mut c = start(&dir);
+    let plug = json!({ "sockets": ["LampPort"], "plug": "3005.dat", "cable_side": "-x", "depth": 5, "color": 4 });
+    let saved = c.call("flexible_kind", json!({ "action": "save", "name": "Lamp lead", "start": plug, "wires": [0, 16], "thickness": 3 }));
+    assert_eq!((&saved["saved"], &saved["kind"]["start"]["sticks_out"]), (&json!("lamp-lead"), &json!(15.0)), "{saved}");
+    let socket = json!({ "action": "add", "part": "3001.dat", "name": "LampPort", "x": 0, "y": 12, "z": -20, "ax": 0, "ay": 0, "az": -1 });
+    let there = c.call("cable_socket", socket);
+    assert_eq!(there["sockets"], json!([{ "name": "LampPort", "pos": [0.0, 12.0, -20.0], "axis": [0.0, 0.0, -1.0], "turn": 0.0, "own": true }]));
+
+    c.call("new_model", json!({}));
+    for x in [0, 300] {
+        c.call("place_part", json!({ "part": "3001.dat", "x": x, "y": 0, "z": 0, "units": "ldu" }));
+    }
+    let port = |c: &mut Client, i: u64| {
+        let rows = c.call("list_connectors", json!({ "index": i }))["connectors"].as_array().unwrap().clone();
+        rows.iter().find(|r| r["kind"] == "LampPort").map(|r| r["connector"].as_u64().unwrap())
+    };
+    let at: Vec<u64> = parts(&mut c).iter().map(index).collect();
+    let (from, to) = (port(&mut c, at[0]).unwrap(), port(&mut c, at[1]).unwrap());
+    c.call("add_flexible", json!({ "kind": "lamp-lead", "from_index": at[0], "from_connector": from, "to_index": at[1], "to_connector": to, "color": 14 }));
+    let made = parts(&mut c);
+    assert!(made.iter().any(|p| p["description"].as_str().unwrap().starts_with("Flexible Lamp lead")), "{made:?}");
+
+    c.call("cable_socket", json!({ "action": "remove", "part": "3001.dat", "name": "LampPort" }));
+    c.call("flexible_kind", json!({ "action": "remove", "id": "lamp-lead" }));
+    let kinds = c.call("flexible_kind", json!({ "action": "list" }));
+    assert!(kinds["kinds"].as_array().unwrap().iter().all(|k| k["id"] != "lamp-lead"));
+    assert!(port(&mut c, at[0]).is_none(), "the socket is gone");
+    assert_eq!(parts(&mut c), made, "the cable in the model stays");
+    drop(c);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

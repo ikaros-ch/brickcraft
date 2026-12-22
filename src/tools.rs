@@ -172,6 +172,8 @@ pub struct Tools {
     pub flex_kind: crate::flex::FlexKind,
     pub flex_slack: f32,
     pub flex_first: Option<(usize, Conn)>,
+    /// The Flexible tool shows every socket, with its name: the window of one's own sockets is open.
+    pub all_sockets: bool,
     pub render_bg: RenderBg,
     pub render_scale: u32,
     pub unstable: Option<HashSet<usize>>,
@@ -217,6 +219,7 @@ impl Default for Tools {
             flex_kind: crate::flex::FlexKind::Cable,
             flex_slack: 0.25,
             flex_first: None,
+            all_sockets: false,
             render_bg: RenderBg::White,
             render_scale: 2,
             unstable: None,
@@ -558,9 +561,9 @@ impl App {
             }
             Tool::Flex => {
                 ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("flex-kind").selected_text(crate::i18n::t(self.tools.flex_kind.label())).height(440.0).show_ui(ui, |ui| {
-                        for k in crate::flex::FlexKind::ALL {
-                            ui.selectable_value(&mut self.tools.flex_kind, k, crate::i18n::t(k.label()));
+                    egui::ComboBox::from_id_salt("flex-kind").selected_text(self.tools.flex_kind.shown()).height(440.0).show_ui(ui, |ui| {
+                        for k in crate::flex::FlexKind::all() {
+                            ui.selectable_value(&mut self.tools.flex_kind, k, k.shown());
                         }
                     });
                     if self.tools.flex_kind != crate::flex::FlexKind::Band {
@@ -572,6 +575,9 @@ impl App {
                     });
                     if self.tools.flex_first.is_some() && ui.button(crate::i18n::t("Cancel")).clicked() {
                         self.tools.flex_first = None;
+                    }
+                    if ui.button(crate::i18n::t("My own…")).on_hover_text(crate::i18n::t("Make your own cables and hoses, and put sockets for them on parts")).clicked() {
+                        self.own.open = true;
                     }
                 });
             }
@@ -764,6 +770,7 @@ impl App {
                     Tool::Connect => {
                         self.connect_click(p);
                     }
+                    Tool::Flex if self.own.picking => self.own_socket_click(p),
                     Tool::Flex => {
                         self.flex_click(p);
                     }
@@ -1236,11 +1243,12 @@ impl crate::editor::Editor {
     /// Connectors of every visible part, in world space, with their line (only the
     /// ones it fits while running a cable with plugs).
     pub fn visible_connectors(&mut self) -> Vec<(usize, Conn)> {
-        let ends = if self.tools.tool == Tool::Flex { self.tools.flex_kind.ends() } else { None };
+        let all = self.tools.all_sockets;
+        let cable = Some(self.tools.flex_kind).filter(|k| self.tools.tool == Tool::Flex && (all || k.plugged()));
         let mut out = Vec::new();
         for i in self.visible_instances() {
             for c in world_conns(&mut self.lib, &i) {
-                if ends.is_some_and(|(a, b)| !c.kind.mark().is_some_and(|w| w == a || w == b)) {
+                if cable.is_some_and(|k| !c.kind.mark().is_some_and(|w| all || k.takes(w))) {
                     continue;
                 }
                 out.push((i.line, c));
@@ -1342,7 +1350,7 @@ impl crate::editor::Editor {
         let (name, bytes, len) = crate::flex::part_file(spec);
         self.lib.custom.insert(name.clone(), bytes);
         let line = self.add_part(&name, Mat4::from_translation(spec.a), color);
-        self.status = format!("Added: {}, {:.1} studs ({:.0} cm) long", crate::i18n::t(spec.kind.label()), len, len * 0.8);
+        self.status = format!("Added: {}, {:.1} studs ({:.0} cm) long", spec.kind.shown(), len, len * 0.8);
         line
     }
 

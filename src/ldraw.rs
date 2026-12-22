@@ -507,21 +507,23 @@ impl ConnKind {
     /// The `!BC_CONN` name of a place a cable plugs into or leaves from. These never join each
     /// other; a flexible cable runs between them.
     pub fn wire_end(self) -> Option<&'static str> {
-        WIRE_ENDS.iter().find(|(_, t)| self == ConnKind::Joint(*t, 0)).map(|w| w.0)
+        self.mark_of().filter(|m| m.1.is_none()).map(|m| m.0)
     }
 
     /// The `!BC_CONN` name of a connection Studio doesn't have: a cable's end, a plug or its socket.
     pub fn mark(self) -> Option<&'static str> {
-        self.wire_end().or_else(|| PLUGS.iter().find_map(|(plug, socket, t)| match self {
-            ConnKind::Joint(u, 0) if u == *t => Some(*plug),
-            ConnKind::Joint(u, 1) if u == *t => Some(*socket),
-            _ => None,
-        }))
+        let (name, socket) = self.mark_of()?;
+        if matches!(self, ConnKind::Joint(_, 0)) { Some(name) } else { socket }
     }
 
     /// A plug or socket that goes together one way round only (`flex::plug_turn`).
     pub fn keyed(self) -> bool {
-        self.mark().is_some() && self.wire_end().is_none()
+        self.mark_of().is_some_and(|m| m.1.is_some())
+    }
+
+    fn mark_of(self) -> Option<Mark> {
+        let ConnKind::Joint(t, _) = self else { return None };
+        MARKS.read().unwrap().get(usize::try_from(t - FIRST_MARK).ok()?).copied()
     }
 
     pub fn mates(self, other: ConnKind) -> bool {
@@ -535,6 +537,12 @@ impl ConnKind {
     }
 }
 
+/// Whether a connectivity file has the newer layout, which Studio reads inside an .io only: it starts
+/// with a 32-bit type that no older record type has.
+pub fn conns_for_io(b: &[u8]) -> bool {
+    b.len() >= 8 && !matches!(i16::from_le_bytes([b[0], b[1]]), 0..=4 | 6 | 8)
+}
+
 /// Connections from Studio's own connectivity file (its older binary layout, which most of its
 /// library uses): per record a 16-bit type and subtype, a 3 x 4 transform as 12 floats (columns,
 /// then position; LDraw units and axes), then the type's data. Type 3 is a stud grid and 2 a
@@ -542,9 +550,7 @@ impl ConnKind {
 /// (subtype 2 pin hole, 3 pin, 6 axle hole, 7 axle, 12 clip, 13 bar; its length is a float at
 /// byte 2 of 8). Types 1, 4, 6 and 8 are paired joints (`ConnKind::Joint`); others are skipped.
 pub fn studio_conns(b: &[u8]) -> Vec<Conn> {
-    // The newer layout (custom parts made with recent Studio versions) starts with a 32-bit type
-    // that no older record type has.
-    if b.len() >= 8 && !matches!(i16::from_le_bytes([b[0], b[1]]), 0..=4 | 6 | 8) {
+    if conns_for_io(b) {
         return studio_conns_v1(b);
     }
     let size = |t: i16| -> Option<Option<usize>> {
@@ -797,15 +803,53 @@ pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
 /// names overlap: `axlehol8.dat` ("Technic Axle Perimeter") is the body of an axle.
 // ponytail: a few parts (e.g. bricks with an axle hole) use the axle perimeter shape for a
 // hole and get read as an axle; tell them apart by surrounding geometry if that matters.
-/// A plug, the socket it pushes into and their joint type (not one of Studio's): a board's edge
-/// connector (its gold fingers) and slot, a module's four I2C pins and a board's I2C header.
-const PLUGS: [(&str, &str, i16); 2] = [("Edge", "EdgeSlot", 77), ("I2cPins", "I2cPort", 83)];
-/// Where cables plug in or start, with their joint types (not Studio's; only side 0 exists).
-const WIRE_ENDS: [(&str, i16); 10] = [("Rj11", 78), ("ServoWire", 79), ("ThreePin", 80), ("MotorWire", 81), ("MotorPort", 82),
-    // LEGO's: MINDSTORMS EV3 and NXT, Powered Up (WeDo 2.0, SPIKE) and Power Functions.
-    ("Ev3", 90), ("PoweredUpWire", 91), ("PoweredUpPort", 92), ("PowerFunctionsWire", 93), ("PowerFunctionsPort", 94)];
+/// A connection of BrickCraft's own: where a cable plugs in or starts (a name alone), or a plug and
+/// the socket it pushes into.
+type Mark = (&'static str, Option<&'static str>);
 
-/// English names, extra connections and colours for custom parts, by description (assets/part-extras.txt).
+/// They come from part files, the extras below and bundles, by any name. Each gets a joint type of
+/// its own as it turns up, far above Studio's.
+static MARKS: std::sync::RwLock<Vec<Mark>> = std::sync::RwLock::new(Vec::new());
+const FIRST_MARK: i16 = 1000;
+
+/// Whether `n` can name a connection of BrickCraft's own.
+pub fn mark_name(n: &str) -> bool {
+    let known = ["Stud", "AntiStud", "Pin", "PinHole", "Axle", "AxleHole", "Bar", "Clip", "Hinge", "Joint"].contains(&n);
+    !known && n.len() <= 40 && n.starts_with(|c: char| c.is_ascii_alphabetic()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn mark_joint(name: &str) -> Option<ConnKind> {
+    let find = |v: &[Mark]| v.iter().enumerate().find_map(|(i, m)| {
+        let side = if m.0 == name { 0 } else if m.1 == Some(name) { 1 } else { return None };
+        Some(ConnKind::Joint(FIRST_MARK + i as i16, side))
+    });
+    let known = find(&MARKS.read().unwrap());
+    if known.is_some() || !mark_name(name) {
+        return known;
+    }
+    let mut v = MARKS.write().unwrap();
+    find(&v).or_else(|| (v.len() < 20_000).then(|| {
+        v.push((name.to_string().leak(), None));
+        ConnKind::Joint(FIRST_MARK + v.len() as i16 - 1, 0)
+    }))
+}
+
+/// Makes `plug` push into `socket`, one way round only.
+fn pair_marks(plug: &str, socket: &str) {
+    let mut v = MARKS.write().unwrap();
+    if !mark_name(plug) || !mark_name(socket) || plug == socket || v.iter().any(|m| *m == (plug, Some(socket))) {
+        return;
+    }
+    // What they were before (each alone, in a part read before this line) is no more.
+    for m in v.iter_mut().filter(|m| [Some(m.0), m.1].iter().flatten().any(|n| *n == plug || *n == socket)) {
+        *m = ("", None);
+    }
+    v.push((plug.to_string().leak(), Some(socket.to_string().leak())));
+}
+
+/// English names, extra connections and colours for custom parts, by description or file name:
+/// BrickCraft's own (assets/part-extras.txt), then each bundle's and the person's.
+#[derive(Default)]
 pub struct PartExtra {
     pub name: Option<String>,
     pub conns: Vec<String>,
@@ -813,33 +857,83 @@ pub struct PartExtra {
     pub colors: Vec<(u32, Vec3, Vec3)>,
 }
 
-pub fn part_extras() -> &'static HashMap<String, PartExtra> {
-    static EXTRAS: std::sync::OnceLock<HashMap<String, PartExtra>> = std::sync::OnceLock::new();
-    EXTRAS.get_or_init(|| {
-        let mut m: HashMap<String, PartExtra> = HashMap::new();
-        for l in include_str!("../assets/part-extras.txt").lines() {
-            let l = l.trim();
-            let (kind, rest) = match l.split_once(' ') {
-                Some((k @ ("name" | "conn" | "color"), r)) => (k, r),
-                _ => continue,
-            };
-            let Some((desc, value)) = rest.split_once(" = ") else { continue };
-            let e = m.entry(desc.trim().to_string()).or_insert(PartExtra { name: None, conns: Vec::new(), colors: Vec::new() });
-            if kind == "name" {
-                e.name = Some(value.trim().to_string());
-            } else if kind == "color" {
-                let mut t = value.split_whitespace();
+type Extras = HashMap<String, PartExtra>;
+static EXTRAS: std::sync::RwLock<Option<&'static Extras>> = std::sync::RwLock::new(None);
+
+pub fn part_extras() -> &'static Extras {
+    let now = *EXTRAS.read().unwrap();
+    now.unwrap_or_else(reload_extras)
+}
+
+/// The name a part is shown and found by: the extras' English one, with its own behind it when that
+/// is in another script.
+pub fn shown_name(file: &str, desc: &str) -> String {
+    let own = desc.trim();
+    match [file.trim_end_matches(".dat"), own].iter().find_map(|k| part_extras().get(*k)?.name.as_ref()) {
+        Some(en) if own.is_ascii() => en.clone(),
+        Some(en) => format!("{en} ({own})"),
+        None => desc.to_string(),
+    }
+}
+
+/// Reads them again, after a bundle came or went (parts already loaded keep what they had).
+pub fn reload_extras() -> &'static Extras {
+    let mut m = Extras::new();
+    read_extras(include_str!("../assets/part-extras.txt"), Some(&mut m));
+    for t in crate::bundle::texts("part-extras.txt") {
+        read_extras(&t, Some(&mut m));
+    }
+    let m: &'static Extras = Box::leak(Box::new(m));
+    *EXTRAS.write().unwrap() = Some(m);
+    m
+}
+
+/// Adds the lines of a part-extras.txt to `into` (None: only looks at them); returns those that say
+/// nothing BrickCraft knows.
+pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
+    let mut odd = Vec::new();
+    let real = into.is_some();
+    let mut none = Extras::new();
+    let m = into.unwrap_or(&mut none);
+    for l in text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let line = l.split_once(' ').and_then(|(k, r)| r.split_once(" = ").map(|(d, v)| (k, d.trim(), v.trim())));
+        let ok = match line {
+            Some(("plug", plug, socket)) => {
+                if real {
+                    pair_marks(plug, socket);
+                }
+                mark_name(plug) && mark_name(socket)
+            }
+            Some(("name", desc, v)) => {
+                m.entry(desc.to_string()).or_default().name = Some(v.to_string());
+                true
+            }
+            Some(("conn", desc, v)) => {
+                let c = format!("!BC_CONN {v}");
+                let ok = bc_conn_line(&c, &Mat4::IDENTITY).is_some();
+                let x = m.entry(desc.to_string()).or_default();
+                // Two bundles may both bring the same part.
+                if ok && !x.conns.contains(&c) {
+                    x.conns.push(c);
+                }
+                ok
+            }
+            Some(("color", desc, v)) => {
+                let mut t = v.split_whitespace();
                 let c = t.next().and_then(parse_color);
                 let f: Vec<f32> = t.filter_map(|v| v.parse().ok()).collect();
                 if let (Some(c), 6) = (c, f.len()) {
-                    e.colors.push((c, Vec3::from_slice(&f), Vec3::from_slice(&f[3..])));
+                    m.entry(desc.to_string()).or_default().colors.push((c, Vec3::from_slice(&f), Vec3::from_slice(&f[3..])));
                 }
-            } else {
-                e.conns.push(format!("!BC_CONN {}", value.trim()));
+                c.is_some() && f.len() == 6
             }
+            _ => false,
+        };
+        if !ok {
+            odd.push(l.to_string());
         }
-        m
-    })
+    }
+    odd
 }
 
 /// A Brick Creator connection marker (`!BC_CONN Clip 0 -8 0 0 -1 0 0 8`), placed by `m`.
@@ -855,10 +949,7 @@ pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
         "AxleHole" => ConnKind::AxleHole,
         "Stud" => ConnKind::Stud,
         "AntiStud" => ConnKind::AntiStud,
-        n => match PLUGS.iter().find(|p| p.0 == n || p.1 == n) {
-            Some(p) => ConnKind::Joint(p.2, (p.1 == n) as i16),
-            None => ConnKind::Joint(WIRE_ENDS.iter().find(|w| w.0 == n)?.1, 0),
-        },
+        n => mark_joint(n)?,
     };
     let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();
     if f.len() < 6 {
@@ -1250,7 +1341,9 @@ impl Library {
             }
         }
         // Known custom parts: an English name and the connections their own files lack.
-        if let Some(x) = part_extras().get(g.desc.trim()).or_else(|| part_extras().get(n.trim_end_matches(".dat"))) {
+        let by_file = part_extras().get(n.trim_end_matches(".dat"));
+        let by_desc = part_extras().get(g.desc.trim()).filter(|x| !by_file.is_some_and(|f| std::ptr::eq(f, *x)));
+        for x in [by_desc, by_file].into_iter().flatten() {
             for (v, col) in g.tris.iter_mut().filter(|t| t.1 == 16) {
                 if let Some(c) = x.colors.iter().find(|c| v.iter().all(|p| p.cmpge(c.1).all() && p.cmple(c.2).all())) {
                     *col = c.0;
@@ -1261,10 +1354,8 @@ impl Library {
                     g.conns.push(k);
                 }
             }
-            if let Some(en) = &x.name {
-                g.desc = if g.desc.is_ascii() { en.clone() } else { format!("{en} ({})", g.desc.trim()) };
-            }
         }
+        g.desc = shown_name(&n, &g.desc);
         for p in &pictures {
             crate::partpic::paint(&mut g, p);
         }

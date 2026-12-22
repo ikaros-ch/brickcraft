@@ -1,0 +1,228 @@
+# The names, sockets and colours of the ELECFREAKS parts, which their own files lack. BrickCraft's
+# docs/bundles.md says what the lines mean.
+
+# A plug and the socket it pushes into: the micro:bit's edge connector and a board's slot, and a
+# module's four I2C pins and a board's I2C header.
+plug Edge = EdgeSlot
+plug I2cPins = I2cPort
+
+# ELECFREAKS micro:bit boards and modules (Studio custom parts)
+name microbit = BBC micro:bit
+name 哪吒扩展板V1 = Nezha Expansion Board V1
+name me67ba613_2024627_030005 = Nezha Pro Breakout Board (V2)
+name me67ba613_2024626_090145 = Nezha Pro Smart Motor
+name wukong~2 = Wukong Expansion Board
+name Cutebot Pro = Cutebot Pro
+name TPBOT = TPBot
+name 单个舵机模型 = Servo
+name 电磁铁 = Electromagnet
+name 风扇 = Fan Module
+name 灯环 = LED Ring
+name LED-黄 = LED Module (yellow)
+name LED-绿 = LED Module (green)
+name LED-红 = LED Module (red)
+name 按钮 = Button Module
+name 电位器 = Potentiometer
+name OLED = OLED Display
+name 7段4位数码管 = 4-Digit 7-Segment Display
+name 行星系列传感器8×16点阵屏 = Planet Series 8×16 LED Matrix
+name 行星系列传感器MP3 = Planet Series MP3 Module
+name 行星系列传感器激光头 = Planet Series Laser Module
+name 语音识别模块 = Voice Recognition Module
+name WIFI模块 = Wi-Fi Module
+name RFID = RFID Module
+name PS2 = PS2 Receiver
+name AI摄像头 = AI Camera
+name 颜色识别 = Colour Sensor
+name 颜色识别传感器 = Colour Sensor
+name 碰撞传感器 = Crash Sensor
+name 超声波 = Ultrasonic Sensor
+name 超声波传感器 = Ultrasonic Sensor
+name 巡线传感器 = Line-Tracking Sensor
+name 四路巡线 = 4-Channel Line-Tracking Sensor
+name 人体红外 = PIR Motion Sensor
+name 噪音 = Noise Sensor
+name 光线 = Light Sensor
+name 土壤 = Soil Moisture Sensor
+name 水位传感器 = Water Level Sensor
+name 手势识别 = Gesture Sensor
+name 紫外线传感器 = UV Sensor
+name 灰尘传感器 = Dust Sensor
+name MQ2 = MQ2 Gas Sensor
+name PM2.5 = PM2.5 Sensor
+name DHT11 = DHT11 Temperature and Humidity Sensor
+name BME280 = BME280 Environment Sensor
+name M3×10螺丝 = M3×10 Screw
+name 三孔两头销 = Pin with 3 Holes
+name U型梁 = U-Shaped Beam
+name 5孔转向梁 = Steering Beam 5 Holes
+name 9孔转向梁 = Steering Beam 9 Holes
+name 13孔转向梁 = Steering Beam 13 Holes
+name 2X3直角梁 = Right-Angle Beam 2×3
+
+# The micro:bit's edge connector (the middle of its board, 10.8 from the tip) plugs into the boards'
+# slots: a joint pair, so the two join and their overlap there is no collision. Its lights are its top.
+# On the Nezha V1 measured in a model where it sits fully in; on the others the slot's middle, as deep
+# as in ELECFREAKS' photos: up to its ring holes, or over them on the Nezha Pro and TPBot.
+conn microbit = Edge 0 -16 -43.26  0 0 -1  2 -10.8
+conn 哪吒扩展板V1 = EdgeSlot 0 -45.78 91.88  0 0 1
+conn me67ba613_2024627_030005 = EdgeSlot 0 -94.4 2.2  0 0 1
+conn wukong~2 = EdgeSlot 0.1 -58.24 24.1  0 -1 0  2
+conn Cutebot Pro = EdgeSlot 0.1 -76.34 63.75  0 -1 0  2
+conn Cutebot Pro with Ports = EdgeSlot 0.1 -76.34 63.75  0 -1 0  2
+conn TPBOT = EdgeSlot 77.6 -210.4 -0.1  0 -1 0  1
+# The Wukong's servo ports S0-S7 and sensor pins 0, 1, 2, 8, 12-15 (yellow or blue pin at the slot),
+# its motor ports M1 and M2 and its I2C header G, 3V, 19, 20, which takes the OLED's four pins.
+conn wukong~2 = ThreePin -23.45 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin -29.8 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin -36.1 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin -42.4 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin -48.7 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin -55 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin -61.3 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin -67.6 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 23.5 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 29.8 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 36.1 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 42.4 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 48.7 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 55 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 61.3 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = ThreePin 67.6 -68.3 -6.7  0 -1 0  1 13
+conn wukong~2 = MotorPort -62.55 -67.4 -23  0 -1 0  1 10
+conn wukong~2 = MotorPort 62.55 -67.4 -23  0 -1 0  3 10
+conn wukong~2 = I2cPort -0.75 -54.9 -25.8  0 -1 0
+color wukong~2 = 0  -14 -55.5 -29.5  12.5 -33.9 -22.3
+# The Cutebot Pro's front I2C row, then the I2C pins and the servo, sensor and motor ports of the copy
+# that has them. No picture shows which end of those two I2C rows is G.
+conn Cutebot Pro = I2cPort 0.1 -72.6 97.4  0 -1 0  2
+conn Cutebot Pro with Ports = I2cPort 0.1 -72.6 97.4  0 -1 0  2
+conn Cutebot Pro with Ports = I2cPins -52.7 -57.6 42.35  0 -1 0  1 -14.6
+conn Cutebot Pro with Ports = ThreePin -70.75 -85.6 -145.64  0 -1 0  0.7778 13
+conn Cutebot Pro with Ports = ThreePin -64.78 -85.6 -147.81  0 -1 0  0.7778 13
+conn Cutebot Pro with Ports = ThreePin -58.82 -85.6 -149.99  0 -1 0  0.7778 13
+conn Cutebot Pro with Ports = ThreePin -52.85 -85.6 -152.16  0 -1 0  0.7778 13
+conn Cutebot Pro with Ports = ThreePin 70.75 -85.6 -145.64  0 -1 0  1.2222 13
+conn Cutebot Pro with Ports = ThreePin 64.78 -85.6 -147.81  0 -1 0  1.2222 13
+conn Cutebot Pro with Ports = ThreePin 58.82 -85.6 -149.99  0 -1 0  1.2222 13
+conn Cutebot Pro with Ports = ThreePin 52.85 -85.6 -152.16  0 -1 0  1.2222 13
+conn Cutebot Pro with Ports = MotorPort 55.2 -84.7 47.4  0 -1 0  3 10
+# ELECFREAKS Octopus modules: their 3-pin sockets, and the OLED's pins.
+conn Octopus Line-Following Sensor = ThreePin -52.1 -11.25 28  -1 0 0  0 7
+conn Octopus Line-Following Sensor = ThreePin 52.1 -11.25 28  1 0 0  0 7
+conn Octopus Water Level Sensor = ThreePin -96.4 -11.25 0  -1 0 0  0 7
+conn Sonar:bit Ultrasonic Sensor = ThreePin 0 -2.8 3.2  0 1 0  2 12
+conn Octopus OLED Display = I2cPins 0 6.35 0  0 1 0  2 -15
+
+# RJ11 sockets, measured from the parts' meshes. The Nezha board has 4 on one long side and 3 on
+# the other (the 4th slot there is its USB).
+conn 哪吒扩展板V1 = Rj11 75 -44.9 -52.55  1 0 0
+conn 哪吒扩展板V1 = Rj11 75 -44.9 -20.45  1 0 0
+conn 哪吒扩展板V1 = Rj11 75 -44.9 11.65  1 0 0
+conn 哪吒扩展板V1 = Rj11 75 -44.9 43.75  1 0 0
+conn 哪吒扩展板V1 = Rj11 -75 -44.9 -52.55  -1 0 0
+conn 哪吒扩展板V1 = Rj11 -75 -44.9 -20.45  -1 0 0
+conn 哪吒扩展板V1 = Rj11 -75 -44.9 11.65  -1 0 0
+# Its pin headers S1-S4 (servos; the plug lies along the slot, yellow at the S labels) and M1-M4
+# (DC motors), in that order.
+conn 哪吒扩展板V1 = ThreePin -19.2 -61.1 -4.9  0 -1 0  1
+conn 哪吒扩展板V1 = ThreePin -6.5 -61.1 -4.9  0 -1 0  1
+conn 哪吒扩展板V1 = ThreePin 6.3 -61.1 -4.9  0 -1 0  1
+conn 哪吒扩展板V1 = ThreePin 19 -61.1 -4.9  0 -1 0  1
+conn 哪吒扩展板V1 = MotorPort -37.7 -61.1 -89.3  0 -1 0
+conn 哪吒扩展板V1 = MotorPort -12.6 -61.1 -89.3  0 -1 0
+conn 哪吒扩展板V1 = MotorPort 12.5 -61.1 -89.3  0 -1 0
+conn 哪吒扩展板V1 = MotorPort 37.5 -61.1 -89.3  0 -1 0
+# Its RJ11 contacts, RJ11 jacks, USB socket, round motor sockets, S and M pins and power light.
+color 哪吒扩展板V1 = 82  -62.3 -50.5 -57.1  -40.7 -25 48.3
+color 哪吒扩展板V1 = 82  40.6 -50.5 -57.1  62.2 -25 48.3
+color 哪吒扩展板V1 = 72  -73 -69.3 -65.2  -40 -32.2 24.4
+color 哪吒扩展板V1 = 72  40 -69.3 -65.2  72.8 -32.2 56.5
+color 哪吒扩展板V1 = 80  -74.2 -39.2 33.9  -59.5 -30.2 54.1
+color 哪吒扩展板V1 = 82  -32.8 -68.7 -61.5  32.7 -56 -33.6
+color 哪吒扩展板V1 = 80  -20.3 -55.2 -12.5  20.3 -27.2 2.8
+color 哪吒扩展板V1 = 80  -42 -59.7 -90.6  42 -26.7 -88
+color 哪吒扩展板V1 = 1  -22.7 -64.2 51.2  -17.5 -34 56.4
+# The plate under the round sockets, seen through them.
+color 哪吒扩展板V1 = 0  -36 -64.7 -72.2  35.9 -61.5 -22.8
+# The one Geekservo model stands for the servos and the DC motor alike.
+conn 单个舵机模型 = ServoWire 0 -56 11  0 -0.6 0.8
+conn 单个舵机模型 = MotorWire 0 -56 11  0 -0.6 0.8
+conn BME280 = Rj11 -67.2 -26.5 0  -1 0 0
+conn 电磁铁 = Rj11 61.1 -54 0  1 0 0
+conn MQ2 = Rj11 -67.2 -26.5 0  -1 0 0
+conn 颜色识别传感器 = Rj11 -67.2 -26.5 0  -1 0 0
+conn WIFI模块 = Rj11 -67.2 -26.5 0  -1 0 0
+conn 灯环 = Rj11 0 -26.5 -67.2  0 0 -1
+conn 人体红外 = Rj11 0 -26.5 67.2  0 0 1
+conn 噪音 = Rj11 0 -26.5 -67.2  0 0 -1
+conn 光线 = Rj11 67.2 -26.5 0  1 0 0
+conn 水位传感器 = Rj11 82.4 -26.5 0  1 0 0
+conn 按钮 = Rj11 -67.2 -26.5 0  -1 0 0
+conn OLED = Rj11 -67.2 -26.5 0  -1 0 0
+conn DHT11 = Rj11 -67.2 -26.5 0  -1 0 0
+conn 风扇 = Rj11 69.3 -65.5 -25.9  1 0 0
+conn 手势识别 = Rj11 -67.2 -26.2 0  -1 0 0
+conn 紫外线传感器 = Rj11 -67.2 -26.5 0  -1 0 0
+conn RFID = Rj11 0 -26.5 -68.6  0 0 -1
+conn 灰尘传感器 = Rj11 0 -26.5 -74.8  0 0 -1
+conn AI摄像头 = Rj11 0 -38.8 -73.6  0 0 -1
+conn 7段4位数码管 = Rj11 0 -26.5 -53.1  0 0 -1
+conn 语音识别模块 = Rj11 67.2 -26.5 0  1 0 0
+conn 行星系列传感器激光头 = Rj11 0 -26.5 41.1  0 0 1
+conn 行星系列传感器MP3 = Rj11 -71.1 -26.5 0  -1 0 0
+conn 行星系列传感器8×16点阵屏 = Rj11 0 -26.5 56.1  0 0 1
+conn PS2 = Rj11 -67.2 -26.5 0  -1 0 0
+conn 四路巡线 = Rj11 57.2 -43 0  1 0 0
+conn PM2.5 = Rj11 -67.2 0 16.5  -1 0 0  1
+conn me67ba613_2024626_090145 = Rj11 89.8 0 -6.3  1 0 0  3
+conn me67ba613_2024627_030005 = Rj11 -48 -44.6 -99.8  0 0 -1
+conn me67ba613_2024627_030005 = Rj11 -16 -44.6 -99.8  0 0 -1
+conn me67ba613_2024627_030005 = Rj11 16 -44.6 -99.8  0 0 -1
+conn me67ba613_2024627_030005 = Rj11 48 -44.6 -99.8  0 0 -1
+conn me67ba613_2024627_030005 = Rj11 -74.8 -44.6 -48  -1 0 0
+conn me67ba613_2024627_030005 = Rj11 -74.8 -44.6 -16  -1 0 0
+conn me67ba613_2024627_030005 = Rj11 -74.8 -44.6 16  -1 0 0
+conn me67ba613_2024627_030005 = Rj11 -74.8 -44.6 48  -1 0 0
+conn me67ba613_2024627_030005 = Rj11 74.8 -44.6 -48  1 0 0
+conn me67ba613_2024627_030005 = Rj11 74.8 -44.6 -16  1 0 0
+conn me67ba613_2024627_030005 = Rj11 74.8 -44.6 16  1 0 0
+conn me67ba613_2024627_030005 = Rj11 74.8 -44.6 48  1 0 0
+conn 电位器 = Rj11 0 -26.5 67.2  0 0 1
+conn LED-黄 = Rj11 0 -26.5 67.2  0 0 1
+conn LED-绿 = Rj11 67.2 -26.5 0  1 0 0
+conn LED-红 = Rj11 67.2 -26.5 0  1 0 0
+conn 超声波 = Rj11 -56.1 -26.5 0  -1 0 0
+conn 碰撞传感器 = Rj11 0 -26.5 53.3  0 0 1
+conn 巡线传感器 = Rj11 0 -32.7 -49.9  0 0 -1
+conn 土壤 = Rj11 -97.2 -26.5 0  -1 0 0
+
+# TPBot: 4 RJ11 sockets (1, 2 and two I2C) and servos 1-4 between them, the signal pins on top.
+conn TPBOT = Rj11 -137 -131.9 65.3  -1 0 0
+conn TPBOT = Rj11 -137 -131.9 30.3  -1 0 0
+conn TPBOT = Rj11 -137 -131.9 -30.9  -1 0 0
+conn TPBOT = Rj11 -137 -131.9 -65.9  -1 0 0
+conn TPBOT = ThreePin -150.3 -128.5 9.25  -1 0 0  3 11
+conn TPBOT = ThreePin -150.3 -128.5 2.95  -1 0 0  3 11
+conn TPBOT = ThreePin -150.3 -128.5 -3.5  -1 0 0  3 11
+conn TPBOT = ThreePin -150.3 -128.5 -9.85  -1 0 0  3 11
+# Its own connection file is empty. 8 studs on top, and on each side an L of 5 pin holes
+# (a row of 3, two more below the end one), 17.5 deep, measured from the part's mesh.
+conn TPBOT = Stud -104.8 -222.6 -30.3  0 -1 0
+conn TPBOT = Stud -104.8 -222.6 -10.3  0 -1 0
+conn TPBOT = Stud -104.8 -222.6 9.7  0 -1 0
+conn TPBOT = Stud -104.8 -222.6 29.7  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 -30.3  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 -10.3  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 9.7  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 29.7  0 -1 0
+conn TPBOT = PinHole 20 -180 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 40 -180 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 60 -180 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 60 -160 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 60 -140 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 20 -180 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 40 -180 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 60 -180 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 60 -160 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 60 -140 110.3  0 0 1  -17.5 0

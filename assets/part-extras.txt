@@ -64,3 +64,24 @@ name 2X3直角梁 = Right-Angle Beam 2×3
 # sits fully in): a joint pair, so the two join and their overlap there is no collision.
 conn microbit = Edge 0 -14.37 -43.26  0 0 -1
 conn 哪吒扩展板V1 = EdgeSlot 0 -44.15 91.88  0 0 -1
+
+# TPBot: its own connection file is empty. 8 studs on top, and on each side an L of 5 pin holes
+# (a row of 3, two more below the end one), 17.5 deep, measured from the part's mesh.
+conn TPBOT = Stud -104.8 -222.6 -30.3  0 -1 0
+conn TPBOT = Stud -104.8 -222.6 -10.3  0 -1 0
+conn TPBOT = Stud -104.8 -222.6 9.7  0 -1 0
+conn TPBOT = Stud -104.8 -222.6 29.7  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 -30.3  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 -10.3  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 9.7  0 -1 0
+conn TPBOT = Stud -84.8 -222.6 29.7  0 -1 0
+conn TPBOT = PinHole 20 -180 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 40 -180 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 60 -180 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 60 -160 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 60 -140 -110.3  0 0 -1  -17.5 0
+conn TPBOT = PinHole 20 -180 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 40 -180 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 60 -180 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 60 -160 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 60 -140 110.3  0 0 1  -17.5 0

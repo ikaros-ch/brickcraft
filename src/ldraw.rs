@@ -1159,6 +1159,19 @@ impl Library {
             }
         }
         dedupe_conns(&mut g.conns);
+        // A collision box drawn up over the part's studs (some custom parts' Studio files) would
+        // hit everything set on them: its top comes down to the studs' base.
+        for (c, h, ax) in g.colliders.iter_mut() {
+            if ax[1].y.abs() < 0.999 {
+                continue; // only upright boxes
+            }
+            let top = c.y - h.y;
+            if let Some(base) = g.conns.iter().filter(|k| k.kind == ConnKind::Stud && k.axis.y < -0.99 && (k.pos.x - c.x).abs() < h.x.abs() && (k.pos.z - c.z).abs() < h.z.abs()).map(|k| k.pos.y).find(|b| top < b - 0.1 && top > b - 5.0) {
+                let bottom = c.y + h.y;
+                h.y = (bottom - base) * 0.5;
+                c.y = (bottom + base) * 0.5;
+            }
+        }
         let a = Arc::new(g);
         self.parts.insert(n, a.clone());
         a
@@ -2162,6 +2175,18 @@ pub fn gear_gaps(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
 #[cfg(test)]
 mod extras_tests {
     use super::*;
+
+    /// TPBot (its own connection file is empty) gets its 8 studs and 10 side pin holes.
+    #[test]
+    fn tpbot_gets_its_studs_and_pin_holes() {
+        let mut lib = Library::new(None);
+        lib.put_virtual("tp.dat", b"0 TPBOT
+3 16 0 0 0 10 0 0 0 0 10
+".to_vec());
+        let c = lib.part("tp.dat").conns.clone();
+        assert_eq!(c.iter().filter(|c| c.kind == ConnKind::Stud).count(), 8);
+        assert_eq!(c.iter().filter(|c| c.kind == ConnKind::PinHole).count(), 10);
+    }
 
     /// Known custom parts get an English name and the micro:bit and Nezha board join at the slot.
     #[test]

@@ -66,10 +66,11 @@ pub struct Editor {
     pub remember: bool,
     /// The windowless GPU renderer for render_view, made on first use.
     pub offscreen: Option<Result<crate::render::Headless, String>>,
-    /// Headless runs read the parts library on a thread: (library, custom parts).
     /// How many bundle changes it has taken in (`take_bundles`).
     pub bundles_seen: u64,
-    pub catalogue_job: Option<std::thread::JoinHandle<(Vec<Entry>, Option<Vec<Entry>>)>>,
+    /// Headless runs read the parts library on a thread: (library, custom parts), None for a list that
+    /// stays as it is.
+    pub catalogue_job: Option<std::thread::JoinHandle<(Option<Vec<Entry>>, Option<Vec<Entry>>)>>,
     /// Split and Merge: palette parts by (family, smaller side, larger side), valid for a
     /// catalogue of that many entries.
     pub block_index: Option<(usize, std::collections::HashMap<(String, u32, u32), Vec<String>>)>,
@@ -165,7 +166,7 @@ impl Editor {
         ed.set_doc(Document::new_empty("Untitled"), None, None, "Untitled".into());
         ed.load_palette_lists();
         let (root, custom) = (ed.lib.root.clone(), ed.lib.custom_root.clone());
-        ed.catalogue_job = Some(std::thread::spawn(move || (root.map(crate::scan_library).unwrap_or_default(), custom.map(crate::scan_library))));
+        ed.catalogue_job = Some(std::thread::spawn(move || (root.map(crate::scan_library), custom.map(crate::scan_library))));
         ed.rebuild_catalogue();
         ed
     }
@@ -177,7 +178,9 @@ impl Editor {
             return;
         }
         let (lib, custom) = self.catalogue_job.take().unwrap().join().unwrap_or_default();
-        self.lib_entries = lib;
+        if let Some(list) = lib {
+            self.lib_entries = list;
+        }
         if let Some(list) = custom {
             self.set_custom(list);
         }

@@ -41,9 +41,17 @@ fn saved_and_opened_elsewhere(ext: &str) {
     std::fs::create_dir_all(&studio).unwrap();
     std::fs::write(studio.join("bctest-board.dat"), "0 哪吒扩展板V1\n4 16 -70 0 -100 70 0 -100 70 0 100 -70 0 100\n").unwrap();
     let file = home.join(format!("cables.{ext}"));
+    // A library of one part: its list is there at once, and has to stay when a bundle comes.
+    let library = home.join("ldraw");
+    std::fs::create_dir_all(library.join("p")).unwrap();
+    std::fs::create_dir_all(library.join("parts")).unwrap();
+    std::fs::write(library.join("parts/bctest-brick.dat"), "0 Brick of a library\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n").unwrap();
+    std::fs::write(home.join("settings.json"), json!({ "ldraw": library }).to_string()).unwrap();
 
     let mut c = start(&home);
     install_bundle(&mut c);
+    let found = c.call("search_palette", json!({ "query": "Brick of a library" }));
+    assert_eq!(found["parts"][0]["part"], "bctest-brick.dat", "the library is still listed: {found}");
     let found = c.call("search_palette", json!({ "query": "Nezha Expansion" }));
     assert_eq!(found["parts"][0]["part"], "bctest-board.dat", "found by the English name the bundle has: {found}");
     c.call("new_model", json!({}));

@@ -1433,7 +1433,10 @@ impl eframe::App for App {
         });
         for (list, custom) in got {
             if custom {
-                self.set_custom(list);
+                // Not over the newer list from after a bundle came.
+                if self.bundles_seen == 0 {
+                    self.set_custom(list);
+                }
             } else {
                 self.lib_entries = list;
             }

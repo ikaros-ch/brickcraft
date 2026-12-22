@@ -49,6 +49,15 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## What's new in 5.1.0
+
+- **Open in Brick Creator:** right-click a part and choose *Open in Brick Creator* to edit it there. Custom parts keep their own connections. Exporting saves a new part; the original is untouched.
+- **3D Print** (Brick Creator, Parts group): turns detailed shapes into a solid printable block of the same size, with every stud, pin hole, axle hole, pin, clip and handle rebuilt in place. Holes keep their real depth: half-depth holes stay blind, and two halves that meet become one hole straight through. Decals are removed.
+- **ELECFREAKS parts:** custom parts with Chinese names show an English name (original in brackets). The micro:bit plugs into the Nezha expansion board's slot. TPBot gets its 8 studs and the 10 pin holes on its sides.
+- **Collision fix:** a custom part's collision box that reached over its studs is trimmed, so bricks set on the studs don't show as overlapping.
+- **Brick Creator:** Technic holes take a stud at each open end, a new *Solid* bottom closes a part underneath, and odd-width bricks (3, 5 studs) come out the right size.
+- Also includes 5.0.8 (never published on its own): faster instruction export on the graphics card, and very big models draw on the graphics card again.
+
 ## What's new in 5.0.8
 
 - **Faster instruction export:** step and part pictures are drawn on the graphics card (software when there is none). The Medieval House's pages export in about half the time: PNG pages 10.6 s to 5.6 s, PDF 13.5 s to 7.3 s.

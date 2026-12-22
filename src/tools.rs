@@ -1283,7 +1283,7 @@ impl crate::editor::Editor {
                 return None;
             }
         };
-        let col = self.cur_color;
+        let col = self.flex_color(&spec);
         Some(self.add_flexible(&spec, col))
     }
 
@@ -1313,6 +1313,26 @@ impl crate::editor::Editor {
         let ax = c.axis.normalize_or(Vec3::Z).abs();
         let across = (e - ax * e.dot(ax)).max_element();
         (across * 0.5 * 0.85).max(4.0)
+    }
+
+    /// The colour a new flexible part gets: the chosen one, but LEGO's cables go on in the colour of
+    /// the wire they start at (SPIKE's is white, the others' black) and EV3's are black.
+    pub fn flex_color(&mut self, s: &crate::flex::FlexSpec) -> u32 {
+        use crate::flex::FlexKind;
+        match s.kind {
+            FlexKind::Ev3 => return 0,
+            FlexKind::PoweredUp | FlexKind::PowerFunctions => {}
+            _ => return self.cur_color,
+        }
+        for i in &self.instances.clone() {
+            let at = i.m.inverse().transform_point3(s.a);
+            let g = self.lib.part(&i.name);
+            if g.conns.iter().any(|c| c.kind.wire_end().is_some_and(|w| w.ends_with("Wire")) && c.pos.distance(at) < 0.5) {
+                let far = |t: &[Vec3; 3]| t.iter().map(|p| p.distance(at)).sum::<f32>();
+                return g.tris.iter().filter(|t| t.1 != 16).min_by(|a, b| far(&a.0).total_cmp(&far(&b.0))).map_or(0, |t| t.1);
+            }
+        }
+        0
     }
 
     /// Make a flexible part and place it in the current step (one undo step).
@@ -1368,6 +1388,15 @@ impl crate::editor::Editor {
             if (a || b) && self.doc.part(n.line).is_some_and(|p| p.name == n.name) {
                 let (name, bytes, _) = crate::flex::part_file(&s);
                 self.lib.custom.insert(name.clone(), bytes);
+                // Plugs stacked on this cable's own (Power Functions) go along; they come later in the model.
+                let is = Instance { name: name.clone(), m: Mat4::from_translation(s.a), ..n.clone() };
+                let ports = |v: Vec<Conn>| v.into_iter().filter(|c| c.kind.wire_end().is_some()).collect::<Vec<_>>();
+                let (was, new) = (ports(world_conns(&mut self.lib, n)), ports(world_conns(&mut self.lib, &is)));
+                for (w, c) in was.into_iter().zip(new) {
+                    now.retain(|k| !same(k, w.pos, w.axis));
+                    now.push(c);
+                    moved.push((w, c, crate::flex::plug_up(&is.m, &c)));
+                }
                 if let Some(p) = self.doc.part_mut(n.line) {
                     p.name = name;
                     p.m = Mat4::from_translation(s.a);

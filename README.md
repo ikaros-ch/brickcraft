@@ -50,6 +50,10 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## Not released yet
+
+- **LEGO cables:** *Flexible > EV3 cable*, *WeDo 2.0 / SPIKE cable* and *Power Functions cable* run a cable with LEGO's own plug between two dots: from a motor or sensor to a hub, EV3 brick, receiver or battery box. They come in the colour of the motor's own wire and bend again when a part they plug into moves. Power Functions plugs stack: click the dot on a plug that is already there. NXT, BOOST, Powered Up and Control+ parts have their sockets too.
+
 ## What's new in 5.1.1
 
 - **RJ11 cables:** the ELECFREAKS Nezha board has its 7 RJ11 sockets and the other ELECFREAKS modules, the Nezha Pro board and its smart motor have theirs. *Flexible > RJ11 cable* (or the cable in a palette) runs a flat cable with plugs between two sockets; when a module moves, its cable bends with it.

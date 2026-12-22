@@ -5,7 +5,9 @@
 //! feature, and every command is also reachable through the command search.
 
 use crate::commands::{Cmd as CmdRow, COMMANDS};
+use crate::features::ViewPreset;
 use crate::look;
+use crate::render::Camera;
 use crate::tools::{paint_icon, GridSize, Icon, SelectMode, Tool as ToolId, AXIS_COLOURS};
 use crate::{App, Mode};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
@@ -794,41 +796,13 @@ impl App {
                 });
             });
         });
-        // The compass: each axis as a coloured ball on the way it points on screen; a click
-        // looks along it.
-        let centre = rect.right_top() + Vec2::new(-56.0, 62.0);
-        let target = self.cam.target;
-        let Some((o, _)) = self.to_screen(target) else { return };
-        let len = 40.0;
-        let axes = [("X", glam::Vec3::X, crate::features::ViewPreset::Right), ("Y", -glam::Vec3::Y, crate::features::ViewPreset::Top), ("Z", glam::Vec3::Z, crate::features::ViewPreset::Back)];
-        let mut balls: Vec<(f32, Pos2, usize)> = Vec::new();
-        for (k, (_, d, _)) in axes.iter().enumerate() {
-            if let Some((p, _)) = self.to_screen(target + *d * 40.0) {
-                let v = p - o;
-                let dir = if v.length() > 0.001 { v.normalized() } else { Vec2::ZERO };
-                let reach = (v.length() / 40.0).min(1.0).max(0.25);
-                let depth = (self.cam.eye() - target).normalize().dot(*d);
-                balls.push((depth, centre + dir * len * reach, k));
-            }
+        let (look, turn) = compass(ctx, rect.right_top() + Vec2::new(-56.0, 62.0), &self.cam);
+        if let Some(v) = look {
+            self.set_view(v);
         }
-        balls.sort_by(|a, b| a.0.total_cmp(&b.0));
-        egui::Area::new(egui::Id::NULL.with("compass")).order(egui::Order::Background).fixed_pos(centre - Vec2::splat(len + 16.0)).interactable(true).show(ctx, |ui| {
-            let (area, _) = ui.allocate_exact_size(Vec2::splat(2.0 * (len + 16.0)), Sense::hover());
-            let c = area.center();
-            ui.painter().circle_filled(c, len + 14.0, t.panel.gamma_multiply(0.55));
-            for (_, pos, k) in &balls {
-                let col = AXIS_COLOURS[*k];
-                let ball = c + (*pos - centre);
-                ui.painter().line_segment([c, ball], Stroke::new(2.0, col.gamma_multiply(0.8)));
-                let hit = Rect::from_center_size(ball, Vec2::splat(22.0));
-                let resp = ui.interact(hit, egui::Id::NULL.with(("compass-axis", *k)), Sense::click());
-                ui.painter().circle_filled(ball, 10.0, if resp.hovered() { col } else { col.gamma_multiply(0.9) });
-                ui.painter().text(ball, Align2::CENTER_CENTER, axes[*k].0, FontId::proportional(11.0), Color32::from_rgb(20, 24, 30));
-                if resp.on_hover_text(format!("Look along {}", axes[*k].0)).clicked() {
-                    self.set_view(axes[*k].2);
-                }
-            }
-        });
+        if turn != Vec2::ZERO {
+            self.orbit(turn.x, turn.y);
+        }
     }
 
     fn small_label(&self, it: &It) -> String {
@@ -935,6 +909,75 @@ impl App {
     }
 }
 
+/// The ends of the compass's axes: name, direction (LDraw's y points down) and the view from
+/// there. The opposite end of `k` is `(k + 3) % 6`.
+const AXIS_ENDS: [(&str, glam::Vec3, ViewPreset); 6] = [
+    ("X", glam::Vec3::X, ViewPreset::Right),
+    ("Y", glam::Vec3::NEG_Y, ViewPreset::Top),
+    ("Z", glam::Vec3::Z, ViewPreset::Back),
+    ("-X", glam::Vec3::NEG_X, ViewPreset::Left),
+    ("-Y", glam::Vec3::Y, ViewPreset::Bottom),
+    ("-Z", glam::Vec3::NEG_Z, ViewPreset::Front),
+];
+/// Length of the compass's axes in points; its disc is 16 points larger.
+const COMPASS_LEN: f32 = 40.0;
+
+/// Where the axis ends are around `centre`, back to front: (how much it faces the viewer, place,
+/// index in AXIS_ENDS). Only the camera's turn counts, not its distance or the perspective.
+fn compass_ends(cam: &Camera, centre: Pos2) -> [(f32, Pos2, usize); 6] {
+    let to_eye = cam.dir();
+    let right = glam::Vec3::NEG_Y.cross(to_eye).normalize_or_zero();
+    let up = to_eye.cross(right);
+    let mut ends = std::array::from_fn(|k| {
+        let d = AXIS_ENDS[k].1;
+        (to_eye.dot(d), centre + Vec2::new(right.dot(d), -up.dot(d)) * COMPASS_LEN, k)
+    });
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ends
+}
+
+/// The axis end at `p`: the front one of those drawn there, or else the nearest one close by.
+fn compass_pick(ends: &[(f32, Pos2, usize); 6], p: Pos2) -> Option<(f32, usize)> {
+    let near = |e: &&(f32, Pos2, usize)| e.1.distance(p);
+    let drawn = ends.iter().rev().find(|e| near(e) <= 10.0);
+    drawn.or_else(|| ends.iter().filter(|e| near(e) <= 16.0).min_by(|a, b| near(a).total_cmp(&near(b)))).map(|e| (e.0, e.2))
+}
+
+/// The compass: every axis as a coloured ball, its negative end as a ring. A click on an end
+/// looks along it (from the other side if the view is already there), a drag anywhere on the
+/// disc orbits. Returns the view to turn to and the orbit drag.
+fn compass(ctx: &egui::Context, centre: Pos2, cam: &Camera) -> (Option<ViewPreset>, Vec2) {
+    let t = look::current(ctx);
+    let ends = compass_ends(cam, centre);
+    let size = Vec2::splat(2.0 * (COMPASS_LEN + 16.0));
+    egui::Area::new(egui::Id::NULL.with("compass")).order(egui::Order::Background).fixed_pos(centre - size / 2.0).show(ctx, |ui| {
+        let (_, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let over = resp.hover_pos().and_then(|p| compass_pick(&ends, p));
+        let paint = ui.painter();
+        paint.circle_filled(centre, COMPASS_LEN + 14.0, t.panel.gamma_multiply(if resp.hovered() { 0.85 } else { 0.55 }));
+        for (_, at, k) in ends {
+            let (name, col) = (AXIS_ENDS[k].0, AXIS_COLOURS[k % 3]);
+            let lit = over.is_some_and(|o| o.1 == k);
+            if k < 3 {
+                paint.line_segment([centre, at], Stroke::new(2.0, col.gamma_multiply(0.8)));
+            }
+            if k < 3 || lit {
+                paint.circle_filled(at, 10.0, if lit { col } else { col.gamma_multiply(0.9) });
+                paint.text(at, Align2::CENTER_CENTER, name, FontId::proportional(11.0), Color32::from_rgb(20, 24, 30));
+            } else {
+                paint.circle(at, 7.0, t.panel, Stroke::new(1.5, col.gamma_multiply(0.7)));
+            }
+        }
+        let clicked = if resp.clicked() { resp.interact_pointer_pos().and_then(|p| compass_pick(&ends, p)) } else { None };
+        let turn = if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Secondary) { resp.drag_delta() } else { Vec2::ZERO };
+        resp.on_hover_text_at_pointer(match over {
+            Some((_, k)) => format!("Look along {}", AXIS_ENDS[k].0),
+            None => "Drag to turn the view".to_string(),
+        });
+        (clicked.map(|(facing, k)| AXIS_ENDS[if facing > 0.999 { (k + 3) % 6 } else { k }].2), turn)
+    }).inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,6 +993,58 @@ mod tests {
         }
         for h in &placed {
             assert!(command(h).is_some(), "{h} is not a command");
+        }
+    }
+
+    /// Moves the mouse to `from`, presses, moves by `drag` and lets go, one event a frame as in
+    /// the window, with the 3D view under the compass. Returns what the compass and the view got.
+    fn mouse(cam: &Camera, from: Pos2, drag: Vec2) -> (Option<ViewPreset>, Vec2, bool) {
+        let ctx = egui::Context::default();
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let to = from + drag;
+        let events = [None, None, Some(egui::Event::PointerMoved(from)), None, Some(button(from, true)), Some(egui::Event::PointerMoved(to)), None, Some(button(to, false)), None];
+        let (mut look, mut turn, mut view) = (None, Vec2::ZERO, false);
+        for (n, e) in events.into_iter().enumerate() {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))), time: Some(n as f64 / 60.0), events: e.into_iter().collect(), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                let r = ui.allocate_rect(ui.max_rect(), Sense::click_and_drag());
+                view |= r.clicked() || r.dragged();
+                let (l, d) = compass(ui.ctx(), CENTRE, cam);
+                look = look.or(l);
+                turn += d;
+            });
+            out.drop_without_applying_deltas();
+        }
+        (look, turn, view)
+    }
+    const CENTRE: Pos2 = Pos2::new(300.0, 100.0);
+
+    #[test]
+    fn every_end_of_the_compass_looks_along_its_axis() {
+        // A far camera too: the balls used to shrink together for a large model.
+        for dist in [500.0, 20000.0] {
+            let cam = Camera { dist, ..Default::default() };
+            for (_, at, k) in compass_ends(&cam, CENTRE) {
+                let (name, dir, view) = AXIS_ENDS[k];
+                assert_eq!(mouse(&cam, at, Vec2::ZERO), (Some(view), Vec2::ZERO, false), "{name}");
+                // A hand that shakes a little, and a click just beside the ball.
+                assert_eq!(mouse(&cam, at, Vec2::new(3.0, 2.0)).0, Some(view), "{name}");
+                let (yaw, pitch) = view.angles();
+                let there = Camera { yaw, pitch, ..cam };
+                assert!(there.dir().dot(dir) > 0.999, "{name} is looked at from its own side");
+                // The view is there already: the same ball, now in the middle, turns to the back.
+                assert_eq!(mouse(&there, CENTRE, Vec2::ZERO).0, Some(AXIS_ENDS[(k + 3) % 6].2), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_the_compass_turns_the_view_and_its_empty_part_does_nothing() {
+        let cam = Camera::default();
+        let empty = CENTRE + Vec2::new(-38.0, -38.0);
+        assert_eq!(mouse(&cam, empty, Vec2::ZERO), (None, Vec2::ZERO, false));
+        for (_, at, _) in compass_ends(&cam, CENTRE) {
+            assert_eq!(mouse(&cam, at, Vec2::new(30.0, 12.0)), (None, Vec2::new(30.0, 12.0), false));
         }
     }
 }

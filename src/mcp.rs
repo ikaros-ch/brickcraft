@@ -156,6 +156,8 @@ pub fn tool_list() -> Vec<Value> {
         tool("creator_cut_hole", "Brick Creator: cut a hole into a face at x, y, z (design coordinates): techpin / round (Technic pin hole), axle / axlex (cross-shaped), bar (takes a bar or handle), pin (a small decorative bore, no connection). One hole is 1.2 studs deep; through=true cuts right through the part to the far face (open at both ends).", json!({ "kind": { "type": "string", "enum": ["axle", "axlex", "techpin", "bar", "pin", "round"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "through": { "type": "boolean" } }), &["kind"]),
         tool("creator_add_decal", "Brick Creator: put a picture (PNG or JPEG file) on a face at x, y, z; it fills most of the face and keeps its shape. It shows in every LDraw program as small coloured squares.", json!({ "path": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element }), &["path"]),
         tool("creator_list", "Brick Creator: the components of the part being designed, with their sizes (studs and plates).", json!({}), &[]),
+        tool("creator_open_part", "Right-click > Open in Brick Creator: a new design holding the model's part at index as it is (an .io's own custom parts too), to change or build on; export saves a new part.", json!({ "index": { "type": "integer" } }), &["index"]),
+        tool("creator_optimize_print", "Brick Creator > 3D Print: optimise the components at indices (default: all) for 3D printing. An imported part (a detailed mesh) becomes a plain block of its size with every connection it had rebuilt as a real feature: studs, Technic and axle holes cut in, pins and axles, tubes underneath, clips and handles. Decals are removed. Returns the counts and the new component list.", json!({ "indices": indices("Component indices (default: all)") }), &[]),
         tool("creator_delete", "Brick Creator: delete components by index.", json!({ "indices": indices("Component indices from creator_list") }), &["indices"]),
         tool("creator_save", "Brick Creator: save the design as a .part file.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("creator_export", "Brick Creator: export the design as a part into BrickCraft's custom parts folder; place_part can use it at once.", json!({ "file": { "type": "string", "description": "File name, e.g. my-brick (.dat is added)" }, "name": { "type": "string", "description": "Description shown in the palette" }, "overwrite": { "type": "boolean" }, "to_studio": { "type": "boolean", "description": "Also copy it to Studio's custom parts folder" } }), &["file"]),
@@ -1067,6 +1069,15 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let ca = Vec3::new(x0 * 20.0 + 10.0, base, z0 * 20.0 + 10.0);
             let cb = Vec3::new((x0 + w - 1.0) * 20.0 + 10.0, base, (z0 + d - 1.0) * 20.0 + 10.0);
             let i = ed.cr_draw_rect(ca, cb);
+            // Exactly the asked footprint (the mouse's rounding drops a cell from odd sizes).
+            {
+                let e = &mut ed.creator.elems[i];
+                e.min.x = x0 * 20.0;
+                e.max.x = (x0 + w) * 20.0;
+                e.min.z = z0 * 20.0;
+                e.max.z = (z0 + d) * 20.0;
+                ed.creator.changed();
+            }
             // Its own studs: regular (default for bricks and plates), hollow, or none.
             if let Some(st) = text(a, "studs") {
                 let want = match st {
@@ -1115,7 +1126,22 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ed.cr_set_tool(CTool::Decal);
             creator_click(ed, a, false)
         }
+        "creator_open_part" => {
+            let l = a.get("index").and_then(Value::as_u64).ok_or("index is required")? as usize;
+            let (name, color) = ed.doc.part(l).map(|p| (p.name.clone(), p.color)).ok_or_else(|| bad_index(ed, l))?;
+            ed.cr_open_part(&name, color);
+            creator_list(ed)
+        }
         "creator_list" => creator_list(ed),
+        "creator_optimize_print" => {
+            if let Some(t) = list(a, "indices") {
+                ed.creator.sel = t.into_iter().filter(|i| *i < ed.creator.elems.len()).map(|i| (i, Piece::Whole)).collect();
+            }
+            let (blocks, kept, decals) = ed.cr_optimize_print();
+            let mut v = creator_list(ed)?;
+            v.insert(0, json!({ "type": "text", "text": json!({ "blocks": blocks, "connections_kept": kept, "decals_removed": decals }).to_string() }));
+            Ok(v)
+        }
         "creator_delete" => {
             let mut t = list(a, "indices").ok_or("indices is required")?;
             t.retain(|i| *i < ed.creator.elems.len());

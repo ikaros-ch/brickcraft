@@ -1188,6 +1188,15 @@ impl App {
                 }
             });
         });
+        let one = (self.selection.len() == 1).then(|| self.selection[0]).and_then(|l| self.doc.part(l)).map(|p| (p.name.clone(), p.color));
+        if ui.add_enabled(one.is_some(), egui::Button::new(crate::i18n::t("Open in Brick Creator"))).on_hover_text(crate::i18n::t("Open this part in the Brick Creator to change it or build on it; export saves a new part beside the original")).on_disabled_hover_text(crate::i18n::t("Select one part")).clicked() {
+            if let Some((name, color)) = one.clone() {
+                self.ed.cr_open_part(&name, color);
+                self.mode = Mode::Creator;
+                self.creator.show_welcome = false;
+                ui.close();
+            }
+        }
         if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Replace"))).on_hover_text("Then click the new part in the palette").clicked() {
             self.tools.replace_mode = true;
             self.status = "Replace: click the new part in the palette (Esc cancels)".into();

@@ -299,3 +299,60 @@ fn designs_survive_part_files_and_io_files() {
     assert_eq!(warnings(&mut d), w0);
     let _ = base;
 }
+
+#[test]
+fn a_part_opened_in_the_creator_and_optimised_for_printing_keeps_its_connections() {
+    let dir = data_dir("cr-print");
+    let mut c = start(&dir);
+    // A Technic liftarm and a Technic brick: holes of both kinds, studs and anti-studs.
+    for (part, name) in [("32524", "print-liftarm"), ("3701", "print-technic-brick")] {
+        c.call("new_model", json!({}));
+        let p = c.call("place_part", json!({ "part": part, "color": 71, "x": 0, "y": 0, "z": 0 }))["index"].as_u64().unwrap();
+        let before = c.call("list_connectors", json!({ "index": p }))["connectors"].as_array().unwrap().clone();
+        let opened = c.call("creator_open_part", json!({ "index": p }));
+        assert_eq!(opened["components"].as_array().unwrap().len(), 1, "the part as one component: {opened}");
+        c.call("creator_optimize_print", json!({}));
+        let comps = c.call("creator_list", json!({}))["components"].as_array().unwrap().clone();
+        assert!(comps.iter().any(|x| x["component"] == "Brick"), "a plain block replaces the detailed shape: {comps:?}");
+        let (_, after) = place(&mut c, name, 71);
+        // Every hole is still a hole: each original hole's line has a new hole on it (libraries
+        // mark some holes more than once, so counts can differ).
+        let on_line = |p: [f64; 3], q: &Value| {
+            let (o, ax) = (v3(&q["pos"]), v3(&q["axis"]));
+            let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+            let t = d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2];
+            (0..3).map(|k| (d[k] - ax[k] * t).powi(2)).sum::<f64>().sqrt() < 1.0
+        };
+        for kind in ["PinHole", "AxleHole"] {
+            for h in of(&before, kind) {
+                assert!(of(&after, kind).iter().any(|n| on_line(v3(&h["pos"]), n)), "{part}: the {kind} at {} is kept", h["pos"]);
+            }
+            assert_eq!(of(&after, kind).is_empty(), of(&before, kind).is_empty(), "{part}: {kind}s");
+        }
+        for kind in ["Stud", "AntiStud"] {
+            assert_eq!(of(&after, kind).len(), of(&before, kind).len(), "{part}: {kind}s kept");
+        }
+    }
+}
+
+#[test]
+fn optimising_keeps_half_depth_holes_blind() {
+    let dir = data_dir("cr-half");
+    let mut c = start(&dir);
+    // A 3-stud-wide block with a blind Technic hole on each side, the solid middle between them.
+    c.call("creator_new", json!({}));
+    c.call("creator_add_brick", json!({ "w": 3, "d": 2, "h_plates": 3, "color": 71 }));
+    c.call("creator_cut_hole", json!({ "kind": "techpin", "face": "left", "x": -1.5, "y": 1.5, "z": 0 }));
+    c.call("creator_cut_hole", json!({ "kind": "techpin", "face": "right", "x": 1.5, "y": 1.5, "z": 0 }));
+    let (p, before) = place(&mut c, "cr-half-src", 71);
+    assert_eq!(of(&before, "PinHole").len(), 2, "two blind holes, one open end each: {before:?}");
+    c.call("creator_open_part", json!({ "index": p }));
+    c.call("creator_optimize_print", json!({}));
+    let holes: Vec<Value> = c.call("creator_list", json!({}))["components"].as_array().unwrap().iter().filter(|x| x["kind"].as_str().is_some_and(|k| k.starts_with("Hole"))).cloned().collect();
+    assert_eq!(holes.len(), 2, "still two holes, not one through hole: {holes:?}");
+    for h in &holes {
+        assert!(h["size"]["w_studs"].as_f64().unwrap() < 1.5, "each stays blind (about 1.2 studs deep), not 3 studs through: {h}");
+    }
+    let (_, after) = place(&mut c, "cr-half-print", 71);
+    assert_eq!(of(&after, "PinHole").len(), 2, "{after:?}");
+}

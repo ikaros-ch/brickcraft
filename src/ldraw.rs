@@ -736,6 +736,37 @@ pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
 /// names overlap: `axlehol8.dat` ("Technic Axle Perimeter") is the body of an axle.
 // ponytail: a few parts (e.g. bricks with an axle hole) use the axle perimeter shape for a
 // hole and get read as an axle; tell them apart by surrounding geometry if that matters.
+/// The joint type of an edge connector and its slot (not one of Studio's).
+pub const EDGE_JOINT: i16 = 77;
+
+/// English names and extra connections for custom parts, by description (assets/part-extras.txt).
+pub struct PartExtra {
+    pub name: Option<String>,
+    pub conns: Vec<String>,
+}
+
+pub fn part_extras() -> &'static HashMap<String, PartExtra> {
+    static EXTRAS: std::sync::OnceLock<HashMap<String, PartExtra>> = std::sync::OnceLock::new();
+    EXTRAS.get_or_init(|| {
+        let mut m: HashMap<String, PartExtra> = HashMap::new();
+        for l in include_str!("../assets/part-extras.txt").lines() {
+            let l = l.trim();
+            let (kind, rest) = match l.split_once(' ') {
+                Some((k @ ("name" | "conn"), r)) => (k, r),
+                _ => continue,
+            };
+            let Some((desc, value)) = rest.split_once(" = ") else { continue };
+            let e = m.entry(desc.trim().to_string()).or_insert(PartExtra { name: None, conns: Vec::new() });
+            if kind == "name" {
+                e.name = Some(value.trim().to_string());
+            } else {
+                e.conns.push(format!("!BC_CONN {}", value.trim()));
+            }
+        }
+        m
+    })
+}
+
 /// A Brick Creator connection marker (`!BC_CONN Clip 0 -8 0 0 -1 0 0 8`), placed by `m`.
 pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
     let rest = text.trim().strip_prefix("!BC_CONN ")?;
@@ -749,6 +780,9 @@ pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
         "AxleHole" => ConnKind::AxleHole,
         "Stud" => ConnKind::Stud,
         "AntiStud" => ConnKind::AntiStud,
+        // An edge connector (a board's gold fingers) and the slot it plugs into.
+        "Edge" => ConnKind::Joint(EDGE_JOINT, 0),
+        "EdgeSlot" => ConnKind::Joint(EDGE_JOINT, 1),
         _ => return None,
     };
     let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();
@@ -1111,6 +1145,17 @@ impl Library {
                 g.colliders = studio_colliders(&String::from_utf8_lossy(&t));
             } else {
                 g.no_collision = studio_ldraw().is_some_and(|r| std::fs::metadata(r.join("collider").join(format!("{}.col", n.trim_end_matches(".dat").trim_end_matches(".ldr")))).is_ok_and(|m| m.len() == 0));
+            }
+        }
+        // Known custom parts: an English name and the connections their own files lack.
+        if let Some(x) = part_extras().get(g.desc.trim()) {
+            for c in &x.conns {
+                if let Some(k) = bc_conn_line(c, &Mat4::IDENTITY) {
+                    g.conns.push(k);
+                }
+            }
+            if let Some(en) = &x.name {
+                g.desc = if g.desc.is_ascii() { en.clone() } else { format!("{en} ({})", g.desc.trim()) };
             }
         }
         dedupe_conns(&mut g.conns);
@@ -2112,6 +2157,34 @@ pub fn gear_gaps(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
         }
     }
     w
+}
+
+#[cfg(test)]
+mod extras_tests {
+    use super::*;
+
+    /// Known custom parts get an English name and the micro:bit and Nezha board join at the slot.
+    #[test]
+    fn custom_parts_get_english_names_and_the_micro_bit_plugs_into_the_board() {
+        let mut lib = Library::new(None);
+        lib.put_virtual("mb.dat", b"0 microbit
+4 16 -60 0 -50 60 0 -50 60 0 50 -60 0 50
+".to_vec());
+        lib.put_virtual("nz.dat", "0 哪吒扩展板V1
+4 16 -70 0 -100 70 0 -100 70 0 100 -70 0 100
+".as_bytes().to_vec());
+        assert_eq!(lib.description("mb.dat"), "BBC micro:bit");
+        assert_eq!(lib.description("nz.dat"), "Nezha Expansion Board V1 (哪吒扩展板V1)");
+        let edge = lib.part("mb.dat").conns.iter().find(|c| c.kind == ConnKind::Joint(EDGE_JOINT, 0)).copied().expect("the micro:bit's edge");
+        let slot = lib.part("nz.dat").conns.iter().find(|c| c.kind == ConnKind::Joint(EDGE_JOINT, 1)).copied().expect("the board's slot");
+        assert!(edge.kind.mates(slot.kind));
+        // Placed as in a model where it sits in the slot: they join, and their overlap is no collision.
+        let board = Instance { line: 0, step: 0, m: Mat4::IDENTITY, color: 15, name: "nz.dat".into() };
+        let mb = Instance { line: 1, step: 0, m: Mat4::from_translation(slot.pos - edge.pos), color: 15, name: "mb.dat".into() };
+        let (roots, ov) = connectivity(&mut lib, &[board, mb]);
+        assert_eq!(roots[0], roots[1], "joined at the slot");
+        assert!(ov.pinned.contains(&(0, 1)));
+    }
 }
 
 #[cfg(test)]

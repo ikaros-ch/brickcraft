@@ -123,6 +123,7 @@ option_enum!(BottomType {
     Post => ("Post", "bot-post", "Drag to draw bottom posts"),
     Tooth => ("Tooth", "bot-tooth", "Drag to draw tooth bottoms"),
     Empty => ("Base", "bot-empty", "Drag to draw empty bottom connectivity"),
+    Solid => ("Solid", "bot-empty", "A solid part, closed underneath with no tubes (for 3D printing: holes become real bores)"),
 });
 option_enum!(AccType {
     Axle => ("Axle", "acc-axle", "Drag to draw axles"),
@@ -253,6 +254,9 @@ pub enum Kind {
     /// A picture on a face (`dir` points out of the face): drawn as small squares in the
     /// picture's own colours (LDraw direct colours), so every LDraw program shows it.
     Decal(Png),
+    /// A connection with no shape, kept from an optimised part: a `!BC_CONN` kind (Edge,
+    /// EdgeSlot...) at the component's middle, pointing along `dir`.
+    Mark(String),
 }
 
 /// PNG bytes (a decal's picture).
@@ -349,6 +353,7 @@ impl Elem {
             Kind::Conn(c) => format!("{c:?} connectivity"),
             Kind::Import(n) => n.clone(),
             Kind::Decal(_) => "Decal".into(),
+            Kind::Mark(k) => format!("{k} connection"),
         }
     }
 }
@@ -373,6 +378,8 @@ pub struct Cut {
     /// Not a hole: the underside of a brick, plate or tile at height `c.y`, covering
     /// x0..x1, z0..z1. Studs under it are left out (they would poke into it).
     pub cover: Option<[f32; 4]>,
+    /// With `cover`: the whole body's box (a hole is open where it reaches its surface).
+    pub body: Option<(Vec3, Vec3)>,
 }
 
 fn axis_of(v: Vec3) -> usize {
@@ -401,16 +408,16 @@ pub fn cuts_of(elems: &[Elem]) -> Vec<Cut> {
             Kind::Hole(t) => {
                 let ax = axis_of(e.dir);
                 let (c, lo, hi) = (e.center(), e.min[ax], e.max[ax]);
-                let mut v = vec![Cut { c, ax, r: t.radius(), lo, hi, step: None, cover: None }];
+                let mut v = vec![Cut { c, ax, r: t.radius(), lo, hi, step: None, cover: None, body: None }];
                 if t == HoleType::TechPin && hi - lo > 2.0 * RIM_DEPTH + 0.1 {
-                    v.push(Cut { c, ax, r: RIM_RADIUS, lo, hi: lo + RIM_DEPTH, step: Some((lo + RIM_DEPTH, t.radius())), cover: None });
-                    v.push(Cut { c, ax, r: RIM_RADIUS, lo: hi - RIM_DEPTH, hi, step: Some((hi - RIM_DEPTH, t.radius())), cover: None });
+                    v.push(Cut { c, ax, r: RIM_RADIUS, lo, hi: lo + RIM_DEPTH, step: Some((lo + RIM_DEPTH, t.radius())), cover: None, body: None });
+                    v.push(Cut { c, ax, r: RIM_RADIUS, lo: hi - RIM_DEPTH, hi, step: Some((hi - RIM_DEPTH, t.radius())), cover: None, body: None });
                 }
                 Some(v)
             }
             // A body's underside covers the studs it sits on. Its span is kept far off the axis
             // so no face or bore reads it as a hole.
-            Kind::Body { .. } => Some(vec![Cut { c: Vec3::new(0.0, e.max.y, 0.0), ax: 1, r: 0.0, lo: -1e6, hi: -1e6 + 1.0, step: None, cover: Some([e.min.x, e.max.x, e.min.z, e.max.z]) }]),
+            Kind::Body { .. } => Some(vec![Cut { c: Vec3::new(0.0, e.max.y, 0.0), ax: 1, r: 0.0, lo: -1e6, hi: -1e6 + 1.0, step: None, cover: Some([e.min.x, e.max.x, e.min.z, e.max.z]), body: Some((e.min, e.max)) }]),
             _ => None,
         })
         .flatten()
@@ -575,7 +582,12 @@ fn annulus(s: &mut String, c: Vec3, ax: usize, r0: f32, r1: f32, at: f32) {
 /// The body of a drawn brick: hollow (4 LDU walls and top, open underneath) when it is big
 /// enough, solid otherwise; holes cut through its faces and lined with a tube.
 pub fn body_shell(s: &mut String, mn: Vec3, mx: Vec3, cuts: &[Cut], outline: bool) {
-    let hol = hollow(mx - mn);
+    body_shell_as(s, mn, mx, cuts, outline, false);
+}
+
+/// `body_shell`, or a solid block closed underneath (`solid`: holes are bores through solid).
+pub fn body_shell_as(s: &mut String, mn: Vec3, mx: Vec3, cuts: &[Cut], outline: bool, solid: bool) {
+    let hol = !solid && hollow(mx - mn);
     let v = Vec3::new;
     face(s, 1, v(mn.x, mn.y, mn.z), v(mx.x, mn.y, mx.z), cuts, outline);
     face(s, 0, v(mn.x, mn.y, mn.z), v(mn.x, mx.y, mx.z), cuts, outline);
@@ -678,6 +690,7 @@ pub fn bottoms_text(s: &mut String, mn: Vec3, mx: Vec3, bottom: f32, height: f32
             BottomType::Tube | BottomType::Post => sub(s, p, Vec3::X, Vec3::Y * sy, Vec3::Z, "stud3.dat"),
             BottomType::Tooth => body_shell(s, Vec3::new(x - 1.0, bottom - height, z - 3.0), Vec3::new(x + 1.0, bottom, z + 3.0), &[], false),
             BottomType::Empty => sub(s, p, Vec3::X, Vec3::Y * 0.25, Vec3::Z, "stud4.dat"),
+            BottomType::Solid => {}
         }
     }
 }
@@ -718,6 +731,7 @@ fn bottom_single(s: &mut String, c: Vec3, bottom: f32, height: f32, ty: BottomTy
         BottomType::Post => sub(s, p, Vec3::X, Vec3::Y * sy, Vec3::Z, "stud3.dat"),
         BottomType::Tooth => body_shell(s, Vec3::new(c.x - 1.0, bottom - height, c.z - 3.0), Vec3::new(c.x + 1.0, bottom, c.z + 3.0), &[], false),
         BottomType::Empty => sub(s, p, Vec3::X, Vec3::Y * 0.25, Vec3::Z, "stud4.dat"),
+        BottomType::Solid => {}
     }
 }
 
@@ -756,16 +770,24 @@ fn acc_text(s: &mut String, e: &Elem, ty: AccType) {
 }
 
 /// Connection primitives of a hole: pin-hole rims at both ends, or the axle-hole shape along it.
-fn hole_text(s: &mut String, e: &Elem, ty: HoleType) {
+fn hole_text(s: &mut String, e: &Elem, ty: HoleType, cuts: &[Cut]) {
     let n = e.dir;
     let ax = axis_of(n);
     let depth = e.size()[ax];
     let entry = e.center() - n * depth * 0.5;
     let exit = e.center() + n * depth * 0.5;
     let (u, w) = perp(n);
-    // A blind hole (one click: the template's depth, stopping inside) has one open end;
-    // a hole that reaches the far side (cut short by the part, or made through) has two.
-    let through = (depth - ty.template_depth()).abs() > 0.3;
+    // An end is open where it reaches a body's surface. Without the bodies (a hole on its own):
+    // a blind hole (one click: the template's depth) has one open end, a hole cut short by
+    // the part or made through has two.
+    let bodies: Vec<(Vec3, Vec3)> = cuts.iter().filter_map(|c| c.body).collect();
+    let open_at = |p: Vec3| {
+        let ax = axis_of(n);
+        bodies.iter().any(|(lo, hi)| {
+            (0..3).all(|k| k == ax || (p[k] > lo[k] - 0.01 && p[k] < hi[k] + 0.01)) && ((p[ax] - lo[ax]).abs() < 0.5 || (p[ax] - hi[ax]).abs() < 0.5)
+        }) && !bodies.iter().any(|(lo, hi)| (0..3).all(|k| p[k] > lo[k] + 0.5 && p[k] < hi[k] - 0.5))
+    };
+    let through = if bodies.is_empty() { (depth - ty.template_depth()).abs() > 0.3 } else { open_at(exit) };
     match ty {
         // The bore itself is cut by the body; each open end is a pin hole facing out, running
         // the hole's whole depth in (a pin can go all the way through).
@@ -773,6 +795,12 @@ fn hole_text(s: &mut String, e: &Elem, ty: HoleType) {
             conn_marker(s, "PinHole", entry, -n, -depth, 0.0);
             if through {
                 conn_marker(s, "PinHole", exit, n, -depth, 0.0);
+            }
+            // A Technic hole also takes a stud at each open end, from any side (as beam and
+            // Technic brick holes do).
+            conn_marker(s, "AntiStud", entry, -n, 0.0, 0.0);
+            if through {
+                conn_marker(s, "AntiStud", exit, n, 0.0, 0.0);
             }
         }
         HoleType::Axle | HoleType::AxleX => sub(s, entry, u, n * depth, w, "axlehole.dat"),
@@ -794,7 +822,7 @@ pub fn pieces(e: &Elem, cuts: &[Cut]) -> Vec<(Piece, String)> {
                 .copied()
                 .filter(|c| (0..3).all(|k| k == c.ax || (c.c[k] > e.min[k] && c.c[k] < e.max[k])) && c.hi > e.min[c.ax] && c.lo < e.max[c.ax])
                 .collect();
-            body_shell(&mut s, e.min, e.max, &mine, e.outline);
+            body_shell_as(&mut s, e.min, e.max, &mine, e.outline, *bottom == Some(BottomType::Solid));
             out.push((Piece::Whole, std::mem::take(&mut s)));
             if let Some(t) = studs {
                 // Its own holes, and the undersides of other parts covering its studs.
@@ -820,12 +848,13 @@ pub fn pieces(e: &Elem, cuts: &[Cut]) -> Vec<(Piece, String)> {
             }
         }
         Kind::Acc(t) | Kind::Conn(ConnMark::Acc(t)) => acc_text(&mut s, e, *t),
-        Kind::Hole(t) | Kind::Conn(ConnMark::Hole(t)) => hole_text(&mut s, e, *t),
+        Kind::Hole(t) | Kind::Conn(ConnMark::Hole(t)) => hole_text(&mut s, e, *t, cuts),
         Kind::Import(name) => {
             let m = e.m;
             sub(&mut s, m.w_axis.truncate(), m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate(), name);
         }
         Kind::Decal(png) => decal_text(&mut s, e, png),
+        Kind::Mark(k) => conn_marker(&mut s, k, e.center(), e.dir, 0.0, 0.0),
     }
     out.push((Piece::Whole, s));
     out
@@ -984,6 +1013,7 @@ fn kind_tokens(k: &Kind) -> String {
         Kind::Conn(ConnMark::Hole(t)) => format!("conn-hole {}", t.token()),
         Kind::Import(_) => "import".into(),
         Kind::Decal(p) => format!("decal {}", crate::b64::encode(&p.0)),
+        Kind::Mark(k) => format!("mark {k}"),
     }
 }
 
@@ -1022,6 +1052,7 @@ pub fn parse_elem_line(l: &str) -> Option<Elem> {
         "conn-hole" => Kind::Conn(ConnMark::Hole(HoleType::from_token(next()?)?)),
         "import" => Kind::Import(String::new()),
         "decal" => Kind::Decal(Png(std::sync::Arc::new(crate::b64::decode(next()?)?))),
+        "mark" => Kind::Mark(next()?.to_string()),
         _ => return None,
     };
     let mut f = || -> Option<f32> { next()?.parse().ok() };
@@ -3289,6 +3320,161 @@ impl crate::editor::Editor {
         i
     }
 
+    /// Optimise for 3D printing (the selection, or everything): an imported part (a detailed
+    /// mesh) becomes a plain block of its size with every connection it had rebuilt as a real
+    /// feature (studs, Technic and axle holes cut in, pins and axles, tubes underneath, clips and
+    /// handles); decals go (a printer can't print colours). Returns (blocks made, connections
+    /// kept, decals removed).
+    pub fn cr_optimize_print(&mut self) -> (usize, usize, usize) {
+        let idx: Vec<usize> = if self.creator.sel.is_empty() { (0..self.creator.elems.len()).collect() } else { self.creator.selected() };
+        self.creator.push_undo();
+        let (mut blocks, mut kept, mut decals) = (0, 0, 0);
+        let mut add: Vec<Elem> = Vec::new();
+        let mut gone: Vec<usize> = Vec::new();
+        for &i in &idx {
+            let e = self.creator.elems[i].clone();
+            match &e.kind {
+                Kind::Decal(_) => {
+                    gone.push(i);
+                    decals += 1;
+                }
+                Kind::Import(name) => {
+                    let conns: Vec<Conn> = self.cr_lib().part(name).conns.iter().map(|c| Conn { pos: e.m.transform_point3(c.pos), axis: e.m.transform_vector3(c.axis).normalize_or_zero(), ..*c }).collect();
+                    let (lo, hi) = (e.min, e.max);
+                    let centre = (lo + hi) * 0.5;
+                    let under = conns.iter().any(|c| c.kind == ConnKind::AntiStud && (c.pos.y - hi.y).abs() < 2.0);
+                    let mut body = Elem::new(Kind::Body { ty: BrickType::Brick, studs: None, bottom: Some(if under { BottomType::Tube } else { BottomType::Solid }) }, lo, hi, e.color);
+                    body.outline = true;
+                    add.push(body);
+                    blocks += 1;
+                    gone.push(i);
+                    for c in conns {
+                        let a = c.axis;
+                        // Inward: towards the block's middle.
+                        let inward = if (centre - c.pos).dot(a) > 0.0 { a } else { -a };
+                        let across = |r: f32| {
+                            let mut h = Vec3::splat(r);
+                            h[axis_of(a)] = 0.0;
+                            h
+                        };
+                        let el = match c.kind {
+                            ConnKind::Stud => {
+                                let mut s = Elem::new(Kind::Studs(StudType::Regular), c.pos - across(10.0), c.pos + across(10.0) - inward * 4.0, e.color);
+                                s.dir = -inward;
+                                if s.dir.y < -0.9 {
+                                    s.min.y = c.pos.y - 4.0;
+                                    s.max.y = c.pos.y;
+                                }
+                                Some(s)
+                            }
+                            ConnKind::PinHole | ConnKind::AxleHole => {
+                                // Exactly the span the connection records (a half-depth hole stays
+                                // half-depth), at least a pin hole's rim when it records none.
+                                let ax = axis_of(a);
+                                let (mut s0, mut s1) = ((c.pos + a * c.lo)[ax], (c.pos + a * c.hi)[ax]);
+                                if (s1 - s0).abs() < 1.0 {
+                                    let d = inward[ax] * HoleType::TechPin.template_depth();
+                                    s1 = s0 + d;
+                                }
+                                if s0 > s1 {
+                                    std::mem::swap(&mut s0, &mut s1);
+                                }
+                                let (s0, s1) = (s0.max(lo[ax]), s1.min(hi[ax]));
+                                let ty = if c.kind == ConnKind::AxleHole { HoleType::Axle } else { HoleType::TechPin };
+                                // The same bore marked again, or its other half meeting it: one hole.
+                                let same = add.iter_mut().find(|x| {
+                                    matches!(x.kind, Kind::Hole(_)) && axis_of(x.dir) == ax && { let d = c.pos - x.center(); (d - unit(ax) * d[ax]).length() < 1.0 } && s0 <= x.max[ax] + 0.5 && s1 >= x.min[ax] - 0.5
+                                });
+                                if let Some(x) = same {
+                                    x.min[ax] = x.min[ax].min(s0);
+                                    x.max[ax] = x.max[ax].max(s1);
+                                    kept += 1;
+                                    None
+                                } else {
+                                    let mut mn = c.pos - across(ty.radius());
+                                    let mut mx = c.pos + across(ty.radius());
+                                    mn[ax] = s0;
+                                    mx[ax] = s1;
+                                    let mut h = Elem::new(Kind::Hole(ty), mn, mx, e.color);
+                                    // It goes in from the end on the block's surface.
+                                    let from_lo = (s0 - lo[ax]).abs() <= (hi[ax] - s1).abs();
+                                    h.dir = if from_lo { unit(ax) } else { -unit(ax) };
+                                    Some(h)
+                                }
+                            }
+                            ConnKind::Pin | ConnKind::Axle | ConnKind::Bar | ConnKind::Clip => {
+                                let (ty, len) = match c.kind {
+                                    ConnKind::Pin => (AccType::Pin, 20.0),
+                                    ConnKind::Axle => (AccType::Axle, (c.hi - c.lo).abs().clamp(10.0, 80.0)),
+                                    ConnKind::Bar => (AccType::Handle, (c.hi - c.lo).abs().clamp(8.0, 80.0)),
+                                    _ => (AccType::Clip, 8.0),
+                                };
+                                let r = if ty == AccType::Handle { 4.0 } else { 6.0 };
+                                let mut x = Elem::new(Kind::Acc(ty), c.pos - across(r), c.pos + across(r) - inward * len, e.color);
+                                x.dir = -inward;
+                                Some(x)
+                            }
+                            // Anti-studs: the block's tubes. Edge connectors and slots: kept as marks.
+                            ConnKind::AntiStud => None,
+                            ConnKind::Joint(crate::ldraw::EDGE_JOINT, side) => Some({
+                                let mut m = Elem::new(Kind::Mark(if side == 0 { "Edge" } else { "EdgeSlot" }.into()), c.pos - Vec3::splat(1.0), c.pos + Vec3::splat(1.0), e.color);
+                                m.dir = c.axis;
+                                m
+                            }),
+                            // Studio's own joints (hinges, ball joints) have no shape to rebuild.
+                            _ => {
+                                kept -= 1;
+                                None
+                            }
+                        };
+                        kept += 1;
+                        if let Some(el) = el {
+                            add.push(el);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        gone.sort_unstable();
+        for i in gone.into_iter().rev() {
+            self.creator.elems.remove(i);
+        }
+        self.creator.elems.extend(add);
+        self.creator.sel.clear();
+        self.creator.changed();
+        self.creator.status = format!("Optimised for 3D printing: {blocks} detailed shape(s) made into blocks with {kept} connection(s) kept, {decals} decal(s) removed");
+        (blocks, kept, decals)
+    }
+
+    /// Right-click > Open in Brick Creator: a new design holding this part as it is (its own
+    /// file copied across when it lives only in the open model, like an .io's custom parts),
+    /// to build on and export as a new part beside the original.
+    pub fn cr_open_part(&mut self, name: &str, color: u32) {
+        let key = norm_name(name);
+        // The part's own file and its connection and collider files, as the open model has
+        // them (an .io's custom parts are richer than other copies of the same part).
+        let stem = key.trim_end_matches(".dat").trim_end_matches(".ldr").to_string();
+        for k in [key.clone(), format!("connectivity/{stem}.conn"), format!("collider/{stem}.col")] {
+            if let Some(bytes) = self.lib.custom.get(&k).cloned() {
+                if k == key {
+                    self.cr_lib().put_virtual(&k, bytes);
+                } else {
+                    self.cr_lib().custom.insert(k, bytes);
+                }
+            }
+        }
+        self.creator.new_design();
+        self.creator.color = color;
+        self.cr_import_part(name);
+        let stem = key.trim_end_matches(".dat").to_string();
+        self.creator.export.file = format!("{stem}-edit");
+        self.creator.export.name = format!("{} (edited)", self.lib.description(name));
+        self.creator.dirty = false;
+        self.cr_fit();
+        self.creator.status = format!("Opened {} to build on: export saves it as a new part", self.lib.description(name));
+    }
+
     pub fn cr_import_file(&mut self, p: &Path) -> Result<(), String> {
         let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         if ext == "part" {
@@ -3714,7 +3900,7 @@ impl App {
                 });
                 App::group_rule(ui, t);
                 App::group_box(ui, "Parts", t, |ui| {
-                    for (icon, label, tip) in [("main-import", "Import", "Import a part"), ("main-export", "Export", "Export to BrickCraft")] {
+                    for (icon, label, tip) in [("main-import", "Import", "Import a part"), ("main-export", "Export", "Export to BrickCraft"), ("main-export", "3D Print", "Optimise the selection (or everything) for 3D printing: detailed shapes become plain blocks, every stud, hole, pin and axle is kept, decals go")] {
                         let tex = self.cr_icon(&ctx, icon);
                         let tint = if self.dark { Color32::WHITE } else { Color32::from_gray(40) };
                         if big_button_with(ui, label, false, true, tip, |p, r, _| {
@@ -3724,7 +3910,9 @@ impl App {
                         })
                         .clicked()
                         {
-                            if icon == "main-import" {
+                            if label == "3D Print" {
+                                self.cr_optimize_print();
+                            } else if icon == "main-import" {
                                 self.creator.show_import = true;
                             } else {
                                 self.cr_open_export();

@@ -1,0 +1,66 @@
+# BrickCraft part extras: English names and extra connections for custom parts, matched by the
+# part's own description (its first line), so every copy and file version of a part gets them.
+#
+#   name <description> = <English name>
+#   conn <description> = <Kind> x y z  ax ay az  [lo hi]
+#
+# A name with Chinese (or other non-Latin) text shows as "English (original)". Connections are in
+# the part's own coordinates (LDraw units, y down); kinds as in !BC_CONN lines: Stud, AntiStud,
+# Pin, PinHole, Axle, AxleHole, Bar, Clip, Edge, EdgeSlot (an edge connector and its slot).
+
+# ELECFREAKS micro:bit boards and modules (Studio custom parts)
+name microbit = BBC micro:bit
+name 哪吒扩展板V1 = Nezha Expansion Board V1
+name wukong~2 = Wukong Expansion Board
+name Cutebot Pro = Cutebot Pro
+name TPBOT = TPBot
+name 单个舵机模型 = Servo
+name 电磁铁 = Electromagnet
+name 风扇 = Fan Module
+name 灯环 = LED Ring
+name LED-黄 = LED Module (yellow)
+name LED-绿 = LED Module (green)
+name LED-红 = LED Module (red)
+name 按钮 = Button Module
+name 电位器 = Potentiometer
+name OLED = OLED Display
+name 7段4位数码管 = 4-Digit 7-Segment Display
+name 行星系列传感器8×16点阵屏 = Planet Series 8×16 LED Matrix
+name 行星系列传感器MP3 = Planet Series MP3 Module
+name 行星系列传感器激光头 = Planet Series Laser Module
+name 语音识别模块 = Voice Recognition Module
+name WIFI模块 = Wi-Fi Module
+name RFID = RFID Module
+name PS2 = PS2 Receiver
+name AI摄像头 = AI Camera
+name 颜色识别 = Colour Sensor
+name 颜色识别传感器 = Colour Sensor
+name 碰撞传感器 = Crash Sensor
+name 超声波 = Ultrasonic Sensor
+name 超声波传感器 = Ultrasonic Sensor
+name 巡线传感器 = Line-Tracking Sensor
+name 四路巡线 = 4-Channel Line-Tracking Sensor
+name 人体红外 = PIR Motion Sensor
+name 噪音 = Noise Sensor
+name 光线 = Light Sensor
+name 土壤 = Soil Moisture Sensor
+name 水位传感器 = Water Level Sensor
+name 手势识别 = Gesture Sensor
+name 紫外线传感器 = UV Sensor
+name 灰尘传感器 = Dust Sensor
+name MQ2 = MQ2 Gas Sensor
+name PM2.5 = PM2.5 Sensor
+name DHT11 = DHT11 Temperature and Humidity Sensor
+name BME280 = BME280 Environment Sensor
+name M3×10螺丝 = M3×10 Screw
+name 三孔两头销 = Pin with 3 Holes
+name U型梁 = U-Shaped Beam
+name 5孔转向梁 = Steering Beam 5 Holes
+name 9孔转向梁 = Steering Beam 9 Holes
+name 13孔转向梁 = Steering Beam 13 Holes
+name 2X3直角梁 = Right-Angle Beam 2×3
+
+# The micro:bit's edge connector plugs into the Nezha board's slot (measured in a model where it
+# sits fully in): a joint pair, so the two join and their overlap there is no collision.
+conn microbit = Edge 0 -14.37 -43.26  0 0 -1
+conn 哪吒扩展板V1 = EdgeSlot 0 -44.15 91.88  0 0 -1

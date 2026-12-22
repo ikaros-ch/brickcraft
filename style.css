@@ -1,0 +1,168 @@
+/* Black, with the colours of the logo's bricks: LDraw Red, Dark Azure and Dark Turquoise. */
+:root {
+  --black: #000;
+  --red: #b40000;
+  --azure: #1498d7;
+  --teal: #00838f;
+  --white: #fff;
+  --text: #c6cbce;
+  --line: #262626;
+  --gap: clamp(72px, 11vw, 160px);
+}
+
+@font-face {
+  font-family: "Plex";
+  src: url("fonts/IBMPlexSans-Variable.ttf") format("truetype");
+  font-weight: 100 700;
+  font-stretch: 75% 100%;
+  font-display: swap;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 80px; background: var(--black); color-scheme: dark; }
+body { margin: 0; color: var(--text); font: 400 1.125rem/1.6 "Plex", "Segoe UI", system-ui, sans-serif; }
+img { display: block; max-width: 100%; height: auto; }
+figure { margin: 0; }
+a { color: var(--azure); text-underline-offset: 3px; }
+code, pre { font-family: "Cascadia Code", Consolas, ui-monospace, monospace; font-size: .92em; }
+:focus-visible { outline: 3px solid var(--azure); outline-offset: 3px; }
+
+h1, h2 { color: var(--white); font-stretch: 78%; font-weight: 700; line-height: 1.04; margin: 0 0 24px; text-wrap: balance; }
+h1 { font-size: clamp(2.75rem, 6.4vw, 4.75rem); }
+h2 { font-size: clamp(2.2rem, 4.4vw, 3.4rem); }
+p { margin: 0 0 18px; max-width: 34em; }
+
+.wrap { width: min(1200px, 100% - 40px); margin-inline: auto; }
+.skip { position: absolute; left: -9999px; }
+.skip:focus { left: 12px; top: 12px; z-index: 20; background: var(--white); color: var(--black); padding: 8px 14px; }
+
+/* Buttons: square-shouldered, like a brick seen from the side. */
+.btn {
+  display: inline-block; border: 2px solid var(--red); border-radius: 4px; background: var(--red); color: var(--white);
+  font: inherit; font-weight: 600; line-height: 1.2; padding: 13px 22px; text-decoration: none; text-align: center; cursor: pointer;
+}
+.btn:hover { background: #d10000; border-color: #d10000; }
+.btn-line { background: transparent; border-color: #6a6a6a; }
+.btn-line:hover { background: transparent; border-color: var(--white); }
+.btn-white { background: var(--white); border-color: var(--white); color: var(--red); }
+.btn-white:hover { background: #ffe9e9; border-color: #ffe9e9; }
+.btn-small { padding: 7px 14px; font-size: 1rem; }
+
+.bar { position: sticky; top: 0; z-index: 10; background: var(--black); border-bottom: 1px solid var(--line); }
+.bar-in { display: flex; align-items: center; gap: 24px; min-height: 64px; }
+.brand { display: flex; align-items: center; gap: 8px; color: var(--white); font-weight: 700; font-stretch: 82%; font-size: 1.4rem; text-decoration: none; }
+.bar nav { display: flex; gap: 22px; margin-inline: auto; }
+.bar nav a, .repo { color: var(--text); font-size: 1rem; text-decoration: none; }
+.bar nav a:hover, .repo:hover { color: var(--white); text-decoration: underline; }
+
+/* The wordmark is a strip of nine renders, one per course of bricks, played once. */
+.hero { padding-top: clamp(24px, 5vw, 64px); }
+.wordmark { aspect-ratio: 1800 / 437; background: url("img/wordmark-steps.webp") 0 100% / 100% 900% no-repeat; }
+.js .wordmark { background-position: 0 0; }
+.js .wordmark.go { animation: build 1.5s steps(9, jump-none) .25s both; }
+@keyframes build { from { background-position: 0 0; } to { background-position: 0 100%; } }
+
+.hero-text { display: grid; grid-template-columns: 7fr 5fr; gap: 48px; align-items: end; margin-top: clamp(32px, 5vw, 64px); }
+.hero-text h1 { margin: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
+
+.app { margin-top: clamp(40px, 6vw, 72px); }
+.app img, .screen { width: 100%; border: 1px solid #3a3a3a; border-radius: 8px; }
+
+section[id], .split, .more { margin-top: var(--gap); }
+
+/* The step player reads like an instruction page: a big step number beside its parts box. */
+/* Both columns start at the top, so a taller parts box never moves the slider under the pointer. */
+.player { display: grid; grid-template-columns: 5fr 7fr; gap: 32px 48px; align-items: start; }
+.player-text { padding-top: clamp(0px, 4vw, 56px); }
+.callout { display: flex; align-items: flex-start; gap: 16px; min-height: 108px; margin-top: 32px; }
+.step-no { color: var(--white); font-size: 4.5rem; font-weight: 700; font-stretch: 78%; line-height: .9; min-width: 1.15em; font-variant-numeric: tabular-nums; }
+/* Light blue, as the parts box on BrickCraft's pages. Zoom shrinks each 100 x 126 tile and its cut-out together. */
+.parts { display: flex; flex-wrap: wrap; flex: 0 1 auto; min-width: 0; background: #d6efff; border-radius: 4px; padding: 6px; }
+.parts span { width: 100px; height: 126px; background-repeat: no-repeat; zoom: .7; }
+.count { margin-top: 14px; font-variant-numeric: tabular-nums; }
+#frame { width: 100%; }
+.controls { display: flex; align-items: center; gap: 20px; margin-top: 16px; }
+.controls .btn { min-width: 104px; }
+html:not(.js) .controls, html:not(.js) .count, html:not(.js) .callout, html:not(.js) #copy { display: none; }
+
+/* The slider's handle is a stud seen from above. */
+input[type="range"] { flex: 1; min-width: 0; height: 36px; margin: 0; background: transparent; appearance: none; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: #333; }
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none; width: 30px; height: 30px; margin-top: -11px; border-radius: 50%; border: 0;
+  background: radial-gradient(circle, #1aa7ec 0 46%, #0d6f9e 48% 54%, var(--azure) 56%);
+}
+input[type="range"]::-moz-range-track { height: 8px; border-radius: 4px; background: #333; }
+input[type="range"]::-moz-range-thumb {
+  width: 30px; height: 30px; border-radius: 50%; border: 0;
+  background: radial-gradient(circle, #1aa7ec 0 46%, #0d6f9e 48% 54%, var(--azure) 56%);
+}
+
+.split { display: grid; grid-template-columns: 5fr 7fr; gap: 40px 56px; align-items: center; }
+.split-flip { grid-template-columns: 7fr 5fr; }
+.split-flip .split-text { order: 2; }
+
+.pages { display: grid; }
+.pages img { grid-area: 1 / 1; width: 82%; border-radius: 3px; }
+.pages img:first-child { justify-self: start; align-self: start; margin-bottom: 22%; }
+.pages img:last-child { justify-self: end; align-self: end; margin-top: 22%; outline: 6px solid var(--black); }
+
+.render-head h2 { margin-bottom: 18px; }
+.night { width: 100%; max-height: 84vh; object-fit: cover; object-position: 50% 68%; margin-top: 24px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 40px; }
+.pair img { width: 100%; }
+figcaption { text-align: center; margin-top: 8px; font-size: 1rem; }
+
+.more ul { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 56px; }
+.more li { break-inside: avoid; position: relative; padding: 0 0 18px 30px; }
+.more li::before { content: ""; position: absolute; left: 0; top: .42em; width: 14px; height: 14px; border-radius: 50%; background: var(--red); }
+.more li:nth-child(3n + 2)::before { background: var(--azure); }
+.more li:nth-child(3n)::before { background: var(--teal); }
+.files { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin: 40px 0 0; padding-top: 32px; border-top: 1px solid var(--line); }
+.files dt { color: var(--white); font-weight: 700; margin-bottom: 6px; }
+.files dd { margin: 0; }
+
+.assistants { background: var(--teal); color: var(--white); padding: clamp(56px, 8vw, 104px) 0; }
+.assistants-in { display: grid; grid-template-columns: 1fr 1fr; gap: 40px 56px; align-items: center; }
+.command { min-width: 0; }
+pre { margin: 0 0 16px; padding: 18px; background: var(--black); border-radius: 6px; overflow-x: auto; }
+pre code { font-size: .86em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistants .btn-line { border-color: var(--white); }
+.assistants :focus-visible, .download :focus-visible { outline-color: var(--white); }
+
+/* The download band is one long red brick, studs on top. */
+section.download { background: var(--red); color: var(--white); padding: clamp(48px, 7vw, 96px) 0; margin-top: calc(var(--gap) + 20px); position: relative; }
+.studs { position: absolute; left: 0; right: 0; bottom: calc(100% - 1px); height: 17px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='88' height='17'%3E%3Crect x='18' width='52' height='24' rx='6' fill='%23b40000'/%3E%3C/svg%3E") 50% 0 repeat-x; }
+.download a:not(.btn) { color: var(--white); }
+.note { margin: 24px 0 0; font-size: 1rem; }
+
+footer { padding-block: 40px 56px; font-size: .95rem; color: #9aa0a3; }
+footer p { max-width: 60em; }
+
+@media (max-width: 900px) {
+  .bar nav { display: none; }
+  .repo { margin-left: auto; }
+  .hero-text, .player, .split, .split-flip, .assistants-in { grid-template-columns: 1fr; }
+  .hero-text { gap: 24px; }
+  .split-flip .split-text { order: 0; }
+  .player-text { display: contents; }
+  .player > .player-view { order: 1; }
+  .player-text > h2, .player-text > p:not(.count) { order: 0; margin-bottom: 0; }
+  .callout { order: 2; margin-top: 0; }
+  .count { order: 3; margin: 0; }
+  .more ul { columns: 1; }
+  .files { grid-template-columns: 1fr; gap: 20px; }
+  .pair { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 420px) {
+  .repo { display: none; }
+  .brand { margin-right: auto; }
+  .actions .btn { flex: 1 1 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .js .wordmark, .js .wordmark.go { animation: none; background-position: 0 100%; }
+}

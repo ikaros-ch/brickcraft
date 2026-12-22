@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrickCraft: brick CAD and building instructions</title>
+<meta name="description" content="Free, open-source brick CAD for Windows. Build models, turn them into step-by-step instructions, design your own parts and render them.">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://ikaros-ch.github.io/brickcraft/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="BrickCraft">
+<meta property="og:description" content="Free, open-source brick CAD and building-instructions editor for Windows.">
+<meta property="og:url" content="https://ikaros-ch.github.io/brickcraft/">
+<meta property="og:image" content="https://ikaros-ch.github.io/brickcraft/img/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="img/icon.png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<link rel="preload" as="image" href="img/wordmark-steps.webp">
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.className = 'js';</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <div class="wrap bar-in">
+    <a class="brand" href="#main"><img src="img/icon.png" alt="" width="36" height="36">BrickCraft</a>
+    <nav aria-label="On this page">
+      <a href="#steps">Steps</a>
+      <a href="#instructions">Instructions</a>
+      <a href="#parts">Parts</a>
+      <a href="#render">Rendering</a>
+      <a href="#assistants">AI</a>
+    </nav>
+    <a class="repo" href="https://github.com/ikaros-ch/brickcraft">GitHub</a>
+    <a class="btn btn-small" href="#download">Download</a>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero wrap">
+  <div class="wordmark" role="img" aria-label="BrickCraft, spelled out in red and blue bricks"></div>
+  <div class="hero-text">
+    <h1>Build brick models and their instructions</h1>
+    <div>
+      <p>BrickCraft is a free, open-source brick CAD for Windows. Open a model from BrickLink Studio or LDraw, or start a new one, and turn it into building steps and PDF instructions.</p>
+      <div class="actions">
+        <a class="btn" href="https://github.com/ikaros-ch/brickcraft/releases/latest/download/BrickCraft-Setup.exe">Download for Windows</a>
+        <a class="btn btn-line" href="https://github.com/ikaros-ch/brickcraft">View the source</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<figure class="app wrap">
+  <img src="img/app.webp" width="1440" height="900" alt="The BrickCraft window with a medieval house open: parts palette on the left, the model in the middle, colours and the step list on the right">
+</figure>
+
+<section id="steps" class="player wrap" aria-labelledby="steps-title">
+  <div class="player-text">
+    <h2 id="steps-title">Watch the house go up</h2>
+    <p>420 parts in 28 steps, from the baseplate to the chimney. Press play, or drag the slider.</p>
+    <div class="callout">
+      <span class="step-no" id="step-no" aria-hidden="true">28</span>
+      <div class="parts" id="parts-box" role="img" aria-label="Parts added in this step"></div>
+    </div>
+    <p class="count" id="count" aria-live="polite">Step 28 of 28: 12 parts added, 420 in all</p>
+  </div>
+  <div class="player-view">
+    <img id="frame" src="img/house/28.webp" width="1055" height="937" alt="A half-timbered medieval house with a red roof in a walled garden, built of bricks">
+    <div class="controls">
+      <button type="button" class="btn" id="play">Play</button>
+      <input type="range" id="slider" min="1" max="28" value="28" aria-label="Building step">
+    </div>
+  </div>
+</section>
+
+<section id="instructions" class="split wrap" aria-labelledby="instructions-title">
+  <div class="split-text">
+    <h2 id="instructions-title">Instructions you can hand to someone</h2>
+    <p>Each step gets its own picture and parts box, and the booklet gets a cover and a parts list. Arrange pages by hand: move and size the pictures, add arrows, text and submodel callouts, then export PDF or PNG.</p>
+    <p>Page layouts made in Studio open too, and save back into the <code>.io</code> file.</p>
+  </div>
+  <div class="split-media pages">
+    <img src="img/page-parts.webp" width="1000" height="707" loading="lazy" alt="An exported parts-list page showing every part with its count, number and colour">
+    <img src="img/page-step.webp" width="1000" height="707" loading="lazy" alt="An exported page for step 14: the parts box above a picture of the house so far">
+  </div>
+</section>
+
+<section id="parts" class="split split-flip wrap" aria-labelledby="parts-title">
+  <div class="split-text">
+    <h2 id="parts-title">Design the part you’re missing</h2>
+    <p>The Brick Creator makes bricks, plates, tiles and Technic blocks of any size. Cut real holes, add studs, clips, handles and decals, then place your part in the model straight away.</p>
+    <p>For a 3D printer, one button turns a detailed shape into a solid block with every stud and hole rebuilt.</p>
+  </div>
+  <div class="split-media">
+    <img class="screen" src="img/creator.webp" width="1440" height="900" loading="lazy" alt="The Brick Creator with a Technic brick selected, its handles showing, beside a plate and an axle">
+  </div>
+</section>
+
+<section class="split wrap" aria-labelledby="cables-title">
+  <div class="split-text">
+    <h2 id="cables-title">Cables that plug in</h2>
+    <p>Click two ports to run an EV3, WeDo 2.0, SPIKE or Power Functions cable, with LEGO’s own plug and colour. Move a motor and its cable bends to follow.</p>
+    <p>ELECFREAKS micro:bit kits get RJ11, servo and motor cables. Their custom parts are in the <a href="https://github.com/ikaros-ch/robotic-bricks-bundle">robotic bricks bundle</a>.</p>
+  </div>
+  <div class="split-media">
+    <img src="img/cables.webp" width="1100" height="610" loading="lazy" alt="A SPIKE hub with two motors plugged into its side ports by flat white cables">
+  </div>
+</section>
+
+<section id="render" class="render" aria-labelledby="render-title">
+  <div class="wrap render-head">
+    <h2 id="render-title">Light it like a photograph</h2>
+    <p>Path tracing on your graphics card, with studio, daylight or night light, glowing parts, depth of field and animations. The forest around this house is one of the built-in surroundings.</p>
+  </div>
+  <img class="night" src="img/night.webp" srcset="img/night-960.webp 960w, img/night.webp 1920w" sizes="100vw" width="1920" height="1080" loading="lazy" alt="The same house at night in a forest of brick trees, its garden lamps glowing">
+  <div class="wrap pair">
+    <figure>
+      <img src="img/house/28.webp" width="1055" height="937" loading="lazy" alt="The house rendered with realistic light and shading">
+      <figcaption>Photo-real</figcaption>
+    </figure>
+    <figure>
+      <img src="img/toon.webp" loading="lazy" width="1055" height="937" alt="The house drawn in flat colours with dark outlines">
+      <figcaption>Cartoon, with outlines you can set</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="more wrap" aria-labelledby="more-title">
+  <h2 id="more-title">Also in BrickCraft</h2>
+  <ul>
+    <li>Warnings for collisions and loose parts, with snap points read from the parts’ own shapes</li>
+    <li>Stability test and clutch-power check for weak joints</li>
+    <li>Gear ratios, with arrows showing which way every gear turns</li>
+    <li>Cables, ribbed hoses, strings and rubber bands that sag and wrap</li>
+    <li>OBJ and STL models turned into brick sculptures, and pictures into mosaics</li>
+    <li>A parts palette for any LEGO set, from its set number</li>
+    <li>Submodels, reference pictures and up to four views at once</li>
+    <li>Dark, light and Studio themes, and a Greek translation in progress</li>
+  </ul>
+  <dl class="files">
+    <div><dt>Opens</dt><dd>Studio <code>.io</code>, LDraw <code>.ldr</code> and <code>.mpd</code>, LDD <code>.lxf</code> and <code>.lxfml</code></dd></div>
+    <div><dt>Saves</dt><dd><code>.io</code>, <code>.ldr</code> and <code>.mpd</code>. An unedited save keeps every entry byte for byte.</dd></div>
+    <div><dt>Exports</dt><dd>PDF and PNG instructions, CSV parts list, BrickLink wanted list, OBJ, STL, Collada, POV-Ray</dd></div>
+  </dl>
+</section>
+
+<section id="assistants" class="assistants" aria-labelledby="ai-title">
+  <div class="wrap assistants-in">
+    <div>
+      <h2 id="ai-title">Let an assistant build with you</h2>
+      <p>BrickCraft speaks MCP, so Claude Code, opencode or Claude Desktop can place parts, check the model and lay out instructions while you watch. There is also a chat window inside the app for Claude Code, Ollama and LM Studio.</p>
+    </div>
+    <div class="command">
+      <p>To connect Claude Code, run this in PowerShell (the path is the installer’s default folder):</p>
+      <pre tabindex="0"><code id="mcp">claude mcp add brickcraft -- "$env:LOCALAPPDATA\BrickCraft\brickcraft.exe" --mcp --window</code></pre>
+      <button type="button" class="btn btn-line" id="copy">Copy command</button>
+    </div>
+  </div>
+</section>
+
+<section id="download" class="download" aria-labelledby="download-title">
+  <div class="studs" aria-hidden="true"></div>
+  <div class="wrap">
+    <h2 id="download-title">Get BrickCraft</h2>
+    <p>Run the installer and choose your parts library: it can download the free LDraw library (about 137 MB), or use one you already have, including BrickLink Studio’s. Updates arrive through Help, then Check for Updates.</p>
+    <a class="btn btn-white" href="https://github.com/ikaros-ch/brickcraft/releases/latest/download/BrickCraft-Setup.exe">Download BrickCraft-Setup.exe</a>
+    <p class="note">For Windows, about 30 MB. The installer isn’t signed yet, so Windows may warn that the publisher is unknown. <a href="https://github.com/ikaros-ch/brickcraft/releases">All releases and notes</a></p>
+  </div>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <p>BrickCraft is released under the <a href="https://github.com/ikaros-ch/brickcraft/blob/main/LICENSE">MIT licence</a>. Every picture here was made with BrickCraft, using part shapes from the <a href="https://www.ldraw.org/">LDraw library</a> (CC BY).</p>
+  <p>LEGO® is a trademark of the LEGO Group, and BrickLink® and Studio belong to the LEGO Group’s BrickLink. Neither sponsors or endorses this project.</p>
+</footer>
+
+<script src="main.js"></script>
+</body>
+</html>

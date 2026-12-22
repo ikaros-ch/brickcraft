@@ -19,6 +19,27 @@
 # Up is the part's top (or its -z side, when the socket opens up or down), turned by [quarter turns]
 # about the way it points. Looking that way with up on top, G (pin 1) is on the left.
 
+# LEGO's electric parts. The library builds them from the same few pieces, so a line for a piece gives
+# every WeDo 2.0, SPIKE (Powered Up), Power Functions, EV3 and NXT part its sockets and wire ends.
+# PoweredUpWire, PowerFunctionsWire: the end of a motor's or sensor's own short wire. PoweredUpPort, Ev3:
+# the middle of the socket's mouth, pointing out. PowerFunctionsPort: over the middle of the 2 x 2 port, as
+# high as its plug's cable, pointing the way that leaves (the contacts' side).
+conn s/23816s01 = PoweredUpWire 0 0 0  0 -1 0  1
+conn u9320 = PoweredUpPort 0 0 0  0 0 -1
+conn 23807 = PoweredUpPort 0 0 0  0 0 -1
+conn s/58124s03 = PowerFunctionsWire 0 0 0  0 -1 0  1
+conn s/58124s01 = PowerFunctionsPort 0 -9 0  1 0 0
+conn s/54732bs01 = Ev3 0 -17 0  0 0 -1
+conn 54732 = Ev3 0 13 -18  0 0 -1  2
+# Parts with the same sockets drawn into them: two Powered Up hubs and the old battery box's top.
+conn bb0961c01 = PoweredUpPort -50 -40 -60  -1 0 0
+conn bb0961c01 = PoweredUpPort -50 -40 -20  -1 0 0
+conn bb0961c01 = PoweredUpPort 50 -40 -60  1 0 0
+conn bb0961c01 = PoweredUpPort 50 -40 -20  1 0 0
+conn bb1165c01 = PoweredUpPort -50 -40 -60  -1 0 0
+conn bb1165c01 = PoweredUpPort 50 -40 -60  1 0 0
+conn 59510 = PowerFunctionsPort 70 -119 20  0 0 -1
+
 # ELECFREAKS micro:bit boards and modules (Studio custom parts)
 name microbit = BBC micro:bit
 name 哪吒扩展板V1 = Nezha Expansion Board V1

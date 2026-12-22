@@ -801,7 +801,9 @@ pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
 /// connector (its gold fingers) and slot, a module's four I2C pins and a board's I2C header.
 const PLUGS: [(&str, &str, i16); 2] = [("Edge", "EdgeSlot", 77), ("I2cPins", "I2cPort", 83)];
 /// Where cables plug in or start, with their joint types (not Studio's; only side 0 exists).
-const WIRE_ENDS: [(&str, i16); 5] = [("Rj11", 78), ("ServoWire", 79), ("ThreePin", 80), ("MotorWire", 81), ("MotorPort", 82)];
+const WIRE_ENDS: [(&str, i16); 10] = [("Rj11", 78), ("ServoWire", 79), ("ThreePin", 80), ("MotorWire", 81), ("MotorPort", 82),
+    // LEGO's: MINDSTORMS EV3 and NXT, Powered Up (WeDo 2.0, SPIKE) and Power Functions.
+    ("Ev3", 90), ("PoweredUpWire", 91), ("PoweredUpPort", 92), ("PowerFunctionsWire", 93), ("PowerFunctionsPort", 94)];
 
 /// English names, extra connections and colours for custom parts, by description (assets/part-extras.txt).
 pub struct PartExtra {
@@ -1213,6 +1215,18 @@ impl Library {
         }
         derive_antistuds(&mut g, &tubes);
         derive_gear_bore(&mut g);
+        // A cable's plug keeps its studs and the port on top of it. Its underside is in a socket, and
+        // the piece of wire some plugs come with is where this cable goes on.
+        if crate::flex::is_flex(&n) {
+            g.conns.retain(|c| c.kind == ConnKind::Stud || c.kind.wire_end().is_some_and(|w| w.ends_with("Port")));
+        }
+        // A wire drawn in two pieces where it bends (the Power Functions train motor's) is loose
+        // at its last end only.
+        let ends = g.conns.clone();
+        g.conns.retain(|c| {
+            let wire = c.kind.wire_end().is_some_and(|w| w.ends_with("Wire"));
+            !wire || !ends.iter().any(|e| e.kind == c.kind && e.pos.distance(c.pos) < 10.0 && (e.pos - c.pos).dot(c.axis) > 0.5)
+        });
         // Studio snaps parts with its own connectivity files, beside its parts library (read where
         // it is installed). Connections they list that the geometry didn't show (parts drawn
         // without stud, tube, pin or axle primitives, e.g. 19071c01 the WeDo 2.0 hub, or 44728's
@@ -1299,6 +1313,13 @@ impl Library {
                         weldr::SubFileRef::ResolvedRef(_) => continue,
                     };
                     let cm = m * mat_from_weldr(r);
+                    // A piece with a socket or a wire's end (LEGO's electric parts share a few).
+                    for l in part_extras().get(norm_name(&name).trim_end_matches(".dat")).iter().flat_map(|x| &x.conns) {
+                        if let Some(mut c) = bc_conn_line(l, &cm).filter(|c| c.kind.wire_end().is_some()) {
+                            c.lo = crate::flex::quarter_turns(&c, crate::flex::plug_up(&cm, &c));
+                            g.conns.push(c);
+                        }
+                    }
                     let sub = self.commands(&name);
                     let desc = sub.as_ref().map(|s| description_of(s)).unwrap_or_default();
                     // The outermost connection primitive decides; the pieces it is built from don't.
@@ -2489,6 +2510,38 @@ mod tests {
         let ys: Vec<f32> = g.conns.iter().filter(|c| c.kind == ConnKind::Stud).map(|c| c.pos.y).collect();
         assert_eq!(ys.len(), 2, "{:?}", g.conns);
         assert!(ys.iter().all(|y| y.abs() < 1e-4), "{ys:?}");
+    }
+
+    /// Where cables go on LEGO's electric parts, by number. Needs Studio's library.
+    #[test]
+    fn lego_electric_parts_have_their_sockets_and_wires() {
+        let root = std::path::PathBuf::from(STUDIO_LDRAW);
+        if !root.join("UnOfficial/parts/19071c01.dat").is_file() {
+            eprintln!("skipped: no Studio library");
+            return;
+        }
+        let mut lib = Library::new(Some(root));
+        for (what, turn, parts) in [
+            // WeDo 2.0's hub, motor, tilt and motion sensors; SPIKE's hubs, motors and sensors; the
+            // same plug on BOOST, Powered Up and Control+.
+            ("PoweredUpPort", 0.0, "19071c01 2, 67351-bl 2, bb1142c01 6, 67718-bl 6, 26910 2, bb892c01 2, 85824 4, 85825 2, bb0961c01 4, bb1165c01 2"),
+            ("PoweredUpWire", 0.0, "21980 1, 20841 1, 20844 1, 54675 1, 54696 1, 68488c01-bl 1, 37308c01 1, 37312c01 1, 37316c01 1, 47592c01-bl 1, 26912 1, 26913 1, bb0959c01 1, bb0960c01 1"),
+            ("PowerFunctionsPort", 0.0, "58123 2, 64228 1, 84599 1, 59510 1, bb0339c01 1, 58124c01 1"),
+            ("PowerFunctionsWire", 0.0, "58120 1, 58121 1, 99499 1, 99498 1, 87577 1, 87574 1, 58123 1, bb0339c01 1"),
+            ("Ev3", 0.0, "95646 8, 95658 1, 99455 1, 95648 1, 95650 1, 95652 1, 95654 1, 99380 1, 53788 7"),
+            // The NXT motor's and sensors' sockets are upside down, as 933c01's own example shows.
+            ("Ev3", 2.0, "53787 1, 53792 1, 53793 1, 55963 1, 55969 1, 64892 1"),
+        ] {
+            for row in parts.split(", ") {
+                let (part, n) = row.split_once(' ').unwrap();
+                let g = lib.part(&format!("{part}.dat"));
+                let c: Vec<&Conn> = g.conns.iter().filter(|c| c.kind.wire_end() == Some(what)).collect();
+                assert_eq!(c.len().to_string(), n, "{part} {what}: {c:?}");
+                // A ribbon turned over is the same.
+                let turned = |c: &Conn, t: f32| (c.lo.abs() - t).abs() < 0.01;
+                assert!(c.iter().all(|c| turned(c, turn) || what.ends_with("Wire") && turned(c, 2.0)), "{part}: which way up: {c:?}");
+            }
+        }
     }
 
     /// Studio's tutorial snail (TutorialManager's stage-16 scene): the head brick sits on

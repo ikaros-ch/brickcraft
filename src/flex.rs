@@ -26,10 +26,17 @@ pub enum FlexKind {
     /// Black, red, yellow and white wires (G, V, SCL, SDA) with a black 4-pin plug on each end,
     /// between two I2C connections: a screen's pins, a board's pins or header.
     FourPin,
+    /// LEGO MINDSTORMS' flat cable with a plug on each end, between two EV3 or NXT sockets.
+    Ev3,
+    /// A WeDo 2.0 or SPIKE motor's or sensor's ribbon and plug (Powered Up), to a port on a hub.
+    PoweredUp,
+    /// A Power Functions motor's ribbon with its 2 x 2 plug, onto a port or another plug.
+    PowerFunctions,
 }
 
 impl FlexKind {
-    pub const ALL: [FlexKind; 9] = [FlexKind::Cable, FlexKind::Hose, FlexKind::String, FlexKind::Band, FlexKind::Rj11, FlexKind::Servo, FlexKind::Motor, FlexKind::ThreePin, FlexKind::FourPin];
+    pub const ALL: [FlexKind; 12] = [FlexKind::Cable, FlexKind::Hose, FlexKind::String, FlexKind::Band, FlexKind::Rj11, FlexKind::Servo, FlexKind::Motor, FlexKind::ThreePin, FlexKind::FourPin,
+        FlexKind::Ev3, FlexKind::PoweredUp, FlexKind::PowerFunctions];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -42,6 +49,9 @@ impl FlexKind {
             FlexKind::Motor => "Motor cable",
             FlexKind::ThreePin => "3-pin cable",
             FlexKind::FourPin => "4-pin cable",
+            FlexKind::Ev3 => "EV3 cable",
+            FlexKind::PoweredUp => "WeDo 2.0 / SPIKE cable",
+            FlexKind::PowerFunctions => "Power Functions cable",
         }
     }
 
@@ -55,6 +65,9 @@ impl FlexKind {
             FlexKind::Rj11 => 3.0,
             FlexKind::Servo | FlexKind::ThreePin | FlexKind::FourPin => 1.6,
             FlexKind::Motor => 2.0,
+            FlexKind::Ev3 => 3.0,
+            FlexKind::PoweredUp => 2.078,
+            FlexKind::PowerFunctions => 1.75,
         }
     }
 
@@ -67,13 +80,16 @@ impl FlexKind {
             FlexKind::Motor => Some(("MotorWire", "MotorPort")),
             FlexKind::ThreePin => Some(("ThreePin", "ThreePin")),
             FlexKind::FourPin => Some(("I2cPins", "I2cPort")),
+            FlexKind::Ev3 => Some(("Ev3", "Ev3")),
+            FlexKind::PoweredUp => Some(("PoweredUpWire", "PoweredUpPort")),
+            FlexKind::PowerFunctions => Some(("PowerFunctionsWire", "PowerFunctionsPort")),
             _ => None,
         }
     }
 
-    /// A plug at each end, not one at the board and loose wires from a motor.
+    /// A plug at each end, not one at the board or hub and loose wires from a motor.
     fn two_plugs(self) -> bool {
-        self.ends().is_some() && !matches!(self, FlexKind::Servo | FlexKind::Motor)
+        self.ends().is_some() && !matches!(self, FlexKind::Servo | FlexKind::Motor | FlexKind::PoweredUp | FlexKind::PowerFunctions)
     }
 
     /// What the Flexible tool asks for first.
@@ -85,6 +101,9 @@ impl FlexKind {
             FlexKind::Motor => "Click the dot on the DC motor, then a motor port (dot) on the board, such as M1.",
             FlexKind::ThreePin => "Click a 3-pin port (dot) on a board or a sensor, then the one at the other end.",
             FlexKind::FourPin => "Click a 4-pin I2C port (dot) on a board or a screen, then the one at the other end.",
+            FlexKind::Ev3 => "Click a socket (dot) on the EV3 brick, a motor or a sensor, then the one at the other end.",
+            FlexKind::PoweredUp => "Click the dot on the motor or sensor, then a port (dot) on the hub.",
+            FlexKind::PowerFunctions => "Click the dot on the motor or receiver, then a port (dot) on a battery box, receiver, switch or another plug.",
             _ => "Click a connector (dot) where it starts, then one where it ends.",
         }
     }
@@ -103,6 +122,9 @@ impl FlexKind {
                 FlexKind::Motor => "A motor cable runs from a DC motor to a motor port, such as M1",
                 FlexKind::ThreePin => "A 3-pin cable runs between two 3-pin ports, such as a sensor's and a board's",
                 FlexKind::FourPin => "A 4-pin cable runs between two I2C ports, such as a screen's pins and a board's header",
+                FlexKind::Ev3 => "An EV3 cable runs between two EV3 or NXT sockets",
+                FlexKind::PoweredUp => "A WeDo 2.0 or SPIKE cable runs from a motor or sensor to a port on a hub",
+                FlexKind::PowerFunctions => "A Power Functions cable runs from a motor, receiver or switch to a port or another plug",
                 _ => "An RJ11 cable runs between two RJ11 sockets",
             }.into());
         }
@@ -121,11 +143,15 @@ impl FlexKind {
             FlexKind::Motor => "bc-flex-motor-",
             FlexKind::ThreePin => "bc-flex-3pin-",
             FlexKind::FourPin => "bc-flex-4pin-",
+            FlexKind::Ev3 => "bc-flex-ev3-",
+            FlexKind::PoweredUp => "bc-flex-powered-up-",
+            FlexKind::PowerFunctions => "bc-flex-power-functions-",
             _ => "bc-flex-",
         }
     }
 
-    /// How far its plug reaches into the socket and stands out of it (LDU).
+    /// How far its plug reaches into the socket and stands out of it (LDU). LEGO's plugs are the
+    /// library's own (`lego_plug`): only where the cable comes out of them.
     fn plug(self) -> (f32, f32) {
         match self {
             FlexKind::Rj11 => (24.0, 8.0),
@@ -133,6 +159,9 @@ impl FlexKind {
             FlexKind::Motor => (26.0, 4.0),
             // Down to the foot of a screen's pins, or on top of a board's header.
             FlexKind::FourPin => (0.0, 35.0),
+            FlexKind::Ev3 => (0.0, 5.0),
+            FlexKind::PoweredUp => (0.0, 14.0),
+            FlexKind::PowerFunctions => (0.0, 26.0),
             _ => (0.0, 0.0),
         }
     }
@@ -148,6 +177,9 @@ impl FlexKind {
             "motor" | "motor cable" => Some(FlexKind::Motor),
             "3pin" | "3-pin" | "3-pin cable" => Some(FlexKind::ThreePin),
             "4pin" | "4-pin" | "4-pin cable" | "i2c" => Some(FlexKind::FourPin),
+            "ev3" | "ev3 cable" | "nxt" => Some(FlexKind::Ev3),
+            "wedo" | "wedo 2.0" | "spike" | "powered up" | "wedo 2.0 / spike cable" => Some(FlexKind::PoweredUp),
+            "power functions" | "power functions cable" => Some(FlexKind::PowerFunctions),
             _ => None,
         }
     }
@@ -194,6 +226,14 @@ pub fn plug_turn(a: &crate::ldraw::Conn, a_up: Vec3, b: &crate::ldraw::Conn, b_u
 /// front of its pins, or (below 0) at a board's edge, clear of its ring holes.
 pub fn dot(c: &crate::ldraw::Conn) -> Vec3 {
     if c.kind.mark().is_some() { c.pos - c.axis * c.hi } else { c.pos }
+}
+
+/// The quarter turns `c` needs on a part that stands as made for its `plug_up` to be `up`.
+pub fn quarter_turns(c: &crate::ldraw::Conn, up: Vec3) -> f32 {
+    let from = plug_up(&Mat4::IDENTITY, &crate::ldraw::Conn { lo: 0.0, ..*c });
+    let across = |v: Vec3| v - c.axis * v.dot(c.axis);
+    let (from, up) = (across(from), across(up));
+    from.cross(up).dot(c.axis).atan2(from.dot(up)) / std::f32::consts::FRAC_PI_2
 }
 
 /// A frame at a cable's end: across it, up, and out along it.
@@ -327,11 +367,12 @@ pub fn tube(s: &FlexSpec) -> Vec<[Vec3; 3]> {
     tris
 }
 
-/// Coloured faces and edge lines of a cable with plugs.
+/// Coloured faces and edge lines of a cable with plugs, and the library's parts in it.
 #[derive(Default)]
 struct Shape {
     quads: Vec<(u32, [Vec3; 4])>,
     lines: Vec<[Vec3; 2]>,
+    parts: Vec<(u32, Mat4, &'static str)>,
 }
 
 /// Where a plug is drawn: `x` across it, `y` up, `z` back from its tip towards the cable.
@@ -410,7 +451,7 @@ fn wire_paths(s: &FlexSpec) -> (Vec<Vec<Vec3>>, Vec<Vec3>) {
     let (t, want) = (tangent(m - 1), end_frame(s.db, s.ub).0);
     let mut turn = n.cross(want).dot(t).atan2(n.dot(want));
     // A flat cable is the same turned over; a motor's two loose wires cross once or twice.
-    if s.kind == FlexKind::Rj11 && turn.abs() > std::f32::consts::FRAC_PI_2 {
+    if wires(s.kind).len() == 1 && turn.abs() > std::f32::consts::FRAC_PI_2 {
         turn -= std::f32::consts::PI * turn.signum();
     }
     if s.kind == FlexKind::Motor {
@@ -432,29 +473,45 @@ fn wire_paths(s: &FlexSpec) -> (Vec<Vec<Vec3>>, Vec<Vec3>) {
     (paths, sides)
 }
 
-/// A wire along `pts`: `flat` times as wide (along `sides`) as it is thick, closed at its ends.
-fn wire(out: &mut Shape, colour: u32, pts: &[Vec3], sides: &[Vec3], r: f32, flat: f32) {
-    const N: usize = 10;
-    let m = pts.len();
-    let ring = |i: usize| -> [Vec3; N] {
-        let t = (pts[(i + 1).min(m - 1)] - pts[i.saturating_sub(1)]).normalize_or(Vec3::X);
+/// The outline of a round wire, or of a cable `flat` times as wide as it is thick: across and up.
+fn round(r: f32, flat: f32) -> Vec<(f32, f32)> {
+    (0..10).map(|k| (k as f32 * std::f32::consts::TAU / 10.0).sin_cos()).map(|(y, x)| (x * r * flat, y * r)).collect()
+}
+
+/// The outline of a LEGO ribbon as the library draws it: `n` round wires, each partly in the next,
+/// so a quarter of each shows above and below.
+fn ribbon(n: usize, r: f32) -> Vec<(f32, f32)> {
+    let d = r * std::f32::consts::FRAC_1_SQRT_2;
+    // Right to left over the wires' tops and the grooves between them, then back underneath.
+    let top = (0..=2 * n).map(|j| ((n as f32 - j as f32) * d, if j % 2 == 1 { r } else { d }));
+    let end = (n as f32 - 1.0) * d + r;
+    std::iter::once((end, 0.0)).chain(top.clone()).chain([(-end, 0.0)]).chain(top.rev().map(|(x, y)| (x, -y))).collect()
+}
+
+/// A wire along `pts` with the outline `o` (across it along `sides`, and up), closed at its ends.
+fn wire(out: &mut Shape, colour: u32, pts: &[Vec3], sides: &[Vec3], o: &[(f32, f32)]) {
+    let (m, n) = (pts.len(), o.len());
+    let ring = |i: usize| -> Vec<Vec3> {
+        // At an end, the way the bend starts there, so it meets a plug's or motor's own wire squarely.
+        let t = match i {
+            0 if m > 2 => pts[1] * 4.0 - pts[0] * 3.0 - pts[2],
+            i if m > 2 && i == m - 1 => pts[i] * 3.0 - pts[i - 1] * 4.0 + pts[i - 2],
+            _ => pts[(i + 1).min(m - 1)] - pts[i.saturating_sub(1)],
+        }.normalize_or(Vec3::X);
         let side = (sides[i] - t * sides[i].dot(t)).normalize_or(t.any_orthonormal_vector());
         let up = t.cross(side);
-        std::array::from_fn(|k| {
-            let a = k as f32 / N as f32 * std::f32::consts::TAU;
-            pts[i] + side * a.cos() * r * flat + up * a.sin() * r
-        })
+        o.iter().map(|(x, y)| pts[i] + side * *x + up * *y).collect()
     };
     let rings: Vec<_> = (0..m).map(ring).collect();
     for w in rings.windows(2) {
-        for k in 0..N {
-            let j = (k + 1) % N;
+        for k in 0..n {
+            let j = (k + 1) % n;
             out.quads.push((colour, [w[0][k], w[1][k], w[1][j], w[0][j]]));
         }
     }
     for g in [&rings[0], &rings[m - 1]] {
-        for k in 1..N / 2 {
-            out.quads.push((colour, [g[k - 1], g[k], g[N - 1 - k], g[(N - k) % N]]));
+        for k in 1..n / 2 {
+            out.quads.push((colour, [g[k - 1], g[k], g[n - 1 - k], g[(n - k) % n]]));
         }
     }
 }
@@ -475,11 +532,11 @@ fn rj11_plug(out: &mut Shape, p: &Plug, len: f32) {
         let x = (i as f32 - 1.5) * 2.55;
         p.block(out, 82, (x - 0.4, x + 0.4), (lo + 1.2, -1.0), (1.5, 9.0));
         let line: Vec<Vec3> = [2.0, len * 0.55].map(|z| p.at(x, 0.0, z)).to_vec();
-        wire(out, c, &line, &[p.side; 2], 1.2, 1.0);
+        wire(out, c, &line, &[p.side; 2], &round(1.2, 1.0));
     }
     // The cable's jacket ends inside the plug.
     let line: Vec<Vec3> = [len * 0.5, len].map(|z| p.at(0.0, 0.0, z)).to_vec();
-    wire(out, 16, &line, &[p.side; 2], FlexKind::Rj11.radius(), 2.0);
+    wire(out, 16, &line, &[p.side; 2], &round(FlexKind::Rj11.radius(), 2.0));
 }
 
 /// A black plug for a row of `n` pins: square holes at the tip and a slightly wider back. It is as
@@ -507,16 +564,41 @@ fn motor_plug(out: &mut Shape, p: &Plug, len: f32) {
     }
 }
 
+/// LEGO's own plug on the end of a cable that leaves its socket at `p` along `d`: the library's
+/// files, their colour and where they go. EV3's sits as 933c01's own example shows it in a motor.
+fn lego_plug(kind: FlexKind, p: Vec3, d: Vec3, up: Vec3) -> Option<(&'static [&'static str], u32, Mat4)> {
+    let (side, up, d) = end_frame(d, up);
+    let (files, colour, x, y, z, at): (&[&str], _, _, _, _, _) = match kind {
+        FlexKind::Ev3 => (&["933c01.dat"], 47, -side, up, d, p - d * 9.0),
+        FlexKind::PoweredUp => (&["23816.dat"], 16, -side, -up, -d, p),
+        // 58124c01 without its piece of wire.
+        FlexKind::PowerFunctions => (&["58124.dat", "58125a.dat"], 16, d, -up, -side, p + up * 7.0),
+        _ => return None,
+    };
+    Some((files, colour, Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), at.extend(1.0))))
+}
+
 /// Everything a cable with plugs is made of.
 fn cable(s: &FlexSpec) -> Shape {
     let mut out = Shape::default();
     let (paths, sides) = wire_paths(s);
-    let flat = if s.kind == FlexKind::Rj11 { 2.0 } else { 1.0 };
+    let r = s.kind.radius();
+    let outline = match s.kind {
+        FlexKind::Rj11 => round(r, 2.0),
+        // Flat above and below, 16 wide.
+        FlexKind::Ev3 => round(r, 1.0).into_iter().map(|(x, y)| (x + 5.0 * x.signum(), y)).collect(),
+        FlexKind::PoweredUp => ribbon(6, r),
+        FlexKind::PowerFunctions => ribbon(4, r),
+        _ => round(r, 1.0),
+    };
     for (p, c) in paths.iter().zip(wires(s.kind)) {
-        wire(&mut out, *c, p, &sides, s.kind.radius(), flat);
+        wire(&mut out, *c, p, &sides, &outline);
     }
     let (reach, stand) = s.kind.plug();
     for (first, p, d, u) in [(true, s.a, s.da, s.ua), (false, s.b, s.db, s.ub)] {
+        if let Some((files, colour, m)) = lego_plug(s.kind, p, d, u).filter(|_| !first || s.kind.two_plugs()) {
+            out.parts.extend(files.iter().map(|f| (colour, m, *f)));
+        }
         let (side, up, back) = end_frame(d, u);
         let plug = Plug { tip: p - back * reach, side, up, back };
         match s.kind {
@@ -551,6 +633,11 @@ pub fn part_file(s: &FlexSpec) -> (String, Vec<u8>, f32) {
         }
         for l in &shape.lines {
             add("2 24", l);
+        }
+        for (color, m, name) in shape.parts {
+            let m = Mat4::from_translation(-s.a) * m;
+            body.push_str(&crate::ldraw::PartLine { color, m, name: name.into(), orig: None, hidden: false, glow: None }.text());
+            body.push('\n');
         }
         // How it was bent, so it can be bent again when a module it plugs into moves.
         let v: Vec<String> = [s.da, s.b - s.a, s.db, s.ua, s.ub].iter().map(|p| format!("{} {} {}", p.x, p.y, p.z)).collect();
@@ -764,6 +851,141 @@ mod tests {
         let rj = cable(&spec(FlexKind::Rj11, 0.25));
         assert!([16, 47, 1, 2, 14, 0, 82].iter().all(|c| rj.quads.iter().any(|q| q.0 == *c)));
         assert!(rj.quads.iter().chain(&motor.quads).all(|q| q.1.iter().all(|p| p.is_finite())));
+    }
+
+    /// The pieces LEGO's electric parts are built from, as far as a cable needs them.
+    fn lego_pieces(lib: &mut crate::ldraw::Library) {
+        let stud = |x: i32, z: i32| format!("1 16 {x} 0 {z} 1 0 0 0 1 0 0 0 1 stud.dat\n");
+        let bodies = [
+            ("s/58124s01.dat", stud(-10, -10) + &stud(-10, 10)),
+            ("58124.dat", "1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\58124s01.dat\n".into()),
+            ("58125a.dat", "1 16 0 16 0 1 0 0 0 1 0 0 0 1 stud4.dat\n4 16 -20 16 -20 20 16 -20 20 16 20 -20 16 20\n".into()),
+            ("23816.dat", "1 256 0 0 -14 0 0 -1 -1 0 0 0 20 0 s\\23816s01.dat\n".into()),
+        ];
+        let plain = ["stud.dat", "stud4.dat", "s/58124s03.dat", "s/23816s01.dat", "u9320.dat", "23807.dat", "s/54732bs01.dat", "54732.dat", "933c01.dat"];
+        for (n, body) in bodies.into_iter().chain(plain.map(|n| (n, String::new()))) {
+            lib.put_virtual(n, format!("0 {n}\n3 16 0 0 0 1 0 0 0 0 1\n{body}").into_bytes());
+        }
+    }
+
+    /// Where each plug goes in the piece that is its socket, worked out from the library's shapes
+    /// (54732's is 933c01's own example with the NXT motor), however the piece sits in its part and
+    /// the part in the model; and where the cable starts, which way, and what lies across it.
+    #[test]
+    fn lego_plugs_sit_in_their_sockets() {
+        use crate::ldraw::{parse_line, Conn, Library, Line, PartLine};
+        let mut lib = Library::new(None);
+        lego_pieces(&mut lib);
+        let v = Vec3::new;
+        let rows = [
+            ("s\\58124s01.dat", FlexKind::PowerFunctions, "58124.dat", "0 -16 0 1 0 0 0 1 0 0 0 1", v(26.0, -9.0, 0.0), Vec3::X, Vec3::Z),
+            ("u9320.dat", FlexKind::PoweredUp, "23816.dat", "0 0 0 1 0 0 0 1 0 0 0 1", v(0.0, 0.0, -14.0), -Vec3::Z, Vec3::X),
+            ("23807.dat", FlexKind::PoweredUp, "23816.dat", "0 0 0 1 0 0 0 1 0 0 0 1", v(0.0, 0.0, -14.0), -Vec3::Z, Vec3::X),
+            ("54732.dat", FlexKind::Ev3, "933c01.dat", "0 13 -9 -1 0 0 0 1 0 0 0 -1", v(0.0, 13.0, -23.0), -Vec3::Z, Vec3::X),
+            ("s\\54732bs01.dat", FlexKind::Ev3, "933c01.dat", "0 -17 9 1 0 0 0 -1 0 0 0 -1", v(0.0, -17.0, -5.0), -Vec3::Z, Vec3::X),
+        ];
+        let turned = Mat4::from_translation(v(70.0, -8.0, 30.0)) * Mat4::from_rotation_y(0.9) * Mat4::from_rotation_x(0.4);
+        let on_end = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        for (piece, kind, file, seat, start, way, across) in rows {
+            let Line::Part(seat) = parse_line(&format!("1 16 {seat} {file}")) else { panic!() };
+            for (i, inner) in [Mat4::IDENTITY, on_end, turned].into_iter().enumerate() {
+                let hub = format!("hub{i}.dat");
+                let line = PartLine { color: 16, m: inner, name: piece.into(), orig: None, hidden: false, glow: None }.text();
+                lib.put_virtual(&hub, format!("0 Hub\n{line}\n").into_bytes());
+                let conns = lib.part(&hub).conns.clone();
+                let c = *conns.iter().find(|c| c.kind.wire_end() == kind.ends().map(|e| e.1)).expect(piece);
+                assert_eq!(conns.len(), if kind == FlexKind::PowerFunctions { 3 } else { 1 }, "{piece} keeps its studs");
+                for outer in [Mat4::IDENTITY, turned] {
+                    let m = outer * inner;
+                    let c = Conn { pos: outer.transform_point3(c.pos), axis: outer.transform_vector3(c.axis), ..c };
+                    let s = FlexSpec { b: c.pos, db: c.axis, ub: plug_up(&outer, &c), ..spec(kind, 0.25) };
+                    let (_, got, _) = cable(&s).parts.into_iter().rev().find(|p| p.2 == file).unwrap();
+                    assert!(got.abs_diff_eq(m * seat.m, 0.01), "{piece} {i}: {got}, not {}", m * seat.m);
+                    let (line, sides) = (centre_line(&s), wire_paths(&s).1);
+                    let n = line.len() - 1;
+                    assert!(line[n].distance(m.transform_point3(start)) < 0.01, "{piece} {i}: starts at {}", line[n]);
+                    assert!((line[n - 1] - line[n]).normalize().dot(m.transform_vector3(way)) > 0.95, "{piece} {i}");
+                    assert!(sides[n].dot(m.transform_vector3(across)).abs() > 0.999, "{piece} {i}: the ribbon lies across the plug");
+                }
+            }
+        }
+    }
+
+    /// The ribbon goes on flat from the motor's own short wire, in its colour. The train motor's is
+    /// drawn in two pieces where it bends: only the last one is loose.
+    #[test]
+    fn a_lego_cable_goes_on_from_the_motors_own_wire() {
+        use crate::ldraw::Library;
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        lego_pieces(&mut ed.lib);
+        ed.lib.put_virtual("train.dat", b"0 Train Motor\n1 256 0 5.5 53 0 0 -1 0.71 4.24 0 0.71 -4.24 0 s\\58124s03.dat\n1 256 0 5.5 60 0 0 -1 1 0 0 0 -8 0 s\\58124s03.dat\n".to_vec());
+        let c = ed.lib.part("train.dat").conns.clone();
+        assert!(c.len() == 1 && c[0].pos.distance(Vec3::new(0.0, 5.5, 60.0)) < 1e-3 && c[0].axis.distance(Vec3::Z) < 1e-3, "{c:?}");
+        ed.lib.put_virtual("motor.dat", b"0 Motor\n4 16 -20 0 60 20 0 60 20 0 0 -20 0 0\n1 511 0 0 64 0 0 1 -1 0 0 0 -8 0 s\\23816s01.dat\n".to_vec());
+        ed.lib.put_virtual("hub.dat", b"0 Hub\n1 71 0 0 0 1 0 0 0 1 0 0 0 1 u9320.dat\n".to_vec());
+        let m = Mat4::from_translation(Vec3::new(10.0, -30.0, 5.0)) * Mat4::from_rotation_z(0.7);
+        let (motor, hub) = (ed.add_part("motor.dat", m, 15), ed.add_part("hub.dat", Mat4::from_translation(Vec3::X * 300.0), 15));
+        let end = |ed: &mut crate::editor::Editor, line: usize| {
+            let i = ed.instances.iter().find(|i| i.line == line).cloned().unwrap();
+            (line, crate::ldraw::world_conns(&mut ed.lib, &i)[0])
+        };
+        let (a, b) = (end(&mut ed, motor), end(&mut ed, hub));
+        let s = ed.flex_spec(FlexKind::PoweredUp, b, a, 0.25).expect("clicked the other way round");
+        assert!(s.a.distance(m.transform_point3(Vec3::Z * 64.0)) < 1e-3 && s.da.distance(Vec3::Z) < 1e-3);
+        assert!(wire_paths(&s).1[0].dot(m.transform_vector3(Vec3::X)).abs() > 0.999, "as flat as the motor's own wire");
+        ed.cur_color = 4;
+        assert_eq!(ed.flex_color(&s), 511);
+        assert_eq!(ed.flex_color(&FlexSpec { kind: FlexKind::Ev3, ..s }), 0);
+        assert_eq!(ed.flex_color(&FlexSpec { kind: FlexKind::Rj11, ..s }), 4);
+        let cable = ed.add_flexible(&s, 511);
+        let name = ed.doc.part(cable).unwrap().name.clone();
+        assert!(ed.lib.part(&name).conns.is_empty(), "no other cable starts at its plug");
+        for k in [FlexKind::Ev3, FlexKind::PowerFunctions, FlexKind::Servo] {
+            assert!(ed.flex_spec(k, a, b, 0.25).is_err(), "{k:?}");
+        }
+        assert!(ed.flex_spec(FlexKind::PoweredUp, a, a, 0.25).is_err(), "not from a motor to a motor");
+    }
+
+    /// Power Functions plugs stack: a cable's plug has a port on top (and its two studs, and no
+    /// other connection). When the battery box moves, both cables follow; undo brings them back.
+    #[test]
+    fn power_functions_plugs_stack_and_follow_the_battery_box() {
+        use crate::editor::Editor;
+        use crate::ldraw::{world_conns, Conn, ConnKind, Library};
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        lego_pieces(&mut ed.lib);
+        ed.lib.put_virtual("box.dat", b"0 Box\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\58124s01.dat\n".to_vec());
+        ed.lib.put_virtual("motor.dat", b"0 Motor\n1 0 0 0 0 0 0 1 -1 0 0 0 -8 0 s\\58124s03.dat\n".to_vec());
+        let conns = |ed: &mut Editor, line: usize| -> Vec<Conn> {
+            let i = ed.instances.iter().find(|i| i.line == line).cloned().unwrap();
+            world_conns(&mut ed.lib, &i)
+        };
+        let port = |ed: &mut Editor, line: usize| conns(ed, line).into_iter().find(|c| c.kind.wire_end() == Some("PowerFunctionsPort")).unwrap();
+        let run = |ed: &mut Editor, motor: usize, to: usize| {
+            let (a, b) = (conns(ed, motor)[0], port(ed, to));
+            let s = ed.flex_spec(FlexKind::PowerFunctions, (motor, a), (to, b), 0.25).unwrap();
+            ed.add_flexible(&s, 0)
+        };
+        let on = ed.add_part("box.dat", Mat4::IDENTITY, 15);
+        let motors = [0.0, 100.0].map(|z| ed.add_part("motor.dat", Mat4::from_translation(Vec3::new(200.0, 40.0, z)), 15));
+        let first = run(&mut ed, motors[0], on);
+        let second = run(&mut ed, motors[1], first);
+        for (cable, y) in [(first, -25.0), (second, -41.0)] {
+            assert!(port(&mut ed, cable).pos.distance(Vec3::Y * y) < 1e-2, "each plug is 16 tall");
+            let c = conns(&mut ed, cable);
+            assert!(c.len() == 3 && c.iter().filter(|c| c.kind == ConnKind::Stud).count() == 2, "{c:?}");
+        }
+        let names = |ed: &Editor| [first, second].map(|l| ed.doc.part(l).unwrap().name.clone());
+        let before = names(&ed);
+        let m = Mat4::from_translation(Vec3::new(-40.0, -24.0, 60.0)) * Mat4::from_rotation_y(0.8);
+        ed.push_undo();
+        ed.doc.part_mut(on).unwrap().m = m;
+        ed.changed();
+        for (cable, y) in [(first, -25.0), (second, -41.0)] {
+            assert!(port(&mut ed, cable).pos.distance(m.transform_point3(Vec3::Y * y)) < 1e-2, "{:?}", port(&mut ed, cable));
+        }
+        ed.undo();
+        assert_eq!(names(&ed), before);
     }
 
     /// Writes the straight cables a palette shows: `BC_CABLES=<folder> cargo test palette_cables -- --ignored`.

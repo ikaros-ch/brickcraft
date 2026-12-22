@@ -50,12 +50,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new since 5.1.1 (not released yet)
+## What's new since 5.2.0 (not released yet)
 
 - **micro:bit slots:** the micro:bit pushes into the ELECFREAKS Nezha V1, Nezha Pro, Wukong, Cutebot Pro and TPBot: drag it near the slot and it turns to go in the right way round. An OLED display's four pins go into the I2C header of the Wukong or the Cutebot Pro the same way.
 - **3-pin and 4-pin cables:** *Flexible > 3-pin cable* runs yellow, red and black wires between two 3-pin ports, such as a sensor's and the Wukong's sensor pins. *4-pin cable* runs black, red, yellow and white I2C wires from an OLED display to the I2C header of the Wukong or the Cutebot Pro. Each wire ends at its own pin.
 - **More ports:** servo cables also fit S0-S7 on the Wukong and 1-4 on the TPBot, motor cables M1-M2 on the Wukong, and RJ11 cables the TPBot's sockets.
 - **Custom parts in `.io` files keep their snap points in Stud.io:** Stud.io reads a custom part's connection file in one format in its custom parts folder and in another inside a model. BrickCraft now writes the right one for the model.
+
+## What's new in 5.2.0
+
+- **LEGO cables:** *Flexible > EV3 cable*, *WeDo 2.0 / SPIKE cable* and *Power Functions cable* run a cable with LEGO's own plug between two dots: from a motor or sensor to a hub, EV3 brick, receiver or battery box. They have the real cable's colour and bend again when a part they plug into moves. Power Functions plugs stack: click the dot on a plug that is already there. NXT, BOOST, Powered Up and Control+ parts have their sockets too.
 
 ## What's new in 5.1.1
 

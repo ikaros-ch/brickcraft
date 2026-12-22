@@ -50,9 +50,9 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## Not released yet
+## What's new in 5.2.0
 
-- **LEGO cables:** *Flexible > EV3 cable*, *WeDo 2.0 / SPIKE cable* and *Power Functions cable* run a cable with LEGO's own plug between two dots: from a motor or sensor to a hub, EV3 brick, receiver or battery box. They come in the colour of the motor's own wire and bend again when a part they plug into moves. Power Functions plugs stack: click the dot on a plug that is already there. NXT, BOOST, Powered Up and Control+ parts have their sockets too.
+- **LEGO cables:** *Flexible > EV3 cable*, *WeDo 2.0 / SPIKE cable* and *Power Functions cable* run a cable with LEGO's own plug between two dots: from a motor or sensor to a hub, EV3 brick, receiver or battery box. They have the real cable's colour and bend again when a part they plug into moves. Power Functions plugs stack: click the dot on a plug that is already there. NXT, BOOST, Powered Up and Control+ parts have their sockets too.
 
 ## What's new in 5.1.1
 

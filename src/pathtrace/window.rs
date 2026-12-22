@@ -110,7 +110,7 @@ impl Extra {
             let primary = io.primary_ldraw().ok_or("the file has no model inside")?;
             (Document::parse(io.get(primary).unwrap()), io.custom_parts())
         } else {
-            (Document::parse(&std::fs::read(path).map_err(|e| e.to_string())?), Default::default())
+            crate::roundtrip::parse_ldraw(&std::fs::read(path).map_err(|e| e.to_string())?)
         };
         for (k, v) in custom {
             lib.custom.entry(k).or_insert(v);

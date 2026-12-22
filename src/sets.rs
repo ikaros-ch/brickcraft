@@ -254,15 +254,15 @@ impl crate::editor::Editor {
     /// A palette of every part (in its colour, with how many) in a model file (.io, .ldr, .mpd).
     pub fn palette_from_model(&mut self, path: &Path) -> Result<(String, usize), String> {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let doc = if ext == "io" {
+        let (doc, custom) = if ext == "io" {
             let io = crate::iofile::IoFile::read(path)?;
-            for (k, v) in io.custom_parts() {
-                self.lib.custom.entry(k).or_insert(v);
-            }
-            Document::parse(io.get(io.primary_ldraw().ok_or("the file has no model inside")?).unwrap())
+            (Document::parse(io.get(io.primary_ldraw().ok_or("the file has no model inside")?).unwrap()), io.custom_parts())
         } else {
-            Document::parse(&std::fs::read(path).map_err(|e| e.to_string())?)
+            crate::roundtrip::parse_ldraw(&std::fs::read(path).map_err(|e| e.to_string())?)
         };
+        for (k, v) in custom {
+            self.lib.custom.entry(k).or_insert(v);
+        }
         let subs = doc.submodels();
         let mut sum: BTreeMap<(String, u32), u32> = BTreeMap::new();
         for i in collect_instances(&doc, &subs[0]) {

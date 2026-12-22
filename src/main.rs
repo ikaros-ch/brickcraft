@@ -1350,12 +1350,14 @@ impl App {
 impl eframe::App for App {
     /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;x,y" clicks those window
     /// points (or types the text) (one every 20 frames from frame 40), so menus and popups can be photographed.
+    /// The real mouse is left out: passing over the window, it would spoil the clicks.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.shot.is_none() {
             return;
         }
         let Ok(spec) = std::env::var("BRICKCRAFT_SHOT_CLICKS") else { return };
         raw.focused = true;
+        raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone | egui::Event::MouseMoved(_)));
         for (k, p) in spec.split(';').enumerate() {
             if let Some(text) = p.strip_prefix("t:") {
                 if self.frames == 40 + 20 * k as u64 {
@@ -1539,6 +1541,7 @@ impl eframe::App for App {
                     ("Right drag", "orbit: the model turns with the mouse"),
                     ("Middle drag / Shift+right drag", "pan"),
                     ("Mouse wheel", "zoom"),
+                    ("Axis ball (top right)", "click an end: look along that axis, again: from the other side; drag: orbit"),
                     ("Arrow keys", "move one stud (camera-relative)"),
                     ("Page Up / Page Down", "move one plate up / down (Shift: one brick)"),
                     ("R / Shift+R", "turn 90° clockwise / counter-clockwise seen from above"),
@@ -2108,8 +2111,9 @@ impl crate::editor::Editor {
             self.set_doc(doc, Some(path.to_path_buf()), Some(io), title);
         } else {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-            self.lib.set_custom(HashMap::new());
-            self.set_doc(Document::parse(&bytes), Some(path.to_path_buf()), None, title);
+            let (doc, custom) = roundtrip::parse_ldraw(&bytes);
+            self.lib.set_custom(custom);
+            self.set_doc(doc, Some(path.to_path_buf()), None, title);
         }
         Ok(())
     }
@@ -2137,7 +2141,7 @@ impl crate::editor::Editor {
             io.write(path)?;
             self.io = Some(io);
         } else {
-            std::fs::write(path, self.doc.serialize()).map_err(|e| e.to_string())?;
+            std::fs::write(path, roundtrip::ldraw_for_save(&self.lib, &self.doc, path)).map_err(|e| e.to_string())?;
         }
         self.path = Some(path.to_path_buf());
         self.title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();

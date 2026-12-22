@@ -1,7 +1,7 @@
 //! Brick Creator: make new parts as LDraw files. Block maker (bricks, plates, tiles, boxes,
 //! Technic-style blocks of any size), combine the selection into one part, and true
 //! mirror-image copies. Parts are saved in their own folder, show in the palette under
-//! "Brick Creator", and are embedded under CustomParts/ when a changed model is saved as .io.
+//! "Brick Creator", and travel inside the models that use them (see roundtrip.rs).
 
 use crate::builtin::{box_text, header, reference, ID, INTO_FROM_NEG_Z, INTO_FROM_POS_Z};
 use crate::ldraw::*;
@@ -174,15 +174,23 @@ fn matrix_text(m: &Mat4) -> String {
     nums.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(" ")
 }
 
-/// Designed part files a model needs (following references inside them), for embedding.
-pub fn designer_files_for(root: &Path, names: impl Iterator<Item = String>) -> Vec<(String, Vec<u8>)> {
+/// The part files a model needs that other computers don't have (following references inside
+/// them), for embedding: flexible parts and others that came with the open file, parts made in
+/// the Brick Creator and parts from the custom parts folder. In a fixed order.
+pub fn own_files_for(lib: &Library, doc: &Document) -> Vec<(String, Vec<u8>)> {
+    let submodels: Vec<String> = doc.submodels().iter().map(|s| norm_name(&s.name)).collect();
     let mut out: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut queue: Vec<String> = names.map(|n| norm_name(&n)).collect();
+    let mut queue: Vec<String> = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(norm_name(&p.name)) } else { None }).collect();
+    queue.sort_unstable();
+    queue.dedup();
     while let Some(n) = queue.pop() {
-        if out.contains_key(&n) {
+        // A name that leaves the parts folders (`../`, a drive) could put any file of this
+        // computer into a model that is passed on.
+        let inside = Path::new(&n).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside || out.contains_key(&n) || submodels.contains(&n) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(root.join("parts").join(&n)) else { continue };
+        let Some(bytes) = lib.own_file(&n) else { continue };
         for l in String::from_utf8_lossy(&bytes).lines() {
             if let Line::Part(p) = parse_line(l) {
                 queue.push(norm_name(&p.name));

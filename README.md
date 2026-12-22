@@ -50,12 +50,15 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## Not released yet
+## What's new in 5.1.1
 
 - **micro:bit slots:** the micro:bit pushes into the ELECFREAKS Nezha V1, Nezha Pro, Wukong, Cutebot Pro and TPBot: drag it near the slot and it turns to go in the right way round. An OLED display's four pins go into the I2C header of the Wukong or the Cutebot Pro the same way.
 - **RJ11 cables:** the ELECFREAKS Nezha board has its 7 RJ11 sockets and the other ELECFREAKS modules, the Nezha Pro board, its smart motor and the TPBot have theirs. *Flexible > RJ11 cable* (or the cable in a palette) runs a flat cable with plugs between two sockets; when a module moves, its cable bends with it.
 - **Servo, motor, 3-pin and 4-pin cables:** *Flexible > Servo cable* runs a servo's brown, red and yellow wires to a servo port (S1-S4 on the Nezha, S0-S7 on the Wukong, 1-4 on the TPBot), *Motor cable* a DC motor's red and black wires to a motor port, and *3-pin cable* yellow, red and black wires between two 3-pin ports, such as a sensor's and the Wukong's sensor pins. *4-pin cable* runs black, red, yellow and white I2C wires from an OLED display to the I2C header of the Wukong or the Cutebot Pro. Each wire ends at its own pin.
 - **Pictures on custom parts:** the pictures Studio's PartDesigner puts on a custom part now show, so the Nezha board has its blue and red labels, gold motor sockets and coloured servo pins. Its contacts, pins and power light are coloured too.
+- **Cables in LDraw files:** cables, hoses, strings, bands and custom parts are saved inside `.ldr` and `.mpd` files too, as parts after the model, so they are still there when the file is opened again or on another computer.
+- **Custom parts from Stud.io's folder travel with the model:** `.io`, `.ldr` and `.mpd` files now hold the ones the model uses, with their snap points. Detailed parts make the file larger.
+- **Axis ball:** the ball at the top right of the 3D view now has both ends of every axis. Click an end to look along it, click it again to look from the other side, or drag anywhere on the ball to turn the view.
 
 ## What's new in 5.1.0
 

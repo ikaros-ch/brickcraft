@@ -106,6 +106,9 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
 - **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
   snaps into the part with the second.
 
+A later BrickCraft may know more kinds of lines. An older one still installs the bundle and skips them; when you make a
+bundle, a line your BrickCraft doesn't know is refused.
+
 A socket's name has letters, digits, `-` and `_`, and starts with a letter. Any name works; cables ask for it by name.
 Use one of these when the same cable fits, and your part works with the cables that are already there:
 

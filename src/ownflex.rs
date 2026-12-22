@@ -59,7 +59,11 @@ fn set_sockets_in(dir: &Path, part: &str, list: &[Socket]) -> Result<(), String>
     }
     let head = format!("conn {} = ", stem(part));
     let at = dir.join("part-extras.txt");
-    let old = std::fs::read_to_string(&at).unwrap_or_else(|_| "# Your own sockets; BrickCraft's docs/bundles.md says what the lines mean.\n".into());
+    let old = match std::fs::read_to_string(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "# Your own sockets; BrickCraft's docs/bundles.md says what the lines mean.\n".into(),
+        // Never a fresh start over a file that is there but can't be read.
+        r => r.map_err(|e| format!("Couldn't read {}: {e}", at.display()))?,
+    };
     let mut text: String = old.lines().filter(|l| !l.trim().starts_with(&head)).map(|l| format!("{l}\n")).collect();
     for s in list {
         text += &format!("{head}{}\n", s.text());
@@ -597,6 +601,11 @@ mod tests {
         assert!(set_sockets_in(&d, "3001.dat", &[s("Pin Hole", 0.0)]).is_err());
         // BrickCraft reads the file as it reads a bundle's.
         assert!(crate::ldraw::read_extras(&std::fs::read_to_string(d.join("part-extras.txt")).unwrap(), None).is_empty());
+        // One that can't be read is left as it is.
+        let odd = b"\xff\xfeconn 3001 = MyPort";
+        std::fs::write(d.join("part-extras.txt"), odd).unwrap();
+        assert!(set_sockets_in(&d, "3001.dat", &[s("MyPort", 1.0)]).unwrap_err().contains("Couldn't read"));
+        assert_eq!(std::fs::read(d.join("part-extras.txt")).unwrap(), odd);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -200,7 +200,11 @@ impl Package {
         self.info = Info::read(&v)?;
         if self.files.contains_key("part-extras.txt") {
             let t = String::from_utf8_lossy(&self.bytes("part-extras.txt")?).to_string();
-            if let Some(l) = crate::ldraw::read_extras(&t, None).first() {
+            // In a .brick, a kind of line this BrickCraft doesn't know comes from a newer one and is
+            // skipped; in a folder a bundle is made from, it is a slip.
+            let making = matches!(self.src, Source::Folder(_));
+            let known = |l: &str| matches!(l.split_whitespace().next(), Some("name" | "conn" | "color" | "plug"));
+            if let Some(l) = crate::ldraw::read_extras(&t, None).iter().find(|l| making || known(l)) {
                 return Err(format!("its part-extras.txt has a line BrickCraft can't read: {l}"));
             }
         }
@@ -905,6 +909,14 @@ mod tests {
         assert!(open(&[info, ("connectivity/a.conn", &[1, 0, 0, 0, 5, 0, 0, 0])]).is_none());
         assert!(open(&[info, ("connectivity/a.conn", &[9, 0, 0, 0, 5, 0, 0, 0])]).unwrap().contains("taken from an .io"));
         assert!(open(&[info, ("part-extras.txt", b"conn x = Rj11 0 0")]).unwrap().contains("can't read: conn x"));
+        // A newer BrickCraft's kind of line doesn't stop an install, but is a slip in one's own folder.
+        let later = "lamp x = all 0 0 255 4 LED";
+        assert!(open(&[info, ("part-extras.txt", later.as_bytes())]).is_none());
+        let folder = at.with_extension("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("bundle.json"), INFO).unwrap();
+        std::fs::write(folder.join("part-extras.txt"), later).unwrap();
+        assert!(Package::open(&folder).err().unwrap().contains("can't read: lamp x"));
         assert!(open(&[info, ("flexible/a.json", br#"{"name":"A","start":{"sockets":["X"],"plug":"no.dat"}}"#)]).unwrap().contains("no.dat is missing"));
         std::fs::write(&at, b"not a zip").unwrap();
         assert!(Package::open(&at).err().unwrap().contains("not a .brick"));

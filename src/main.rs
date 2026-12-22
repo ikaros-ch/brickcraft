@@ -824,6 +824,14 @@ impl App {
                     if let Some(c) = it.colour {
                         self.cur_color = c;
                     }
+                    if flex::is_rj11(name) {
+                        // A cable has no shape of its own: it is run between two sockets.
+                        self.set_tool(tools::Tool::Flex);
+                        self.tools.flex_kind = flex::FlexKind::Rj11;
+                        self.tools.flex_first = None;
+                        self.status = i18n::t("Click an RJ11 socket (dot) on the Nezha board or a sensor, then the one at the other end.").into();
+                        continue;
+                    }
                     if self.tools.replace_mode {
                         self.replace_selection(name);
                         continue;
@@ -2020,6 +2028,7 @@ impl crate::editor::Editor {
         self.tools.unstable = None;
         self.tools.clutch = None;
         self.tools.tipping = None;
+        self.follow_cables();
         self.refresh();
     }
 

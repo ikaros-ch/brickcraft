@@ -49,6 +49,10 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+## Not released yet
+
+- **RJ11 cables:** the ELECFREAKS Nezha board has its 7 RJ11 sockets and the kit's LEDs, trimpot and sensors have theirs. *Flexible > RJ11 cable* (or the cable in a palette) runs a flat cable with plugs between two sockets; when a module moves, its cable bends with it.
+
 ## What's new in 5.1.0
 
 - **Open in Brick Creator:** right-click a part and choose *Open in Brick Creator* to edit it there. Custom parts keep their own connections. Exporting saves a new part; the original is untouched.

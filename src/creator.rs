@@ -3421,6 +3421,11 @@ impl crate::editor::Editor {
                                 m.dir = c.axis;
                                 m
                             }),
+                            k if k.rj11() => Some({
+                                let mut m = Elem::new(Kind::Mark("Rj11".into()), c.pos - Vec3::splat(1.0), c.pos + Vec3::splat(1.0), e.color);
+                                m.dir = c.axis;
+                                m
+                            }),
                             // Studio's own joints (hinges, ball joints) have no shape to rebuild.
                             _ => {
                                 kept -= 1;

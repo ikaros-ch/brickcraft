@@ -504,6 +504,11 @@ impl ConnKind {
         matches!(self, ConnKind::Hinge | ConnKind::Joint(..))
     }
 
+    /// An RJ11 socket. Two sockets never join; a flexible RJ11 cable runs between them.
+    pub fn rj11(self) -> bool {
+        self == ConnKind::Joint(RJ11_JOINT, 0)
+    }
+
     pub fn mates(self, other: ConnKind) -> bool {
         use ConnKind::*;
         matches!(
@@ -738,6 +743,8 @@ pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
 // hole and get read as an axle; tell them apart by surrounding geometry if that matters.
 /// The joint type of an edge connector and its slot (not one of Studio's).
 pub const EDGE_JOINT: i16 = 77;
+/// The joint type of an RJ11 socket (not one of Studio's). Only side 0 exists.
+pub const RJ11_JOINT: i16 = 78;
 
 /// English names and extra connections for custom parts, by description (assets/part-extras.txt).
 pub struct PartExtra {
@@ -783,6 +790,7 @@ pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
         // An edge connector (a board's gold fingers) and the slot it plugs into.
         "Edge" => ConnKind::Joint(EDGE_JOINT, 0),
         "EdgeSlot" => ConnKind::Joint(EDGE_JOINT, 1),
+        "Rj11" => ConnKind::Joint(RJ11_JOINT, 0),
         _ => return None,
     };
     let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();
@@ -2186,6 +2194,20 @@ mod extras_tests {
         let c = lib.part("tp.dat").conns.clone();
         assert_eq!(c.iter().filter(|c| c.kind == ConnKind::Stud).count(), 8);
         assert_eq!(c.iter().filter(|c| c.kind == ConnKind::PinHole).count(), 10);
+    }
+
+    /// The Nezha board has 7 RJ11 sockets (the 8th slot is its USB) and each sensor one, facing out.
+    #[test]
+    fn nezha_and_its_sensors_have_rj11_sockets() {
+        let mut lib = Library::new(None);
+        for (i, (desc, n)) in [("哪吒扩展板V1", 7), ("电位器", 1), ("LED-黄", 1), ("LED-绿", 1), ("LED-红", 1), ("超声波", 1), ("碰撞传感器", 1), ("巡线传感器", 1), ("土壤", 1)].into_iter().enumerate() {
+            let f = format!("rj{i}.dat");
+            lib.put_virtual(&f, format!("0 {desc}\n4 16 -60 0 -50 60 0 -50 60 0 50 -60 0 50\n").into_bytes());
+            let c: Vec<Conn> = lib.part(&f).conns.iter().filter(|c| c.kind.rj11()).copied().collect();
+            assert_eq!(c.len(), n, "{desc}");
+            assert!(c.iter().all(|c| c.pos.dot(c.axis) > 0.0), "{desc}: sockets open outwards");
+            assert!(!c[0].kind.mates(c[0].kind));
+        }
     }
 
     /// Known custom parts get an English name and the micro:bit and Nezha board join at the slot.

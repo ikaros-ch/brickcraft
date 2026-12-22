@@ -526,6 +526,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Hose", "Σωλήνας"),
     ("String", "Κορδόνι"),
     ("Rubber band", "Λαστιχάκι"),
+    ("RJ11 cable", "Καλώδιο RJ11"),
+    ("Click an RJ11 socket (dot) on the Nezha board or a sensor, then the one at the other end.", "Κάνε κλικ σε μια υποδοχή RJ11 (τελεία) στην πλακέτα Nezha ή σε αισθητήρα και μετά σε αυτή στην άλλη άκρη."),
     ("Slack", "Χαλαρότητα"),
     ("Click a connector (dot) where it starts, then one where it ends.", "Κάνε κλικ σε έναν σύνδεσμο (τελεία) εκεί που ξεκινά και μετά σε έναν εκεί που τελειώνει."),
     ("Click the axle or pulley at one end (a dot), then the one at the other end.", "Κάνε κλικ στον άξονα ή την τροχαλία στη μία άκρη (τελεία) και μετά σε αυτόν στην άλλη άκρη."),

@@ -1016,7 +1016,9 @@ impl Library {
             .or_else(|| from_disk(&self.root).filter(|b| !b.is_empty()))
     }
 
-    pub fn read_file(&self, name: &str) -> Option<Vec<u8>> {
+    /// A part file that isn't the parts library's: the open file's own, the Brick Creator's or
+    /// the custom parts folder's.
+    pub fn own_file(&self, name: &str) -> Option<Vec<u8>> {
         let n = norm_name(name);
         if let Some(b) = self.custom.get(&n) {
             return Some(b.clone());
@@ -1032,6 +1034,14 @@ impl Library {
                     return Some(b);
                 }
             }
+        }
+        None
+    }
+
+    pub fn read_file(&self, name: &str) -> Option<Vec<u8>> {
+        let n = norm_name(name);
+        if let Some(b) = self.own_file(&n) {
+            return Some(b);
         }
         if let Some(root) = &self.root {
             for dir in ["parts", "p", "models", "unofficial/parts", "unofficial/p", "UnOfficial/parts", "UnOfficial/p"] {

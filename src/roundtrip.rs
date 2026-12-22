@@ -163,8 +163,8 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
         let mesh = build_mesh(lib, &items, true);
         let thumb = export::png_bytes(&export::raster(&mesh, 256, 256, export::VIEW_YAW, export::VIEW_PITCH, [255, 255, 255]));
         io.update_model(&ldr, items.len(), Some(thumb));
-        // Flexible parts and parts made in the Brick Creator travel inside the file, like
-        // Studio's custom parts (which it may already have, in any CustomParts folder).
+        // Flexible parts, parts made in the Brick Creator and parts from the custom parts folder
+        // travel inside the file, which may already have them (in any CustomParts folder).
         let have = io.custom_parts();
         for (n, bytes) in own_files_for(lib, doc).into_iter().filter(|p| !have.contains_key(&p.0)) {
             io.entries.push((format!("CustomParts/parts/{n}"), bytes));
@@ -378,6 +378,39 @@ mod tests {
         old.set_entry("CustomParts/p/p.dat", b"0 P\n".to_vec());
         l.custom = old.custom_parts();
         assert_eq!(names(&io_for_save(&mut l, &Document::parse(format!("1 4 {AT} p.dat\n").as_bytes()), Some(old), None)), ["CustomParts/p/p.dat"]);
+    }
+
+    #[test]
+    fn parts_from_the_custom_parts_folder_travel_too_but_no_other_file() {
+        let dir = std::env::temp_dir().join(format!("brickcraft-folder-{}", std::process::id()));
+        for (f, text) in [
+            ("CustomParts/parts/board.dat", format!("0 FILE board.dat\r\n0 Board\r\n1 16 {AT} s\\half.dat\r\n")),
+            ("CustomParts/parts/s/half.dat", "0 Half\n3 16 0 0 0 10 0 0 0 0 10\n".into()),
+            ("CustomParts/connectivity/board.conn", "conn".into()),
+            ("secret.txt", "0 secret".into()),
+        ] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), text).unwrap();
+        }
+        let mut l = Library::new(None);
+        l.set_custom_root(Some(dir.join("CustomParts")));
+        let secret = dir.join("secret.txt");
+        let doc = Document::parse(format!("1 4 {AT} Board.dat\n1 4 {AT} ..\\secret.txt\n1 4 {AT} ../../secret.txt\n1 4 {AT} {}\n", secret.display()).as_bytes());
+        assert!(l.read_file("../secret.txt").is_some(), "the path does lead to the file");
+        let saved = ldraw_for_save(&l, &doc, Path::new("m.ldr"));
+        let io = io_for_save(&mut l, &doc, None, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (_, custom) = parse_ldraw(&saved);
+        let mut names: Vec<&String> = custom.keys().collect();
+        names.sort();
+        assert_eq!(names, ["board.dat", "s/half.dat"]);
+        let mut away = lib(&[]);
+        away.set_custom(custom);
+        assert!(!away.part("board.dat").missing && away.part("board.dat").desc == "Board");
+        let kept: Vec<&str> = io.entries.iter().map(|e| e.0.as_str()).filter(|n| n.starts_with("CustomParts/parts/")).collect();
+        assert_eq!(kept, ["CustomParts/parts/board.dat", "CustomParts/parts/s/half.dat"]);
+        assert_eq!(io.get("CustomParts/connectivity/board.conn"), Some(b"conn".as_slice()));
     }
 
     #[test]

@@ -175,8 +175,8 @@ fn matrix_text(m: &Mat4) -> String {
 }
 
 /// The part files a model needs that other computers don't have (following references inside
-/// them), for embedding: flexible parts and others that came with the open file, then parts made
-/// in the Brick Creator. In a fixed order.
+/// them), for embedding: flexible parts and others that came with the open file, parts made in
+/// the Brick Creator and parts from the custom parts folder. In a fixed order.
 pub fn own_files_for(lib: &Library, doc: &Document) -> Vec<(String, Vec<u8>)> {
     let submodels: Vec<String> = doc.submodels().iter().map(|s| norm_name(&s.name)).collect();
     let mut out: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -184,11 +184,13 @@ pub fn own_files_for(lib: &Library, doc: &Document) -> Vec<(String, Vec<u8>)> {
     queue.sort_unstable();
     queue.dedup();
     while let Some(n) = queue.pop() {
-        if out.contains_key(&n) || submodels.contains(&n) {
+        // A name that leaves the parts folders (`../`, a drive) could put any file of this
+        // computer into a model that is passed on.
+        let inside = Path::new(&n).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside || out.contains_key(&n) || submodels.contains(&n) {
             continue;
         }
-        let made = || std::fs::read(lib.designer_root.as_ref()?.join("parts").join(&n)).ok();
-        let Some(bytes) = lib.custom.get(&n).cloned().or_else(made) else { continue };
+        let Some(bytes) = lib.own_file(&n) else { continue };
         for l in String::from_utf8_lossy(&bytes).lines() {
             if let Line::Part(p) = parse_line(l) {
                 queue.push(norm_name(&p.name));

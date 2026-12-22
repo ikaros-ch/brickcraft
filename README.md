@@ -55,7 +55,8 @@ or only the library: `brickcraft --download-library <folder>`.
 - **RJ11 cables:** the ELECFREAKS Nezha board has its 7 RJ11 sockets and the other ELECFREAKS modules, the Nezha Pro board and its smart motor have theirs. *Flexible > RJ11 cable* (or the cable in a palette) runs a flat cable with plugs between two sockets; when a module moves, its cable bends with it.
 - **Servo and motor cables:** *Flexible > Servo cable* runs a servo's brown, red and yellow wires to a port S1-S4 on the Nezha board, *Motor cable* a DC motor's red and black wires to M1-M4, each with its own plug.
 - **Pictures on custom parts:** the pictures Studio's PartDesigner puts on a custom part now show, so the Nezha board has its blue and red labels, gold motor sockets and coloured servo pins. Its contacts, pins and power light are coloured too.
-- **Cables in LDraw files:** cables, hoses, strings, bands, parts made in the Brick Creator and custom parts that came inside the opened file are saved inside `.ldr` and `.mpd` files too, as parts after the model, so they are still there when the file is opened again or on another computer. Parts that BrickCraft only reads from Stud.io's custom parts folder are not put in the file.
+- **Cables in LDraw files:** cables, hoses, strings, bands and custom parts are saved inside `.ldr` and `.mpd` files too, as parts after the model, so they are still there when the file is opened again or on another computer.
+- **Custom parts from Stud.io's folder travel with the model:** `.io`, `.ldr` and `.mpd` files now hold the ones the model uses. Detailed parts make the file larger.
 
 ## What's new in 5.1.0
 

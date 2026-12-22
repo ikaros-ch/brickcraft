@@ -199,7 +199,11 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
             for (sub, ext) in STUDIO_SIDE_FILES {
                 let side = format!("CustomParts/{sub}/{stem}.{ext}");
                 if io.get(&side).is_none() {
-                    io.entries.push((side, lib.side_file(&n, sub, ext).unwrap_or_default()));
+                    let mut data = lib.side_file(&n, sub, ext).unwrap_or_default();
+                    if ext == "conn" && io.newer_conns() {
+                        data = crate::ldraw::studio_conns_for_io(&data);
+                    }
+                    io.entries.push((side, data));
                 }
             }
         }
@@ -407,6 +411,16 @@ mod tests {
         let io = io_for_save(&mut l, &doc, None, None);
         assert_eq!(names(&io), ["CustomParts/parts/bc-flex-1.dat", "CustomParts/parts/p.dat", "CustomParts/connectivity/p.conn", "CustomParts/collider/p.col"]);
         assert_eq!(io.get("CustomParts/connectivity/p.conn"), Some(b"conn".as_slice()));
+        // The parts folder's connection files are in an older layout than Studio reads in an .io,
+        // unless the .io is that old itself.
+        let mut hole = [0i16, 2].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        hole.extend([0u8; 56]);
+        l.custom.insert("connectivity/p.conn".into(), hole.clone());
+        for (info, len) in [(r#"{"version":"2.26.6_1"}"#, 65), (r#"{"version":"2.2.8_1\r"}"#, 60)] {
+            let mut io = IoFile::default();
+            io.set_entry(".info", info.into());
+            assert_eq!(io_for_save(&mut l, &doc, Some(io), None).get("CustomParts/connectivity/p.conn").map(|b| b.len()), Some(len), "{info}");
+        }
         // Studio keeps some of its custom files in p/: those aren't written a second time.
         let mut old = IoFile::default();
         old.set_entry("CustomParts/p/p.dat", b"0 P\n".to_vec());

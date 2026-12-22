@@ -59,6 +59,13 @@ impl IoFile {
         }
     }
 
+    /// Whether Studio reads this file's connection files in its newer layout: it goes by the
+    /// file's version, and 2.2.8 saved the older one (2.24 and later the newer).
+    pub fn newer_conns(&self) -> bool {
+        let info = self.get(".info").and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+        info.and_then(|v| v["version"].as_str()?.split('.').nth(1)?.parse::<u32>().ok()).is_none_or(|minor| minor > 2)
+    }
+
     /// CustomParts/ entries keyed by the LDraw reference name they answer to.
     pub fn custom_parts(&self) -> HashMap<String, Vec<u8>> {
         let mut out = HashMap::new();

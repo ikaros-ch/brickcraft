@@ -1240,7 +1240,7 @@ impl crate::editor::Editor {
         let mut out = Vec::new();
         for i in self.visible_instances() {
             for c in world_conns(&mut self.lib, &i) {
-                if ends.is_some_and(|(a, b)| !c.kind.wire_end().is_some_and(|w| w == a || w == b)) {
+                if ends.is_some_and(|(a, b)| !c.kind.mark().is_some_and(|w| w == a || w == b)) {
                     continue;
                 }
                 out.push((i.line, c));
@@ -1343,7 +1343,7 @@ impl crate::editor::Editor {
         let (mut now, mut moved) = (Vec::new(), Vec::new());
         for (o, n) in old.iter().zip(&new).filter(|(o, n)| o.name == n.name) {
             let was = world_conns(&mut self.lib, o);
-            for (w, c) in was.into_iter().zip(world_conns(&mut self.lib, n)).filter(|(w, _)| w.kind.wire_end().is_some()) {
+            for (w, c) in was.into_iter().zip(world_conns(&mut self.lib, n)).filter(|(w, _)| w.kind.mark().is_some()) {
                 now.push(c);
                 if o.m != n.m {
                     moved.push((w, c, crate::flex::plug_up(&n.m, &c)));
@@ -2082,7 +2082,7 @@ mod tests {
                     let rot = Mat4::from_rotation_z(FRAC_PI_2 * (k / 4) as f32) * Mat4::from_rotation_y(FRAC_PI_2 * (k % 4) as f32 + 0.2);
                     let check = |m: Mat4, how: &str| {
                         let (p, d) = (m.transform_point3(own.pos), m.transform_vector3(own.axis));
-                        let up = crate::flex::plug_up(&m, &Conn { axis: d, ..own });
+                        let up = crate::flex::plug_up(&m, &Conn { axis: d, lo: 0.0, ..own });
                         assert!(p.distance(slot.pos) < 0.01, "{how} {plug} on {board}: {p} not at {}", slot.pos);
                         assert!(d.dot(slot.axis) < -0.999, "{how} {plug} on {board}: tip first");
                         assert!(up.dot(bm.transform_vector3(faces)) > 0.999, "{how} {plug} on {board}: faces {up}");

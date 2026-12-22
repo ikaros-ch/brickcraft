@@ -23,10 +23,13 @@ pub enum FlexKind {
     Motor,
     /// Black, red and yellow wires with a black 3-pin plug on each end, between two 3-pin ports.
     ThreePin,
+    /// Black, red, yellow and white wires (G, V, SCL, SDA) with a black 4-pin plug on each end,
+    /// between two I2C connections: a screen's pins, a board's pins or header.
+    FourPin,
 }
 
 impl FlexKind {
-    pub const ALL: [FlexKind; 8] = [FlexKind::Cable, FlexKind::Hose, FlexKind::String, FlexKind::Band, FlexKind::Rj11, FlexKind::Servo, FlexKind::Motor, FlexKind::ThreePin];
+    pub const ALL: [FlexKind; 9] = [FlexKind::Cable, FlexKind::Hose, FlexKind::String, FlexKind::Band, FlexKind::Rj11, FlexKind::Servo, FlexKind::Motor, FlexKind::ThreePin, FlexKind::FourPin];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -38,6 +41,7 @@ impl FlexKind {
             FlexKind::Servo => "Servo cable",
             FlexKind::Motor => "Motor cable",
             FlexKind::ThreePin => "3-pin cable",
+            FlexKind::FourPin => "4-pin cable",
         }
     }
 
@@ -49,12 +53,12 @@ impl FlexKind {
             FlexKind::String => 1.2,
             FlexKind::Band => 1.6,
             FlexKind::Rj11 => 3.0,
-            FlexKind::Servo | FlexKind::ThreePin => 1.6,
+            FlexKind::Servo | FlexKind::ThreePin | FlexKind::FourPin => 1.6,
             FlexKind::Motor => 2.0,
         }
     }
 
-    /// The connectors a cable with plugs runs between (`ConnKind::wire_end` names), its loose
+    /// The connectors a cable with plugs runs between (`ConnKind::mark` names), its loose
     /// end's first; None for a flexible part that goes anywhere.
     pub fn ends(self) -> Option<(&'static str, &'static str)> {
         match self {
@@ -62,13 +66,14 @@ impl FlexKind {
             FlexKind::Servo => Some(("ServoWire", "ThreePin")),
             FlexKind::Motor => Some(("MotorWire", "MotorPort")),
             FlexKind::ThreePin => Some(("ThreePin", "ThreePin")),
+            FlexKind::FourPin => Some(("I2cPins", "I2cPort")),
             _ => None,
         }
     }
 
     /// A plug at each end, not one at the board and loose wires from a motor.
     fn two_plugs(self) -> bool {
-        self.ends().is_some_and(|(a, b)| a == b)
+        self.ends().is_some() && !matches!(self, FlexKind::Servo | FlexKind::Motor)
     }
 
     /// What the Flexible tool asks for first.
@@ -79,6 +84,7 @@ impl FlexKind {
             FlexKind::Servo => "Click the dot on the servo, then a servo port (dot) on the board, such as S1.",
             FlexKind::Motor => "Click the dot on the DC motor, then a motor port (dot) on the board, such as M1.",
             FlexKind::ThreePin => "Click a 3-pin port (dot) on a board or a sensor, then the one at the other end.",
+            FlexKind::FourPin => "Click a 4-pin I2C port (dot) on a board or a screen, then the one at the other end.",
             _ => "Click a connector (dot) where it starts, then one where it ends.",
         }
     }
@@ -87,20 +93,23 @@ impl FlexKind {
     /// round (a servo's or motor's cable starts at its loose end).
     pub fn check_ends(self, a: &crate::ldraw::Conn, b: &crate::ldraw::Conn) -> Result<bool, String> {
         let Some((from, to)) = self.ends() else { return Ok(false) };
-        let (x, y) = (a.kind.wire_end(), b.kind.wire_end());
+        let (x, y) = (a.kind.mark(), b.kind.mark());
         let ok = |p, q| x == Some(p) && y == Some(q);
-        if !ok(from, to) && !ok(to, from) {
+        // The plugs of a cable that has two are alike.
+        let same = self.two_plugs() && (ok(from, from) || ok(to, to));
+        if !same && !ok(from, to) && !ok(to, from) {
             return Err(match self {
                 FlexKind::Servo => "A servo cable runs from a servo to a 3-pin port, such as S1",
                 FlexKind::Motor => "A motor cable runs from a DC motor to a motor port, such as M1",
                 FlexKind::ThreePin => "A 3-pin cable runs between two 3-pin ports, such as a sensor's and a board's",
+                FlexKind::FourPin => "A 4-pin cable runs between two I2C ports, such as a screen's pins and a board's header",
                 _ => "An RJ11 cable runs between two RJ11 sockets",
             }.into());
         }
         if a.pos.distance(b.pos) < 1.0 {
             return Err("That is the socket the cable starts from; pick another one".into());
         }
-        Ok(!ok(from, to))
+        Ok(!same && !ok(from, to))
     }
 
     /// How its part files start. A palette may hold a straight one (`bc-flex-servo-cable.dat`):
@@ -111,6 +120,7 @@ impl FlexKind {
             FlexKind::Servo => "bc-flex-servo-",
             FlexKind::Motor => "bc-flex-motor-",
             FlexKind::ThreePin => "bc-flex-3pin-",
+            FlexKind::FourPin => "bc-flex-4pin-",
             _ => "bc-flex-",
         }
     }
@@ -121,6 +131,8 @@ impl FlexKind {
             FlexKind::Rj11 => (24.0, 8.0),
             FlexKind::Servo | FlexKind::ThreePin => (28.0, 7.0),
             FlexKind::Motor => (26.0, 4.0),
+            // Down to the foot of a screen's pins, or on top of a board's header.
+            FlexKind::FourPin => (0.0, 35.0),
             _ => (0.0, 0.0),
         }
     }
@@ -135,6 +147,7 @@ impl FlexKind {
             "servo" | "servo cable" => Some(FlexKind::Servo),
             "motor" | "motor cable" => Some(FlexKind::Motor),
             "3pin" | "3-pin" | "3-pin cable" => Some(FlexKind::ThreePin),
+            "4pin" | "4-pin" | "4-pin cable" | "i2c" => Some(FlexKind::FourPin),
             _ => None,
         }
     }
@@ -160,20 +173,21 @@ pub struct FlexSpec {
 
 /// Which way is up for a plug in the socket `c` on a part placed by `m`: the part's own top, or
 /// its -z side when the socket itself opens up or down, turned by the socket's quarter turns.
+/// Looking the way `c` points with that side up, pin 1 (G) is on the left.
 pub fn plug_up(m: &Mat4, c: &crate::ldraw::Conn) -> Vec3 {
     let up = m.transform_vector3(-Vec3::Y).normalize_or(-Vec3::Y);
     let up = if up.dot(c.axis).abs() > 0.9 { m.transform_vector3(-Vec3::Z).normalize_or(-Vec3::Z) } else { up };
     glam::Quat::from_axis_angle(c.axis.normalize_or(Vec3::X), c.lo * std::f32::consts::FRAC_PI_2) * up
 }
 
-/// The turn that lines a plug `a` up with its socket `b`: into its mouth and with the same side up
-/// (each one's `plug_up`), so it goes in the one way round it fits.
+/// The turn that lines a plug `a` up with its socket `b`: into its mouth and pin 1 to pin 1 (from
+/// each one's `plug_up`; they face each other, so those are opposite), the one way round it fits.
 pub fn plug_turn(a: &crate::ldraw::Conn, a_up: Vec3, b: &crate::ldraw::Conn, b_up: Vec3) -> glam::Quat {
     let frame = |d: Vec3, up: Vec3| {
         let (side, up, d) = end_frame(d, up);
         glam::Quat::from_mat3(&glam::Mat3::from_cols(-side, up, d))
     };
-    frame(-b.axis, b_up) * frame(a.axis, a_up).inverse()
+    frame(-b.axis, -b_up) * frame(a.axis, a_up).inverse()
 }
 
 /// Where to show (and click) a connection: `hi` behind a port's own place, which may be well in
@@ -369,6 +383,7 @@ fn wires(kind: FlexKind) -> &'static [u32] {
         FlexKind::Servo => &[308, 4, 191],
         FlexKind::Motor => &[0, 4],
         FlexKind::ThreePin => &[0, 4, 14],
+        FlexKind::FourPin => &[0, 4, 14, 15],
         _ => &[16],
     }
 }
@@ -467,13 +482,14 @@ fn rj11_plug(out: &mut Shape, p: &Plug, len: f32) {
     wire(out, 16, &line, &[p.side; 2], FlexKind::Rj11.radius(), 2.0);
 }
 
-/// A black 3-pin plug: three square holes at the tip and a slightly wider back. It is as thick as
-/// the pins are apart, so plugs fit side by side.
-fn servo_plug(out: &mut Shape, p: &Plug, len: f32) {
-    p.block(out, 0, (-9.4, 9.4), (-3.0, 3.0), (0.0, len * 0.62));
-    p.block(out, 0, (-10.0, 10.0), (-3.1, 3.1), (len * 0.62, len));
-    for k in -1..=1 {
-        let x = k as f32 * PITCH;
+/// A black plug for a row of `n` pins: square holes at the tip and a slightly wider back. It is as
+/// thick as the pins are apart, so plugs fit side by side.
+fn pin_plug(out: &mut Shape, p: &Plug, len: f32, n: usize) {
+    let w = n as f32 * PITCH * 0.5;
+    p.block(out, 0, (0.1 - w, w - 0.1), (-3.0, 3.0), (0.0, len * 0.62));
+    p.block(out, 0, (-w - 0.5, w + 0.5), (-3.1, 3.1), (len * 0.62, len));
+    for k in 0..n {
+        let x = (k as f32 + 0.5) * PITCH - w;
         p.block(out, 72, (x - 1.5, x + 1.5), (-1.5, 1.5), (-0.05, 0.0));
     }
 }
@@ -505,8 +521,8 @@ fn cable(s: &FlexSpec) -> Shape {
         let plug = Plug { tip: p - back * reach, side, up, back };
         match s.kind {
             FlexKind::Rj11 => rj11_plug(&mut out, &plug, reach + stand),
-            FlexKind::ThreePin => servo_plug(&mut out, &plug, reach + stand),
-            FlexKind::Servo if !first => servo_plug(&mut out, &plug, reach + stand),
+            FlexKind::ThreePin | FlexKind::FourPin => pin_plug(&mut out, &plug, reach + stand, wires(s.kind).len()),
+            FlexKind::Servo if !first => pin_plug(&mut out, &plug, reach + stand, 3),
             FlexKind::Motor if !first => motor_plug(&mut out, &plug, reach + stand),
             _ => {}
         }
@@ -664,36 +680,44 @@ mod tests {
         assert_eq!(FlexKind::Motor.check_ends(&mw, &mp), Ok(false));
         let sensor = c("ThreePin 0 0 200 0 -1 0");
         assert_eq!(FlexKind::ThreePin.check_ends(&sensor, &sp), Ok(false));
-        for (k, a, b) in [(FlexKind::ThreePin, sensor, mp), (FlexKind::ThreePin, sp, sp), (FlexKind::Servo, sw, mp), (FlexKind::Motor, mw, sp), (FlexKind::Servo, sp, sp), (FlexKind::Rj11, sw, sp)] {
+        let (screen, header, pins) = (c("I2cPins 0 0 0 0 1 0"), c("I2cPort 0 0 90 0 -1 0"), c("I2cPins 0 0 200 0 -1 0"));
+        assert_eq!(FlexKind::FourPin.check_ends(&screen, &header), Ok(false));
+        assert_eq!(FlexKind::FourPin.check_ends(&header, &screen), Ok(true));
+        assert_eq!(FlexKind::FourPin.check_ends(&screen, &pins), Ok(false), "pins at both ends");
+        for (k, a, b) in [(FlexKind::FourPin, screen, sp), (FlexKind::FourPin, header, header), (FlexKind::ThreePin, screen, header), (FlexKind::ThreePin, sensor, mp), (FlexKind::ThreePin, sp, sp), (FlexKind::Servo, sw, mp), (FlexKind::Motor, mw, sp), (FlexKind::Servo, sp, sp), (FlexKind::Rj11, sw, sp)] {
             assert!(k.check_ends(&a, &b).is_err());
         }
         assert!(!sw.kind.mates(sp.kind) && !mw.kind.mates(mp.kind), "a wire never snaps a motor onto the board");
     }
 
     /// On every board and sensor each wire ends over its own pin: yellow at the signal pin, red in
-    /// the middle, brown or black at G. A motor's plug has its ribs at the port's lock.
+    /// the middle, brown or black at G. A motor's plug has its ribs at the port's lock. An I2C
+    /// cable has black at G, then red, yellow and white at V, SCL and SDA.
     #[test]
     fn every_wire_meets_its_own_pin() {
         let mut lib = crate::ldraw::Library::new(None);
         let turned = Mat4::from_translation(Vec3::new(70.0, -8.0, 30.0)) * Mat4::from_rotation_y(0.9);
         let slant = |x: f32| Vec3::new(x * 20f32.to_radians().sin(), 0.0, 20f32.to_radians().cos());
-        // The way from the middle to the yellow pin of each 3-pin port, and to a motor port's red one.
-        let boards: [(&str, Vec<Vec3>, Vec<Vec3>); 8] = [
-            ("哪吒扩展板V1", vec![Vec3::Z; 4], vec![Vec3::X; 4]),
-            ("wukong~2", vec![Vec3::Z; 16], vec![Vec3::Z, -Vec3::Z]),
-            ("TPBOT", vec![-Vec3::Y; 4], vec![]),
-            ("Cutebot Pro with Ports", [vec![slant(1.0); 4], vec![slant(-1.0); 4]].concat(), vec![-Vec3::Z]),
-            ("Octopus Line-Following Sensor", vec![Vec3::Z, -Vec3::Z], vec![]),
-            ("Octopus Water Level Sensor", vec![Vec3::Z], vec![]),
-            ("Sonar:bit Ultrasonic Sensor", vec![Vec3::X], vec![]),
-            ("单个舵机模型", vec![], vec![]),
+        // The way from the middle to the yellow pin of each 3-pin port, to a motor port's red one and
+        // to an I2C connection's SDA.
+        let boards: [(&str, Vec<Vec3>, Vec<Vec3>, Vec<Vec3>); 9] = [
+            ("哪吒扩展板V1", vec![Vec3::Z; 4], vec![Vec3::X; 4], vec![]),
+            ("wukong~2", vec![Vec3::Z; 16], vec![Vec3::Z, -Vec3::Z], vec![Vec3::X]),
+            ("TPBOT", vec![-Vec3::Y; 4], vec![], vec![]),
+            ("Cutebot Pro with Ports", [vec![slant(1.0); 4], vec![slant(-1.0); 4]].concat(), vec![-Vec3::Z], vec![Vec3::Z, -Vec3::X]),
+            ("Octopus Line-Following Sensor", vec![Vec3::Z, -Vec3::Z], vec![], vec![]),
+            ("Octopus Water Level Sensor", vec![Vec3::Z], vec![], vec![]),
+            ("Sonar:bit Ultrasonic Sensor", vec![Vec3::X], vec![], vec![]),
+            ("Octopus OLED Display", vec![], vec![], vec![Vec3::X]),
+            ("单个舵机模型", vec![], vec![], vec![]),
         ];
-        for (i, (desc, signal, red)) in boards.iter().enumerate() {
+        for (i, (desc, signal, red, sda)) in boards.iter().enumerate() {
             let f = format!("b{i}.dat");
             lib.put_virtual(&f, format!("0 {desc}\n3 16 0 0 0 10 0 0 0 0 10\n").into_bytes());
             let part = lib.part(&f);
-            let ports = |k: &str| part.conns.iter().filter(|c| c.kind.wire_end() == Some(k)).copied().collect::<Vec<_>>();
-            for (kind, ports, to) in [(FlexKind::Servo, ports("ThreePin"), signal), (FlexKind::ThreePin, ports("ThreePin"), signal), (FlexKind::Motor, ports("MotorPort"), red)] {
+            let ports = |k: &str| part.conns.iter().filter(|c| c.kind.mark() == Some(k)).copied().collect::<Vec<_>>();
+            let i2c = [ports("I2cPins"), ports("I2cPort")].concat();
+            for (kind, ports, to) in [(FlexKind::Servo, ports("ThreePin"), signal), (FlexKind::ThreePin, ports("ThreePin"), signal), (FlexKind::Motor, ports("MotorPort"), red), (FlexKind::FourPin, i2c, sda)] {
                 assert_eq!(ports.len(), to.len(), "{desc} {kind:?}");
                 for (c, to) in ports.iter().zip(to) {
                     for m in [Mat4::IDENTITY, turned] {
@@ -733,6 +757,8 @@ mod tests {
         }
         let sensor = cable(&spec(FlexKind::ThreePin, 0.25));
         assert!([0, 4, 14].iter().all(|c| sensor.quads.iter().any(|q| q.0 == *c)));
+        let i2c = cable(&spec(FlexKind::FourPin, 0.25));
+        assert!([0, 4, 14, 15].iter().all(|c| i2c.quads.iter().any(|q| q.0 == *c)));
         let motor = cable(&spec(FlexKind::Motor, 0.25));
         assert!([4, 0, 78].iter().all(|c| motor.quads.iter().any(|q| q.0 == *c)));
         let rj = cable(&spec(FlexKind::Rj11, 0.25));
@@ -745,9 +771,9 @@ mod tests {
     #[ignore]
     fn palette_cables() {
         let to = std::path::PathBuf::from(std::env::var("BC_CABLES").unwrap());
-        for (k, n, end, cm) in [(FlexKind::Rj11, "RJ11 Cable", "", 20.0), (FlexKind::Rj11, "RJ11 Cable 40 cm", "-400", 40.0), (FlexKind::Servo, "Servo Cable", "", 20.0), (FlexKind::Motor, "DC Motor Cable", "", 20.0), (FlexKind::ThreePin, "3-Pin Cable", "", 20.0)] {
-            // The 3-pin cable's far plug lies the other way up, so its wires run straight.
-            let ub = if k == FlexKind::ThreePin { Vec3::Y } else { -Vec3::Y };
+        for (k, n, end, cm) in [(FlexKind::Rj11, "RJ11 Cable", "", 20.0), (FlexKind::Rj11, "RJ11 Cable 40 cm", "-400", 40.0), (FlexKind::Servo, "Servo Cable", "", 20.0), (FlexKind::Motor, "DC Motor Cable", "", 20.0), (FlexKind::ThreePin, "3-Pin Cable", "", 20.0), (FlexKind::FourPin, "4-Pin I2C Cable", "", 20.0)] {
+            // Their far plug lies the other way up, so the wires run straight.
+            let ub = if matches!(k, FlexKind::ThreePin | FlexKind::FourPin) { Vec3::Y } else { -Vec3::Y };
             let s = FlexSpec { da: Vec3::Z, b: Vec3::Z * cm * 25.0, db: -Vec3::Z, ub, ..spec(k, 0.0) };
             let (name, bytes, _) = part_file(&s);
             let stem = format!("{}cable{end}", k.prefix());

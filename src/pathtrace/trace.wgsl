@@ -3,7 +3,7 @@
 
 struct Tri { v0: vec4<f32>, v1: vec4<f32>, v2: vec4<f32>, n0: vec4<f32>, n1: vec4<f32>, n2: vec4<f32> };
 struct Node { lo: vec4<f32>, hi: vec4<f32> };
-struct Mat { a: vec4<f32>, p: vec4<f32>, e: vec4<f32> };
+struct Mat { a: vec4<f32>, p: vec4<f32>, e: vec4<f32> }; // e.w = gain
 struct U {
     inv_vp: mat4x4<f32>,
     view_dir: vec4<f32>, // xyz; w = lens radius
@@ -324,7 +324,7 @@ fn sky_light(d: vec3<f32>) -> vec3<f32> {
     return s;
 }
 
-struct Surf { p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, emit: vec3<f32>, kind: u32, rough: f32, f0: f32, floor: bool, ok: bool };
+struct Surf { p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, emit: vec3<f32>, gain: f32, kind: u32, rough: f32, f0: f32, floor: bool, ok: bool };
 
 fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
     var s: Surf;
@@ -350,6 +350,7 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
         s.n = n;
         s.albedo = m.a.xyz;
         s.emit = m.e.xyz;
+        s.gain = m.e.w;
         s.kind = u32(m.a.w);
         s.rough = m.p.x;
         s.f0 = m.p.y;
@@ -412,6 +413,8 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
     var radiance = vec3<f32>(0.0);
     var through = vec3<f32>(1.0);
     var specular = true;
+    // The ray comes from a matte surface, straight or through clear walls.
+    var matte = false;
     var alive = true;
     for (var bounce = 0u; bounce < max(u.size.w, 1u); bounce++) {
         if (!alive) { break; }
@@ -422,17 +425,20 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
         }
         let cos_i = max(dot(-d, s.n), 0.0);
         // Glowing surfaces add their light (a little brighter face-on) over their own shading.
-        radiance += through * s.emit * (0.3 + 0.7 * cos_i);
+        // A lit spot falls `gain` times (Material::cast) on the matte surfaces around it.
+        radiance += through * s.emit * (0.3 + 0.7 * cos_i) * select(1.0, s.gain, matte && s.gain > 0.0);
         if (s.kind == 2u) {
             through *= s.albedo + (vec3<f32>(1.0) - s.albedo) * pow(1.0 - cos_i, 5.0);
             d = glossy(d, s.n, s.rough);
             o = s.p + s.n * 0.02;
             specular = s.rough < 0.1;
+            matte = false;
         } else if (s.kind == 1u) {
             let f = schlick(0.05, cos_i);
             if (rnd() < f) {
                 d = glossy(d, s.n, s.rough * 0.5);
                 o = s.p + s.n * 0.02;
+                matte = false;
             } else {
                 if (s.rough > 0.0) {
                     d = normalize(d + vec3<f32>(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5) * s.rough);
@@ -448,12 +454,14 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
                 d = glossy(d, s.n, s.rough);
                 o = s.p + s.n * 0.02;
                 specular = s.rough < 0.1;
+                matte = false;
             } else {
                 through *= s.albedo;
                 radiance += through * direct(s.p + s.n * 0.02, s.n);
                 d = cosine_dir(s.n);
                 o = s.p + s.n * 0.02;
                 specular = false;
+                matte = true;
             }
         }
         if (bounce > 2u) {

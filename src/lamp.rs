@@ -362,11 +362,16 @@ impl crate::App {
         ui.strong(crate::i18n::t("Lights"));
         // Which light to switch (none: all of them), and how.
         let mut change: Option<(Option<usize>, Switch)> = None;
-        egui::Grid::new("lights").num_columns(3).show(ui, |ui| {
-            ui.spacing_mut().slider_width = 80.0;
-            for (k, (lamp, now)) in lights.iter().enumerate() {
+        for (k, (lamp, now)) in lights.iter().enumerate() {
+            ui.horizontal(|ui| {
                 let mut on = now.is_some();
-                if ui.checkbox(&mut on, &lamp.name).changed() {
+                // The name gets the room that the colour, slider and percent leave.
+                let room = egui::vec2(ui.available_width() - if on { 150.0 } else { 0.0 }, ui.spacing().interact_size.y);
+                let name = ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(room.x);
+                    ui.checkbox(&mut on, &lamp.name)
+                });
+                if name.inner.changed() {
                     change = Some((Some(k), on.then_some((None, None))));
                 }
                 if let Some(l) = now {
@@ -374,13 +379,14 @@ impl crate::App {
                     if ui.color_edit_button_srgb(&mut c).changed() {
                         change = Some((Some(k), Some((Some(c), None))));
                     }
-                    if ui.add(egui::Slider::new(&mut p, 1..=100).suffix(" %").update_while_editing(false)).changed() {
+                    ui.spacing_mut().slider_width = 56.0;
+                    if ui.add(egui::Slider::new(&mut p, 1..=100).show_value(false)).changed() {
                         change = Some((Some(k), Some((None, Some(p)))));
                     }
+                    ui.label(format!("{p} %"));
                 }
-                ui.end_row();
-            }
-        });
+            });
+        }
         if lights.len() > 1 {
             ui.horizontal(|ui| {
                 if ui.button(crate::i18n::t("All on")).clicked() {
@@ -563,14 +569,16 @@ mod tests {
         assert_eq!((bytes(&off.opaque), bytes(&off.trans)), (bytes(&dark.opaque), bytes(&dark.trans)));
         // The lens is on: solid and red. The base is as it was.
         let on = mesh(Look::Lit, None, vec![lit("Lens", [255, 0, 0], 100)]);
-        assert_eq!((on.opaque.len(), on.trans.len(), bright(&on.opaque)), (12, 0, 6));
+        assert_eq!((on.opaque.len(), bright(&on.opaque)), (12, 6));
+        // Once more after everything clear, to shine through that.
+        assert_eq!((on.trans.len(), bright(&on.trans), on.trans[0].pos, on.trans[0].col[3] < 1.0), (6, 6, on.opaque[6].pos, true));
         assert_eq!((bytes(&on.opaque[..6]), on.opaque[6].col), (bytes(&dark.opaque), [1.0, 0.0, 0.0, 1.0]));
         // Paler when it is turned down.
         let dim = mesh(Look::Lit, None, vec![lit("Lens", [255, 0, 0], 10)]).opaque[6].col;
         assert!(dim[1] > 0.3 && dim[1] < dark.trans[0].col[1] - 0.2 && dim[3] == 1.0, "{dim:?}");
         // The patch is there only while it is lit.
         let dot = mesh(Look::Lit, None, vec![lit("Dot", [0, 0, 255], 100)]);
-        assert_eq!((dot.opaque.len(), dot.trans.len(), bright(&dot.opaque)), (6 + 14 * 3, 6, 14 * 3));
+        assert_eq!((dot.opaque.len(), dot.trans.len(), bright(&dot.opaque)), (6 + 14 * 3, 6 + 14 * 3, 14 * 3));
         // A selected part keeps its lights on; the rest of it is highlighted.
         let sel = mesh(Look::Selected, None, vec![lit("Lens", [255, 0, 0], 100)]);
         assert!(bright(&sel.opaque) == 6 && sel.opaque[0].col[2] > dark.opaque[0].col[2] + HIGHLIGHT[2] * 0.1);
@@ -595,6 +603,19 @@ mod tests {
         red(ed.picture(64, 64, [255; 4]).0);
         let mesh = crate::render::build_mesh(&mut ed.lib, &[(ed.instances[0].clone(), crate::render::Look::Lit)], false);
         red(crate::export::raster_view(&mesh, 64, 64, ed.cam.view_proj(1.0), ed.cam.view(), [255; 4]));
+        // It shines through a clear cover (the WeDo hub's window has one), and not through a solid one.
+        for (colour, shines) in [(47, true), (15, false)] {
+            let mut ed = editor(&format!("0 !BRICKCRAFT LAMP 255 0 0 100 Lens\n1 71 {PLACE} lantern.dat\n1 {colour} {PLACE} cover.dat\n"));
+            ed.lib = lantern();
+            ed.lib.put_virtual("cover.dat", format!("0 Cover\n{}{}", square(16, -12.0), square(16, -11.0)).into_bytes());
+            ed.cam = crate::render::Camera { target: Vec3::new(0.0, -8.0, 0.0), yaw: 0.0, pitch: 1.5, dist: 60.0, ..Default::default() };
+            let items: Vec<_> = ed.instances.iter().map(|i| (i.clone(), crate::render::Look::Lit)).collect();
+            let mesh = crate::render::build_mesh(&mut ed.lib, &items, false);
+            for img in [ed.picture(64, 64, [255; 4]).0, crate::export::raster_view(&mesh, 64, 64, ed.cam.view_proj(1.0), ed.cam.view(), [255; 4])] {
+                let p = img.get_pixel(32, 32).0;
+                assert_eq!(p[0] > 200 && p[1] < 90, shines, "behind colour {colour}: {p:?}");
+            }
+        }
     }
 
     /// Two lanterns with a brick between them.
@@ -670,6 +691,35 @@ mod tests {
         call("set_light", json!({ "indices": [0] })).unwrap();
         let p = call("list_parts", json!({})).unwrap()["parts"][0].clone();
         assert_eq!((p["lights"].as_array().unwrap().len(), &p["light"]), (1, &json!({ "color": [255, 214, 160], "strength": 4.0 })));
+    }
+
+    /// The lights BrickCraft and the test bundle come with, on the real LEGO parts and by the names of
+    /// the boards.
+    #[test]
+    fn ready_made_lights_are_found() {
+        use crate::ldraw::{part_extras, studio_ldraw};
+        for (board, lights) in [("哪吒扩展板V1", vec!["Power"]), ("wukong~2", vec!["LED0", "LED1", "LED2", "LED3"]), ("LED-红", vec!["LED"]), ("灯环", (1..=8).map(|k| ["", "LED 1", "LED 2", "LED 3", "LED 4", "LED 5", "LED 6", "LED 7", "LED 8"][k]).collect())] {
+            let l = of_file(Vec::new(), "m1.dat", board, part_extras());
+            assert_eq!(l.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), lights, "{board}");
+        }
+        if studio_ldraw().is_none_or(|r| !r.join("UnOfficial/parts/19071c01.dat").is_file()) {
+            return;
+        }
+        let mut lib = Library::new(studio_ldraw());
+        for (part, want) in [
+            ("19071c01.dat", vec![("Light", 168)]),
+            ("95646.dat", vec![("Status light", 1008)]),
+            ("67718-bl.dat", vec![("Button ring", 128), ("Bluetooth ring", 128)]),
+            ("67351-bl.dat", vec![("Light", 4)]),
+            ("26910.dat", vec![("Light", 10)]),
+            ("62503.dat", vec![("LED", 112)]),
+            ("64897.dat", vec![("LED", 112)]),
+            ("55972.dat", vec![("LED", 64)]),
+        ] {
+            let g = lib.part(part);
+            assert_eq!(g.lamps.iter().map(|l| (l.lamp.name.as_str(), l.tris.len())).collect::<Vec<_>>(), want, "{part}");
+            assert!(g.lamps.iter().all(|l| !l.lamp.on), "{part}: off until switched on");
+        }
     }
 
     #[test]

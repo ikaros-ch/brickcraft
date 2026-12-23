@@ -50,7 +50,7 @@ A `.brick` is an ordinary zip file with another ending:
 | `parts/*.dat` | The parts, as LDraw files (`parts/s/` for pieces of parts, `p/` for primitives) |
 | `connectivity/*.conn` | Studio's connection points, named like the part |
 | `collider/*.col` | Studio's collision boxes, named like the part |
-| `part-extras.txt` | English names, sockets and colours |
+| `part-extras.txt` | English names, sockets, lights and colours |
 | `flexible/*.json` | Kinds of cable or hose |
 | `flexible/*.dat` | The plugs of those cables |
 | `palettes/*` | Palettes: lists of parts to pick from the dropdown above the parts, such as what is in a kit |
@@ -91,6 +91,7 @@ name <part> = <English name>
 conn <part> = <socket> x y z  ax ay az  [turn] [dot]
 conn <part> = <connection> x y z  ax ay az  [from to]
 color <part> = <LDraw colour>  x y z  x y z
+lamp <part> = <faces>  [x y z  x y z]  <red> <green> <blue> <strength> [on] <Name>
 plug <name> = <socket>
 ```
 
@@ -105,6 +106,12 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
 - **`conn` with a connection**: `Stud`, `AntiStud`, `Pin`, `PinHole`, `Axle`, `AxleHole`, `Bar` or `Clip`, for a part
   whose own files lack it. `from` and `to` say how far a pin, axle or hole runs along its direction.
 - **`color`**: gives a colour to the uncoloured faces inside a box, from its low corner to its high one.
+- **`lamp`**: a spot that can light up, such as an LED. `<faces>` are the ones that shine: `all`, or those of one LDraw
+  colour (`16` is the colour the part was given), and with a box only the ones wholly inside it. `round` and `square` are
+  a flat patch of their own that fills the box, for a spot that isn't a face. Then come its usual colour (0 to 255 each),
+  how strong it is (4 is normal, a small LED needs 20 to 40), `on` if it is lit as soon as the part is placed, and its
+  name, which starts with a letter. A line for a piece that parts are made of gives all those parts the light. A part's
+  own file can say the same: `0 !BC_LAMP <faces> …`.
 - **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
   snaps into the part with the second.
 

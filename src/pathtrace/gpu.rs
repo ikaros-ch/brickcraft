@@ -113,7 +113,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         Kind::Metal => 2.0,
         Kind::Rubber => 3.0,
     };
-    let mats: Vec<[f32; 4]> = scene.mats.iter().flat_map(|m| [v4(m.albedo, kind(m.kind)), [m.rough, m.f0, 0.0, 0.0], v4(m.emit, 0.0)]).collect();
+    let mats: Vec<[f32; 4]> = scene.mats.iter().flat_map(|m| [v4(m.albedo, kind(m.kind)), [m.rough, m.f0, 0.0, 0.0], v4(m.emit, m.cast)]).collect();
     let storage = |label: &str, data: &[[f32; 4]]| dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::STORAGE });
     let (tri_buf, node_buf, mat_buf) = (storage("tris", &tris), storage("nodes", &nodes), storage("mats", &mats));
     let out = |label: &str| dev.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (n * 16) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });

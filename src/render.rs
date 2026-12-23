@@ -85,9 +85,14 @@ pub fn build_mesh_exact(lib: &mut Library, items: &[(Instance, Look)], edges: bo
     mesh_of(lib, items, edges, false)
 }
 
+/// How much of a lit spot is seen through the clear faces in front of it.
+const THROUGH: f32 = 0.75;
+
 fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bool) -> Mesh {
     let mut mesh = Mesh::default();
     let mut bb = Aabb::empty();
+    // The lit spots again, drawn last: they shine through clear faces in front of them.
+    let mut through: Vec<Vertex> = Vec::new();
     for (inst, look) in items {
         let g = lib.part(&inst.name);
         let m = if seams { seam_matrix(&inst.m, g.body()) } else { inst.m };
@@ -146,6 +151,9 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
             if spot.is_some() || whole.is_some() {
                 n *= 2.0;
             }
+            if spot.is_some() {
+                through.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col: [col[0], col[1], col[2], THROUGH] }));
+            }
             let target = if col[3] < 0.99 { &mut mesh.trans } else { &mut mesh.opaque };
             for q in p {
                 bb.add(q);
@@ -156,7 +164,9 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
         for (v, (l, _)) in &shining.patches {
             let p = v.map(|p| m.transform_point3(p));
             let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * 2.0;
-            mesh.opaque.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col: lamp(own, l) }));
+            let col = lamp(own, l);
+            mesh.opaque.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col }));
+            through.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col: [col[0], col[1], col[2], THROUGH] }));
         }
         if edges || matches!(look, Look::Selected | Look::Colliding | Look::Unstable) {
             let ec = match look {
@@ -176,6 +186,7 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
             }
         }
     }
+    mesh.trans.extend(through);
     if !bb.is_empty() {
         mesh.bbox = Some(bb);
     }

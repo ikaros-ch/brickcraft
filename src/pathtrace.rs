@@ -115,12 +115,24 @@ pub struct Material {
     f0: f32,
     /// Light it gives off (linear; zero for most). The surface keeps its own shading under it.
     emit: Vec3,
+    /// How many times `emit` reaches the matte surfaces around it: more than once for a strong lit
+    /// spot, which would burn out to white if it were seen that bright. 0: the surroundings' own
+    /// lights and glowing colours (as once).
+    cast: f32,
 }
 
 impl Material {
     /// A plain surface for surroundings: matte (`rough` 1) to glossy (0), and light it gives off.
     pub fn surround(rgb: [f32; 3], rough: f32, f0: f32, emit: [f32; 3]) -> Material {
-        Material { albedo: Vec3::from(rgb), kind: if rough >= 0.99 { Kind::Rubber } else { Kind::Plastic }, rough, f0, emit: Vec3::from(emit) }
+        Material { albedo: Vec3::from(rgb), kind: if rough >= 0.99 { Kind::Rubber } else { Kind::Plastic }, rough, f0, emit: Vec3::from(emit), cast: 0.0 }
+    }
+
+    /// A lit spot of a part: plastic in the light's colour, seen no brighter than strength 6.
+    fn lamp(l: &crate::lamp::Lit, strength: f32) -> Material {
+        let [r, g, b] = l.color;
+        let plastic = material("", [r, g, b, 255]);
+        let look = strength.min(6.0);
+        Material { emit: plastic.albedo * look * (l.percent as f32 / 100.0) * 0.25, cast: strength / look, ..plastic }
     }
 }
 
@@ -134,20 +146,20 @@ fn material(name: &str, rgba: [u8; 4]) -> Material {
     let n = name.to_lowercase();
     let albedo = Vec3::new(srgb_to_linear(rgba[0]), srgb_to_linear(rgba[1]), srgb_to_linear(rgba[2]));
     if rgba[3] < 250 || n.starts_with("trans") || n.contains("opal") {
-        Material { albedo, kind: Kind::Glass, rough: if n.contains("opal") || n.contains("glitter") { 0.15 } else { 0.0 }, f0: 0.04, emit: Vec3::ZERO }
+        Material { albedo, kind: Kind::Glass, rough: if n.contains("opal") || n.contains("glitter") { 0.15 } else { 0.0 }, f0: 0.04, emit: Vec3::ZERO, cast: 0.0 }
     } else if n.contains("chrome") {
-        Material { albedo: albedo.max(Vec3::splat(0.25)), kind: Kind::Metal, rough: 0.03, f0: 1.0, emit: Vec3::ZERO }
+        Material { albedo: albedo.max(Vec3::splat(0.25)), kind: Kind::Metal, rough: 0.03, f0: 1.0, emit: Vec3::ZERO, cast: 0.0 }
     } else if n.contains("metal") || n.contains("copper") || n.contains("silver") && !n.contains("flat") || n.contains("gold") && !n.contains("pearl") {
-        Material { albedo, kind: Kind::Metal, rough: 0.22, f0: 1.0, emit: Vec3::ZERO }
+        Material { albedo, kind: Kind::Metal, rough: 0.22, f0: 1.0, emit: Vec3::ZERO, cast: 0.0 }
     } else if n.contains("pearl") || n.contains("satin") {
-        Material { albedo, kind: Kind::Plastic, rough: 0.25, f0: 0.12, emit: Vec3::ZERO }
+        Material { albedo, kind: Kind::Plastic, rough: 0.25, f0: 0.12, emit: Vec3::ZERO, cast: 0.0 }
     } else if n.contains("rubber") {
-        Material { albedo, kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO }
+        Material { albedo, kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO, cast: 0.0 }
     } else if n.contains("glow") {
-        Material { albedo, kind: Kind::Plastic, rough: 0.06, f0: 0.045, emit: albedo * 0.6 }
+        Material { albedo, kind: Kind::Plastic, rough: 0.06, f0: 0.045, emit: albedo * 0.6, cast: 0.0 }
     } else {
         // ABS: a coloured base under a thin, slightly rough clear coat.
-        Material { albedo, kind: Kind::Plastic, rough: 0.06, f0: 0.045, emit: Vec3::ZERO }
+        Material { albedo, kind: Kind::Plastic, rough: 0.06, f0: 0.045, emit: Vec3::ZERO, cast: 0.0 }
     }
 }
 
@@ -226,7 +238,14 @@ pub fn scene_with(lib: &mut Library, insts: &[Instance], surround: &dyn Fn(Vec3,
     s
 }
 
-type MatKey = (u32, Option<[u32; 4]>, bool);
+/// What a part's faces share a material by.
+#[derive(PartialEq, Eq, Hash)]
+enum MatKey {
+    /// Its colour, the light the whole part gives off, and whether it is rubber.
+    Face(u32, Option<([u8; 3], u32)>, bool),
+    /// A lit spot: its colour, how far it is turned up, and its strength.
+    Lamp([u8; 3], u8, u32),
+}
 
 /// One part's triangles with its materials.
 fn add_part(lib: &mut Library, inst: &Instance, tris: &mut Vec<Tri>, mats: &mut Vec<Material>, mat_of: &mut std::collections::HashMap<MatKey, u32>) {
@@ -237,10 +256,19 @@ fn add_part(lib: &mut Library, inst: &Instance, tris: &mut Vec<Tri>, mats: &mut 
     let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
     // Seams between bricks, as in the build view.
     let pm = crate::render::seam_matrix(&inst.m, g.body());
-    for (v, c) in &g.tris {
-        let code = if *c == 16 { inst.color } else { *c };
-        let key = (code, glow.map(|g| [g.color[0] as u32, g.color[1] as u32, g.color[2] as u32, g.strength.to_bits()]), rubber);
+    let shining = crate::lamp::shining(&g, inst.glow.as_ref());
+    let faces = g.tris.iter().enumerate().map(|(k, (v, c))| (v, *c, shining.faces.get(&(k as u32))));
+    for (v, c, lamp) in faces.chain(shining.patches.iter().map(|(v, l)| (v, 16, Some(l)))) {
+        let code = if c == 16 { inst.color } else { c };
+        let key = match lamp {
+            Some((l, strength)) => MatKey::Lamp(l.color, l.percent, strength.to_bits()),
+            None => MatKey::Face(code, glow.map(|g| (g.color, g.strength.to_bits())), rubber),
+        };
         let m = *mat_of.entry(key).or_insert_with(|| {
+            if let Some((l, strength)) = lamp {
+                mats.push(Material::lamp(l, *strength));
+                return (mats.len() - 1) as u32;
+            }
             let mut m = material(&lib.colours.name(code), lib.colours.get(code).rgba);
             if rubber && m.kind != Kind::Glass {
                 m = Material { kind: Kind::Rubber, rough: 1.0, f0: 0.0, ..m };
@@ -249,6 +277,7 @@ fn add_part(lib: &mut Library, inst: &Instance, tris: &mut Vec<Tri>, mats: &mut 
                 // A light: its colour times its brightness (shown as Kind::Glow emission).
                 // A light keeps its plastic and its shading; the light is added on top.
                 m.emit = Vec3::new(srgb_to_linear(g.color[0]), srgb_to_linear(g.color[1]), srgb_to_linear(g.color[2])) * g.strength * 0.25;
+                m.cast = 1.0;
             }
             mats.push(m);
             (mats.len() - 1) as u32
@@ -667,7 +696,7 @@ impl Ctx<'_> {
         }
         let t = floor_t?;
         let p = o + d * t;
-        Some(Surf { p, n: UP, mat: Material { albedo: Vec3::splat(0.8), kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO }, floor: true })
+        Some(Surf { p, n: UP, mat: Material { albedo: Vec3::splat(0.8), kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO, cast: 0.0 }, floor: true })
     }
 
     /// Light arriving straight from the lights at a diffuse point.
@@ -738,6 +767,8 @@ impl Ctx<'_> {
         let mut o;
         let mut hit = Some(s0);
         let mut specular = true;
+        // The ray comes from a matte surface, straight or through clear walls.
+        let mut matte = false;
         for bounce in 0..self.set.bounces.max(1) {
             let Some(s) = hit.take() else {
                 radiance += through * environment(self.set.lighting, d);
@@ -751,7 +782,8 @@ impl Ctx<'_> {
             // A glowing surface: its light, a little brighter face-on so its shape still shows,
             // on top of its own plastic shading and reflections.
             if m.emit != Vec3::ZERO {
-                radiance += through * m.emit * (0.3 + 0.7 * cos_i);
+                let times = if matte && m.cast > 0.0 { m.cast } else { 1.0 };
+                radiance += through * m.emit * (0.3 + 0.7 * cos_i) * times;
             }
             match m.kind {
                 Kind::Metal => {
@@ -759,6 +791,7 @@ impl Ctx<'_> {
                     d = glossy(d, s.n, m.rough, r);
                     o = s.p + s.n * 0.02;
                     specular = m.rough < 0.1;
+                    matte = false;
                 }
                 Kind::Glass => {
                     // A thin wall: reflects by Fresnel, otherwise the light passes straight on,
@@ -767,6 +800,7 @@ impl Ctx<'_> {
                     if r.next() < f {
                         d = glossy(d, s.n, m.rough * 0.5, r);
                         o = s.p + s.n * 0.02;
+                        matte = false;
                     } else {
                         if m.rough > 0.0 {
                             d = (d + Vec3::new(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5) * m.rough).normalize_or(d);
@@ -783,12 +817,14 @@ impl Ctx<'_> {
                         d = glossy(d, s.n, m.rough, r);
                         o = s.p + s.n * 0.02;
                         specular = m.rough < 0.1;
+                        matte = false;
                     } else {
                         through *= m.albedo;
                         radiance += through * self.direct(s.p + s.n * 0.02, s.n, r);
                         d = cosine_dir(s.n, r);
                         o = s.p + s.n * 0.02;
                         specular = false;
+                        matte = true;
                     }
                 }
             }
@@ -1429,6 +1465,87 @@ mod tests {
         assert!((a - b).abs() < 12.0, "gpu {a} cpu {b}");
         let (pg, pc) = (g.get_pixel(48, 32).0, c.get_pixel(48, 32).0);
         assert!(pg[0] > pg[1] && pc[0] > pc[1], "{pg:?} {pc:?}");
+    }
+
+    /// A square panel over the floor, facing down, that is one light; and a clear sheet to put between.
+    fn panel_library() -> Library {
+        let mut lib = Library::new(None);
+        let square = |y: f32, h: f32| format!("4 16 -{h} {y} -{h} {h} {y} -{h} {h} {y} {h} -{h} {y} {h}\n");
+        lib.put_virtual("panel.dat", format!("0 Panel\n0 !BC_LAMP all 255 0 0 40 Light\n{}", square(-20.0, 20.0)).into_bytes());
+        lib.put_virtual("sheet.dat", format!("0 Sheet\n{}", square(-10.0, 60.0)).into_bytes());
+        lib
+    }
+
+    /// A part whose light is on at `percent`, or that gives off light as a whole.
+    fn shining(name: &str, color: u32, percent: Option<u8>, whole: Option<f32>) -> Instance {
+        let lamps = percent.map(|percent| crate::lamp::Lit { name: "Light".into(), color: [255, 0, 0], percent, orig: None }).into_iter().collect();
+        let glow = crate::lamp::Lights { whole: whole.map(|strength| crate::ldraw::Glow { color: [255, 0, 0], strength }), lamps };
+        Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color, name: name.into(), glow: Some(Arc::new(glow)) }
+    }
+
+    /// The light a ray from `o` to `at` brings back, on average over `n` tries, with no other light.
+    fn seen(sc: &Scene, floor: bool, o: [f32; 3], at: [f32; 3], n: u32) -> Vec3 {
+        let set = Settings { lighting: Lighting::Black, floor, gpu: false, ..Default::default() };
+        let ctx = Ctx { scene: sc, set, lights: Vec::new(), floor_y: 0.0 };
+        let (o, mut r) = (Vec3::from(o), Rng(0x9E37_79B9_7F4A_7C15));
+        (0..n).map(|_| ctx.trace(o, (Vec3::from(at) - o).normalize(), &mut r).0).sum::<Vec3>() / n as f32
+    }
+
+    /// Red as a direct colour: the part looks the same as a red light's plastic.
+    const RED: u32 = 0x2FF_0000;
+
+    #[test]
+    fn a_lit_spot_keeps_its_colour_and_shines_on_what_is_around_it() {
+        let mut lib = panel_library();
+        let mut scenes = |percent, whole, sheet: bool| {
+            let mut parts = vec![shining("panel.dat", RED, percent, whole)];
+            if sheet {
+                parts.push(Instance { color: 47, name: "sheet.dat".into(), glow: None, ..parts[0].clone() });
+            }
+            scene(&mut lib, &parts)
+        };
+        // Looked at, it is no brighter than a light of strength 6: at 40 it would burn out to white.
+        let look = |sc: &Scene, y: f32, n: u32| seen(sc, false, [0.0, y, 0.0], [0.0, -20.0, 0.0], n).x;
+        assert_eq!([Some(100), Some(50), None].map(|p| look(&scenes(p, None, false), -5.0, 1)), [1.5, 0.75, 0.0]);
+        assert_eq!(look(&scenes(None, Some(40.0), false), -5.0, 1), 10.0);
+        let through = look(&scenes(Some(100), None, true), -5.0, 4000);
+        assert!(through > 1.2 && through < 1.5, "through a clear sheet {through}");
+        // What is around it gets all of its strength, as from a whole part that gives off light.
+        let floor = |sc: Scene| seen(&sc, true, [60.0, -5.0, 0.0], [0.0, 0.0, 0.0], 40_000).x;
+        for sheet in [false, true] {
+            let (lamp, whole) = (floor(scenes(Some(100), None, sheet)), floor(scenes(None, Some(40.0), sheet)));
+            assert!(whole > 2.0 && (lamp / whole - 1.0).abs() < 0.03, "sheet {sheet}: {lamp} {whole}");
+        }
+    }
+
+    #[test]
+    fn a_lit_lens_is_solid_in_photos_and_the_rest_of_the_part_stays_as_it_was() {
+        let mut lib = Library::new(None);
+        let square = |c: u32, y: f32| format!("4 {c} -4 {y} -4 4 {y} -4 4 {y} 4 -4 {y} 4\n");
+        let lines = "0 !BC_LAMP 47 255 0 0 4 Light\n0 !BC_LAMP round -2 -8.07 -2 2 -8.03 2 0 0 255 4 Dot\n";
+        lib.put_virtual("lantern.dat", format!("0 Lantern\n{lines}{}{}", square(16, 0.0), square(47, -8.0)).into_bytes());
+        // The base gives off the same red light, as part of the whole.
+        let sc = scene(&mut lib, &[shining("lantern.dat", 71, Some(100), Some(4.0))]);
+        let mats: Vec<Material> = [0.0, -8.0].map(|y| sc.tris.iter().find(|t| (t.v[0].y - y).abs() < 1.0).map(|t| sc.mats[t.mat as usize]).unwrap()).into();
+        assert_eq!(sc.tris.len(), 4, "the round light is off");
+        assert_eq!((mats[0].kind, mats[1].kind), (Kind::Plastic, Kind::Plastic));
+        assert_eq!((mats[0].emit, mats[1].emit, mats[1].albedo), (Vec3::X, Vec3::X, Vec3::X));
+        assert!(mats[0].albedo.y > 0.1, "the base keeps its grey");
+        // Off again, the lens is clear glass that gives off nothing.
+        let sc = scene(&mut lib, &[shining("lantern.dat", 71, None, None)]);
+        assert!(sc.mats.iter().any(|m| m.kind == Kind::Glass) && sc.mats.iter().all(|m| m.emit == Vec3::ZERO));
+    }
+
+    #[test]
+    fn the_graphics_card_shows_a_lit_spot_as_the_cpu_does() {
+        let sc = scene(&mut panel_library(), &[shining("panel.dat", 71, Some(100), None)]);
+        let cam = Camera { target: Vec3::new(0.0, -10.0, 0.0), pitch: 0.3, dist: 160.0, ..Default::default() };
+        let set = Settings { width: 96, height: 64, samples: 128, denoise: false, lighting: Lighting::Black, floor_at: Some(0.0), exposure: 0.25, ..Default::default() };
+        let Ok((g, _)) = gpu::render(&sc, &cam, set, &AtomicBool::new(false), &mut |_| true) else { return };
+        let c = render_scene(&sc, &cam, Settings { gpu: false, ..set }, &AtomicBool::new(false), |_| true);
+        let mean = |img: &image::RgbaImage| img.pixels().map(|p| p.0[0] as f32).sum::<f32>() / (img.width() * img.height()) as f32;
+        let (a, b) = (mean(&g), mean(&c));
+        assert!(b > 20.0 && (a - b).abs() < 2.0, "gpu {a} cpu {b}");
     }
 
     /// Every listed graphics card can be chosen and renders (skipped without a card); a number

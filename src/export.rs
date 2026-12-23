@@ -147,7 +147,8 @@ fn raster_core(mesh: &Mesh, sw: u32, sh: u32, proj: &dyn Fn([f32; 3]) -> Option<
                     }
                     let d = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z;
                     let i = (y as u32 * sw + x as u32) as usize;
-                    if d < z[i] {
+                    // A lit spot is drawn a second time where it already is, over clear faces.
+                    if d < z[i] || (blend && d == z[i] && n.length() > 1.5) {
                         let px = img.get_pixel_mut(x as u32, y as u32);
                         if blend {
                             let a = col[3];

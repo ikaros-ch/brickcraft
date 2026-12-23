@@ -21,3 +21,22 @@ conn bb0961c01 = PoweredUpPort 50 -40 -20  1 0 0
 conn bb1165c01 = PoweredUpPort -50 -40 -60  -1 0 0
 conn bb1165c01 = PoweredUpPort 50 -40 -60  1 0 0
 conn 59510 = PowerFunctionsPort 70 -119 20  0 0 -1
+
+# Their lights: spots that can be switched on. Off until then.
+# WeDo 2.0 hub (19071, 19071c01): the milky window round the green button
+lamp 22994 = all  0 110 255 6 Light
+# EV3 brick (95646, 99141c01): the frame round the buttons
+lamp 11026 = all  60 255 90 6 Status light
+# LED of the Power Functions lights, the light bricks and the distance sensors (16 = without its metal pins)
+lamp 62503 = 16  255 244 224 20 LED
+# LED of the NXT, EV3 and Boost colour sensors
+lamp 64897 = 16  255 255 255 20 LED
+# LED of the NXT light sensor
+lamp 55972 = 16  255 40 30 20 LED
+# SPIKE Prime / Robot Inventor hub
+lamp 67718-bl = 47  -19.27 -78.1 -99.27  19.27 -75.9 -60.73  255 255 255 6 Button ring
+lamp 67718-bl = 47  27.4 -79.1 67.4  52.6 -75.9 92.6  60 140 255 6 Bluetooth ring
+# small SPIKE hub
+lamp 67351-bl = 47  60 255 90 6 Light
+# Boost Move Hub (26910 has the piece 27191c01)
+lamp 27191c01 = 322  0 110 255 6 Light

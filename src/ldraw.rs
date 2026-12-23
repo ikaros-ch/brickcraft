@@ -1074,6 +1074,24 @@ pub struct PartGeom {
     pub lamps: Vec<PartLamp>,
 }
 
+impl PartGeom {
+    /// The nearest face a ray meets: how many times `d` it is away, and its number.
+    pub fn face_at(&self, o: Vec3, d: Vec3) -> Option<(f32, u32)> {
+        let mut best: Option<(f32, u32)> = None;
+        for (i, (t, _)) in self.tris.iter().enumerate() {
+            let n = (t[1] - t[0]).cross(t[2] - t[0]);
+            let k = n.dot(d);
+            let s = n.dot(t[0] - o) / k;
+            let p = o + d * s;
+            let inside = || (0..3).all(|e| (t[(e + 1) % 3] - t[e]).cross(p - t[e]).dot(n) >= -1e-4 * n.length_squared());
+            if k != 0.0 && s > 0.0 && best.is_none_or(|b| s < b.0) && inside() {
+                best = Some((s, i as u32));
+            }
+        }
+        best
+    }
+}
+
 /// Studio's collider file: one box per line, `9 0` then a 3 x 3 rotation, the centre and the
 /// half sizes (LDU, the part's own frame), sometimes a trailing name.
 pub fn studio_colliders(text: &str) -> Vec<(Vec3, Vec3, [Vec3; 3])> {

@@ -195,6 +195,52 @@ fn a_cable_of_ones_own_between_two_bricks() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An assistant finds the little shapes of a part, makes one of them a light, uses it, and takes it away again.
+#[test]
+fn a_light_of_ones_own_on_a_part() {
+    let dir = data_dir("own-light");
+    let mut c = start(&dir);
+    // A 2 x 2 brick's studs are its little shapes.
+    let shapes = c.call("part_lamp", json!({ "action": "shapes", "part": "3003.dat" }))["shapes"].as_array().unwrap().clone();
+    let stud = shapes.iter().find(|s| s["center"][0] == json!(10.0) && s["center"][2] == json!(10.0) && s["box"][0][1].as_f64().unwrap() < 0.0).unwrap_or_else(|| panic!("no stud in {shapes:?}")).clone();
+    let there = c.call("part_lamp", json!({ "action": "add", "part": "3003.dat", "at": stud["center"], "name": "Eye", "color": [0, 255, 0], "strength": 12 }));
+    let eye = &there["lights"][0];
+    assert_eq!((&eye["name"], &eye["color"], &eye["strength"], &eye["own"], &eye["triangles"]), (&json!("Eye"), &json!([0, 255, 0]), &json!(12.0), &json!(true), &stud["triangles"]), "{there}");
+    // One with a shape of its own beside it, lit when placed.
+    let spot = json!({ "action": "add", "part": "3003.dat", "name": "Front", "faces": "square", "box": [[-5, 8, -20.1], [5, 16, -20.1]], "on": true });
+    assert_eq!(c.call("part_lamp", spot)["lights"].as_array().unwrap().len(), 2);
+
+    c.call("new_model", json!({}));
+    c.call("place_part", json!({ "part": "3003.dat", "x": 0, "y": 0, "z": 0, "units": "ldu" }));
+    let row = |c: &mut Client| parts(c)[0].clone();
+    assert_eq!(row(&mut c)["lights"][0]["name"], "Front");
+    let i = index(&row(&mut c));
+    assert_eq!(c.call("set_light", json!({ "indices": [i], "lamps": ["Eye"] }))["parts"], 1);
+
+    // What can't be done says why; nothing is saved then.
+    for (bad, why) in [
+        (json!({ "action": "add", "part": "3003.dat", "name": "9 lives", "at": stud["center"] }), "starts with a letter"),
+        (json!({ "action": "add", "part": "3003.dat", "name": "Far", "at": [500, 0, 0] }), "no face"),
+        (json!({ "action": "add", "part": "3003.dat", "name": "Flat", "faces": "round" }), "box"),
+        (json!({ "action": "add", "part": "3003.dat", "name": "None", "faces": "4" }), "no such faces"),
+        (json!({ "action": "remove", "part": "3003.dat", "name": "Nose" }), "no light of your own"),
+    ] {
+        let e = c.try_call("part_lamp", bad.clone()).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+    drop(c);
+
+    // Another start has them still; removed, the part is as it was.
+    let mut c = start(&dir);
+    assert_eq!(c.call("part_lamp", json!({ "action": "list", "part": "3003.dat" }))["lights"].as_array().unwrap().len(), 2);
+    for n in ["Eye", "Front"] {
+        c.call("part_lamp", json!({ "action": "remove", "part": "3003.dat", "name": n }));
+    }
+    assert_eq!(c.call("part_lamp", json!({ "action": "list", "part": "3003.dat" }))["lights"], json!([]));
+    drop(c);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn flexible_parts_come_back_from_an_ldr() {
     saved_and_opened_elsewhere("ldr");

@@ -758,9 +758,13 @@ impl App {
             return;
         }
         let tool = self.tools.tool;
+        if resp.secondary_clicked() {
+            self.lamp_ui.picking = false;
+        }
         if resp.clicked() {
             if let Some(p) = press {
                 match tool {
+                    _ if self.lamp_ui.picking => self.own_lamp_click(p),
                     Tool::Hide => {
                         let (o, d) = self.ray_at(p);
                         if let Some((l, _, _)) = self.pick(o, d) {

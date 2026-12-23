@@ -141,7 +141,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("add_bom_page", "Insert > Bill of Materials: a parts-list page after page `after` (default: at the end).", json!({ "after": { "type": "integer" } }), &[]),
         tool("render_animation", "Render an animation like Studio's: kind turntable (frames, default 36, once round the model from the current view) or steps (one frame per build step); photo-real (default; quality, lighting, background, floor, gpu as in render_view) or quick: true for the view's own pictures. Writes path (a looping GIF at fps, default 12) and the frames as PNGs in \"<name> frames\" beside it.", json!({ "path": { "type": "string" }, "kind": { "type": "string", "enum": ["turntable", "steps"] }, "frames": { "type": "integer" }, "fps": { "type": "integer" }, "quick": { "type": "boolean" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "quality": { "type": "string" }, "samples": { "type": "integer" }, "lighting": { "type": "string" }, "background": { "type": "string" }, "floor": { "type": "boolean" }, "gpu": { "type": "boolean" } }), &["path"]),
         tool("set_light", "Switches light on or off, for the parts at indices (default: the selection). With lamps (names from part_lamp, or [\"all\"]) only those lights of the parts, for example the LED of a hub, in color [r,g,b] (default: the light's usual colour) at brightness (1 to 100 percent); what isn't given stays as it was. Without lamps the whole part gives off light (Emit Light in the right-click menu) of color (default warm white) at strength (default 4; 1 soft, 10 a lamp). off: true switches it off. It shows in the view and render_view, and lights the photo-real render. Saved in the file as 0 !BRICKCRAFT LAMP and LIGHT lines.", json!({ "indices": indices("Part indices"), "lamps": { "type": "array", "items": { "type": "string" } }, "color": { "type": "array" }, "brightness": { "type": "number" }, "strength": { "type": "number" }, "off": { "type": "boolean" } }), &[]),
-        tool("part_lamp", "The lights a part has: spots that can light up on their own, like the LED of a hub (switch them on placed parts with set_light). action list: each light's name, faces (all, an LDraw colour number, or a round or square patch of its own), box and center in the part's own LDraw coordinates (LDU, y down), usual color and strength, and whether it is on when the part is placed.", json!({ "action": { "type": "string", "enum": ["list"] }, "part": { "type": "string" } }), &["action", "part"]),
+        tool("part_lamp", "The lights a part has: spots that can light up on their own, like the LED of a hub (switch them on placed parts with set_light). action list: each light's name, faces (all, an LDraw colour number, or a round or square patch of its own), box and center in the part's own LDraw coordinates (LDU, y down), usual color and strength, whether it is on when the part is placed, and which are your own. add: a light of your own on any part, or a change of the one with that name; every copy of the part has it, also in other models. Either at: [x, y, z], for the little shape of the part there (an LED, a window), or faces and box: all, or an LDraw colour number (16: the part's own colour), for the faces wholly inside the box; round or square, for a flat patch in the middle of the box across its thinnest side, best 0.1 in front of a face. color [r,g,b] and strength (4 normal, about 30 for something as small as an LED) are what set_light starts from; on: true for lit when placed. remove: your own light with that name. shapes: the part's separate shapes, each faces of one colour that hang together, small ones first, 80 at a time (skip), to find what could be an LED.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove", "shapes"] }, "part": { "type": "string" }, "name": { "type": "string" }, "at": { "type": "array", "items": { "type": "number" } }, "faces": { "type": "string" }, "box": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } }, "color": { "type": "array", "items": { "type": "integer" } }, "strength": { "type": "number" }, "on": { "type": "boolean" }, "skip": { "type": "integer" } }), &["action", "part"]),
         tool("add_set_palette", "Model > Add Set Palette: a LEGO set's parts (spares and minifigures left out) as a palette, by its number (\"45300\" or \"45300-1\"), from Rebrickable's free database downloads (about 15 MB the first time, kept 30 days). Shown with Studio's set palettes.", json!({ "set": { "type": "string" } }), &["set"]),
         tool("palette_from_model", "A palette of every part of a model file (.io, .ldr, .mpd), each in its colour with how many.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("palettes", "The parts palette's dropdown, in Studio's order: Main (the whole library), New Parts, Custom Parts, Studio's contest and set palettes (read from the person's Stud.io folder) and those of the installed bundles, then palette folders (\"Folder: <name>\"), each with its tile count.", json!({}), &[]),
@@ -250,19 +250,56 @@ fn place_of(ed: &mut Editor, p: &PartLine, ldu: bool) -> Value {
 }
 
 /// A part's light, as part_lamp gives it.
+/// The light that `part_lamp` add asks for.
+fn lamp_from(ed: &mut Editor, part: &str, a: &Value) -> Result<crate::lamp::Lamp, String> {
+    use crate::lamp::{bounds, of_shape, shapes, Faces, Lamp};
+    let point = |v: &Value| Some(Vec3::from_slice(&v.as_array().filter(|v| v.len() == 3)?.iter().map(|n| n.as_f64().map(|n| n as f32)).collect::<Option<Vec<_>>>()?));
+    let mut l = if let Some(at) = a.get("at") {
+        let at = point(at).ok_or("at is [x, y, z]")?;
+        let g = ed.lib.part(part);
+        let there = shapes(&g).into_iter().map(|s| (bounds(&g, &s), s)).filter(|(b, _)| at.cmpge(b.min - 0.5).all() && at.cmple(b.max + 0.5).all());
+        let least = there.min_by(|(a, _), (b, _)| a.min.distance(a.max).total_cmp(&b.min.distance(b.max)));
+        let shape = least.ok_or_else(|| format!("{part} has no face at {at} (action shapes says where its little shapes are)"))?.1;
+        of_shape(&g, &ed.lib.colours, &shape).ok_or("what is there is a big piece of the part: give faces round or square, and a box, for a light on it")?
+    } else {
+        let faces = a.get("faces").map(|f| f.as_str().map_or_else(|| f.to_string(), String::from)).unwrap_or("all".into());
+        let faces = Faces::read(faces.trim()).ok_or("faces is all, an LDraw colour (16: the part's own), round or square")?;
+        let area = match a.get("box").filter(|b| !b.is_null()) {
+            None => None,
+            Some(b) => Some(b.as_array().filter(|b| b.len() == 2).and_then(|b| Some((point(&b[0])?, point(&b[1])?))).map(|(p, q)| (p.min(q), p.max(q))).ok_or("box is [[x, y, z], [x, y, z]]")?),
+        };
+        Lamp { faces, area, color: [255; 3], strength: 6.0, on: false, name: String::new() }
+    };
+    l.name = need(a, "name")?.trim().into();
+    l.color = rgb(a).unwrap_or(l.color);
+    l.strength = num(a, "strength").unwrap_or(l.strength).clamp(0.1, 100.0);
+    l.on = flag(a, "on") == Some(true);
+    Ok(l)
+}
+
+/// A place with no more digits than anyone needs.
+fn short(p: Vec3) -> [f64; 3] {
+    p.to_array().map(|c| (c as f64 * 1000.0).round() / 1000.0)
+}
+
+/// `color` as [r, g, b].
+fn rgb(a: &Value) -> Option<[u8; 3]> {
+    let v: Vec<u8> = a.get("color")?.as_array()?.iter().filter_map(|x| x.as_u64().map(|x| x.min(255) as u8)).collect();
+    v.try_into().ok()
+}
+
 fn lamp_json(l: &crate::lamp::PartLamp, g: &crate::ldraw::PartGeom) -> Value {
     let points: Vec<Vec3> = l.tris.iter().map(|t| g.tris[*t as usize].0).chain(l.patch.iter().copied()).flatten().collect();
     let lo = points.iter().copied().fold(Vec3::MAX, Vec3::min);
     let hi = points.iter().copied().fold(Vec3::MIN, Vec3::max);
-    let v = |p: Vec3| p.to_array().map(|c| (c as f64 * 1000.0).round() / 1000.0);
     json!({
         "name": l.lamp.name,
         "faces": l.lamp.faces.text(),
-        "box": l.lamp.area.map(|(a, b)| [v(a), v(b)]),
+        "box": l.lamp.area.map(|(a, b)| [short(a), short(b)]),
         "color": l.lamp.color,
         "strength": l.lamp.strength,
         "on": l.lamp.on,
-        "center": v((lo + hi) * 0.5),
+        "center": short((lo + hi) * 0.5),
         "triangles": l.tris.len() + l.patch.len(),
     })
 }
@@ -688,10 +725,31 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let name = part_file(ed, a.get("part"))?;
             match need(a, "action")? {
                 "list" => {}
+                "shapes" => {
+                    let g = ed.lib.part(&name);
+                    let mut all: Vec<(f32, Value)> = crate::lamp::shapes(&g).iter().map(|s| {
+                        let b = crate::lamp::bounds(&g, s);
+                        (b.min.distance(b.max), json!({ "color": fmt_color(g.tris[s[0] as usize].1), "box": [short(b.min), short(b.max)], "center": short(b.center()), "triangles": s.len() }))
+                    }).collect();
+                    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    return ok(json!({ "part": name, "count": all.len(), "shapes": all.into_iter().skip(num(a, "skip").unwrap_or(0.0) as usize).take(80).map(|s| s.1).collect::<Vec<_>>() }));
+                }
+                "add" => {
+                    let l = lamp_from(ed, &name, a)?;
+                    ed.save_own_lamp(&name, None, l)?;
+                }
+                "remove" => ed.remove_own_lamp(&name, need(a, "name")?.trim())?,
                 other => return Err(format!("unknown action {other}")),
             }
-            let g = ed.lib.part(&name);
-            ok(json!({ "part": name, "lights": g.lamps.iter().map(|l| lamp_json(l, &g)).collect::<Vec<_>>() }))
+            let (g, own) = (ed.lib.part(&name), ed.own_lamps(&name));
+            let one = |l: &crate::lamp::PartLamp| {
+                let mut v = lamp_json(l, &g);
+                if own.iter().any(|o| o.name == l.lamp.name) {
+                    v["own"] = json!(true);
+                }
+                v
+            };
+            ok(json!({ "part": name, "lights": g.lamps.iter().map(one).collect::<Vec<_>>() }))
         }
         "gear_ratios" => {
             let r = ed.gear_report_now().clone();
@@ -930,7 +988,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 return Err("give indices or select parts first".into());
             }
             let off = flag(a, "off") == Some(true);
-            let color = a.get("color").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_u64().map(|x| x.min(255) as u8)).collect::<Vec<_>>()).filter(|v| v.len() == 3).map(|v| [v[0], v[1], v[2]]);
+            let color = rgb(a);
             if let Some(want) = texts(a, "lamps").or_else(|| text(a, "lamps").map(|l| vec![l.into()])) {
                 if a.get("strength").is_some() {
                     return Err("strength is for a whole part; give brightness (1 to 100 percent) with lamps".into());

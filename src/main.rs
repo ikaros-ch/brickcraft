@@ -136,8 +136,8 @@ pub struct App {
     pub rb: ribbon::State,
     /// File > Render Image, Photo Realistic.
     pub photo: pathtrace::PhotoUi,
-    /// The mouse is held on a slider or colour of the lights list.
-    pub light_drag: bool,
+    /// The side panel's lights.
+    pub lamp_ui: lamp::LampUi,
     /// File > Import > 3D model: the chosen file and the options being set.
     pub sculpt_dlg: Option<(PathBuf, sculpt::Opts)>,
     /// The OBJ / STL export options window: (format, options, selected parts only).
@@ -456,7 +456,7 @@ impl App {
             own: Default::default(),
             rb: Default::default(),
             photo: Default::default(),
-            light_drag: false,
+            lamp_ui: Default::default(),
             sculpt_dlg: None,
             export_dlg: None,
             logo: None,
@@ -704,7 +704,9 @@ impl App {
             // The controls are in Help > Controls; the 3D view only says what placing needs.
             // A first-time builder also learns the camera (a near-empty model) and how to move
             // a selected part.
-            let hint = if self.placing.is_some() {
+            let hint = if self.lamp_ui.picking {
+                Some(crate::i18n::t("Click the spot that should light up  |  Esc: stop"))
+            } else if self.placing.is_some() {
                 Some("Click to place  |  R / T rotate  |  right-click or Esc to stop")
             } else if !self.selection.is_empty() {
                 Some(crate::i18n::t("Arrows: move  |  Page Up / Down: up and down  |  R: turn  |  Delete: remove  |  Ctrl+C / Ctrl+V: copy"))
@@ -1165,6 +1167,8 @@ impl App {
                 ui.label(format!("Position  x {}  y {}  z {}", show(t.x), show(t.y), show(t.z)));
                 self.light_list(ui, &sel);
             });
+        } else {
+            self.leave_lamp("");
         }
         ui.separator();
         self.step_list(ui);
@@ -1299,7 +1303,8 @@ impl App {
             self.delete_selection();
         }
         if fire(sc(Modifiers::NONE, Key::Escape)) {
-            if self.tools.replace_mode || self.tools.connect_first.is_some() {
+            if std::mem::take(&mut self.lamp_ui.picking) {
+            } else if self.tools.replace_mode || self.tools.connect_first.is_some() {
                 self.tools.replace_mode = false;
                 self.tools.connect_first = None;
             } else if self.placing.is_some() {

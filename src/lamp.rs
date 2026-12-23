@@ -1,7 +1,8 @@
 //! Light: which spots of a part can light up (`lamp` lines), and what a placed part gives off, as a
 //! whole (right-click > Emit Light) or from those spots.
 
-use crate::ldraw::{fmt_color, parse_color, Extras, Glow, Line, PartGeom};
+use crate::ldraw::{fmt_color, norm_name, parse_color, Aabb, ColourTable, Extras, Glow, Line, PartGeom};
+use crate::{bundle, ownflex};
 use eframe::egui;
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -19,6 +20,15 @@ pub enum Faces {
 }
 
 impl Faces {
+    pub fn read(word: &str) -> Option<Faces> {
+        Some(match word {
+            "all" => Faces::All,
+            "round" => Faces::Round,
+            "square" => Faces::Square,
+            c => Faces::Color(parse_color(c)?),
+        })
+    }
+
     pub fn text(self) -> String {
         match self {
             Faces::All => "all".into(),
@@ -48,12 +58,7 @@ impl Lamp {
     /// `<faces> [x y z  x y z]  <r> <g> <b> <strength> [on] <Name>`
     pub fn read(text: &str) -> Option<Lamp> {
         let mut t = text.split_whitespace().peekable();
-        let faces = match t.next()? {
-            "all" => Faces::All,
-            "round" => Faces::Round,
-            "square" => Faces::Square,
-            c => Faces::Color(parse_color(c)?),
-        };
+        let faces = Faces::read(t.next()?)?;
         // Numbers, up to the first word.
         let mut n: Vec<f32> = Vec::new();
         while let Some(v) = t.next_if(|w| !w.starts_with(char::is_alphabetic)) {
@@ -211,6 +216,79 @@ pub fn find(g: &mut PartGeom, first: usize, lamps: Vec<Lamp>, m: &Mat4, color: u
     }
 }
 
+/// A part's shapes: the faces of one colour that hang together by their corners.
+pub fn shapes(g: &PartGeom) -> Vec<Vec<u32>> {
+    // Each face points at one with a lower number that it hangs together with, or at itself.
+    let mut to: Vec<u32> = (0..g.tris.len() as u32).collect();
+    fn first(to: &mut [u32], mut k: u32) -> u32 {
+        while to[k as usize] != k {
+            to[k as usize] = to[to[k as usize] as usize];
+            k = to[k as usize];
+        }
+        k
+    }
+    let mut corners = HashMap::new();
+    for (k, (t, c)) in g.tris.iter().enumerate() {
+        for p in t {
+            let other = *corners.entry(((*p * 50.0).round().as_ivec3(), *c)).or_insert(k as u32);
+            let (a, b) = (first(&mut to, other), first(&mut to, k as u32));
+            to[a.max(b) as usize] = a.min(b);
+        }
+    }
+    let (mut out, mut at): (Vec<Vec<u32>>, HashMap<u32, usize>) = Default::default();
+    for k in 0..to.len() as u32 {
+        let n = *at.entry(first(&mut to, k)).or_insert(out.len());
+        if n == out.len() {
+            out.push(Vec::new());
+        }
+        out[n].push(k);
+    }
+    out
+}
+
+/// The box round some of a part's faces.
+pub fn bounds(g: &PartGeom, tris: &[u32]) -> Aabb {
+    let mut b = Aabb::empty();
+    tris.iter().flat_map(|t| g.tris[*t as usize].0).for_each(|p| b.add(p));
+    b
+}
+
+fn new_lamp(colours: &ColourTable, c: u32, faces: Faces, area: (Vec3, Vec3)) -> Lamp {
+    let [r, g, b, _] = colours.get(c).rgba;
+    // Black gives no light, and neither does the colour each copy of the part has another of.
+    let color = if c == 16 || c == 24 || r.max(g).max(b) < 64 { [255; 3] } else { [r, g, b] };
+    // Something as small as an LED (up to 12 across, 16.4 when turned) has to be strong to be seen on
+    // what is around it.
+    let strength = if (area.1 - area.0).max_element() < 17.0 { 30.0 } else { 6.0 };
+    Lamp { faces, area: Some(area), color, strength, on: false, name: "Light".into() }
+}
+
+/// The light a shape of a part would be, if that isn't much of the part.
+pub fn of_shape(g: &PartGeom, colours: &ColourTable, shape: &[u32]) -> Option<Lamp> {
+    let size = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length();
+    let of = |k: &u32| &g.tris[*k as usize];
+    if shape.iter().map(|k| size(&of(k).0)).sum::<f32>() * 4.0 > g.tris.iter().map(|t| size(&t.0)).sum() {
+        return None;
+    }
+    let (b, c) = (bounds(g, shape), of(shape.first()?).1);
+    let area = (((b.min - 0.1) * 100.0).floor() / 100.0, ((b.max + 0.1) * 100.0).ceil() / 100.0);
+    Some(new_lamp(colours, c, Faces::Color(c), area))
+}
+
+/// The light meant by a click on the face `k` of a part at the spot `at`, seen along `d`: the little
+/// shape there, or on a big one a round spot.
+pub fn at_face(g: &PartGeom, colours: &ColourTable, k: u32, at: Vec3, d: Vec3) -> Lamp {
+    let little = shapes(g).iter().find(|s| s.binary_search(&k).is_ok()).and_then(|s| of_shape(g, colours, s));
+    little.unwrap_or_else(|| {
+        let (t, c) = g.tris[k as usize];
+        // Just in front of the face, as straight as the side it is on.
+        let thin = (t[1] - t[0]).cross(t[2] - t[0]).abs().max_position();
+        let (mut mid, mut half) = ((at * 2.0).round() / 2.0, Vec3::splat(4.0));
+        (mid[thin], half[thin]) = (((at[thin] - 0.1 * d[thin].signum()) * 100.0).round() / 100.0, 0.0);
+        new_lamp(colours, c, Faces::Round, (mid - half, mid + half))
+    })
+}
+
 /// What of a placed part is lit: faces by their number in `PartGeom::tris`, and patches in front of
 /// them, each with its light and how strong that is at its brightest.
 #[derive(Default)]
@@ -336,6 +414,68 @@ impl crate::editor::Editor {
         })
     }
 
+    /// A light has a new name: the parts of the model on which it is lit follow.
+    pub fn rename_lamp(&mut self, part: &str, from: &str, to: &str) {
+        let part = norm_name(part);
+        let at: Vec<usize> = (0..self.doc.lines.len()).filter(|l| self.doc.part(*l).is_some_and(|p| norm_name(&p.name) == part)).collect();
+        self.edit_lights(&at, false, |_, g| {
+            for l in g.lamps.iter_mut().filter(|l| l.name == from) {
+                (l.name, l.orig) = (to.into(), None);
+            }
+        });
+    }
+
+    /// The person's own lights on a part.
+    pub fn own_lamps(&self, part: &str) -> Vec<Lamp> {
+        bundle::mine().map(|d| ownflex::lamps_in(&d, part)).unwrap_or_default()
+    }
+
+    /// Saves a light of the person's own on a part; `was`: the name it had, when it is there already.
+    pub fn save_own_lamp(&mut self, part: &str, was: Option<&str>, l: Lamp) -> Result<(), String> {
+        if valid_name(&l.name).as_ref() != Some(&l.name) {
+            return Err("A light's name starts with a letter, and its first word is not \"on\".".into());
+        }
+        if Lamp::read(&l.text()).is_none() {
+            return Err("A round or square light needs a box with a width and a height.".into());
+        }
+        if self.lib.read_file(&norm_name(part)).is_none() {
+            return Err(format!("There is no part called {part:?}."));
+        }
+        let g = self.lib.part(part);
+        let mut only = PartGeom { tris: g.tris.clone(), ..Default::default() };
+        find(&mut only, 0, vec![l.clone()], &Mat4::IDENTITY, 16);
+        if only.lamps.is_empty() {
+            return Err(format!("{part} has no such faces there."));
+        }
+        let (mut list, name) = (self.own_lamps(part), l.name.clone());
+        let new = was.filter(|w| *w != name);
+        if new.is_some() && g.lamps.iter().any(|o| o.lamp.name == name) {
+            return Err(format!("{part} has a light called {name} already."));
+        }
+        // It keeps its place among them.
+        if let Some(o) = list.iter_mut().find(|o| Some(o.name.as_str()) == new) {
+            o.name = name.clone();
+        }
+        put(&mut list, l);
+        ownflex::set_lamps_in(&bundle::mine()?, part, &list)?;
+        self.own_changed();
+        if let Some(was) = new {
+            self.rename_lamp(part, was, &name);
+        }
+        Ok(())
+    }
+
+    pub fn remove_own_lamp(&mut self, part: &str, name: &str) -> Result<(), String> {
+        let (mut list, n) = (self.own_lamps(part), self.own_lamps(part).len());
+        list.retain(|l| l.name != name);
+        if list.len() == n {
+            return Err(format!("{part} has no light of your own called {name}"));
+        }
+        ownflex::set_lamps_in(&bundle::mine()?, part, &list)?;
+        self.own_changed();
+        Ok(())
+    }
+
     /// The light the whole part at `line` gives off.
     pub fn whole_light(&self, line: usize) -> Option<Glow> {
         self.doc.part(line)?.glow.as_ref()?.whole
@@ -352,12 +492,159 @@ impl crate::editor::Editor {
     }
 }
 
+/// The side panel's lights.
+#[derive(Default)]
+pub struct LampUi {
+    /// A number is being dragged, or the colour picker is in use: all it changes is one undo step.
+    drag: bool,
+    /// The next click on a part makes a light there.
+    pub picking: bool,
+    /// The light of the person's own that is being changed: its part, the name it is saved with, and
+    /// it as it will be.
+    open: Option<(String, String, Lamp)>,
+    unsaved: bool,
+    msg: String,
+    /// The names of the person's own lights on the part, and which part and state of the bundles that is.
+    own: Option<((String, u64), Vec<String>)>,
+}
+
 impl crate::App {
-    /// The lights of the selected parts, in the side panel: a switch, colour and brightness for each.
-    pub fn light_list(&mut self, ui: &mut egui::Ui, sel: &[usize]) {
-        let lights = self.ed.lights_of(sel);
-        if lights.is_empty() {
+    /// The next click makes a light on a part.
+    pub fn pick_lamp(&mut self) {
+        (self.placing, self.ghost, self.lamp_ui.picking, self.mesh_dirty) = (None, None, true, true);
+    }
+
+    pub fn own_lamp_click(&mut self, at: egui::Pos2) {
+        let (o, d) = self.ray_at(at);
+        let Some((i, k, at, d)) = self.face_at(o, d) else {
+            self.status = "There is no part there.".into();
             return;
+        };
+        let g = self.lib.part(&i.name);
+        let mut lamp = at_face(&g, &self.lib.colours, k, at, d);
+        let mut n = 1;
+        while g.lamps.iter().any(|l| l.lamp.name == lamp.name) {
+            n += 1;
+            lamp.name = format!("Light {n}");
+        }
+        match self.save_own_lamp(&i.name, None, lamp.clone()) {
+            Ok(()) => {
+                self.ed.set_lamps(&[i.line], |n| n == lamp.name, Some((None, None)), true);
+                self.status = format!("Every {} can shine there now.", self.lib.description(&i.name));
+                (self.selection, self.mesh_dirty) = (vec![i.line], true);
+                let name = lamp.name.clone();
+                self.lamp_ui = LampUi { open: Some((i.name, name, lamp)), ..Default::default() };
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// The fields of the light that is being changed.
+    fn own_lamp_form(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::t;
+        let Some((part, mut was, mut l)) = self.lamp_ui.open.take() else { return };
+        let (old, g) = (l.clone(), self.lib.part(&part));
+        let (mut gone, mut close) = (false, false);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(t("Name"));
+                ui.text_edit_singleline(&mut l.name);
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Usual colour"));
+                ui.color_edit_button_srgb(&mut l.color);
+                ui.label(t("Strength"));
+                ui.add(egui::DragValue::new(&mut l.strength).speed(0.2).range(0.1..=100.0).max_decimals(1)).on_hover_text(t("4 is normal; something as small as an LED needs about 30"));
+            });
+            ui.checkbox(&mut l.on, t("On when the part is placed"));
+            let says = |f: Faces| match f {
+                Faces::All => t("All faces there").to_string(),
+                Faces::Color(c) => format!("{} {}", t("Faces in"), self.lib.colours.name(c)),
+                Faces::Round => t("A round spot").into(),
+                Faces::Square => t("A square spot").into(),
+            };
+            egui::ComboBox::from_id_salt("lamp-faces").width(ui.available_width() - 8.0).selected_text(says(l.faces)).show_ui(ui, |ui| {
+                let there = |t: &[Vec3; 3]| l.area.is_none_or(|(a, b)| t.iter().all(|p| p.cmpge(a - 0.01).all() && p.cmple(b + 0.01).all()));
+                let colours: std::collections::BTreeSet<u32> = g.tris.iter().filter(|t| there(&t.0)).map(|t| t.1).collect();
+                for f in [Faces::All, Faces::Round, Faces::Square].into_iter().chain(colours.into_iter().map(Faces::Color)) {
+                    ui.selectable_value(&mut l.faces, f, says(f));
+                }
+            });
+            if let Some((a, b)) = l.area {
+                let (mut mid, mut size, mut moved) = ((a + b) * 0.5, b - a, false);
+                for (what, v, low) in [("Middle", &mut mid, -1e4), ("Size", &mut size, 0.0)] {
+                    ui.horizontal(|ui| {
+                        ui.label(t(what));
+                        for (n, v) in ["x", "y", "z"].iter().zip(v.as_mut() as &mut [f32; 3]) {
+                            moved |= ui.add(egui::DragValue::new(v).speed(0.1).range(low..=1e4).max_decimals(2).prefix(format!("{n} "))).changed();
+                        }
+                    });
+                }
+                if moved {
+                    l.area = Some((mid - size * 0.5, mid + size * 0.5));
+                }
+            }
+            ui.horizontal(|ui| {
+                close = ui.button(t("Close")).clicked();
+                gone = ui.button(t("Remove")).clicked();
+            });
+            if !self.lamp_ui.msg.is_empty() {
+                ui.label(&self.lamp_ui.msg);
+            }
+        });
+        if gone {
+            self.status = self.remove_own_lamp(&part, &was).err().unwrap_or_default();
+            self.lamp_ui.unsaved = false;
+            return;
+        }
+        if l != old {
+            self.lamp_ui.unsaved = true;
+            self.lamp_ui.msg.clear();
+        }
+        // Numbers being dragged and names being typed are saved when that is done.
+        if self.lamp_ui.unsaved && (close || !ui.input(|i| i.pointer.any_down()) && !ui.ctx().egui_wants_keyboard_input()) {
+            self.lamp_ui.unsaved = false;
+            match self.save_own_lamp(&part, Some(&was), l.clone()) {
+                Ok(()) => was = l.name.clone(),
+                Err(e) => (self.lamp_ui.msg, close) = (e, false),
+            }
+        }
+        if !close {
+            self.lamp_ui.open = Some((part, was, l));
+        }
+    }
+
+    /// Closes the fields of a light on another part than `part`; what was typed there is saved.
+    pub fn leave_lamp(&mut self, part: &str) {
+        if let Some((of, was, l)) = self.lamp_ui.open.take_if(|o| o.0 != part).filter(|_| std::mem::take(&mut self.lamp_ui.unsaved)) {
+            self.status = self.save_own_lamp(&of, Some(&was), l).err().unwrap_or_default();
+        }
+    }
+
+    /// The lights of the selected parts, in the side panel: a switch, colour and brightness for each,
+    /// and the person's own to change.
+    pub fn light_list(&mut self, ui: &mut egui::Ui, sel: &[usize]) {
+        let mut parts: Vec<String> = sel.iter().filter_map(|l| self.doc.part(*l)).map(|p| p.name.clone()).collect();
+        parts.dedup();
+        // Their own are changed on one kind of part at a time.
+        let part = if parts.len() == 1 { parts.remove(0) } else { String::new() };
+        self.leave_lamp(&part);
+        let state = (part, self.bundles_seen);
+        if self.lamp_ui.own.as_ref().is_none_or(|o| o.0 != state) {
+            let names = self.own_lamps(&state.0).into_iter().map(|l| l.name).collect();
+            self.lamp_ui.own = Some((state.clone(), names));
+        }
+        let own = self.lamp_ui.own.as_ref().map(|o| o.1.clone()).unwrap_or_default();
+        let lights = self.ed.lights_of(sel);
+        if ui.add(egui::Button::new(crate::i18n::t("Add a light to a part…")).selected(self.lamp_ui.picking)).on_hover_text(crate::i18n::t("Then click the spot that should light up. Every copy of the part has it.")).clicked() {
+            if self.lamp_ui.picking {
+                self.lamp_ui.picking = false;
+            } else {
+                self.pick_lamp();
+            }
+        }
+        if lights.is_empty() {
+            return self.own_lamp_form(ui);
         }
         ui.strong(crate::i18n::t("Lights"));
         // Which light to switch (none: all of them), and how.
@@ -365,8 +652,9 @@ impl crate::App {
         for (k, (lamp, now)) in lights.iter().enumerate() {
             ui.horizontal(|ui| {
                 let mut on = now.is_some();
-                // The name gets the room that the colour, slider and percent leave.
-                let room = egui::vec2(ui.available_width() - if on { 150.0 } else { 0.0 }, ui.spacing().interact_size.y);
+                let mine = own.contains(&lamp.name);
+                // The name gets the room that the colour and brightness leave.
+                let room = egui::vec2(ui.available_width() - if on { 106.0 } else { 0.0 } - if mine { 42.0 } else { 0.0 }, ui.spacing().interact_size.y);
                 let name = ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_min_width(room.x);
                     ui.checkbox(&mut on, &lamp.name)
@@ -379,11 +667,14 @@ impl crate::App {
                     if ui.color_edit_button_srgb(&mut c).changed() {
                         change = Some((Some(k), Some((Some(c), None))));
                     }
-                    ui.spacing_mut().slider_width = 56.0;
-                    if ui.add(egui::Slider::new(&mut p, 1..=100).show_value(false)).changed() {
+                    if ui.add(egui::DragValue::new(&mut p).range(1..=100).suffix(" %")).on_hover_text(crate::i18n::t("Brightness")).changed() {
                         change = Some((Some(k), Some((None, Some(p)))));
                     }
-                    ui.label(format!("{p} %"));
+                }
+                let open = self.lamp_ui.open.as_ref().is_some_and(|o| o.1 == lamp.name);
+                if mine && ui.add(egui::Button::new("…").small().selected(open)).on_hover_text(crate::i18n::t("Change this light")).clicked() {
+                    self.lamp_ui.msg.clear();
+                    self.lamp_ui.open = (!open).then(|| (state.0.clone(), lamp.name.clone(), lamp.clone()));
                 }
             });
         }
@@ -397,12 +688,13 @@ impl crate::App {
                 }
             });
         }
-        // Dragging a slider, or in the colour picker, is one undo step.
+        // Dragging a number, or in the colour picker, is one undo step.
         let held = ui.input(|i| i.pointer.any_down());
         if let Some((k, to)) = change {
-            self.ed.set_lamps(sel, |n| k.is_none_or(|k| lights[k].0.name == n), to, !self.light_drag);
+            self.ed.set_lamps(sel, |n| k.is_none_or(|k| lights[k].0.name == n), to, !self.lamp_ui.drag);
         }
-        self.light_drag = held && (self.light_drag || change.is_some());
+        self.lamp_ui.drag = held && (self.lamp_ui.drag || change.is_some());
+        self.own_lamp_form(ui);
     }
 }
 
@@ -691,6 +983,56 @@ mod tests {
         call("set_light", json!({ "indices": [0] })).unwrap();
         let p = call("list_parts", json!({})).unwrap()["parts"][0].clone();
         assert_eq!((p["lights"].as_array().unwrap().len(), &p["light"]), (1, &json!({ "color": [255, 214, 160], "strength": 4.0 })));
+    }
+
+    /// A closed box of colour `c` between two corners.
+    fn block(c: u32, a: [f32; 3], b: [f32; 3]) -> String {
+        let p = |k: usize| format!("{} {} {}", [a, b][k & 1][0], [a, b][k >> 1 & 1][1], [a, b][k >> 2][2]);
+        [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].map(|q| format!("4 {c} {} {} {} {}\n", p(q[0]), p(q[1]), p(q[2]), p(q[3]))).concat()
+    }
+
+    /// A click takes the little shape under it; on a big face it makes a round spot.
+    #[test]
+    fn a_click_makes_a_light_of_what_is_there() {
+        let mut lib = Library::new(None);
+        // A base with two small red blocks on it and one of its own colour; one of the red ones turned.
+        lib.put_virtual("red.dat", format!("0 Red\n{}", block(4, [-5.0, -8.0, -5.0], [5.0, 0.0, 5.0])).into_bytes());
+        let board = format!("0 Board\n{}1 16 30 0 0 1 0 0 0 1 0 0 0 1 red.dat\n1 16 -30 0 0 0.8 0 0.6 0 1 0 -0.6 0 0.8 red.dat\n{}", block(16, [-60.0, 0.0, -60.0], [60.0, 8.0, 60.0]), block(16, [-3.0, -4.0, 20.0], [3.0, 0.0, 26.0]));
+        lib.put_virtual("board.dat", board.into_bytes());
+        let g = lib.part("board.dat");
+        assert_eq!(shapes(&g).iter().map(|s| (s.len(), g.tris[s[0] as usize].1)).collect::<Vec<_>>(), [(12, 16), (12, 4), (12, 4), (12, 16)]);
+        // Straight down at x, z.
+        let mut click = |x: f32, z: f32| {
+            let o = Vec3::new(x, -50.0, z);
+            let (far, k) = g.face_at(o, Vec3::Y).unwrap();
+            let lamp = at_face(&g, &lib.colours, k, o + Vec3::Y * far, Vec3::Y);
+            // The line it is saved as finds the same faces, in the part as it is placed.
+            lib.put_virtual("again.dat", format!("0 Again\n0 !BC_LAMP {}\n{}", lamp.text(), g.tris.iter().map(|(t, c)| format!("3 {c} {}\n", t.map(|p| format!("{} {} {}", p.x, p.y, p.z)).join(" "))).collect::<String>()).into_bytes());
+            let again = lib.part("again.dat").lamps[0].clone();
+            (lamp, again)
+        };
+        for (x, z, shape) in [(30.0, 0.0, 1), (-30.0, 0.0, 2), (0.0, 23.0, 3)] {
+            let (lamp, again) = click(x, z);
+            assert_eq!((again.tris, again.patch.len()), (shapes(&g)[shape].clone(), 0), "{}", lamp.text());
+            // Its own colour is its light's; a part's changing colour gives white. A small one is strong.
+            assert_eq!((lamp.color[0] > 150 && lamp.color[1] < 60, lamp.strength, lamp.on, lamp.name.as_str()), (shape < 3, 30.0, false, "Light"));
+        }
+        let (lamp, spot) = click(0.0, 0.0);
+        assert_eq!((lamp.faces, spot.tris.len()), (Faces::Round, 0));
+        let points: Vec<Vec3> = spot.patch.iter().flatten().copied().collect();
+        assert!(points.iter().all(|p| p.y < -0.05 && p.y > -0.2 && Vec3::new(p.x, 0.0, p.z).length() < 6.1), "just over the face: {points:?}");
+    }
+
+    #[test]
+    fn a_light_with_a_new_name_keeps_shining() {
+        let mut ed = lanterns();
+        ed.set_lamps(&[0, 1, 2], |n| n == "Lens", Some((Some([1, 2, 3]), Some(40))), true);
+        ed.rename_lamp("LANTERN.dat", "Lens", "Eye");
+        assert_eq!(lines(&ed), [vec!["0 !BRICKCRAFT LAMP 1 2 3 40 Eye"], vec![], vec!["0 !BRICKCRAFT LAMP 1 2 3 40 Eye"]]);
+        // Only that part's, and only that light.
+        ed.rename_lamp("3001.dat", "Eye", "No");
+        ed.rename_lamp("lantern.dat", "Lens", "No");
+        assert_eq!(lines(&ed)[0], ["0 !BRICKCRAFT LAMP 1 2 3 40 Eye"]);
     }
 
     /// The lights BrickCraft and the test bundle come with, on the real LEGO parts and by the names of

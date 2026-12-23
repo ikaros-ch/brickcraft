@@ -1,9 +1,10 @@
-//! The person's own cables, hoses and sockets, made in a window or by an assistant. They are kept the
-//! way a bundle has them (`bundles/mine/`, docs/bundles.md), so a `.brick` can be made of them too.
+//! The person's own cables, hoses, sockets and lights (lamp.rs), made in a window or by an assistant.
+//! They are kept the way a bundle has them (`bundles/mine/`, docs/bundles.md), so a `.brick` can be made of them too.
 
 use crate::bundle;
 use crate::flex::{FlexDef, FlexEnd, FlexKind};
-use crate::ldraw::{fmt_color, fmt_num, mark_name, norm_name, parse_color, Library};
+use crate::lamp::Lamp;
+use crate::ldraw::{fmt_color, fmt_num, mark_name, norm_name, parse_color, Instance, Library};
 use eframe::egui;
 use glam::{Mat3, Mat4, Vec3};
 use serde_json::{json, Value};
@@ -46,29 +47,46 @@ fn stem(part: &str) -> String {
     norm_name(part).trim_end_matches(".dat").to_string()
 }
 
-/// The person's own sockets on a part; `dir` is their bundle folder.
-fn sockets_in(dir: &Path, part: &str) -> Vec<Socket> {
-    let head = format!("conn {} = ", stem(part));
+/// What the person's own lines of a kind (`conn`, `lamp`) say about a part; `dir` is their bundle folder.
+fn own_lines<T>(dir: &Path, kind: &str, part: &str, read: impl Fn(&str) -> Option<T>) -> Vec<T> {
+    let head = format!("{kind} {} = ", stem(part));
     let text = std::fs::read_to_string(dir.join("part-extras.txt")).unwrap_or_default();
-    text.lines().filter_map(|l| Socket::read(l.trim().strip_prefix(&head)?)).collect()
+    text.lines().filter_map(|l| read(l.trim().strip_prefix(&head)?)).collect()
+}
+
+/// Puts others in the place of those lines. The rest of the file stays as it is.
+fn set_own_lines(dir: &Path, kind: &str, part: &str, list: &[String]) -> Result<(), String> {
+    let head = format!("{kind} {} = ", stem(part));
+    let at = dir.join("part-extras.txt");
+    let old = match std::fs::read_to_string(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "# Your own sockets and lights; BrickCraft's docs/bundles.md says what the lines mean.\n".into(),
+        // Never a fresh start over a file that is there but can't be read.
+        r => r.map_err(|e| format!("Couldn't read {}: {e}", at.display()))?,
+    };
+    let kept = old.lines().filter(|l| !l.trim().starts_with(&head)).map(String::from);
+    let text: String = kept.chain(list.iter().map(|l| format!("{head}{l}"))).map(|l| l + "\n").collect();
+    bundle::put(&at, text.as_bytes())
+}
+
+/// The person's own sockets on a part.
+fn sockets_in(dir: &Path, part: &str) -> Vec<Socket> {
+    own_lines(dir, "conn", part, Socket::read)
+}
+
+/// Their own lights on a part.
+pub fn lamps_in(dir: &Path, part: &str) -> Vec<Lamp> {
+    own_lines(dir, "lamp", part, Lamp::read)
+}
+
+pub fn set_lamps_in(dir: &Path, part: &str, list: &[Lamp]) -> Result<(), String> {
+    set_own_lines(dir, "lamp", part, &list.iter().map(Lamp::text).collect::<Vec<_>>())
 }
 
 fn set_sockets_in(dir: &Path, part: &str, list: &[Socket]) -> Result<(), String> {
     if let Some(s) = list.iter().find(|s| !mark_name(&s.name)) {
         return Err(format!("{:?} can't be a socket's name: letters, digits, - and _ only, a letter first, and not one of Studio's (Stud, PinHole...)", s.name));
     }
-    let head = format!("conn {} = ", stem(part));
-    let at = dir.join("part-extras.txt");
-    let old = match std::fs::read_to_string(&at) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "# Your own sockets; BrickCraft's docs/bundles.md says what the lines mean.\n".into(),
-        // Never a fresh start over a file that is there but can't be read.
-        r => r.map_err(|e| format!("Couldn't read {}: {e}", at.display()))?,
-    };
-    let mut text: String = old.lines().filter(|l| !l.trim().starts_with(&head)).map(|l| format!("{l}\n")).collect();
-    for s in list {
-        text += &format!("{head}{}\n", s.text());
-    }
-    bundle::put(&at, text.as_bytes())
+    set_own_lines(dir, "conn", part, &list.iter().map(Socket::text).collect::<Vec<_>>())
 }
 
 /// A plug's file from a part: turned so the cable leaves its `side`, `turn` quarter turns about the
@@ -152,7 +170,7 @@ fn remove_kind(dir: &Path, id: &str) -> Result<(), String> {
 }
 
 impl crate::editor::Editor {
-    fn own_changed(&mut self) {
+    pub fn own_changed(&mut self) {
         bundle::changed();
         self.take_bundles();
     }
@@ -296,23 +314,16 @@ impl Default for OwnUi {
 }
 
 impl crate::App {
-    /// The face under a ray: its part, the place on it and the way it faces, in the part's own
+    /// The face under a ray: its part and number, the place on it and the ray's way, in the part's own
     /// coordinates.
-    fn face_at(&mut self, o: Vec3, d: Vec3) -> Option<(String, Vec3, Vec3)> {
+    pub fn face_at(&mut self, o: Vec3, d: Vec3) -> Option<(Instance, u32, Vec3, Vec3)> {
         let (mut near, mut best) = (f32::MAX, None);
         for i in self.visible_instances() {
             let inv = i.m.inverse();
             let (o, d) = (inv.transform_point3(o), inv.transform_vector3(d));
-            for (t, _) in &self.lib.part(&i.name).tris {
-                let n = (t[1] - t[0]).cross(t[2] - t[0]);
-                let k = n.dot(d);
-                let s = n.dot(t[0] - o) / k;
-                let p = o + d * s;
-                let inside = || (0..3).all(|e| (t[(e + 1) % 3] - t[e]).cross(p - t[e]).dot(n) >= -1e-4 * n.length_squared());
-                if k != 0.0 && s > 0.0 && s < near && inside() {
-                    near = s;
-                    best = Some((i.name.clone(), p, -n * k.signum()));
-                }
+            if let Some((s, k)) = self.lib.part(&i.name).face_at(o, d).filter(|f| f.0 < near) {
+                near = s;
+                best = Some((i, k, o + d * s, d));
             }
         }
         best
@@ -321,12 +332,14 @@ impl crate::App {
     /// A click while a socket is being placed.
     pub fn own_socket_click(&mut self, at: egui::Pos2) {
         let (o, d) = self.ray_at(at);
-        let Some((part, pos, n)) = self.face_at(o, d) else {
+        let Some((Instance { name: part, .. }, k, pos, d)) = self.face_at(o, d) else {
             self.own.msg = "There is no part there.".into();
             return;
         };
+        let [a, b, c] = self.lib.part(&part).tris[k as usize].0;
+        let n = (b - a).cross(c - a);
         // A face that is only nearly straight is meant to be straight.
-        let n = n.normalize_or(Vec3::NEG_Y);
+        let n = (-n * n.dot(d).signum()).normalize_or(Vec3::NEG_Y);
         let axis = SIDES.iter().map(|s| s.1).find(|s| s.dot(n) > 0.98).unwrap_or((n * 1000.0).round() / 1000.0);
         let mut list = self.own_sockets(&part);
         list.push(Socket { name: self.own.socket.trim().to_string(), pos: pos.round(), axis, turn: 0.0, dot: 0.0 });
@@ -584,6 +597,26 @@ mod tests {
         remove_kind(&d, &id).unwrap();
         assert!(bundle::kinds_in(&d).is_empty() && std::fs::read_dir(d.join("flexible")).unwrap().next().is_none());
         assert!(remove_kind(&d, &id).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sockets_and_lights_share_a_file() {
+        let d = std::env::temp_dir().join(format!("bc-both-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let socket = Socket { name: "MyPort".into(), pos: Vec3::ZERO, axis: Vec3::Y, turn: 0.0, dot: 0.0 };
+        let light = |t: &str| crate::lamp::Lamp::read(t).unwrap();
+        set_sockets_in(&d, "3001.dat", &[socket.clone()]).unwrap();
+        set_lamps_in(&d, "3001.dat", &[light("16 -6.1 -4.1 -6.1 6.1 0.1 6.1 1 2 3 30 on Eye"), light("all 1 2 3 4 Rest")]).unwrap();
+        set_lamps_in(&d, "3005.dat", &[light("round -4 -0.1 -4 4 -0.1 4 9 8 7 6 Dot")]).unwrap();
+        assert_eq!((sockets_in(&d, "3001.dat"), lamps_in(&d, "3001.DAT").len()), (vec![socket.clone()], 2));
+        set_sockets_in(&d, "3001.dat", &[]).unwrap();
+        assert_eq!(lamps_in(&d, "3001.dat").iter().map(|l| l.text()).collect::<Vec<_>>(), ["16 -6.1 -4.1 -6.1 6.1 0.1 6.1 1 2 3 30 on Eye", "all 1 2 3 4 Rest"]);
+        set_sockets_in(&d, "3001.dat", &[socket.clone()]).unwrap();
+        set_lamps_in(&d, "3001.dat", &[]).unwrap();
+        assert_eq!((sockets_in(&d, "3001.dat"), lamps_in(&d, "3001.dat").len(), lamps_in(&d, "3005.dat").len()), (vec![socket], 0, 1));
+        // BrickCraft reads the file as it reads a bundle's.
+        assert!(crate::ldraw::read_extras(&std::fs::read_to_string(d.join("part-extras.txt")).unwrap(), None).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

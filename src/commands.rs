@@ -1189,6 +1189,11 @@ impl App {
                         ui.close();
                     }
                 }
+                ui.separator();
+                if ui.button(crate::i18n::t("Only one spot of a part…")).on_hover_text(crate::i18n::t("Then click the spot that should light up. Every copy of the part has it.")).clicked() {
+                    self.pick_lamp();
+                    ui.close();
+                }
             });
         });
         let one = (self.selection.len() == 1).then(|| self.selection[0]).and_then(|l| self.doc.part(l)).map(|p| (p.name.clone(), p.color));

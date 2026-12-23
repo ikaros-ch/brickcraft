@@ -230,3 +230,19 @@ socket called LampPort on its front, and make a red and black lamp cable for it.
 
 They are kept in `%APPDATA%\brickcraft\bundles\mine`. To share them, copy `flexible` and `part-extras.txt` from there into
 your bundle's folder.
+
+## Your own lights, without a bundle
+
+Select any part and press *Add a light to a part…* in the side panel, or right-click a part and choose *Emit Light > Only
+one spot of a part…*. Then click the spot that should light up:
+
+- **On something small,** such as an LED or a window, its own faces become the light.
+- **On a big face** you get a round spot where you clicked.
+
+It is lit at once on the part you clicked. Every copy of that part has the light, in every model, switched off until you
+switch it on in the side panel. *…* beside it changes its name, usual colour, strength, place and size, or removes it.
+
+An AI assistant can do the same with the tool `part_lamp`, for example: "Give the 2 x 2 tile a round green light called
+Signal in the middle."
+
+They are kept as `lamp` lines in the same `part-extras.txt` as your own sockets.

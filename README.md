@@ -50,7 +50,7 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in 5.3.0 (not released yet)
+## What's new in 5.3.0
 
 - **Bundles of parts:** a `.brick` file adds a set of parts with their English names, sockets, colours and cables; the palette lists and finds them by those names. Double-click one, drop it on the window, or choose from the list in *File > Import > Bundles of parts (.brick)…*, where you can also update, remove and make them. [BUNDLES.md](BUNDLES.md) lists the ones there are, and [docs/bundles.md](docs/bundles.md) says how to make your own.
 - **The ELECFREAKS parts are a bundle now:** the RJ11, servo, motor, 3-pin and 4-pin cables, the sockets they go into, the micro:bit slots and the parts' English names are no longer built into BrickCraft. Install [Robotic bricks](https://github.com/ikaros-ch/robotic-bricks-bundle) once to have them all, parts included. Without it, cables already in your models still show, but don't bend again when you move a part.

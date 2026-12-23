@@ -53,7 +53,7 @@ or only the library: `brickcraft --download-library <folder>`.
 ## What's new in 5.4.1 (not released yet)
 
 - **Pins and axles stop where they should:** a pin goes in up to its collar, and pins and axles stop at the closed end of a hole. Before, they went through the back wall of the holes in the WeDo 2.0 hub and motor, and on ordinary beams many pins sat too deep or not deep enough. This holds for dragging, the Connect tool and AI assistants. Pins in the models you already have stay where they are: take one out and put it in again to correct it. In 18948, 10152 and 99386 an axle still doesn't stop where it should.
-- **Pins go in only where there is a hole:** before, a pin could also go in between the holes of bent beams (32348, 6629, 32271), of the 1x2 tile with two holes (32530) and of connector 2393, and on solid pegs and rings, the side of ribbed hoses and most axle holes. In some parts a pin still goes into an axle hole. The *Stability Test* no longer counts joints that aren't there, so for the same model it can show a few more warnings and cautions than before.
+- **Far fewer false pin holes:** before, a pin could also go in between the holes of bent beams (32348, 6629, 32271), of the 1x2 tile with two holes (32530) and of connector 2393, on the side of ribbed hoses, on solid pegs and rings, and into axle holes. On some pegs and in some axle holes it still can. The *Stability Test* no longer counts joints that aren't there, so for the same model it can show a few more warnings and cautions than before.
 - **Parts find the snap point that fits:** when the nearest one can't take the part the way you hold it, the next nearest counts. Before, the part fell to the floor there, sometimes inside another part.
 
 ## What's new in 5.4.0

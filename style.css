@@ -30,6 +30,7 @@ code, pre { font-family: "Cascadia Code", Consolas, ui-monospace, monospace; fon
 h1, h2 { color: var(--white); font-stretch: 78%; font-weight: 700; line-height: 1.04; margin: 0 0 24px; text-wrap: balance; }
 h1 { font-size: clamp(2.75rem, 6.4vw, 4.75rem); }
 h2 { font-size: clamp(2.2rem, 4.4vw, 3.4rem); }
+h3 { color: var(--white); font-size: 1.5rem; margin: 32px 0 8px; }
 p { margin: 0 0 18px; max-width: 34em; }
 
 .wrap { width: min(1200px, 100% - 40px); margin-inline: auto; }
@@ -141,9 +142,11 @@ footer { padding-block: 40px 56px; font-size: .95rem; color: #9aa0a3; }
 footer p { max-width: 60em; }
 
 @media (max-width: 900px) {
-  .bar nav { display: none; }
+  /* No room for the whole row; the Bundles tab stays. */
+  .bar nav a:not([href="#bundles"]) { display: none; }
   .repo { margin-left: auto; }
-  .hero-text, .player, .split, .split-flip, .assistants-in { grid-template-columns: 1fr; }
+  .bar-in { gap: 16px; }
+  .hero-text,.player, .split, .split-flip, .assistants-in { grid-template-columns: 1fr; }
   .hero-text { gap: 24px; }
   .split-flip .split-text { order: 0; }
   .player-text { display: contents; }
@@ -158,8 +161,15 @@ footer p { max-width: 60em; }
 
 @media (max-width: 420px) {
   .repo { display: none; }
-  .brand { margin-right: auto; }
+  .bar-in { gap: 12px; }
+  .brand { font-size: 1.2rem; }
+  .brand img { width: 28px; height: 28px; }
+  .bar .btn-small { padding-inline: 10px; }
   .actions .btn { flex: 1 1 100%; }
+}
+
+@media (max-width: 359px) {
+  .brand img { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

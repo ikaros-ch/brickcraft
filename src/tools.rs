@@ -1263,17 +1263,22 @@ impl crate::editor::Editor {
     }
 
     fn connector_at(&mut self, pos: Pos2) -> Option<(usize, Conn)> {
-        let mut best: Option<(f32, usize, Conn)> = None;
+        self.connectors_at(pos).first().copied()
+    }
+
+    /// The connector dots within reach of `pos`, nearest first.
+    fn connectors_at(&mut self, pos: Pos2) -> Vec<(usize, Conn)> {
+        let mut found: Vec<(f32, usize, Conn)> = Vec::new();
         for (l, c) in self.visible_connectors() {
             if let Some((sp, depth)) = self.to_screen(crate::flex::dot(&c)) {
                 let d = sp.distance(pos);
-                let score = d + depth * 0.001;
-                if d < 12.0 && best.as_ref().is_none_or(|b| score < b.0) {
-                    best = Some((score, l, c));
+                if d < 12.0 {
+                    found.push((d + depth * 0.001, l, c));
                 }
             }
         }
-        best.map(|b| (b.1, b.2))
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|f| (f.1, f.2)).collect()
     }
 
     /// Flexible tool click: the first connector, then the second makes the part between them.
@@ -1435,7 +1440,10 @@ impl crate::editor::Editor {
             return false;
         }
         self.tools.connect_first = None;
-        if !self.join_connectors((first_line, a), (line, c)) {
+        // Another part's dot may lie over the wanted one: then the next nearest that does go on.
+        let joined = self.join_connectors((first_line, a), (line, c))
+            || self.connectors_at(pos).into_iter().any(|next| next.0 != first_line && self.join_connectors((first_line, a), next));
+        if !joined {
             self.status = format!("A {:?} doesn't fit a {:?}: pick a stud and an anti-stud, or a pin/axle and a hole.", a.kind, c.kind);
             return false;
         }
@@ -2299,6 +2307,109 @@ mod tests {
             let m = ed.snap("peg.dat", Mat4::IDENTITY, at, None, &[]).unwrap();
             assert!(m.w_axis.truncate().distance(want) < 0.1, "pointing {what}: the pin is at {}, not at {want}", m.w_axis);
         }
+    }
+
+    /// A submodel's name is no part in the library, so it never snapped. It goes by its pieces'
+    /// connectors, held where it is grabbed, and not by those already taken inside it.
+    #[test]
+    fn a_submodel_snaps_by_the_connectors_of_its_pieces() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // Two side walls, so the parts have a box to be picked by.
+        let side = "4 16 -9 -9 -20 -9 9 -20 -9 9 0 -9 -9 0\n4 16 9 -9 -20 9 9 -20 9 9 0 9 -9 0\n";
+        ed.lib.put_virtual("holed.dat", format!("0 holed\n{side}0 !BC_CONN PinHole 0 0 0 0 0 -1 0 20\n").into_bytes());
+        ed.lib.put_virtual("peg.dat", format!("0 peg\n{side}0 !BC_CONN Pin 0 0 0 0 0 -1 0 20\n").into_bytes());
+        // Two holes 40 apart, the first with a pin of the submodel's own in it; the submodel stands
+        // turned a quarter round the holes' axis, away from the pin it is to go on.
+        let mpd = "0 FILE main.ldr\n1 15 300 0 0 0 -1 0 1 0 0 0 0 1 sub.ldr\n1 15 0 0 0 1 0 0 0 1 0 0 0 1 peg.dat\n0 NOFILE\n0 FILE sub.ldr\n1 15 0 0 0 1 0 0 0 1 0 0 0 1 holed.dat\n1 15 0 0 0 1 0 0 0 1 0 0 0 1 peg.dat\n1 15 40 0 0 1 0 0 0 1 0 0 0 1 holed.dat\n0 NOFILE\n";
+        ed.set_doc(crate::ldraw::Document::parse(mpd.as_bytes()), None, None, "main".into());
+        let line = ed.instances.iter().find(|i| i.name == "holed.dat").unwrap().line;
+        let m0 = ed.doc.part(line).unwrap().m;
+        let rot = Mat4::from_cols(m0.x_axis, m0.y_axis, m0.z_axis, glam::Vec4::W);
+        (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::ZERO, std::f32::consts::PI, 0.4);
+        let at = ed.to_screen(Vec3::ZERO).unwrap().0;
+        // Held by either piece, the free hole (the second's) goes on the pin.
+        for held in [0.0, 40.0] {
+            let spot = m0.transform_point3(Vec3::new(held, 0.0, -10.0));
+            let (o, d) = ed.ray_at(ed.to_screen(spot).unwrap().0);
+            let (hit, t, grab) = ed.pick(o, d).unwrap();
+            assert_eq!(hit, line);
+            assert!(m0.transform_point3(grab).distance(o + d * t) < 0.01, "the grab is in the line's frame: {grab}");
+            let m = ed.snap("sub.ldr", rot, at, Some(grab), &[line]).unwrap();
+            assert!(m.transform_point3(Vec3::X * 40.0).length() < 0.1, "held at {held}: the submodel is at {}", m.w_axis);
+        }
+    }
+
+    /// A ball turns any way in its socket, so it snaps however it is held. A hinge's two sides
+    /// still have to face each other.
+    #[test]
+    fn a_ball_snaps_into_its_socket_however_it_is_turned() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // Studio's connectivity records: type, subtype, the three columns of its turn and the spot.
+        let joint = |t: i16, sub: i16, y: f32| {
+            let mut b = [t.to_le_bytes(), sub.to_le_bytes()].concat();
+            for v in [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, y, 0.0f32] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend(vec![0; if t == 4 { 2 } else { 0 }]);
+            b
+        };
+        for (name, t, sub, y) in [("cup", 1, 18, -30.0), ("ball", 1, 19, 0.0), ("leaf", 4, 60, -30.0), ("flap", 4, 61, 0.0)] {
+            ed.lib.put_virtual(&format!("{name}.dat"), format!("0 {name}\n4 16 -9 -9 0 9 -9 0 9 9 0 -9 9 0\n").into_bytes());
+            ed.lib.put_virtual(&format!("connectivity/{name}.conn"), joint(t, sub, y));
+        }
+        for (onto, part, joins) in [("cup.dat", "ball.dat", true), ("leaf.dat", "flap.dat", false)] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            ed.add_part(onto, Mat4::IDENTITY, 15);
+            let spot = Vec3::Y * -30.0;
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (spot, 0.6, 0.5);
+            let at = ed.to_screen(spot).unwrap().0;
+            let rot = Mat4::from_rotation_z(FRAC_PI_2);
+            let m = ed.snap(part, rot, at, None, &[]).unwrap();
+            assert_eq!(m.w_axis.truncate().distance(spot) < 0.1, joins, "{part} on {onto}: at {}", m.w_axis);
+            assert!(m.x_axis.distance(rot.x_axis) < 1e-4, "{part} keeps its turn");
+        }
+    }
+
+    /// A press takes the part you see, not one whose box merely lies in front: a long bent beam's box
+    /// covers everything in its bend.
+    #[test]
+    fn a_press_takes_the_part_you_see_not_a_box_in_front_of_it() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // Two posts 200 apart with nothing between them, and behind the gap a small one.
+        let post = |x: i32| format!("4 16 {} -9 0 {} -9 0 {} 9 0 {} 9 0\n", x - 9, x + 9, x + 9, x - 9);
+        ed.lib.put_virtual("posts.dat", format!("0 posts\n{}{}", post(-100), post(100)).into_bytes());
+        ed.lib.put_virtual("small.dat", format!("0 small\n{}", post(0)).into_bytes());
+        let frame = ed.add_part("posts.dat", Mat4::IDENTITY, 15);
+        let small = ed.add_part("small.dat", Mat4::from_translation(Vec3::Z * 50.0), 15);
+        // The last one meets nothing at all: then the box counts.
+        for (x, want) in [(0.0, small), (100.0, frame), (40.0, frame)] {
+            assert_eq!(ed.pick(Vec3::new(x, 0.0, -500.0), Vec3::Z).unwrap().0, want, "at x {x}");
+        }
+    }
+
+    /// Connect: a dot of another part that doesn't go with the first pick may lie just over the one
+    /// you mean.
+    #[test]
+    fn a_second_connect_click_takes_the_dot_that_fits() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        for (name, conn) in [("holed", "PinHole"), ("peg", "Pin"), ("other", "AxleHole")] {
+            let c = format!("0 {name}\n4 16 -9 -9 0 9 -9 0 9 9 0 -9 9 0\n0 !BC_CONN {conn} 0 0 0 0 0 -1 0 20\n");
+            ed.lib.put_virtual(&format!("{name}.dat"), c.into_bytes());
+        }
+        let line = ed.add_part("holed.dat", Mat4::from_translation(Vec3::X * 80.0), 15);
+        ed.add_part("peg.dat", Mat4::IDENTITY, 15);
+        ed.add_part("other.dat", Mat4::from_translation(Vec3::X * 2.0), 15);
+        (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::X * 40.0, std::f32::consts::PI, 0.4);
+        let dot_of = |ed: &mut crate::editor::Editor, name: &str| {
+            let i = ed.instances.iter().find(|i| i.name == name).cloned().unwrap();
+            let c = world_conns(&mut ed.lib, &i)[0];
+            ed.to_screen(crate::flex::dot(&c)).unwrap().0
+        };
+        let (first, pin, over) = (dot_of(&mut ed, "holed.dat"), dot_of(&mut ed, "peg.dat"), dot_of(&mut ed, "other.dat"));
+        assert!(pin.distance(over) > 1.0 && pin.distance(over) < 12.0, "{pin:?} {over:?}");
+        ed.connect_click(first);
+        assert!(ed.connect_click(over), "{}", ed.status);
+        assert!(ed.doc.part(line).unwrap().m.w_axis.truncate().length() < 21.0, "on the pin, not at {}", ed.doc.part(line).unwrap().m.w_axis);
     }
 }
 

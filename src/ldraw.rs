@@ -501,6 +501,11 @@ impl ConnKind {
         matches!(self, ConnKind::Pin | ConnKind::Axle | ConnKind::Bar)
     }
 
+    /// Studio's ball joints (its type 1): the ball turns any way in its socket.
+    pub fn ball(self) -> bool {
+        matches!(self, ConnKind::Joint(1, _))
+    }
+
     /// Joints whose parts may turn about the meeting point (they sit inside each other).
     pub fn pivot(self) -> bool {
         matches!(self, ConnKind::Hinge | ConnKind::Joint(..))

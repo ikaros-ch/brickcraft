@@ -169,6 +169,18 @@ struct Tri {
     mat: u32,
 }
 
+impl Tri {
+    /// Straight out of its real face (its `n` are smoothed), as long as twice its area.
+    fn across(&self) -> Vec3 {
+        (self.v[1] - self.v[0]).cross(self.v[2] - self.v[0])
+    }
+
+    /// Its smoothed normal at a spot (barycentric u, v).
+    fn normal(&self, u: f32, v: f32) -> Vec3 {
+        (self.n[0] * (1.0 - u - v) + self.n[1] * u + self.n[2] * v).normalize_or(self.n[0])
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Node {
     lo: Vec3,
@@ -190,6 +202,9 @@ pub struct Scene {
     env_mat: u32,
     /// The endless studded or Technic plate under everything (env.rs), if any.
     ground: Option<env::Ground>,
+    /// The lit faces (those with `Material::cast`), to aim rays at: each one's number and the running
+    /// sum of area times light.
+    lamps: Vec<(u32, f32)>,
 }
 
 /// Triangles of the instances with the light they give off, their normals smoothed across edges
@@ -233,8 +248,18 @@ pub fn scene_with(lib: &mut Library, insts: &[Instance], surround: &dyn Fn(Vec3,
         mats.push(m);
         tris.push(Tri { v, n: [n.normalize(); 3], mat: (mats.len() - 1) as u32 });
     }
-    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground: built.ground };
+    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground: built.ground, lamps: Vec::new() };
     s.build();
+    // After that: it puts the faces in another order.
+    let mut sum = 0.0;
+    for (i, t) in s.tris.iter().enumerate() {
+        let m = &s.mats[t.mat as usize];
+        let light = t.across().length() * 0.5 * m.cast * m.emit.element_sum();
+        if light > 0.0 {
+            sum += light;
+            s.lamps.push((i as u32, sum));
+        }
+    }
     s
 }
 
@@ -448,17 +473,21 @@ impl Scene {
 
     /// Nearest hit: (distance, triangle, barycentric u, v).
     fn hit(&self, o: Vec3, d: Vec3, tmax: f32) -> Option<(f32, usize, f32, f32)> {
-        self.hit_where(o, d, tmax, false)
+        let mut best = None;
+        self.walk(o, d, tmax, |h| {
+            best = Some(h);
+            h.0
+        });
+        best
     }
 
-    /// `hit`; with `models_only` the surroundings are passed through (shadow rays).
-    fn hit_where(&self, o: Vec3, d: Vec3, tmax: f32, models_only: bool) -> Option<(f32, usize, f32, f32)> {
+    /// Goes through the faces a ray meets, in no order: `met` gets each one's distance, number and
+    /// barycentric u, v, and says how far to look from there on.
+    fn walk(&self, o: Vec3, d: Vec3, mut tmax: f32, mut met: impl FnMut((f32, usize, f32, f32)) -> f32) {
         if self.nodes.is_empty() || self.tris.is_empty() {
-            return None;
+            return;
         }
         let inv = Vec3::ONE / d;
-        let mut best: Option<(f32, usize, f32, f32)> = None;
-        let mut tmax = tmax;
         let mut stack = [0u32; 64];
         let mut sp = 1;
         while sp > 0 {
@@ -474,9 +503,6 @@ impl Scene {
             if n.count > 0 {
                 for i in n.start as usize..(n.start + n.count) as usize {
                     let t = &self.tris[i];
-                    if models_only && t.mat >= self.env_mat {
-                        continue;
-                    }
                     let (e1, e2) = (t.v[1] - t.v[0], t.v[2] - t.v[0]);
                     let p = d.cross(e2);
                     let det = e1.dot(p);
@@ -496,8 +522,7 @@ impl Scene {
                     }
                     let dist = e2.dot(q) * id;
                     if dist > 1e-3 && dist < tmax {
-                        tmax = dist;
-                        best = Some((dist, i, u, v));
+                        tmax = met((dist, i, u, v));
                     }
                 }
             } else if sp + 2 <= stack.len() {
@@ -506,11 +531,33 @@ impl Scene {
                 sp += 2;
             }
         }
-        best
     }
 
+    /// Whether a shadow ray meets the model; the surroundings let it pass.
     fn blocked(&self, o: Vec3, d: Vec3, tmax: f32) -> bool {
-        self.hit_where(o, d, tmax, true).is_some()
+        let mut met = false;
+        self.walk(o, d, tmax, |(_, i, ..)| {
+            met |= self.tris[i].mat < self.env_mat;
+            if met { f32::MIN } else { tmax }
+        });
+        met
+    }
+
+    /// What is left of light on its way from `o` along `d` as far as `far`: nothing behind a solid face;
+    /// each clear one tints it and reflects a little away.
+    fn way(&self, o: Vec3, d: Vec3, far: f32) -> Vec3 {
+        let mut left = Vec3::ONE;
+        self.walk(o, d, far, |(_, i, u, v)| {
+            let t = &self.tris[i];
+            let m = &self.mats[t.mat as usize];
+            if m.kind != Kind::Glass {
+                left = Vec3::ZERO;
+                return f32::MIN;
+            }
+            left *= m.albedo.powf(0.5) * (1.0 - schlick(0.05, t.normal(u, v).dot(d).abs()));
+            far
+        });
+        left
     }
 }
 
@@ -672,6 +719,8 @@ struct Surf {
     n: Vec3,
     mat: Material,
     floor: bool,
+    /// Its face's number (0 for the floor and the endless plate).
+    tri: u32,
 }
 
 impl Ctx<'_> {
@@ -684,19 +733,53 @@ impl Ctx<'_> {
         }
         if let Some((t, i, u, v)) = self.scene.hit(o, d, tmax) {
             let tri = &self.scene.tris[i];
-            let mut n = (tri.n[0] * (1.0 - u - v) + tri.n[1] * u + tri.n[2] * v).normalize_or(tri.n[0]);
+            let mut n = tri.normal(u, v);
             // LDraw triangles don't reliably face outwards: shade the side the ray sees.
             if n.dot(d) > 0.0 {
                 n = -n;
             }
-            return Some(Surf { p: o + d * t, n, mat: self.scene.mats[tri.mat as usize], floor: false });
+            return Some(Surf { p: o + d * t, n, mat: self.scene.mats[tri.mat as usize], floor: false, tri: i as u32 });
         }
         if let Some((albedo, (t, n, shade))) = ground {
-            return Some(Surf { p: o + d * t, n, mat: Material::surround((albedo * shade).into(), 0.5, 0.03, [0.0; 3]), floor: false });
+            return Some(Surf { p: o + d * t, n, mat: Material::surround((albedo * shade).into(), 0.5, 0.03, [0.0; 3]), floor: false, tri: 0 });
         }
         let t = floor_t?;
         let p = o + d * t;
-        Some(Surf { p, n: UP, mat: Material { albedo: Vec3::splat(0.8), kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO, cast: 0.0 }, floor: true })
+        Some(Surf { p, n: UP, mat: Material { albedo: Vec3::splat(0.8), kind: Kind::Rubber, rough: 1.0, f0: 0.0, emit: Vec3::ZERO, cast: 0.0 }, floor: true, tri: 0 })
+    }
+
+    /// Light from the lit faces at a matte point: one ray to a random spot on one of them, the ones
+    /// that give more light more often. Clear walls on its way let it through.
+    // ponytail: near and far lights are picked alike; pick by distance too if big models with many lights look grainy.
+    fn aimed(&self, p: Vec3, n: Vec3, r: &mut Rng) -> Vec3 {
+        let lamps = &self.scene.lamps;
+        let Some(&(_, total)) = lamps.last() else { return Vec3::ZERO };
+        let x = r.next() * total;
+        let face = lamps[lamps.partition_point(|l| l.1 <= x).min(lamps.len() - 1)].0;
+        let t = &self.scene.tris[face as usize];
+        let (a, b) = (r.next().sqrt(), r.next());
+        let (u, v) = (a * (1.0 - b), a * b);
+        let s = Surf { p: t.v[0] * (1.0 - a) + t.v[1] * u + t.v[2] * v, n: t.normal(u, v), mat: self.scene.mats[t.mat as usize], floor: false, tri: face };
+        let d = (s.p - p).normalize_or_zero();
+        let cos = d.dot(n);
+        // Just short of the light's own face.
+        let far = p.distance(s.p) * 0.9999 - 0.01;
+        let under = self.set.floor && (p.y < self.floor_y) != (s.p.y < self.floor_y);
+        if cos <= 0.0 || under || self.scene.ground.is_some_and(|g| g.hit(p, d, far).is_some()) {
+            return Vec3::ZERO;
+        }
+        self.scene.way(p, d, far) * s.mat.emit * (0.3 + 0.7 * s.n.dot(d).abs()) * self.cast_times(&s, p, d, cos)
+    }
+
+    /// How many times its `emit` a lit face counts for a ray that came to it from the matte point `p`
+    /// along `d`, `cos` off that point's normal: aimed at it or by chance, the two share its light by
+    /// how likely each is to come here. So neither a face nearby nor a tiny one far away gets grainy.
+    fn cast_times(&self, s: &Surf, p: Vec3, d: Vec3, cos: f32) -> f32 {
+        let Some(&(_, total)) = self.scene.lamps.last() else { return s.mat.cast };
+        let facing = self.scene.tris[s.tri as usize].across().normalize_or_zero().dot(d).abs();
+        let aimed = s.mat.cast * s.mat.emit.element_sum() / total * p.distance_squared(s.p) / facing.max(1e-9);
+        let chance = cos / std::f32::consts::PI;
+        s.mat.cast * chance / (chance + aimed)
     }
 
     /// Light arriving straight from the lights at a diffuse point.
@@ -767,8 +850,9 @@ impl Ctx<'_> {
         let mut o;
         let mut hit = Some(s0);
         let mut specular = true;
-        // The ray comes from a matte surface, straight or through clear walls.
-        let mut matte = false;
+        // Where the ray comes from when that is a matte surface, straight or through clear walls, and
+        // the cosine it left at.
+        let mut matte = None;
         for bounce in 0..self.set.bounces.max(1) {
             let Some(s) = hit.take() else {
                 radiance += through * environment(self.set.lighting, d);
@@ -782,7 +866,10 @@ impl Ctx<'_> {
             // A glowing surface: its light, a little brighter face-on so its shape still shows,
             // on top of its own plastic shading and reflections.
             if m.emit != Vec3::ZERO {
-                let times = if matte && m.cast > 0.0 { m.cast } else { 1.0 };
+                let times = match matte {
+                    Some((from, cos)) if m.cast > 0.0 => self.cast_times(&s, from, d, cos),
+                    _ => 1.0,
+                };
                 radiance += through * m.emit * (0.3 + 0.7 * cos_i) * times;
             }
             match m.kind {
@@ -791,7 +878,7 @@ impl Ctx<'_> {
                     d = glossy(d, s.n, m.rough, r);
                     o = s.p + s.n * 0.02;
                     specular = m.rough < 0.1;
-                    matte = false;
+                    matte = None;
                 }
                 Kind::Glass => {
                     // A thin wall: reflects by Fresnel, otherwise the light passes straight on,
@@ -800,7 +887,7 @@ impl Ctx<'_> {
                     if r.next() < f {
                         d = glossy(d, s.n, m.rough * 0.5, r);
                         o = s.p + s.n * 0.02;
-                        matte = false;
+                        matte = None;
                     } else {
                         if m.rough > 0.0 {
                             d = (d + Vec3::new(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5) * m.rough).normalize_or(d);
@@ -817,14 +904,17 @@ impl Ctx<'_> {
                         d = glossy(d, s.n, m.rough, r);
                         o = s.p + s.n * 0.02;
                         specular = m.rough < 0.1;
-                        matte = false;
+                        matte = None;
                     } else {
                         through *= m.albedo;
-                        radiance += through * self.direct(s.p + s.n * 0.02, s.n, r);
-                        d = cosine_dir(s.n, r);
                         o = s.p + s.n * 0.02;
+                        radiance += through * self.direct(o, s.n, r);
+                        // Before the aimed ray: a pixel's first random numbers are spread evenly over its
+                        // passes, and this makes the most of them.
+                        d = cosine_dir(s.n, r);
+                        radiance += through * self.aimed(o, s.n, r);
                         specular = false;
-                        matte = true;
+                        matte = Some((o, d.dot(s.n)));
                     }
                 }
             }
@@ -1483,12 +1573,24 @@ mod tests {
         Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color, name: name.into(), glow: Some(Arc::new(glow)) }
     }
 
-    /// The light a ray from `o` to `at` brings back, on average over `n` tries, with no other light.
-    fn seen(sc: &Scene, floor: bool, o: [f32; 3], at: [f32; 3], n: u32) -> Vec3 {
+    /// The red light a ray from `o` to `at` brings back over `n` tries, with no other light: the average,
+    /// and how far a try is from it.
+    fn tries(sc: &Scene, floor: bool, o: [f32; 3], at: [f32; 3], n: u32) -> (f32, f32) {
         let set = Settings { lighting: Lighting::Black, floor, gpu: false, ..Default::default() };
         let ctx = Ctx { scene: sc, set, lights: Vec::new(), floor_y: 0.0 };
         let (o, mut r) = (Vec3::from(o), Rng(0x9E37_79B9_7F4A_7C15));
-        (0..n).map(|_| ctx.trace(o, (Vec3::from(at) - o).normalize(), &mut r).0).sum::<Vec3>() / n as f32
+        let (mut sum, mut squares) = (0.0f64, 0.0f64);
+        for _ in 0..n {
+            let v = ctx.trace(o, (Vec3::from(at) - o).normalize(), &mut r).0.x as f64;
+            sum += v;
+            squares += v * v;
+        }
+        let mean = sum / n as f64;
+        (mean as f32, (squares / n as f64 - mean * mean).max(0.0).sqrt() as f32)
+    }
+
+    fn seen(sc: &Scene, floor: bool, o: [f32; 3], at: [f32; 3], n: u32) -> f32 {
+        tries(sc, floor, o, at, n).0
     }
 
     /// Red as a direct colour: the part looks the same as a red light's plastic.
@@ -1505,17 +1607,48 @@ mod tests {
             scene(&mut lib, &parts)
         };
         // Looked at, it is no brighter than a light of strength 6: at 40 it would burn out to white.
-        let look = |sc: &Scene, y: f32, n: u32| seen(sc, false, [0.0, y, 0.0], [0.0, -20.0, 0.0], n).x;
+        let look = |sc: &Scene, y: f32, n: u32| seen(sc, false, [0.0, y, 0.0], [0.0, -20.0, 0.0], n);
         assert_eq!([Some(100), Some(50), None].map(|p| look(&scenes(p, None, false), -5.0, 1)), [1.5, 0.75, 0.0]);
         assert_eq!(look(&scenes(None, Some(40.0), false), -5.0, 1), 10.0);
         let through = look(&scenes(Some(100), None, true), -5.0, 4000);
         assert!(through > 1.2 && through < 1.5, "through a clear sheet {through}");
         // What is around it gets all of its strength, as from a whole part that gives off light.
-        let floor = |sc: Scene| seen(&sc, true, [60.0, -5.0, 0.0], [0.0, 0.0, 0.0], 40_000).x;
+        let floor = |sc: Scene| seen(&sc, true, [60.0, -5.0, 0.0], [0.0, 0.0, 0.0], 40_000);
         for sheet in [false, true] {
             let (lamp, whole) = (floor(scenes(Some(100), None, sheet)), floor(scenes(None, Some(40.0), sheet)));
             assert!(whole > 2.0 && (lamp / whole - 1.0).abs() < 0.03, "sheet {sheet}: {lamp} {whole}");
         }
+    }
+
+    /// The same scene with no faces to aim at finds its lights by chance, as before.
+    #[test]
+    fn aimed_rays_bring_the_same_light_with_less_grain() {
+        let mut lib = panel_library();
+        for (name, y, h) in [("spot.dat", -60, 4), ("near.dat", -1, 20)] {
+            lib.put_virtual(name, format!("0 Light\n0 !BC_LAMP all 255 0 0 40 Light\n4 16 -{h} {y} -{h} {h} {y} -{h} {h} {y} {h} -{h} {y} {h}\n").into_bytes());
+        }
+        let mut both = |light: &str, sheet: Option<u32>| {
+            let mut parts = vec![shining(light, RED, Some(100), None)];
+            parts.extend(sheet.map(|color| Instance { color, name: "sheet.dat".into(), glow: None, ..parts[0].clone() }));
+            let aimed = scene(&mut lib, &parts);
+            let mut chance = scene(&mut lib, &parts);
+            assert_eq!(aimed.lamps.len(), 2, "the light's two triangles");
+            chance.lamps.clear();
+            let at = |sc: &Scene, n: u32| tries(sc, true, [60.0, -0.5, 0.0], [0.0, 0.0, 0.0], n);
+            (at(&aimed, 200_000), at(&chance, 2_000_000))
+        };
+        // Bare, and under a clear sheet; an LED of a stud's size three bricks up.
+        for sheet in [None, Some(47)] {
+            let ((a, grain), (c, by_chance)) = both("spot.dat", sheet);
+            assert!(c > 0.03 && (a / c - 1.0).abs() < 0.03, "sheet {sheet:?}: {a} {c}");
+            assert!(grain < by_chance / 3.0, "sheet {sheet:?}: grain {grain}, by chance {by_chance}");
+        }
+        // Nothing comes through a solid one.
+        let ((a, _), (c, _)) = both("spot.dat", Some(71));
+        assert!(a < 0.001 && c < 0.001, "{a} {c}");
+        // Right beside a light almost every ray finds it anyway: aiming too is no gain there, and costs little.
+        let ((a, grain), (c, by_chance)) = both("near.dat", None);
+        assert!((a / c - 1.0).abs() < 0.03 && grain < by_chance * 1.25, "near: {a} {c}, grain {grain}, by chance {by_chance}");
     }
 
     #[test]
@@ -1546,6 +1679,10 @@ mod tests {
         let mean = |img: &image::RgbaImage| img.pixels().map(|p| p.0[0] as f32).sum::<f32>() / (img.width() * img.height()) as f32;
         let (a, b) = (mean(&g), mean(&c));
         assert!(b > 20.0 && (a - b).abs() < 2.0, "gpu {a} cpu {b}");
+        // Both aim at it: the floor in front is as smooth in one as in the other.
+        let grain = |img: &image::RgbaImage| (48..63).flat_map(|y| (20..76).map(move |x| (x, y))).map(|(x, y)| img.get_pixel(x, y).0[0].abs_diff(img.get_pixel(x + 1, y).0[0]) as f32).sum::<f32>() / (15.0 * 56.0);
+        let (a, b) = (grain(&g), grain(&c));
+        assert!((a / b - 1.0).abs() < 0.25, "grain: gpu {a} cpu {b}");
     }
 
     /// Every listed graphics card can be chosen and renders (skipped without a card); a number

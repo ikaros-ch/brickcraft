@@ -115,7 +115,10 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
     };
     let mats: Vec<[f32; 4]> = scene.mats.iter().flat_map(|m| [v4(m.albedo, kind(m.kind)), [m.rough, m.f0, 0.0, 0.0], v4(m.emit, m.cast)]).collect();
     let storage = |label: &str, data: &[[f32; 4]]| dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::STORAGE });
-    let (tri_buf, node_buf, mat_buf) = (storage("tris", &tris), storage("nodes", &nodes), storage("mats", &mats));
+    // The lit faces; a buffer can't be empty.
+    let mut lamps: Vec<[f32; 4]> = scene.lamps.iter().map(|l| [f32::from_bits(l.0), l.1, 0.0, 0.0]).collect();
+    lamps.resize(lamps.len().max(1), [0.0; 4]);
+    let (tri_buf, node_buf, mat_buf, lamp_buf) = (storage("tris", &tris), storage("nodes", &nodes), storage("mats", &mats), storage("lamps", &lamps));
     let out = |label: &str| dev.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (n * 16) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let (acc_buf, alb_buf, nrm_buf) = (out("acc"), out("albedo"), out("normal"));
 
@@ -158,7 +161,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         }
         let g = scene.ground;
         let kind = g.map(|g| if g.holes { 2u32 } else { 1 }).unwrap_or(0);
-        b.extend_from_slice(bytemuck::cast_slice(&[scene.env_mat, kind, 0, 0]));
+        b.extend_from_slice(bytemuck::cast_slice(&[scene.env_mat, kind, scene.lamps.len() as u32, 0]));
         let (gp, ga) = g.map(|g| ([g.y, g.ox, g.oz, 0.0], v4(g.albedo, 0.0))).unwrap_or(([0.0; 4], [0.0; 4]));
         b.extend_from_slice(bytemuck::cast_slice(&gp));
         b.extend_from_slice(bytemuck::cast_slice(&ga));
@@ -168,7 +171,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
     let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(include_str!("trace.wgsl").into()) });
     let pipeline = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
     let layout = pipeline.get_bind_group_layout(0);
-    let entries: Vec<wgpu::BindGroupEntry> = [&ubuf, &tri_buf, &node_buf, &mat_buf, &acc_buf, &alb_buf, &nrm_buf].iter().enumerate().map(|(k, b)| wgpu::BindGroupEntry { binding: k as u32, resource: b.as_entire_binding() }).collect();
+    let entries: Vec<wgpu::BindGroupEntry> = [&ubuf, &tri_buf, &node_buf, &mat_buf, &acc_buf, &alb_buf, &nrm_buf, &lamp_buf].iter().enumerate().map(|(k, b)| wgpu::BindGroupEntry { binding: k as u32, resource: b.as_entire_binding() }).collect();
     let group = dev.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trace"), layout: &layout, entries: &entries });
 
     let passes = set.samples.max(1);

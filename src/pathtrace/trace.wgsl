@@ -13,7 +13,7 @@ struct U {
     opts: vec4<u32>,     // lighting (0 studio, 1 daylight, 2 dark, 3 absolute dark), background (0 surroundings, 1 colour, 2 transparent), floor, lights
     bg: vec4<f32>,       // background colour (linear); w = floor height
     l0d: vec4<f32>, l0r: vec4<f32>, l1d: vec4<f32>, l1r: vec4<f32>,
-    extra: vec4<u32>,    // x = first material of the surroundings (they cast no shadows); y = endless plate (0 none, 1 studs, 2 pin holes)
+    extra: vec4<u32>,    // x = first material of the surroundings (they cast no shadows); y = endless plate (0 none, 1 studs, 2 pin holes); z = lit faces
     ground: vec4<f32>,   // the plate: top height, grid origin x, z
     ground_c: vec4<f32>, // its colour (linear)
 };
@@ -25,6 +25,7 @@ struct U {
 @group(0) @binding(4) var<storage, read_write> acc: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> albedo_out: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> normal_out: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read> lamps: array<vec4<f32>>; // lit faces: number, running sum of area times light
 
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.2831853;
@@ -41,7 +42,15 @@ fn rnd() -> f32 {
 
 struct Hit { t: f32, i: u32, u: f32, v: f32, ok: bool };
 
-fn hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
+fn normal_at(t: Tri, a: f32, b: f32) -> vec3<f32> {
+    return normalize(t.n0.xyz * (1.0 - a - b) + t.n1.xyz * a + t.n2.xyz * b);
+}
+
+var<private> way: vec3<f32>; // what is left of the light that a ray of kind 2 follows
+
+// Kind 0: the nearest hit. 1: any (shadow rays; the surroundings let them pass). 2: any solid one, and
+// each clear one tints `way` and reflects a little away.
+fn hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, kind: u32) -> Hit {
     var h: Hit;
     h.ok = false;
     h.t = tmax;
@@ -64,7 +73,7 @@ fn hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
         if (count > 0u) {
             for (var k = start; k < start + count; k++) {
                 let tr = tris[k];
-                if (any && bitcast<u32>(tr.v0.w) >= u.extra.x) { continue; }
+                if (kind == 1u && bitcast<u32>(tr.v0.w) >= u.extra.x) { continue; }
                 let e1 = tr.v1.xyz - tr.v0.xyz;
                 let e2 = tr.v2.xyz - tr.v0.xyz;
                 let p = cross(d, e2);
@@ -79,12 +88,19 @@ fn hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
                 if (vv < 0.0 || uu + vv > 1.0) { continue; }
                 let dist = dot(e2, q) * id;
                 if (dist > 1e-3 && dist < h.t) {
+                    if (kind == 2u) {
+                        let clear = mats[bitcast<u32>(tr.v0.w)].a;
+                        if (u32(clear.w) == 1u) {
+                            way *= pow(clear.xyz, vec3<f32>(0.5)) * (1.0 - schlick(0.05, abs(dot(normal_at(tr, uu, vv), d))));
+                            continue;
+                        }
+                    }
                     h.t = dist;
                     h.i = k;
                     h.u = uu;
                     h.v = vv;
                     h.ok = true;
-                    if (any) { return h; }
+                    if (kind != 0u) { return h; }
                 }
             }
         } else if (sp + 2u <= 64u) {
@@ -97,7 +113,7 @@ fn hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
 }
 
 fn blocked(o: vec3<f32>, d: vec3<f32>) -> bool {
-    return hit(o, d, 1e30, true).ok;
+    return hit(o, d, 1e30, 1u).ok;
 }
 
 fn basis_t(n: vec3<f32>) -> vec3<f32> {
@@ -324,7 +340,7 @@ fn sky_light(d: vec3<f32>) -> vec3<f32> {
     return s;
 }
 
-struct Surf { p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, emit: vec3<f32>, gain: f32, kind: u32, rough: f32, f0: f32, floor: bool, ok: bool };
+struct Surf { p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, emit: vec3<f32>, gain: f32, kind: u32, rough: f32, f0: f32, floor: bool, ok: bool, tri: u32 };
 
 fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
     var s: Surf;
@@ -340,10 +356,10 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
         g = ground_hit(o, d, tmax);
         if (g.x > 0.0) { tmax = g.x; }
     }
-    let h = hit(o, d, tmax, false);
+    let h = hit(o, d, tmax, 0u);
     if (h.ok) {
         let tr = tris[h.i];
-        var n = normalize(tr.n0.xyz * (1.0 - h.u - h.v) + tr.n1.xyz * h.u + tr.n2.xyz * h.v);
+        var n = normal_at(tr, h.u, h.v);
         if (dot(n, d) > 0.0) { n = -n; }
         let m = mats[bitcast<u32>(tr.v0.w)];
         s.p = o + d * h.t;
@@ -356,6 +372,7 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
         s.f0 = m.p.y;
         s.floor = false;
         s.ok = true;
+        s.tri = h.i;
         return s;
     }
     if (g.x > 0.0) {
@@ -382,6 +399,50 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> Surf {
         s.ok = true;
     }
     return s;
+}
+
+// How many times its light a lit face counts for a ray from the matte point p (as in pathtrace.rs).
+fn cast_times(s: Surf, p: vec3<f32>, d: vec3<f32>, cos_p: f32) -> f32 {
+    if (u.extra.z == 0u) { return s.gain; }
+    let t = tris[s.tri];
+    let facing = abs(dot(normalize(cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz)), d));
+    let way = s.p - p;
+    let aimed_p = s.gain * (s.emit.x + s.emit.y + s.emit.z) / lamps[u.extra.z - 1u].y * dot(way, way) / max(facing, 1e-9);
+    let chance = cos_p / PI;
+    return s.gain * chance / (chance + aimed_p);
+}
+
+// Light from the lit faces at a matte point: one ray to a spot on one of them (as in pathtrace.rs).
+fn aimed(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (u.extra.z == 0u) { return vec3<f32>(0.0); }
+    let x = rnd() * lamps[u.extra.z - 1u].y;
+    var lo = 0u;
+    var hi = u.extra.z - 1u;
+    while (lo < hi) {
+        let mid = (lo + hi) / 2u;
+        if (lamps[mid].y <= x) { lo = mid + 1u; } else { hi = mid; }
+    }
+    var s: Surf;
+    s.tri = bitcast<u32>(lamps[lo].x);
+    let t = tris[s.tri];
+    let a = sqrt(rnd());
+    let b = rnd();
+    s.p = t.v0.xyz * (1.0 - a) + t.v1.xyz * (a * (1.0 - b)) + t.v2.xyz * (a * b);
+    let d = normalize(s.p - p);
+    let cos_p = dot(d, n);
+    // Just short of the light's own face.
+    let far = distance(p, s.p) * 0.9999 - 0.01;
+    let under = u.opts.z == 1u && (p.y < u.bg.w) != (s.p.y < u.bg.w);
+    if (!(cos_p > 0.0) || under) { return vec3<f32>(0.0); }
+    if (u.extra.y != 0u) {
+        if (ground_hit(p, d, far).x > 0.0) { return vec3<f32>(0.0); }
+    }
+    way = vec3<f32>(1.0);
+    if (hit(p, d, far, 2u).ok) { return vec3<f32>(0.0); }
+    let e = mats[bitcast<u32>(t.v0.w)].e;
+    s.emit = e.xyz;
+    s.gain = e.w;
+    return way * s.emit * (0.3 + 0.7 * abs(dot(normal_at(t, a * (1.0 - b), a * b), d))) * cast_times(s, p, d, cos_p);
 }
 
 // Radiance and alpha along a camera ray; writes the first surface's colour and normal on pass 0.
@@ -413,8 +474,11 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
     var radiance = vec3<f32>(0.0);
     var through = vec3<f32>(1.0);
     var specular = true;
-    // The ray comes from a matte surface, straight or through clear walls.
+    // The ray comes from a matte surface, straight or through clear walls: from where, and the cosine
+    // it left at.
     var matte = false;
+    var from_p = vec3<f32>(0.0);
+    var from_cos = 0.0;
     var alive = true;
     for (var bounce = 0u; bounce < max(u.size.w, 1u); bounce++) {
         if (!alive) { break; }
@@ -426,7 +490,9 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
         let cos_i = max(dot(-d, s.n), 0.0);
         // Glowing surfaces add their light (a little brighter face-on) over their own shading.
         // A lit spot falls `gain` times (Material::cast) on the matte surfaces around it.
-        radiance += through * s.emit * (0.3 + 0.7 * cos_i) * select(1.0, s.gain, matte && s.gain > 0.0);
+        var times = 1.0;
+        if (matte && s.gain > 0.0) { times = cast_times(s, from_p, d, from_cos); }
+        radiance += through * s.emit * (0.3 + 0.7 * cos_i) * times;
         if (s.kind == 2u) {
             through *= s.albedo + (vec3<f32>(1.0) - s.albedo) * pow(1.0 - cos_i, 5.0);
             d = glossy(d, s.n, s.rough);
@@ -457,11 +523,14 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
                 matte = false;
             } else {
                 through *= s.albedo;
-                radiance += through * direct(s.p + s.n * 0.02, s.n);
-                d = cosine_dir(s.n);
                 o = s.p + s.n * 0.02;
+                radiance += through * direct(o, s.n);
+                d = cosine_dir(s.n);
+                radiance += through * aimed(o, s.n);
                 specular = false;
                 matte = true;
+                from_p = o;
+                from_cos = max(dot(d, s.n), 0.0);
             }
         }
         if (bounce > 2u) {

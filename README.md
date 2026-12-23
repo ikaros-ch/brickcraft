@@ -5,7 +5,7 @@
 An open-source common-bricks CAD and building-instructions editor written in Rust
 (egui + wgpu, LDraw parsing with `weldr`).
 
-- **Brick Creator** tab: a part-making workspace laid out like PartDesigner (Shape and Connectivity modes; Select, Element, Brick, Stud, Bottom, Acc., Hole, Eraser tools; drag on the grid to draw; real holes; `.part` files; Export to Studio). Start it directly with `--creator`.
+- **Brick Creator** tab: a part-making workspace laid out like PartDesigner (Shape and Connectivity modes; Select, Element, Brick, Stud, Bottom, Acc., Hole, Decal, Light spot, Eraser tools; drag on the grid to draw; real holes; `.part` files; Export to Studio). Start it directly with `--creator`.
 - Opens and saves BrickLink Studio `.io` files (plain and legacy password-protected),
   LDraw `.ldr` and multi-model `.mpd`; unedited saves keep every entry byte-for-byte.
 - Snap points (studs, anti-studs, pin and axle holes) come from LDraw geometry.
@@ -50,11 +50,18 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in 5.3.1 (not released yet)
+## What's new in 5.4.0 (not released yet)
 
+- **Lights that switch one by one:** the LED of a hub or board lights up on its own now, not only the whole part. Select a part: *Lights* in the side panel lists the ones it has. Tick one, then choose its colour and brightness. They show in the building view and in pictures, and in a photo render they light up what is around them. Parts that have them: the WeDo 2.0, SPIKE and Boost hubs, the EV3 brick, the Power Functions lights, the light bricks, and the colour, light and distance sensors.
+- **Your own lights on any part:** press *Add a light to a part…* in the side panel and click the spot that should light up. Every copy of that part then has the light, in every model. For parts you design yourself, the Brick Creator has a *Light spot* tool. AI assistants have the tools `part_lamp`, `set_light` and `creator_add_lamp` ([docs/bundles.md](docs/bundles.md#your-own-lights-without-a-bundle)).
+- **Displays to draw on:** a part with more than 8 lights shows them as a picture in the side panel. Choose a colour and draw with the mouse; start on a dot that is lit to switch dots off.
+- **Less grain around lit parts in photo renders.** A render with something lit takes about twice as long as before for the same number of samples; one without takes as long as before.
 - **Bundles bring palettes:** a `.brick` file can have palettes in it, such as the parts of a kit with their colours and how many there are. Installing the bundle puts them in the palette dropdown, removing it takes them away. To put your own in a bundle, tick them in *File > Import > Bundles of parts (.brick)…* before you press *Make a .brick file…* ([docs/bundles.md](docs/bundles.md)).
 
-New in the Robotic bricks bundle: five ELECFREAKS palettes, one with the electronics and one each for the Nezha 48 in 1, Nezha V2, Nezha Pro Space Science and Wukong 32 in 1 kits.
+New in the Robotic bricks bundle:
+
+- **Lights:** those of the Nezha V1, Nezha Pro and Wukong boards, the LED modules, the LED ring and the OLED screen. On the micro:bit, the 4-digit display and the 8x16 matrix you draw dot by dot.
+- **Palettes:** one with the ELECFREAKS electronics and one each for the Nezha 48 in 1, Nezha V2, Nezha Pro Space Science and Wukong 32 in 1 kits.
 
 ## What's new in 5.3.0
 
@@ -524,8 +531,11 @@ What the tools cover:
 - Any finished menu command: `run_command` with the original's handler name (the list is in the
   tool's description; dialogs and panels stay in the window).
 - Brick Creator: `creator_new`, `creator_open`, `creator_add_brick`, `creator_add_stud`,
-  `creator_add_bottom`, `creator_add_accessory`, `creator_cut_hole`, `creator_add_decal`, `creator_list`,
-  `creator_delete`, `creator_save` (.part), `creator_export` (the part can be placed at once).
+  `creator_add_bottom`, `creator_add_accessory`, `creator_cut_hole`, `creator_add_decal`,
+  `creator_add_lamp`, `creator_list`, `creator_delete`, `creator_save` (.part), `creator_export` (the
+  part can be placed at once).
+- Lights: `set_light` (a whole part, or its lights one by one), `part_lamp` (which lights a part has,
+  and lights of your own).
 - Reference images: `add_reference_image`, `list_reference_images`, `set_reference_image`,
   `remove_reference_image`.
 - Instruction pages: `page_list`, `page_add`, `page_remove`, `page_template`, `page_layout`

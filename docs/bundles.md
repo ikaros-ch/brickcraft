@@ -203,7 +203,7 @@ The first three lines are `~*` with the name, a number, and `-1`. Then come the 
 part's file, `1` and its name, `2` and its LDraw colour, `4` and how many there are. A part without `2` is shown in the
 colour you are building with, and one without `4` shows no number.
 
-If someone already has a palette with the same name, theirs is listed. Palettes need BrickCraft 5.3.1 or later; an older
+If someone already has a palette with the same name, theirs is listed. Palettes need BrickCraft 5.4.0 or later; an older
 one installs the rest of the bundle without them. Studio only shows the ones in its own folder,
 `%LOCALAPPDATA%\Stud.io\Buckets\Folders`; copy them there to have them in Studio too.
 

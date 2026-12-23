@@ -1,6 +1,6 @@
 [package]
 name = "brickcraft"
-version = "5.3.1"
+version = "5.4.0"
 license = "MIT"
 description = "An open-source brick CAD and building-instructions editor"
 repository = "https://github.com/ikaros-ch/brickcraft"

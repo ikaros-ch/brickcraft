@@ -2247,6 +2247,22 @@ mod tests {
         check(format!("clicked with Connect ({})", ed.status), run(&mut ed, "pin.dat", m), &[(-40, 0)]);
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     }
+
+    /// The nearest point to the mouse may be one that the part can't go on as it is held: then the next
+    /// nearest counts. A brick held over a WeDo hub's side holes fell to the floor inside the hub.
+    #[test]
+    fn a_point_the_part_cannot_face_does_not_drop_it_to_the_floor() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // A pin, and beside it a place for a stud that points the pin's way.
+        ed.lib.put_virtual("post.dat", b"0 post\n4 16 -9 -9 0 9 -9 0 9 9 0 -9 9 0\n0 !BC_CONN AntiStud 0 8 0 0 0 -1\n0 !BC_CONN Pin 0 0 0 0 0 -1 0 20\n".to_vec());
+        // A block with a hole along z and a stud on top.
+        ed.lib.put_virtual("block.dat", b"0 block\n4 16 -9 -9 -20 -9 9 -20 -9 9 0 -9 -9 0\n0 !BC_CONN PinHole 0 0 0 0 0 -1 0 20\n0 !BC_CONN Stud 0 -9 -10 0 -1 0\n".to_vec());
+        ed.add_part("post.dat", Mat4::IDENTITY, 15);
+        (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::Y * 8.0, std::f32::consts::PI, 0.4);
+        let at = ed.to_screen(ed.cam.target).unwrap().0;
+        let m = ed.snap("block.dat", Mat4::IDENTITY, at, None, &[]).unwrap();
+        assert!(m.w_axis.truncate().length() < 0.1, "not on the pin but at {}", m.w_axis);
+    }
 }
 
 /// How much of a circle each rotate arc covers (radians).

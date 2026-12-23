@@ -2372,7 +2372,7 @@ impl crate::editor::Editor {
             .map(|c| Conn { pos: rot.transform_point3(c.pos), axis: rot.transform_vector3(c.axis).normalize_or_zero(), ..*c })
             .collect();
         // Its connector and the spot to snap to, which way is up for a plug there, and the part it is on.
-        let mut best: Option<(f32, Option<Conn>, Conn, Vec3, Instance)> = None;
+        let mut best: Option<(f32, Conn, Conn, Vec3, Instance)> = None;
         // Snap off: skip the connectors and go straight to the ground grid.
         let candidates = if self.tools.snap_on { self.instances.clone() } else { Vec::new() };
         // Studs and anti-studs on a face turned away from you (a plate's underside seen from
@@ -2396,25 +2396,25 @@ impl crate::editor::Editor {
                 .copied()
                 .collect();
             for t in conns {
-                if !own.iter().any(|o| o.kind.mates(t.kind)) || pins.iter().any(|k| k.holds(&t)) {
+                // The one nearest to where the part is held.
+                let Some(o) = own.iter().filter(|o| fits(o, &t)).min_by(|a, b| near(a, b)) else { continue };
+                if pins.iter().any(|k| k.holds(&t)) {
                     continue;
                 }
-                // The one nearest to where the part is held.
-                let o = own.iter().filter(|o| fits(o, &t)).min_by(|a, b| near(a, b)).copied();
                 // A pin goes in up to its collar wherever along the hole you point; an axle's depth
                 // follows the hole's own point.
-                let t = if t.kind != ConnKind::PinHole || o.is_some_and(|o| o.kind == ConnKind::Pin) { slide_along_shaft(t, ro, rd) } else { t };
+                let t = if t.kind != ConnKind::PinHole || o.kind == ConnKind::Pin { slide_along_shaft(t, ro, rd) } else { t };
                 if let Some((sp, depth)) = self.to_screen(t.pos) {
                     let px = sp.distance(mouse);
                     let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
                     let score = px + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
                     if px < SNAP_RADIUS_PX && best.as_ref().map(|b| score < b.0).unwrap_or(true) {
-                        best = Some((score, o, t, flex::plug_up(&i.m, &t), i.clone()));
+                        best = Some((score, *o, t, flex::plug_up(&i.m, &t), i.clone()));
                     }
                 }
             }
         }
-        if let Some((_, Some(o), t, up, on)) = best {
+        if let Some((_, o, t, up, on)) = best {
             if o.kind.axial() {
                 // Of a pin's halves first the one that goes in away from you: you point at the end of
                 // the hole that you see.

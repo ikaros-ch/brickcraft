@@ -1009,6 +1009,10 @@ pub fn classify_primitive(name: &str, desc: &str) -> Option<ConnKind> {
     if base.starts_with(|c: char| c.is_ascii_digit()) || name.contains("s/") || d.starts_with('~') {
         return None;
     }
+    // The surface between two peg holes ("Peg Hole Negative") or round one's corner is no hole.
+    if base.starts_with("npeghol") || base.starts_with("dnpeghol") {
+        return None;
+    }
     if !d.is_empty() && !base.starts_with("stud") {
         return if ["peg hole", "connector hole", "beam hole", "pin hole", "wheel hole"].iter().any(|w| d.contains(w)) {
             Some(ConnKind::PinHole)
@@ -1025,7 +1029,7 @@ pub fn classify_primitive(name: &str, desc: &str) -> Option<ConnKind> {
     }
     if base.contains("axlehol") || base.starts_with("axl") && base.contains("hol") {
         Some(ConnKind::AxleHole)
-    } else if ["peghole", "connhole", "connhol", "beamhole", "npeghol", "pinhole"].iter().any(|p| base.starts_with(p)) {
+    } else if ["peghole", "connhole", "connhol", "beamhole", "pinhole"].iter().any(|p| base.starts_with(p)) {
         Some(ConnKind::PinHole)
     } else if base.starts_with("axle") {
         Some(ConnKind::Axle)
@@ -1346,7 +1350,7 @@ impl Library {
                 weldr::Command::Comment(c) if c.text.trim_start().starts_with("PE_TEX_INFO ") => Some(c.text.to_string()),
                 _ => None,
             }));
-            self.flatten(&n, &cmds, Mat4::IDENTITY, 16, false, false, 0, &mut g, &mut bbox, &mut body, &mut tubes);
+            self.flatten(&n, &cmds, Mat4::IDENTITY, 16, false, false, Some(false), 0, &mut g, &mut bbox, &mut body, &mut tubes);
         }
         if g.tris.is_empty() && g.edges.is_empty() {
             g.missing = true;
@@ -1362,6 +1366,31 @@ impl Library {
         if !body.is_empty() {
             g.body = Some(body);
         }
+        // A plain cylinder inside an axle hole is the round bore its cross is drawn in, and a shallow
+        // one next to it is its rim: neither takes a pin. Other shallow ones are pieces of a deeper
+        // pin hole or a hose's rings, or on their own no hole at all.
+        let (plain, tubes): (Vec<Conn>, Vec<Conn>) = tubes.into_iter().partition(|c| c.kind == ConnKind::PinHole);
+        let all = g.conns.clone();
+        g.conns.retain_mut(|c| {
+            if !plain.iter().any(|p| (p.kind, p.pos, p.axis, p.lo, p.hi) == (c.kind, c.pos, c.axis, c.lo, c.hi)) {
+                return true;
+            }
+            let (c0, c1) = c.span_along(c.axis);
+            let on_line = |kind: ConnKind| -> Vec<(f32, f32)> {
+                let beside = |h: &Conn| (h.pos - c.pos - c.axis * (h.pos - c.pos).dot(c.axis)).length();
+                all.iter().filter(|h| h.kind == kind && h.axis.dot(c.axis).abs() > AXIAL_PARALLEL && beside(h) < 0.5).map(|h| h.span_along(c.axis)).collect()
+            };
+            let (pins, axles) = (on_line(ConnKind::PinHole), on_line(ConnKind::AxleHole));
+            let goes_on = |l: &[(f32, f32)]| l.iter().any(|&(h0, h1)| h0 < c1 + 3.0 && h1 > c0 - 3.0 && c1.max(h1) - c0.min(h0) > RIM);
+            let inside = axles.iter().any(|&(h0, h1)| h0 < c0 + 1.0 && h1 > c1 - 1.0);
+            // A ribbed hose is a row of rings: a pin goes in at its first and its last.
+            let row_end = axles.is_empty() && pins.len() > 4 && (pins.iter().all(|h| h.0 > c0 - 0.1) || pins.iter().all(|h| h.1 < c1 + 0.1));
+            if !inside && (c1 - c0 >= RIM || goes_on(&pins) || row_end) {
+                return true;
+            }
+            c.kind = ConnKind::AxleHole;
+            inside || goes_on(&axles)
+        });
         derive_antistuds(&mut g, &tubes);
         derive_gear_bore(&mut g);
         // A cable's plug keeps its studs and the port on top of it. Its underside is in a socket, and
@@ -1447,6 +1476,8 @@ impl Library {
         color: u32,
         in_stud: bool,
         in_conn: bool,
+        // Whether surfaces are seen from their back, as the wall of a bore is (None: not known).
+        inside: Option<bool>,
         depth: u32,
         g: &mut PartGeom,
         bbox: &mut Aabb,
@@ -1458,9 +1489,15 @@ impl Library {
         }
         let res = |c: u32| if c == 16 { color } else { c };
         let (first_face, mut lamps) = (g.tris.len(), Vec::new());
+        let bfc = |c: &weldr::Command, s: &str| matches!(c, weldr::Command::Comment(t) if t.text.trim_start().starts_with(s));
+        // Only certified files say which way their surfaces face.
+        let inside = inside.filter(|_| cmds.iter().any(|c| bfc(c, "BFC CERTIFY")));
+        let mut flip = false;
         for c in cmds {
+            let flipped = std::mem::replace(&mut flip, bfc(c, "BFC INVERTNEXT"));
             match c {
                 weldr::Command::SubFileRef(r) => {
+                    let inside = inside.map(|i| i ^ flipped);
                     let name = match &r.file {
                         weldr::SubFileRef::UnresolvedRef(s) => s.replace(UNDERSCORE, "_"),
                         weldr::SubFileRef::ResolvedRef(_) => continue,
@@ -1477,22 +1514,22 @@ impl Library {
                     let desc = sub.as_ref().map(|s| description_of(s)).unwrap_or_default();
                     // The outermost connection primitive decides; the pieces it is built from don't.
                     let kind = if in_conn { None } else { classify_primitive(&norm_name(&name), &desc) };
+                    let named = kind.is_some();
                     // Some parts (e.g. Technic plates) draw their holes as plain cylinders of
-                    // Technic-hole size; read those as pin holes.
-                    // ponytail: any bare radius-6 cylinder counts; check for an open bore if
-                    // non-hole cylinders of that size cause false joins.
+                    // Technic-hole size; read those as pin holes, but not a peg or a stop ring
+                    // of that size, which is seen from outside.
                     let kind = kind.or_else(|| {
                         let base = norm_name(&name);
                         let round = base.rsplit('/').next() == Some("4-4cyli.dat")
                             && (cm.x_axis.truncate().length() - 6.0).abs() < 0.35
                             && (cm.z_axis.truncate().length() - 6.0).abs() < 0.35;
-                        (round && !in_conn && !in_stud).then_some(ConnKind::PinHole)
+                        (round && !in_conn && !in_stud && inside != Some(false)).then_some(ConnKind::PinHole)
                     });
                     let first_tri = g.tris.len();
                     if let Some(sub) = sub {
                         let stud = in_stud || kind == Some(ConnKind::Stud);
                         let conn = in_conn || kind.is_some();
-                        self.flatten(&norm_name(&name), &sub, cm, res(r.color), stud, conn, depth + 1, g, bbox, body, tubes);
+                        self.flatten(&norm_name(&name), &sub, cm, res(r.color), stud, conn, inside, depth + 1, g, bbox, body, tubes);
                     }
                     if let Some(k) = kind {
                         let axis = cm.transform_vector3(Vec3::NEG_Y).normalize_or_zero();
@@ -1517,7 +1554,13 @@ impl Library {
                             }
                         }
                         let conn = Conn { kind: k, pos, axis, lo, hi };
-                        if k == ConnKind::AntiStud { tubes.push(conn) } else { g.conns.push(conn) }
+                        // (`part` sees to the plain cylinders once it has all holes)
+                        if k == ConnKind::AntiStud || !named {
+                            tubes.push(conn);
+                        }
+                        if k != ConnKind::AntiStud {
+                            g.conns.push(conn);
+                        }
                     }
                 }
                 weldr::Command::Triangle(t) => {
@@ -1656,6 +1699,9 @@ fn derive_gear_bore(g: &mut PartGeom) {
     let (Some((axis, thick, _)), Some(b)) = (disc_axis(g), g.body) else { return };
     g.conns.push(Conn { kind: ConnKind::AxleHole, pos: b.center(), axis, lo: -thick / 2.0, hi: thick / 2.0 });
 }
+
+/// A plain cylinder less deep than this may be no more than a rim.
+const RIM: f32 = 3.5;
 
 fn dedupe_conns(c: &mut Vec<Conn>) {
     let mut out: Vec<Conn> = Vec::new();
@@ -2891,6 +2937,96 @@ mod tests {
         // Axle-shaped things that are not axles.
         assert_eq!(k("axlehols.dat", "Axle Sloped"), None);
         assert_eq!(k("axleend.dat", "Axle End Surface"), None);
+        // The surface between two holes, or round a hole's corner, is not one more hole.
+        for (n, d) in [
+            ("npeghol2.dat", "Technic Peg Hole Negative with Top Surface Extensions"),
+            ("npeghol12.dat", "Technic Peg Hole with Extended Perimeter (One Side) and Surface"),
+            ("npeghol14.dat", "Technic Peg Hole Corner 0.25"),
+            ("npeghole.dat", ""),
+            ("dnpeghole.dat", "Duplo Peg Hole Negative"),
+        ] {
+            assert_eq!(k(n, d), None, "{n}");
+        }
+        assert_eq!(k("beamhole.dat", "Technic Beam Hole 1.0 with Adjacent Hole Negative"), Some(PinHole));
+    }
+
+    /// A tile with two holes, drawn as 32530 is: the cut-outs between them take no pin.
+    #[test]
+    fn cut_outs_between_pin_holes_are_not_holes() {
+        let mut lib = Library::new(None);
+        lib.put_virtual("connhole.dat", b"0 Technic Connector Hole Long\n4 16 6 -10 0 6 10 0 -6 10 0 -6 -10 0\n".to_vec());
+        lib.put_virtual("npeghol2.dat", b"0 Technic Peg Hole Negative with Top Surface Extensions\n4 16 9 0 -10 9 0 10 6 1 3 6 1 -3\n".to_vec());
+        lib.put_virtual("ttwoholes.dat", b"0 Test Tile with Two Holes\n1 16 0 -22 0 1 0 0 0 0 1 0 1 0 connhole.dat\n1 16 0 -12 10 1 0 0 0 0 1 0 -8 0 npeghol2.dat\n1 16 0 -12 -10 1 0 0 0 0 1 0 8 0 npeghol2.dat\n1 16 0 -2 0 1 0 0 0 0 1 0 -1 0 connhole.dat\n".to_vec());
+        let g = lib.part("ttwoholes.dat");
+        let ys: Vec<f32> = g.conns.iter().filter(|c| c.kind == ConnKind::PinHole).map(|c| c.pos.y).collect();
+        assert_eq!(ys, [-22.0, -2.0], "{:?}", g.conns);
+    }
+
+    /// The stop ring of a bar (63965) is a cylinder of hole size as well, but one seen from outside.
+    #[test]
+    fn a_solid_ring_of_hole_size_is_not_a_hole() {
+        let (ok, flip, ring) = ("0 BFC CERTIFY CCW\n", "0 BFC INVERTNEXT\n", "1 16 0 0 0 6 0 0 0 8 0 0 0 6 4-4cyli.dat\n");
+        let sub = "1 16 0 0 0 1 0 0 0 1 0 0 0 1 s/tring.dat\n";
+        for (what, piece, part, holes) in [
+            ("a ring", String::new(), format!("{ok}{ring}"), 0),
+            ("a bore", String::new(), format!("{ok}{flip}{ring}"), 1),
+            ("a ring after a bore", String::new(), format!("{ok}{flip}{sub}{ring}"), 0),
+            ("a ring in a subpart", format!("{ok}{ring}"), format!("{ok}{sub}"), 0),
+            ("a bore in a subpart", format!("{ok}{flip}{ring}"), format!("{ok}{sub}"), 1),
+            ("a ring in a subpart turned inside out", format!("{ok}{ring}"), format!("{ok}{flip}{sub}"), 1),
+            ("a file that doesn't say which way it faces", String::new(), ring.to_string(), 1),
+            ("a subpart that doesn't say", ring.to_string(), format!("{ok}{sub}"), 1),
+        ] {
+            let mut lib = Library::new(None);
+            lib.put_virtual("4-4cyli.dat", b"0 Cylinder 1.0\n0 BFC CERTIFY CCW\n4 16 1 0 0 1 1 0 -1 1 0 -1 0 0\n".to_vec());
+            lib.put_virtual("s/tring.dat", format!("0 ~Test Piece\n{piece}").into_bytes());
+            lib.put_virtual("tpeg.dat", format!("0 Test Peg\n{part}").into_bytes());
+            let g = lib.part("tpeg.dat");
+            assert_eq!(g.conns.iter().filter(|c| c.kind == ConnKind::PinHole).count(), holes, "{what}: {:?}", g.conns);
+        }
+    }
+
+    /// The rim of an axle hole (32013) is an open bore of hole size too, but far too shallow for a pin.
+    #[test]
+    fn a_shallow_rim_on_its_own_is_not_a_hole() {
+        for (what, pieces, holes) in [
+            ("a rim", &[(0, 1)][..], 0),
+            ("a rim drawn twice", &[(0, 1), (0, 1)], 0),
+            ("a rim at each end of a part", &[(0, 1), (19, 1)], 0),
+            ("a hole and its rim", &[(0, 2), (2, 16)], 2),
+            ("three rings that make a hole", &[(0, 1), (3, 2), (7, 2)], 3),
+            ("a hole in a thin plate", &[(0, 4)], 1),
+        ] {
+            let mut lib = Library::new(None);
+            lib.put_virtual("4-4cyli.dat", b"0 Cylinder 1.0\n4 16 1 0 0 1 1 0 -1 1 0 -1 0 0\n".to_vec());
+            let part: String = pieces.iter().map(|(y, len)| format!("1 16 0 {y} 0 6 0 0 0 {len} 0 0 0 6 4-4cyli.dat\n")).collect();
+            lib.put_virtual("trim.dat", format!("0 Test Connector\n{part}").into_bytes());
+            let g = lib.part("trim.dat");
+            assert_eq!(g.conns.iter().filter(|c| c.kind == ConnKind::PinHole).count(), holes, "{what}: {:?}", g.conns);
+        }
+        // A ribbed hose (72504) is a row of rings: a pin goes in at its first and its last.
+        let mut lib = Library::new(None);
+        lib.put_virtual("4-4cyli.dat", b"0 Cylinder 1.0\n4 16 1 0 0 1 1 0 -1 1 0 -1 0 0\n".to_vec());
+        let ring = |y: &i32| format!("1 16 0 {y} 0 6 0 0 0 1 0 0 0 6 4-4cyli.dat\n");
+        lib.put_virtual("those.dat", format!("0 Test Hose\n{}", [0, 4, 9, 13, 18, 22].iter().map(ring).collect::<String>()).into_bytes());
+        let spans: Vec<_> = lib.part("those.dat").conns.iter().map(|c| (c.kind, c.span_along(Vec3::Y))).collect();
+        assert_eq!(spans, [(0.0, 1.0), (22.0, 23.0)].map(|s| (ConnKind::PinHole, s)));
+        // An axle hole's rims are its ends: an axle still sits flush with the part (41669).
+        let mut lib = Library::new(None);
+        lib.put_virtual("4-4cyli.dat", b"0 Cylinder 1.0\n4 16 1 0 0 1 1 0 -1 1 0 -1 0 0\n".to_vec());
+        lib.put_virtual("axlehole.dat", b"0 Technic Axle Hole Closed\n4 16 2 0 2 2 1 2 -2 1 -2 -2 0 -2\n".to_vec());
+        lib.put_virtual("ttooth.dat", b"0 Test Tooth with Axlehole\n1 16 0 0 0 6 0 0 0 2 0 0 0 6 4-4cyli.dat\n1 16 0 2 0 1 0 0 0 16 0 0 0 1 axlehole.dat\n1 16 0 18 0 6 0 0 0 2 0 0 0 6 4-4cyli.dat\n".to_vec());
+        let g = lib.part("ttooth.dat");
+        let spans: Vec<_> = g.conns.iter().map(|c| (c.kind, c.span_along(Vec3::Y))).collect();
+        assert_eq!(spans, [(0.0, 2.0), (2.0, 18.0), (18.0, 20.0)].map(|s| (ConnKind::AxleHole, s)));
+        // Nor does the round bore take a pin that some axle holes' crosses are drawn in (2994);
+        // a round opening in front of an axle hole does (2825).
+        lib.put_virtual("twheel.dat", b"0 Test Wheel with Axle Hole\n1 16 0 0 0 1 0 0 0 20 0 0 0 1 axlehole.dat\n1 16 0 0 0 6 0 0 0 20 0 0 0 6 4-4cyli.dat\n".to_vec());
+        lib.put_virtual("tboss.dat", b"0 Test Beam with Boss\n1 16 0 0 0 1 0 0 0 10 0 0 0 1 axlehole.dat\n1 16 0 -10 0 6 0 0 0 10 0 0 0 6 4-4cyli.dat\n".to_vec());
+        for (part, holes) in [("twheel.dat", vec![(ConnKind::AxleHole, (0.0, 20.0))]), ("tboss.dat", vec![(ConnKind::AxleHole, (0.0, 10.0)), (ConnKind::PinHole, (-10.0, 0.0))])] {
+            let got: Vec<_> = lib.part(part).conns.iter().map(|c| (c.kind, c.span_along(Vec3::Y))).collect();
+            assert_eq!(got, holes, "{part}");
+        }
     }
 
     #[test]

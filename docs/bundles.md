@@ -9,6 +9,7 @@ ones there are.
 - [What is in it](#what-is-in-it)
 - [Publish it](#publish-it)
 - [Your own cables and sockets, without a bundle](#your-own-cables-and-sockets-without-a-bundle)
+- [Your own lights, without a bundle](#your-own-lights-without-a-bundle)
 
 ## Install or remove one
 
@@ -112,6 +113,8 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   how strong it is (4 is normal, a small LED needs 20 to 40), `on` if it is lit as soon as the part is placed, and its
   name, which starts with a letter. A line for a piece that parts are made of gives all those parts the light. A part's
   own file can say the same: `0 !BC_LAMP <faces> …`.
+  A part with more than 8 lights, such as a display, is shown as a picture to draw on. Write its lines row by row, from
+  the top left dot to the bottom right one, with names such as `x0 y0`.
 - **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
   snaps into the part with the second.
 

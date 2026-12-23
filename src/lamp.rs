@@ -2,6 +2,7 @@
 //! whole (right-click > Emit Light) or from those spots.
 
 use crate::ldraw::{fmt_color, norm_name, parse_color, Aabb, ColourTable, Extras, Glow, Line, PartGeom};
+use crate::pathtrace::hull_xz;
 use crate::{bundle, ownflex};
 use eframe::egui;
 use glam::{Mat4, Vec3};
@@ -309,6 +310,47 @@ pub fn at_face(g: &PartGeom, colours: &ColourTable, k: u32, at: Vec3, d: Vec3) -
     }
 }
 
+/// The outline of each of a part's lights as the side panel draws them: seen from the side of the part
+/// they are on, with the last one to the right of the first and below it. None when some would cover
+/// others there, or be seen from their edge.
+pub fn map(g: &PartGeom) -> Option<Vec<Vec<egui::Pos2>>> {
+    let (mut all, mut points, mut middles) = (Aabb::empty(), Vec::new(), Vec::new());
+    for l in &g.lamps {
+        let p: Vec<Vec3> = l.tris.iter().flat_map(|t| g.tris[*t as usize].0).chain(l.patch.iter().flatten().copied()).collect();
+        let mut b = Aabb::empty();
+        p.iter().for_each(|p| [&mut b, &mut all].iter_mut().for_each(|b| b.add(*p)));
+        middles.push(b.center());
+        points.push(p);
+    }
+    let way = *middles.last()? - middles[0];
+    // Across the side they are on, they are all at much the same height.
+    let thin = (all.max - all.min).min_position();
+    let inward = Vec3::AXES[thin] * (g.bbox().center() - all.center())[thin].signum();
+    let (u, v) = (Vec3::AXES[(thin + 1) % 3], Vec3::AXES[(thin + 2) % 3]);
+    let along = |right: &Vec3| way.dot(*right + inward.cross(*right));
+    let right = [u, v, -u, -v].into_iter().max_by(|a, b| along(a).total_cmp(&along(b)))?;
+    let down = inward.cross(right);
+    let flat = |p: &Vec3| Vec3::new(p.dot(right), 0.0, p.dot(down));
+    let out: Vec<Vec<egui::Pos2>> = points.iter().map(|p| hull_xz(&p.iter().map(flat).collect::<Vec<_>>()).iter().map(|p| egui::pos2(p.x, p.z)).collect()).collect();
+    let covers = |a: &[egui::Pos2], k: usize| middles.iter().enumerate().any(|(n, m)| n != k && inside(a, egui::pos2(m.dot(right), m.dot(down))));
+    out.iter().enumerate().all(|(k, a)| a.len() > 2 && !covers(a, k)).then_some(out)
+}
+
+/// Whether `p` is inside a convex outline from `hull_xz`.
+fn inside(outline: &[egui::Pos2], p: egui::Pos2) -> bool {
+    let n = outline.len();
+    n >= 3 && (0..n).all(|k| {
+        let (a, b) = (outline[k], outline[(k + 1) % n]);
+        (b.x - a.x) * (p.y - a.y) >= (b.y - a.y) * (p.x - a.x)
+    })
+}
+
+/// The lights that a stroke from `a` to `b` touches.
+fn stroke(map: &[Vec<egui::Pos2>], a: egui::Pos2, b: egui::Pos2) -> Vec<usize> {
+    let n = ((b - a).length() * 2.0).ceil().max(1.0) as usize;
+    (0..map.len()).filter(|k| (0..=n).any(|i| inside(&map[*k], a.lerp(b, i as f32 / n as f32)))).collect()
+}
+
 /// The fields every light has, in a panel or a bar.
 pub fn fields(ui: &mut egui::Ui, l: &mut Lamp, name_width: f32) {
     use crate::i18n::t;
@@ -535,6 +577,12 @@ impl crate::editor::Editor {
 /// The side panel's lights.
 #[derive(Default)]
 pub struct LampUi {
+    /// What a display's lights are drawn with: a colour and a brightness (none yet: their usual ones).
+    pen: Option<([u8; 3], u8)>,
+    /// The stroke being drawn switches lights on, or off.
+    drawing: Option<bool>,
+    /// The light it began on.
+    last: String,
     /// A number is being dragged, or the colour picker is in use: all it changes is one undo step.
     pub drag: bool,
     /// The next click on a part makes a light there.
@@ -546,6 +594,56 @@ pub struct LampUi {
     msg: String,
     /// The names of the person's own lights on the part, and which part and state of the bundles that is.
     own: Option<((String, u64), Vec<String>)>,
+    /// The display last selected, and its map.
+    map: Option<(std::sync::Arc<PartGeom>, Option<Vec<Vec<egui::Pos2>>>)>,
+}
+
+impl LampUi {
+    /// A display: its lights at their places. A click, or a stroke over several, lights them in the
+    /// colour and brightness chosen above; starting on one that has those already switches them off.
+    fn draw_on(&mut self, ui: &mut egui::Ui, lights: &[(Lamp, Option<Lit>)], map: &[Vec<egui::Pos2>]) -> Option<(Vec<usize>, Switch)> {
+        use crate::i18n::t;
+        let (mut c, mut p) = self.pen.unwrap_or((lights[0].0.color, 100));
+        ui.horizontal(|ui| {
+            ui.label(t("Draw with"));
+            let color = ui.color_edit_button_srgb(&mut c).changed();
+            if color | ui.add(egui::DragValue::new(&mut p).range(1..=100).suffix(" %")).on_hover_text(t("Brightness")).changed() {
+                self.pen = Some((c, p));
+            }
+        });
+        let all = egui::Rect::from_points(&map.concat());
+        let frame = egui::Frame::new().fill(egui::Color32::from_gray(18)).corner_radius(4.0).inner_margin(6.0);
+        let (area, r, k) = frame.show(ui, |ui| {
+            let k = (ui.available_width() / all.width()).min(170.0 / all.height());
+            let (area, r) = ui.allocate_exact_size(all.size() * k, egui::Sense::click_and_drag());
+            for (dot, (_, now)) in map.iter().zip(lights) {
+                let at = dot.iter().map(|p| area.min + (*p - all.min) * k).collect();
+                // One that is off is grey, a dim one is on the way there.
+                let grey = egui::Color32::from_gray(62);
+                let col = now.as_ref().map_or(grey, |l| grey.lerp_to_gamma(egui::Color32::from_rgb(l.color[0], l.color[1], l.color[2]), 0.3 + 0.7 * l.percent as f32 / 100.0));
+                ui.painter().add(egui::Shape::convex_polygon(at, col, egui::Stroke::NONE));
+            }
+            (area, r, k)
+        }).inner;
+        let at = |p: egui::Pos2| all.min + (p - area.min) / k;
+        if let Some(n) = r.hover_pos().and_then(|p| stroke(map, at(p), at(p)).first().copied()) {
+            r.clone().on_hover_text_at_pointer(&lights[n].0.name);
+        }
+        if !r.is_pointer_button_down_on() {
+            self.drawing = None;
+            return None;
+        }
+        let to = r.interact_pointer_pos()?;
+        // From where the mouse was, so that a quick stroke jumps over none.
+        let (moved, pressed) = ui.input(|i| (i.pointer.delta(), i.pointer.any_pressed()));
+        let hit = stroke(map, at(if pressed { to } else { to - moved }), at(to));
+        let (lamp, now) = &lights[*hit.first()?];
+        let on = *self.drawing.get_or_insert_with(|| {
+            self.last = lamp.name.clone();
+            now.as_ref().is_none_or(|l| (l.color, l.percent) != (c, p))
+        });
+        Some((hit, on.then_some((Some(c), Some(p)))))
+    }
 }
 
 impl crate::App {
@@ -677,9 +775,19 @@ impl crate::App {
             return self.own_lamp_form(ui);
         }
         ui.strong(crate::i18n::t("Lights"));
-        // Which light to switch (none: all of them), and how.
-        let mut change: Option<(Option<usize>, Switch)> = None;
-        for (k, (lamp, now)) in lights.iter().enumerate() {
+        // Many are drawn on; the one last clicked has its row too.
+        let map = if lights.len() > 8 && !state.0.is_empty() {
+            let g = self.lib.part(&state.0);
+            if self.lamp_ui.map.as_ref().is_none_or(|m| !std::sync::Arc::ptr_eq(&m.0, &g)) {
+                self.lamp_ui.map = Some((g.clone(), map(&g)));
+            }
+            self.lamp_ui.map.as_ref().and_then(|m| m.1.clone())
+        } else {
+            None
+        };
+        // Which lights to switch, and how.
+        let mut change: Option<(Vec<usize>, Switch)> = map.as_ref().and_then(|m| self.lamp_ui.draw_on(ui, &lights, m));
+        for (k, (lamp, now)) in lights.iter().enumerate().filter(|l| map.is_none() || l.1.0.name == self.lamp_ui.last) {
             ui.horizontal(|ui| {
                 let mut on = now.is_some();
                 let mine = own.contains(&lamp.name);
@@ -690,15 +798,15 @@ impl crate::App {
                     ui.checkbox(&mut on, &lamp.name)
                 });
                 if name.inner.changed() {
-                    change = Some((Some(k), on.then_some((None, None))));
+                    change = Some((vec![k], on.then_some((None, None))));
                 }
                 if let Some(l) = now {
                     let (mut c, mut p) = (l.color, l.percent);
                     if ui.color_edit_button_srgb(&mut c).changed() {
-                        change = Some((Some(k), Some((Some(c), None))));
+                        change = Some((vec![k], Some((Some(c), None))));
                     }
                     if ui.add(egui::DragValue::new(&mut p).range(1..=100).suffix(" %")).on_hover_text(crate::i18n::t("Brightness")).changed() {
-                        change = Some((Some(k), Some((None, Some(p)))));
+                        change = Some((vec![k], Some((None, Some(p)))));
                     }
                 }
                 let open = self.lamp_ui.open.as_ref().is_some_and(|o| o.1 == lamp.name);
@@ -710,20 +818,20 @@ impl crate::App {
         }
         if lights.len() > 1 {
             ui.horizontal(|ui| {
-                if ui.button(crate::i18n::t("All on")).clicked() {
-                    change = Some((None, Some((None, None))));
-                }
-                if ui.button(crate::i18n::t("All off")).clicked() {
-                    change = Some((None, None));
+                for (what, to) in [("All on", Some((None, None))), ("All off", None)] {
+                    if ui.button(crate::i18n::t(what)).clicked() {
+                        change = Some(((0..lights.len()).collect(), to));
+                    }
                 }
             });
         }
-        // Dragging a number, or in the colour picker, is one undo step.
+        // Dragging a number, in the colour picker or over a display is one undo step.
         let held = ui.input(|i| i.pointer.any_down());
-        if let Some((k, to)) = change {
-            self.ed.set_lamps(sel, |n| k.is_none_or(|k| lights[k].0.name == n), to, !self.lamp_ui.drag);
-        }
+        let step = !self.lamp_ui.drag;
         self.lamp_ui.drag = held && (self.lamp_ui.drag || change.is_some());
+        if let Some((k, to)) = change {
+            self.ed.set_lamps(sel, |n| k.iter().any(|k| lights[*k].0.name == n), to, step);
+        }
         self.own_lamp_form(ui);
     }
 }
@@ -1053,6 +1161,109 @@ mod tests {
         assert!(points.iter().all(|p| p.y < -0.05 && p.y > -0.2 && Vec3::new(p.x, 0.0, p.z).length() < 6.1), "just over the face: {points:?}");
     }
 
+    /// A display's lights as they are drawn in the side panel: seen from outside, the first one at the
+    /// top left.
+    #[test]
+    fn a_display_is_a_map_of_its_lights() {
+        // 4 x 3 lights on a block, named in reading order; `at` puts column and row somewhere.
+        let part = |at: &dyn Fn(f32, f32) -> Vec3| {
+            let mut t = String::from("0 Display\n3 16 -50 -50 -50 50 50 50 50 50 -50\n");
+            for (r, c) in (0..12).map(|k| (k / 4, k % 4)) {
+                let p = at(c as f32 * 10.0 - 15.0, r as f32 * 10.0 - 10.0);
+                let half = Vec3::select(p.abs().cmpgt(Vec3::splat(50.0)), Vec3::ZERO, Vec3::splat(3.0));
+                let (a, b) = (p - half, p + half);
+                t += &format!("0 !BC_LAMP round {} {} {} {} {} {} 255 0 0 30 x{c} y{r}\n", a.x, a.y, a.z, b.x, b.y, b.z);
+            }
+            let mut lib = Library::new(None);
+            lib.put_virtual("display.dat", t.into_bytes());
+            lib.part("display.dat")
+        };
+        type At = fn(f32, f32) -> Vec3;
+        let sides: [(&str, At); 5] = [
+            ("on top, as the micro:bit", |x, y| Vec3::new(x, -50.1, -y)),
+            ("on top, turned round, as the 8x16 matrix", |x, y| Vec3::new(-x, -50.1, y)),
+            ("in front", |x, y| Vec3::new(x, y, -50.1)),
+            ("on the right side", |x, y| Vec3::new(50.1, y, x)),
+            ("below", |x, y| Vec3::new(x, 50.1, y)),
+        ];
+        for (what, at) in sides {
+            let m: Vec<egui::Rect> = map(&part(&at)).unwrap_or_else(|| panic!("{what}: no map")).iter().map(|p| egui::Rect::from_points(p)).collect();
+            for (k, r) in m.iter().enumerate() {
+                let c = r.center() - m[0].center();
+                assert!((c - egui::vec2((k % 4) as f32 * 10.0, (k / 4) as f32 * 10.0)).length() < 0.01, "{what}: light {k} is at {c:?}");
+                assert!((r.size() - egui::vec2(6.0, 6.0)).length() < 0.01, "{what}: {r:?}");
+            }
+        }
+        // Lights that would cover each other, here on two sides of the block, have no map.
+        assert!(map(&part(&|x, y| if y > 5.0 { Vec3::new(x, 50.1, 0.0) } else { Vec3::new(x, -50.1, -y) })).is_none());
+        // A quick stroke jumps over nothing.
+        let m = map(&part(&sides[0].1)).unwrap();
+        let at = |a: usize, b: usize| egui::Rect::from_points(&m[a]).center().lerp(egui::Rect::from_points(&m[b]).center(), 0.5);
+        assert_eq!(stroke(&m, at(4, 4), at(7, 7)), [4, 5, 6, 7]);
+        assert_eq!(stroke(&m, at(9, 9), at(9, 9)), [9]);
+        assert_eq!(stroke(&m, at(0, 5), at(0, 5)), [0usize; 0], "between them");
+    }
+
+    /// With the mouse: a stroke lights what it passes, also when it is quick; one that starts on a light
+    /// that is on already switches off.
+    #[test]
+    fn a_stroke_over_a_display_switches_its_lights() {
+        use egui::{pos2, vec2, Event, PointerButton, Rect};
+        // Ten tall bars side by side, in a panel 200 wide: 1.9 times as big as they are.
+        let map: Vec<Vec<egui::Pos2>> = (0..10).map(|k| k as f32 * 10.0).map(|x| vec![pos2(x, 0.0), pos2(x + 6.0, 0.0), pos2(x + 6.0, 60.0), pos2(x, 60.0)]).collect();
+        let mut lights: Vec<(Lamp, Option<Lit>)> = (0..10).map(|k| (Lamp::read(&format!("all 255 50 40 30 x{k}")).unwrap(), None)).collect();
+        let (mut panel, ctx) = (LampUi::default(), egui::Context::default());
+        // One picture after `mouse` moved over bar `k` and was pressed or let go; which lights are on then?
+        let mut frame = |k: f32, mouse: Option<bool>| {
+            let at = pos2(6.0 + (k * 10.0 + 3.0) * 188.0 / 96.0, 90.0);
+            let button = mouse.map(|pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() });
+            let events = [Event::PointerMoved(at)].into_iter().chain(button).collect();
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 400.0))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| {
+                if let Some((hit, to)) = panel.draw_on(ui, &lights, &map) {
+                    for k in hit {
+                        lights[k].1 = to.map(|(c, p)| Lit { name: lights[k].0.name.clone(), color: c.unwrap(), percent: p.unwrap(), orig: None });
+                    }
+                }
+            });
+            (0..10).filter(|k| lights[*k].1.is_some()).collect::<Vec<usize>>()
+        };
+        assert!(frame(2.0, None).is_empty());
+        assert_eq!(frame(2.0, Some(true)), [2]);
+        assert_eq!(frame(6.0, None), [2, 3, 4, 5, 6]);
+        assert_eq!(frame(6.0, Some(false)), [2, 3, 4, 5, 6]);
+        assert_eq!(frame(8.0, None), [2, 3, 4, 5, 6], "not while no button is held");
+        assert_eq!(frame(4.0, Some(true)), [2, 3, 5, 6]);
+        assert_eq!(frame(9.0, None), [2, 3], "off, also those that were off");
+        frame(9.0, Some(false));
+        assert_eq!(frame(4.0, Some(true)), [2, 3, 4]);
+        assert_eq!(panel.last, "x4");
+    }
+
+    /// As many as the 8x16 matrix has, drawn on, saved and opened again.
+    #[test]
+    fn a_part_can_have_a_hundred_lights() {
+        let dot = |(x, y): (i32, i32)| format!("0 !BC_LAMP round {} -0.1 {} {} -0.1 {} 255 50 40 30 x{x} y{y}\n", x * 6, y * 6, x * 6 + 4, y * 6 + 4);
+        let t: String = (0..128).map(|k| dot((k % 16, k / 16))).collect();
+        let mut ed = editor(&format!("0 M\n1 4 {PLACE} matrix.dat\n1 4 {PLACE} matrix.dat\n"));
+        ed.lib.put_virtual("matrix.dat", format!("0 Matrix\n{t}4 16 0 0 0 96 0 0 96 0 48 0 0 48\n").into_bytes());
+        let heart = |n: &str| ["x3 y1", "x5 y1", "x4 y2"].contains(&n);
+        assert_eq!(ed.set_lamps(&[1, 2], |_| true, Some((None, Some(80))), true), 2);
+        let at = ed.doc.lines.iter().rposition(|l| matches!(l, Line::Part(_))).unwrap();
+        ed.set_lamps(&[at], |n| !heart(n), None, true);
+        let text = String::from_utf8(ed.doc.serialize()).unwrap();
+        assert_eq!(text.lines().filter(|l| l.contains("LAMP")).count(), 131);
+        let doc = Document::parse(text.as_bytes());
+        assert_eq!(doc.serialize(), text.as_bytes());
+        let g = ed.lib.part("matrix.dat");
+        let shows: Vec<usize> = collect_instances(&doc, &doc.submodels()[0]).iter().map(|i| shining(&g, i.glow.as_ref()).patches.len()).collect();
+        assert_eq!(shows, [128 * 14, 3 * 14]);
+        // An assistant gets them in few words.
+        let l = crate::mcp::call(&mut ed, "part_lamp", &serde_json::json!({ "action": "list", "part": "matrix.dat" })).unwrap();
+        let l: serde_json::Value = serde_json::from_str(l[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((l["lights"].as_array().unwrap().len(), l["lights"][1].to_string()), (128, r#"{"center":[8.0,-0.1,2.0],"name":"x1 y0"}"#.to_string()));
+    }
+
     #[test]
     fn a_light_with_a_new_name_keeps_shining() {
         let mut ed = lanterns();
@@ -1073,6 +1284,11 @@ mod tests {
         for (board, lights) in [("哪吒扩展板V1", vec!["Power"]), ("wukong~2", vec!["LED0", "LED1", "LED2", "LED3"]), ("LED-红", vec!["LED"]), ("灯环", (1..=8).map(|k| ["", "LED 1", "LED 2", "LED 3", "LED 4", "LED 5", "LED 6", "LED 7", "LED 8"][k]).collect())] {
             let l = of_file(Vec::new(), "m1.dat", board, part_extras());
             assert_eq!(l.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), lights, "{board}");
+        }
+        // The displays, dot by dot.
+        for (board, n, first, last) in [("microbit", 25, "x0 y0", "x4 y4"), ("7段4位数码管", 32, "Digit 1 A", "Digit 4 dot"), ("行星系列传感器8×16点阵屏", 128, "x0 y0", "x15 y7")] {
+            let l = of_file(Vec::new(), "m1.dat", board, part_extras());
+            assert_eq!((l.len(), l[0].name.as_str(), l[n - 1].name.as_str()), (n, first, last), "{board}");
         }
         if studio_ldraw().is_none_or(|r| !r.join("UnOfficial/parts/19071c01.dat").is_file()) {
             return;

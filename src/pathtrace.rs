@@ -1323,7 +1323,7 @@ pub fn settle_each(lib: &mut Library, insts: &[Instance]) -> Vec<glam::Mat4> {
 }
 
 /// The convex hull of points seen from above (x, z), anticlockwise.
-fn hull_xz(points: &[Vec3]) -> Vec<Vec3> {
+pub fn hull_xz(points: &[Vec3]) -> Vec<Vec3> {
     let mut p: Vec<Vec3> = points.to_vec();
     p.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
     p.dedup_by(|a, b| (a.x - b.x).abs() < 0.01 && (a.z - b.z).abs() < 0.01);

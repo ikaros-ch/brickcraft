@@ -372,6 +372,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Click the spot that should light up  |  Esc: stop", "Κάνε κλικ στο σημείο που θα ανάβει  |  Esc: διακοπή"),
     ("Change this light", "Αλλαγή αυτού του φωτός"),
     ("Brightness", "Φωτεινότητα"),
+    ("Draw with", "Σχεδίαση με"),
     ("Usual colour", "Συνηθισμένο χρώμα"),
     ("Strength", "Ένταση"),
     ("4 is normal; something as small as an LED needs about 30", "Το 4 είναι κανονικό· κάτι μικρό σαν LED θέλει περίπου 30"),

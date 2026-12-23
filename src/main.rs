@@ -2457,6 +2457,10 @@ impl crate::editor::Editor {
                 .copied()
                 .collect();
             for t in conns {
+                // Most points are nowhere near the mouse. Without this, a big plate lags behind it.
+                if !t.kind.axial() && self.to_screen(t.pos).is_none_or(|(p, _)| p.distance(mouse) >= SNAP_RADIUS_PX) {
+                    continue;
+                }
                 // The one nearest to where the part is held.
                 let Some(o) = own.iter().filter(|o| fits(o, &t)).min_by(|a, b| near(a, b)) else { continue };
                 if pins.iter().any(|k| k.holds(&t)) {

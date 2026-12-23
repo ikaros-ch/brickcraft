@@ -118,8 +118,8 @@ impl FlexDef {
         let hint = match text(v, "hint") {
             Some(h) => h,
             None if start.sockets.is_empty() => FlexKind::Cable.hint().to_string(),
-            None if start == last => format!("Click a {} socket (dot), then the one at the other end.", of(&start)),
-            None => format!("Click a {} socket (dot), then a {} socket (dot).", of(&start), of(&last)),
+            None if start == last => format!("Click a {} socket (its mark), then the one at the other end.", of(&start)),
+            None => format!("Click a {} socket (its mark), then a {} socket.", of(&start), of(&last)),
         };
         let greek = v.get("el").and_then(|g| Some((text(g, "name")?, text(g, "hint").unwrap_or_else(|| hint.clone()))));
         Ok(FlexDef {
@@ -280,11 +280,11 @@ impl FlexKind {
             };
         }
         match self {
-            FlexKind::Band => "Click the axle or pulley at one end (a dot), then the one at the other end.",
-            FlexKind::Ev3 => "Click a socket (dot) on the EV3 brick, a motor or a sensor, then the one at the other end.",
-            FlexKind::PoweredUp => "Click the dot on the motor or sensor, then a port (dot) on the hub.",
-            FlexKind::PowerFunctions => "Click the dot on the motor or receiver, then a port (dot) on a battery box, receiver, switch or another plug.",
-            _ => "Click a connector (dot) where it starts, then one where it ends.",
+            FlexKind::Band => "Click the axle or pulley at one end (its mark), then the one at the other end.",
+            FlexKind::Ev3 => "Click a socket (its mark) on the EV3 brick, a motor or a sensor, then the one at the other end.",
+            FlexKind::PoweredUp => "Click the mark on the motor or sensor, then a port on the hub.",
+            FlexKind::PowerFunctions => "Click the mark on the motor or receiver, then a port on a battery box, receiver, switch or another plug.",
+            _ => "Click a mark where it starts, then one where it ends.",
         }
     }
 

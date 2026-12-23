@@ -174,6 +174,8 @@ pub struct Tools {
     pub flex_first: Option<(usize, Conn)>,
     /// The Flexible tool shows every socket, with its name: the window of one's own sockets is open.
     pub all_sockets: bool,
+    /// Where the parts in view connect (`Editor::tool_spots`).
+    pub spots: Option<crate::spots::Seen>,
     pub render_bg: RenderBg,
     pub render_scale: u32,
     pub unstable: Option<HashSet<usize>>,
@@ -220,6 +222,7 @@ impl Default for Tools {
             flex_slack: 0.25,
             flex_first: None,
             all_sockets: false,
+            spots: None,
             render_bg: RenderBg::White,
             render_scale: 2,
             unstable: None,
@@ -584,13 +587,13 @@ impl App {
             Tool::Connect => {
                 ui.horizontal(|ui| {
                     ui.label(match &self.tools.connect_first {
-                        None => "Click a connector (dot) on the part to move.".to_string(),
-                        Some((l, c)) => format!("Picked a {:?} on line {}. Now click a matching connector on another part.", c.kind, l + 1),
+                        None => crate::i18n::t("Click a mark on the part to move.").to_string(),
+                        Some((_, c)) => format!("{}: {}", crate::i18n::t(crate::spots::name(c.kind)), crate::i18n::t("now click where it goes. Only what fits is shown.")),
                     });
                     if self.tools.connect_first.is_some() && ui.button(crate::i18n::t("Cancel")).clicked() {
                         self.tools.connect_first = None;
                     }
-                    ui.label(crate::i18n::t("Dots: yellow stud, blue anti-stud, green pin/axle, purple hole, orange plug or socket."));
+                    ui.label(crate::i18n::t("A filled mark goes into the hollow one of its colour."));
                 });
             }
             Tool::Render => {
@@ -1242,17 +1245,11 @@ impl crate::editor::Editor {
         self.set_hidden(&lines, false);
     }
 
-    /// Connectors of every visible part, in world space, with their line (only the
-    /// ones it fits while running a cable with plugs).
+    /// Connectors of every visible part, in world space, with their line.
     pub fn visible_connectors(&mut self) -> Vec<(usize, Conn)> {
-        let all = self.tools.all_sockets;
-        let cable = Some(self.tools.flex_kind).filter(|k| self.tools.tool == Tool::Flex && (all || k.plugged()));
         let mut out = Vec::new();
         for i in self.visible_instances() {
             for c in world_conns(&mut self.lib, &i) {
-                if cable.is_some_and(|k| !c.kind.mark().is_some_and(|w| all || k.takes(w))) {
-                    continue;
-                }
                 out.push((i.line, c));
                 if out.len() > 6000 {
                     return out;
@@ -1262,31 +1259,16 @@ impl crate::editor::Editor {
         out
     }
 
-    fn connector_at(&mut self, pos: Pos2) -> Option<(usize, Conn)> {
-        self.connectors_at(pos).first().copied()
-    }
-
-    /// The connector dots within reach of `pos`, nearest first.
-    fn connectors_at(&mut self, pos: Pos2) -> Vec<(usize, Conn)> {
-        let mut found: Vec<(f32, usize, Conn)> = Vec::new();
-        for (l, c) in self.visible_connectors() {
-            if let Some((sp, depth)) = self.to_screen(crate::flex::dot(&c)) {
-                let d = sp.distance(pos);
-                if d < 12.0 {
-                    found.push((d + depth * 0.001, l, c));
-                }
-            }
-        }
-        found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        found.into_iter().map(|f| (f.1, f.2)).collect()
-    }
-
     /// Flexible tool click: the first connector, then the second makes the part between them.
     pub fn flex_click(&mut self, pos: Pos2) -> Option<usize> {
-        let Some((line, c)) = self.connector_at(pos) else {
-            self.status = "No connector there; click one of the dots.".into();
+        let Some((line, mut c)) = self.connectors_at(pos).first().copied() else {
+            self.status = "Nothing connects there; click one of the marks.".into();
             return None;
         };
+        // A hose leaves a hole the way the hole opens.
+        if matches!(c.kind, ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip) {
+            c = Conn { axis: -c.axis, lo: -c.hi, hi: -c.lo, ..c };
+        }
         let Some((first_line, a)) = self.tools.flex_first.take() else {
             self.tools.flex_first = Some((line, c));
             return None;
@@ -1316,7 +1298,7 @@ impl crate::editor::Editor {
     /// The part on `line` that has connector `c`: a submodel's parts share its line.
     fn part_with(&mut self, line: usize, c: &Conn) -> Option<Instance> {
         let of: Vec<Instance> = self.instances.iter().filter(|i| i.line == line).cloned().collect();
-        of.into_iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5))
+        of.into_iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && (k.pos.distance(c.pos) < 0.5 || k.kind.axial() && k.covers(c.pos, c.axis))))
     }
 
     /// Which way is up for a plug at connector `c` of the part on `line` (`flex::plug_up`).
@@ -1427,8 +1409,10 @@ impl crate::editor::Editor {
 
     /// Connect tool click. Returns true when two parts were joined.
     pub fn connect_click(&mut self, pos: Pos2) -> bool {
-        let Some((line, c)) = self.connector_at(pos) else {
-            self.status = "No connector there; click one of the dots.".into();
+        let near = self.connectors_at(pos);
+        let Some(&(line, c)) = near.first() else {
+            let picked = self.tools.connect_first.is_some();
+            self.status = if picked { "Nothing there fits; click one of the marks." } else { "Nothing connects there; click one of the marks." }.into();
             return false;
         };
         let Some((first_line, a)) = self.tools.connect_first else {
@@ -1440,22 +1424,21 @@ impl crate::editor::Editor {
             return false;
         }
         self.tools.connect_first = None;
-        // Another part's dot may lie over the wanted one: then the next nearest that does go on.
-        let joined = self.join_connectors((first_line, a), (line, c))
-            || self.connectors_at(pos).into_iter().any(|next| next.0 != first_line && self.join_connectors((first_line, a), next));
+        // Another part's mark may lie over the wanted one: then the next nearest that does go on.
+        let joined = near.into_iter().any(|next| next.0 != first_line && self.join_connectors((first_line, a), next));
         if !joined {
-            self.status = format!("A {:?} doesn't fit a {:?}: pick a stud and an anti-stud, or a pin/axle and a hole.", a.kind, c.kind);
-            return false;
+            self.status = format!("This {} doesn't go into that {} from there.", crate::spots::name(a.kind).to_lowercase(), crate::spots::name(c.kind).to_lowercase());
         }
-        true
+        joined
     }
 
     /// Move part `line` so its connector `a` sits on connector `b` of the part on `onto`, turned to
     /// match. False when the two don't go together.
     pub fn join_connectors(&mut self, (line, a): (usize, Conn), (onto, b): (usize, Conn)) -> bool {
         let (Some(i), Some(on)) = (self.part_with(line, &a), self.part_with(onto, &b)) else { return false };
-        // A pin's tip and a hole's mouth are listed as studs too: those two mean the pin and the hole.
-        let mut meant = |i: &Instance, c: Conn| world_conns(&mut self.lib, i).into_iter().filter(|k| k.holds(&c)).chain([c]).collect::<Vec<_>>();
+        // A pin's tip and a hole's mouth are listed as studs too: those two mean the pin and the hole,
+        // and a stud that goes into a hole takes the mouth's.
+        let mut meant = |i: &Instance, c: Conn| world_conns(&mut self.lib, i).into_iter().filter(|k| k.holds(&c) || c.holds(k) && k.pos.distance(c.pos) < 3.0).chain([c]).collect::<Vec<_>>();
         let (xs, ys) = (meant(&i, a), meant(&on, b));
         let Some((x, y)) = xs.iter().find_map(|x| ys.iter().find(|y| x.kind.mates(y.kind)).map(|y| (*x, *y))) else { return false };
         let t = if x.kind.axial() {
@@ -1468,13 +1451,13 @@ impl crate::editor::Editor {
                 None => return false,
             }
         } else {
-            let turn = if a.kind.keyed() {
-                let (ua, ub) = (self.up_at(line, &a), self.up_at(onto, &b));
-                crate::flex::plug_turn(&a, ua, &b, ub)
+            let turn = if x.kind.keyed() {
+                let (ux, uy) = (self.up_at(line, &x), self.up_at(onto, &y));
+                crate::flex::plug_turn(&x, ux, &y, uy)
             } else {
-                Quat::from_rotation_arc(a.axis.normalize(), -b.axis.normalize())
+                Quat::from_rotation_arc(x.axis.normalize(), -y.axis.normalize())
             };
-            Mat4::from_translation(b.pos) * Mat4::from_quat(turn) * Mat4::from_translation(-a.pos)
+            Mat4::from_translation(y.pos) * Mat4::from_quat(turn) * Mat4::from_translation(-x.pos)
         };
         self.push_undo();
         if let Some(p) = self.doc.part_mut(line) {
@@ -2387,6 +2370,41 @@ mod tests {
         }
     }
 
+    /// Connect: a pin goes in at the end of the hole that was clicked, and so does a stud. Once the first
+    /// is picked only what it goes with is shown.
+    #[test]
+    fn connect_uses_the_end_that_was_clicked() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let side = "4 16 -9 -9 0 -9 9 0 -9 9 20 -9 -9 20\n4 16 9 -9 0 9 9 0 9 9 20 9 -9 20\n";
+        let mouths = "0 !BC_CONN PinHole 0 0 0 0 0 1 0 20\n0 !BC_CONN AntiStud 0 0 0 0 0 -1\n0 !BC_CONN AntiStud 0 0 20 0 0 1\n";
+        ed.lib.put_virtual("holed.dat", format!("0 holed\n{side}{mouths}").into_bytes());
+        ed.lib.put_virtual("peg.dat", b"0 peg\n4 16 -2 -2 0 2 -2 0 2 2 0 -2 2 0\n0 !BC_CONN Pin 0 0 0 0 0 1 0 20\n0 !BC_CONN Pin 0 0 0 0 0 -1 0 20\n".to_vec());
+        ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
+        for (part, kind, end) in [("peg.dat", ConnKind::Pin, 0.0), ("peg.dat", ConnKind::Pin, 20.0), ("knob.dat", ConnKind::Stud, 0.0), ("knob.dat", ConnKind::Stud, 20.0)] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            let hole = ed.add_part("holed.dat", Mat4::IDENTITY, 15);
+            let line = ed.add_part(part, Mat4::from_translation(Vec3::X * 90.0), 15);
+            ed.tools.tool = Tool::Connect;
+            // Seen from the side the hole's end is on.
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::X * 40.0, if end > 0.0 { 0.3 } else { std::f32::consts::PI - 0.3 }, 0.3);
+            let mark = |ed: &mut crate::editor::Editor, line: usize, near: Vec3| {
+                let all = ed.tool_spots();
+                let s = all.iter().filter(|s| s.0.line == line).min_by(|a, b| a.0.at.distance(near).total_cmp(&b.0.at.distance(near))).unwrap().0;
+                (ed.to_screen(s.at).unwrap().0, s.conn.kind)
+            };
+            let (from, got) = mark(&mut ed, line, Vec3::new(90.0, 0.0, 20.0 - end));
+            assert_eq!(got, kind);
+            ed.connect_click(from);
+            let onto = mark(&mut ed, hole, Vec3::Z * end).0;
+            assert!(ed.tool_spots().iter().all(|s| s.0.line == line || s.0.conn.kind == ConnKind::PinHole), "only the hole is left to click");
+            assert!(ed.connect_click(onto), "{part} at {end}: {}", ed.status);
+            // It stands out of the end that was clicked.
+            let m = ed.doc.part(line).unwrap().m;
+            let out = m.transform_vector3(if kind == ConnKind::Stud { Vec3::Y } else { Vec3::ZERO }) + if kind == ConnKind::Pin { m.w_axis.truncate() - Vec3::Z * 10.0 } else { Vec3::ZERO };
+            assert!(out.z * (end - 10.0) > 0.0 && (m.w_axis.truncate() - Vec3::Z * end).length() < 0.1, "{part} at {end}: {m}");
+        }
+    }
+
     /// Connect: a dot of another part that doesn't go with the first pick may lie just over the one
     /// you mean.
     #[test]
@@ -2400,10 +2418,11 @@ mod tests {
         ed.add_part("peg.dat", Mat4::IDENTITY, 15);
         ed.add_part("other.dat", Mat4::from_translation(Vec3::X * 2.0), 15);
         (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::X * 40.0, std::f32::consts::PI, 0.4);
+        // Its mark on the side of the pin's tip.
         let dot_of = |ed: &mut crate::editor::Editor, name: &str| {
-            let i = ed.instances.iter().find(|i| i.name == name).cloned().unwrap();
-            let c = world_conns(&mut ed.lib, &i)[0];
-            ed.to_screen(crate::flex::dot(&c)).unwrap().0
+            let line = ed.instances.iter().find(|i| i.name == name).unwrap().line;
+            let s = ed.tool_spots().into_iter().find(|s| s.0.line == line && s.0.at.z < -10.0).unwrap().0;
+            ed.to_screen(s.at).unwrap().0
         };
         let (first, pin, over) = (dot_of(&mut ed, "holed.dat"), dot_of(&mut ed, "peg.dat"), dot_of(&mut ed, "other.dat"));
         assert!(pin.distance(over) > 1.0 && pin.distance(over) < 12.0, "{pin:?} {over:?}");

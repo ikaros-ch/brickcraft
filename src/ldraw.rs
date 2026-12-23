@@ -771,6 +771,13 @@ impl Conn {
         overlap > 0.1 || point && overlap > -0.5
     }
 
+    /// Whether this pin, axle or hole runs along `d` and has `p` within its length.
+    pub fn covers(&self, p: Vec3, d: Vec3) -> bool {
+        let off = p - self.pos;
+        let at = off.dot(self.axis);
+        self.axis.dot(d).abs() > AXIAL_PARALLEL && (off - self.axis * at).length() < AXIAL_SIDE_TOLERANCE && at > self.lo - 0.5 && at < self.hi + 0.5
+    }
+
     /// A pin's tip is listed as a stud too, and a pin hole's mouth as an anti-stud: whether `stud`
     /// is that point of this pin or hole (whose last 2 LDU, a rim, may not be listed).
     pub fn holds(&self, stud: &Conn) -> bool {
@@ -1108,9 +1115,19 @@ pub struct PartGeom {
     pub no_collision: bool,
     /// Its spots that can light up.
     pub lamps: Vec<PartLamp>,
+    /// Where it connects, as the Connect tool shows it (worked out when first asked for).
+    pub spots: std::sync::OnceLock<Vec<crate::spots::Spot>>,
 }
 
 impl PartGeom {
+    /// Whether a ray meets any of its faces.
+    pub fn meets(&self, o: Vec3, d: Vec3) -> bool {
+        let b = self.bbox();
+        let (near, far) = ((b.min - o) / d, (b.max - o) / d);
+        let (from, to) = (near.min(far).max_element().max(0.0), near.max(far).min_element());
+        from <= to && self.tris.iter().any(|(t, _)| ray_tri(o, d, t).is_some_and(|s| s > 0.0))
+    }
+
     /// The nearest face a ray meets: how many times `d` it is away, and its number.
     pub fn face_at(&self, o: Vec3, d: Vec3) -> Option<(f32, u32)> {
         let mut best: Option<(f32, u32)> = None;
@@ -1791,7 +1808,7 @@ pub fn world_conns(lib: &mut Library, inst: &Instance) -> Vec<Conn> {
     placed(&lib.part(&inst.name).conns, &inst.m)
 }
 
-fn placed(conns: &[Conn], m: &Mat4) -> Vec<Conn> {
+pub fn placed(conns: &[Conn], m: &Mat4) -> Vec<Conn> {
     conns.iter().map(|c| Conn { pos: m.transform_point3(c.pos), axis: m.transform_vector3(c.axis).normalize_or_zero(), ..*c }).collect()
 }
 
@@ -1822,9 +1839,14 @@ pub fn whole(conns: &[Conn], c: &Conn) -> Conn {
 /// The way into hole `h` of part `i` and how deep it is, when it has only one: towards the end that a
 /// wall of the part closes (in the library's parts within 3 LDU of the hole's end, or not for 4).
 fn way_in(lib: &mut Library, i: &Instance, h: &Conn) -> Option<(Vec3, f32)> {
-    let g = lib.part(&i.name);
     let back = i.m.inverse();
-    let (pos, axis) = (back.transform_point3(h.pos), back.transform_vector3(h.axis).normalize_or_zero());
+    let own = Conn { pos: back.transform_point3(h.pos), axis: back.transform_vector3(h.axis).normalize_or_zero(), ..*h };
+    closed_end(&lib.part(&i.name), &own).map(|(into, deep)| (i.m.transform_vector3(into).normalize_or_zero(), deep))
+}
+
+/// `way_in` for a hole of part `g` in the part's own frame.
+pub fn closed_end(g: &PartGeom, h: &Conn) -> Option<(Vec3, f32)> {
+    let (pos, axis) = (h.pos, h.axis);
     let (u, v) = axis.any_orthonormal_pair();
     // Seen from the hole, the part's faces that its line may meet.
     let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - pos)).filter(|t| t.iter().any(|p| p.dot(u) < 0.5) && t.iter().any(|p| p.dot(u) > -0.5)).collect();

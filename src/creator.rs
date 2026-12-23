@@ -1978,25 +1978,16 @@ impl App {
         }
         // Connectivity mode: every connection point the geometry gives.
         if self.creator.mode == PdMode::Conn {
-            let cols = [Color32::from_rgb(250, 200, 20), Color32::from_rgb(60, 150, 255), Color32::from_rgb(70, 210, 90), Color32::from_rgb(190, 90, 230)];
+            let mut kinds = Vec::new();
             for i in 0..self.creator.elems.len() {
                 for c in self.cr_conns(i) {
-                    if let Some(s) = self.cr_to_screen(c.pos) {
-                        let k = match c.kind {
-                            ConnKind::Stud => 0,
-                            ConnKind::AntiStud => 1,
-                            ConnKind::Pin | ConnKind::Axle | ConnKind::Bar => 2,
-                            ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Hinge | ConnKind::Clip | ConnKind::Joint(..) => 3,
-                        };
-                        painter.circle_filled(s, 4.0, cols[k]);
-                    }
+                    let eye = self.creator.cam.eye() - c.pos;
+                    let look = crate::spots::Look { grow: 1.0, faint: false };
+                    crate::spots::draw(&painter, c.kind, (c.pos, c.axis, eye), look, &|p| self.cr_to_screen(p));
+                    kinds.push(c.kind);
                 }
             }
-            for (k, l) in ["Stud", "Anti-stud", "Pin / axle", "Pin / axle hole"].iter().enumerate() {
-                let at = rect.right_top() + EVec2::new(-150.0, 14.0 + 18.0 * k as f32);
-                painter.circle_filled(at, 5.0, cols[k]);
-                painter.text(at + EVec2::new(12.0, 0.0), egui::Align2::LEFT_CENTER, *l, egui::FontId::proportional(13.0), text);
-            }
+            crate::spots::legend(&painter, rect.right_top() + EVec2::new(-190.0, 12.0), kinds.into_iter(), self.dark);
         }
         let hint = match self.creator.tool {
             Tool::Select => "Click to select  |  drag to move  |  white squares resize  |  drag on empty space: box select  |  Del delete",

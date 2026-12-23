@@ -39,6 +39,7 @@ mod roundtrip;
 mod sculpt;
 mod selftest;
 mod splitmerge;
+mod spots;
 mod splittable;
 mod steplist;
 mod studiopal;
@@ -735,25 +736,8 @@ impl App {
                 painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
             }
             if matches!(self.tools.tool, tools::Tool::Connect | tools::Tool::Flex) {
-                let first = if self.tools.tool == tools::Tool::Flex { self.tools.flex_first.map(|f| f.1.pos) } else { self.tools.connect_first.map(|f| f.1.pos) };
-                for (_, c) in self.visible_connectors() {
-                    if let Some((sp, _)) = self.to_screen(flex::dot(&c)) {
-                        let col = match c.kind {
-                            ConnKind::Stud => Color32::from_rgb(250, 200, 20),
-                            ConnKind::AntiStud => Color32::from_rgb(60, 150, 255),
-                            ConnKind::Pin | ConnKind::Axle | ConnKind::Bar => Color32::from_rgb(70, 210, 90),
-                            ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip => Color32::from_rgb(190, 90, 230),
-                            ConnKind::Hinge | ConnKind::Joint(..) => Color32::from_rgb(240, 120, 40),
-                        };
-                        painter.circle_filled(sp, 3.5, col);
-                        if let Some(name) = c.kind.mark().filter(|_| self.tools.all_sockets) {
-                            painter.text(sp + EVec2::new(6.0, -4.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(12.0), ui.visuals().strong_text_color());
-                        }
-                        if first.is_some_and(|f| f.distance(c.pos) < 0.01) {
-                            painter.circle_stroke(sp, 8.0, egui::Stroke::new(2.0, Color32::WHITE));
-                        }
-                    }
-                }
+                let dark = self.dark;
+                self.draw_spots(&painter, rect, hover, dark);
             }
         }
     }

@@ -50,6 +50,11 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 5.4.1 (not released yet)
+
+- **Pins and axles stop where they should:** a pin goes in up to its collar, and pins and axles stop at the closed end of a hole. Before, they went through the back wall of the holes in the WeDo 2.0 hub and motor, and on ordinary beams many pins sat too deep or not deep enough. This holds for dragging, the Connect tool and AI assistants. Pins in the models you already have stay where they are: take one out and put it in again to correct it. In 18948, 10152 and 99386 an axle still doesn't stop where it should.
+- **Parts find the snap point that fits:** when the nearest one can't take the part the way you hold it, the next nearest counts. Before, the part fell to the floor there, sometimes inside another part.
+
 ## What's new in 5.4.0
 
 - **Lights that switch one by one:** the LED of a hub or board lights up on its own now, not only the whole part. Select a part: *Lights* in the side panel lists the ones it has. Tick one, then choose its colour and brightness. They show in the building view and in pictures, and in a photo render they light up what is around them. Parts that have them: the WeDo 2.0, SPIKE and Boost hubs, the EV3 brick, the Power Functions lights, the light bricks, and the colour, light and distance sensors.

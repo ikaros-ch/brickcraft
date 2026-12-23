@@ -661,10 +661,9 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             }
             let ca = *part_conns(ed, l)?.get(f).ok_or("no such connector on the part (see list_connectors)")?;
             let cb = *part_conns(ed, o)?.get(t).ok_or("no such connector on the other part")?;
-            if !ca.kind.mates(cb.kind) {
+            if !ed.join_connectors((l, ca), (o, cb)) {
                 return Err(format!("a {:?} doesn't fit a {:?}", ca.kind, cb.kind));
             }
-            ed.join_connectors((l, ca), (o, cb));
             let loose = ed.warnings.iter().any(|w| w.lines.contains(&l) && w.kind != "Collision");
             let mut out = json!({ "joined": true, "connected": !loose });
             if loose {
@@ -2236,6 +2235,32 @@ mod tests {
         let hub = ("19071c01.dat".to_string(), "Electric Power Functions 2.0 Hub with Battery Box".to_string(), "Electric".to_string());
         assert!(crate::catalogue_match(&hub, "wedo hub") && crate::catalogue_match(&hub, "45301"));
         assert!(crate::catalogue_match(&("mb.dat".into(), "BBC micro:bit".into(), "Custom".into()), "microbit"));
+    }
+
+    /// A pin's tip is listed as a stud too, and means the pin there. "joined" is only said when the two
+    /// went together.
+    #[test]
+    fn connect_takes_a_pin_by_its_tip_and_says_what_does_not_fit() {
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("peg.dat", b"0 peg\n4 16 0 -5 0 20 -5 0 20 5 0 0 5 0\n0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n0 !BC_CONN Stud 16 0 0 1 0 0\n".to_vec());
+        ed.lib.put_virtual("beam.dat", b"0 beam\n4 16 0 -9 -9 20 -9 -9 20 9 -9 0 9 -9\n0 !BC_CONN PinHole 0 0 0 1 0 0 0 20\n0 !BC_CONN Stud 10 -9 0 0 -1 0\n".to_vec());
+        let beam = ed.add_part("beam.dat", Mat4::IDENTITY, 15);
+        let away = Mat4::from_translation(Vec3::new(100.0, 0.0, 40.0));
+        let peg = ed.add_part("peg.dat", away, 15);
+        let mut join = |from: usize, to: usize| {
+            ed.doc.part_mut(peg).unwrap().m = away;
+            ed.changed();
+            let said = call(&mut ed, "connect", &json!({ "index": peg, "from": from, "onto": beam, "to": to }));
+            (said, ed.doc.part(peg).unwrap().m)
+        };
+        let (by_pin, in_hole) = join(0, 0);
+        assert!(by_pin.is_ok_and(|v| v[0]["text"].as_str().unwrap().contains("\"connected\": true")) && in_hole != away, "{in_hole}");
+        let (by_tip, m) = join(1, 0);
+        assert!(by_tip.is_ok() && m.abs_diff_eq(in_hole, 0.01), "{by_tip:?} {m}");
+        for (from, what) in [(0, "a Pin doesn't fit a Stud"), (1, "a Stud doesn't fit a Stud")] {
+            let (said, m) = join(from, 1);
+            assert!(said.as_ref().is_err_and(|e| e == what) && m == away, "{said:?} {m}");
+        }
     }
 
     /// The in-window HTTP transport really speaks MCP: initialize and tools/list over TCP, on

@@ -50,7 +50,7 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in 5.4.0 (not released yet)
+## What's new in 5.4.0
 
 - **Lights that switch one by one:** the LED of a hub or board lights up on its own now, not only the whole part. Select a part: *Lights* in the side panel lists the ones it has. Tick one, then choose its colour and brightness. They show in the building view and in pictures, and in a photo render they light up what is around them. Parts that have them: the WeDo 2.0, SPIKE and Boost hubs, the EV3 brick, the Power Functions lights, the light bricks, and the colour, light and distance sensors.
 - **Your own lights on any part:** press *Add a light to a part…* in the side panel and click the spot that should light up. Every copy of that part then has the light, in every model. For parts you design yourself, the Brick Creator has a *Light spot* tool. AI assistants have the tools `part_lamp`, `set_light` and `creator_add_lamp` ([docs/bundles.md](docs/bundles.md#your-own-lights-without-a-bundle)).

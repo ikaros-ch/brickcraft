@@ -34,18 +34,19 @@ const NEAR_MOUSE: f32 = 90.0;
 /// The places of one part, in its own frame.
 pub fn of_part(g: &PartGeom) -> Vec<Spot> {
     let mut out: Vec<Spot> = Vec::new();
-    // A hole listed in pieces gives the same ends again for each.
+    // A hole listed in pieces gives the same ends again for each, and a slot (32009) is a row of holes that
+    // lie half over each other.
     let mut add = |conn: Conn, at: Vec3, way: Vec3| {
-        if !out.iter().any(|s| s.conn.kind == conn.kind && s.at.distance(at) < 0.6 && s.out.dot(way) >= 0.0) {
+        let apart = if conn.kind == ConnKind::PinHole { 8.0 } else { 0.6 };
+        if !out.iter().any(|s| s.conn.kind == conn.kind && s.at.distance(at) < apart && s.out.distance(way) < 1.0) {
             out.push(Spot { line: 0, part: 0, conn, at, out: way, used: false });
         }
     };
     let body = g.body();
     for c in &g.conns {
         if !c.kind.axial() {
-            // A pin's tip is listed as a stud too, and a hole's mouth as an anti-stud: an axle hole's as
-            // well, though no stud goes in there.
-            if !g.conns.iter().any(|k| k.holds(c) || k.kind == ConnKind::AxleHole && c.kind == ConnKind::AntiStud && k.covers(c.pos, c.axis)) {
+            // A pin's tip is listed as a stud too, and a hole's mouth as an anti-stud.
+            if !g.conns.iter().any(|k| k.holds(c)) {
                 let top = if c.kind == ConnKind::Stud { c.axis * 4.0 } else { Vec3::ZERO };
                 add(*c, crate::flex::dot(c) + top, c.axis);
             }

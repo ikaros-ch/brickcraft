@@ -2464,11 +2464,15 @@ impl crate::editor::Editor {
         // Studs and anti-studs on a face turned away from you (a plate's underside seen from
         // above) lose to the ones you can see, so a part goes on top unless you look from below.
         let (ro, rd) = self.ray_at(mouse);
-        // Which of its connectors go on `t`: a stud faces it, a pin, axle or hole is up to ~45° off.
+        // Which of its connectors go on `t`: a pin, axle or hole is up to ~45° off, a hinge's two sides
+        // are in line, and a stud points into the opening of the anti-stud.
         let fits = |o: &Conn, t: &Conn| {
-            let d = o.axis.dot(t.axis).abs();
-            o.kind.mates(t.kind) && (o.kind.keyed() || o.kind.ball() || if o.kind.axial() { d >= SHAFT_TURN_COS } else { d > 0.9 })
+            let d = o.axis.dot(t.axis);
+            o.kind.mates(t.kind)
+                && (o.kind.keyed() || o.kind.ball() || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
         };
+        // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.
+        let tips: Vec<bool> = own.iter().map(|(o, k)| own.iter().any(|(p, j)| j == k && p.kind == ConnKind::Pin && p.holds(o))).collect();
         for i in candidates {
             if exclude.contains(&i.line) || !self.visible(&i) {
                 continue;
@@ -2493,7 +2497,8 @@ impl crate::editor::Editor {
                     }
                 }
                 // The one nearest to where the part is held.
-                let Some((_, &(o, k))) = own.iter().enumerate().find(|(n, w)| fits(&w.0, &t) && free(*n)) else { continue };
+                let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
+                let Some((_, &(o, k))) = own.iter().enumerate().find(|(n, w)| fits(&w.0, &t) && !(hidden && tips[*n]) && free(*n)) else { continue };
                 let pins = pins.get_or_insert_with(|| {
                     let takes = |k: &&Conn| own.iter().any(|(o, _)| matches!((o.kind, k.kind), (ConnKind::Pin, ConnKind::PinHole) | (ConnKind::PinHole, ConnKind::Pin)) && fits(o, k));
                     conns.iter().filter(|k| matches!(k.kind, ConnKind::Pin | ConnKind::PinHole)).filter(takes).copied().collect()
@@ -2517,7 +2522,6 @@ impl crate::editor::Editor {
                     } else {
                         px
                     };
-                    let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
                     let score = off + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
                     if best.as_ref().is_none_or(|b| score < b.0) {
                         best = Some((score, o, k, t, flex::plug_up(&i.m, &t), i.clone()));

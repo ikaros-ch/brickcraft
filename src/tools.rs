@@ -2322,6 +2322,26 @@ mod tests {
         }
     }
 
+    /// An upright pin went through the top of a brick: its tip is listed as a stud, and took the anti-stud
+    /// below from the closed side. From below it does go in (in a WeDo car one holds a slope).
+    #[test]
+    fn a_stud_or_a_pins_tip_goes_in_only_where_an_anti_stud_opens() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let top = "4 16 -10 -24 -10 10 -24 -10 10 -24 10 -10 -24 10\n4 16 -10 -24 -10 10 -24 -10 10 0 -10 -10 0 -10\n";
+        ed.lib.put_virtual("box.dat", format!("0 box\n{top}0 !BC_CONN AntiStud 0 0 0 0 1 0\n").into_bytes());
+        let ends = "0 !BC_CONN Pin 0 0 0 0 1 0 0 20\n0 !BC_CONN Pin 0 0 0 0 -1 0 0 20\n0 !BC_CONN Stud 0 20 0 0 1 0\n0 !BC_CONN Stud 0 -20 0 0 -1 0\n";
+        ed.lib.put_virtual("peg.dat", format!("0 peg\n4 16 -6 -20 0 6 -20 0 6 20 0 -6 20 0\n{ends}").into_bytes());
+        // Its stud points down, so it could only come through the box's top.
+        ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -6 0 -6 6 0 -6 6 0 6 -6 0 6\n0 !BC_CONN Stud 0 0 0 0 1 0\n".to_vec());
+        ed.add_part("box.dat", Mat4::from_translation(Vec3::Y * -60.0), 15);
+        for (part, above, want) in [("peg.dat", true, None), ("peg.dat", false, Some(-40.0)), ("knob.dat", true, None), ("knob.dat", false, None)] {
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::Y * -60.0, 0.4, if above { 0.6 } else { -0.6 });
+            let at = ed.to_screen(Vec3::Y * -60.0).unwrap().0;
+            let got = ed.snap(part, Mat4::IDENTITY, at, None, &[]).map(|m| m.w_axis.truncate()).filter(|p| p.x.abs() < 0.1 && p.z.abs() < 0.1 && p.y < -30.0).map(|p| p.y);
+            assert_eq!(got, want, "{part} seen from {}", if above { "above" } else { "below" });
+        }
+    }
+
     /// A ball turns any way in its socket, so it snaps however it is held. A hinge's two sides
     /// still have to face each other.
     #[test]

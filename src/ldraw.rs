@@ -1467,6 +1467,10 @@ impl Library {
                 }
             }
         }
+        // Studio lists the mouths of an axle hole as anti-studs too (32271's ends). No stud goes in there,
+        // but a pin's tip, which it lists as a stud, would.
+        let crosses: Vec<Conn> = g.conns.iter().filter(|c| c.kind == ConnKind::AxleHole).copied().collect();
+        g.conns.retain(|c| c.kind != ConnKind::AntiStud || !crosses.iter().any(|h| h.covers(c.pos - c.axis * 2.0, c.axis)));
         // No pin goes into a peg or a stud, but a bar does if it is hollow (11203, the pin 32556b).
         for bore in pegs.iter().filter(|c| c.kind == ConnKind::Bar) {
             if !g.conns.iter().any(|c| c.joins_axially(bore)) {
@@ -1543,6 +1547,8 @@ impl Library {
                     let desc = sub.as_ref().map(|s| description_of(s)).unwrap_or_default();
                     // The outermost connection primitive decides; the pieces it is built from don't.
                     let kind = if in_conn { None } else { classify_primitive(&norm_name(&name), &desc) };
+                    // An axle turned inside out is a hole of that shape.
+                    let kind = if kind == Some(ConnKind::Axle) && inside == Some(true) { Some(ConnKind::AxleHole) } else { kind };
                     let named = kind.is_some();
                     // Some parts (e.g. Technic plates) draw their holes as plain cylinders of
                     // Technic-hole size; read those as pin holes. One seen from outside is a peg,
@@ -1850,12 +1856,18 @@ pub fn closed_end(g: &PartGeom, h: &Conn) -> Option<(Vec3, f32)> {
     let (u, v) = axis.any_orthonormal_pair();
     // Seen from the hole, the part's faces that its line may meet.
     let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - pos)).filter(|t| t.iter().any(|p| p.dot(u) < 0.5) && t.iter().any(|p| p.dot(u) > -0.5)).collect();
-    let wall = |out: Vec3, end: f32| {
-        // Lines round the middle, where a part's shape often has a seam.
-        let from = [(0.37, 0.21), (-0.41, 0.33), (0.29, -0.47)].map(|(x, y)| out * (end - 1.0) + u * x + v * y);
-        let far = from.iter().flat_map(|o| faces.iter().filter_map(|t| ray_tri(*o, out, t))).fold(f32::MAX, f32::min) - 1.0;
-        Some(far).filter(|f| *f < 3.5)
+    // How far from `o` along `d` the first of them is, by lines round the middle, where a part's shape
+    // often has a seam.
+    let first = |o: Vec3, d: Vec3| {
+        let from = [(0.37, 0.21), (-0.41, 0.33), (0.29, -0.47)].map(|(x, y)| o + u * x + v * y);
+        from.iter().flat_map(|o| faces.iter().filter_map(|t| ray_tri(*o, d, t))).fold(f32::MAX, f32::min)
     };
+    // A wall inside it, short of the end that is listed: it is as deep as it is open from its mouth.
+    let (a, b) = (first(axis * (h.lo - 1.0), axis) - 1.0, first(axis * (h.hi + 1.0), -axis) - 1.0);
+    if a.max(b) < h.hi - h.lo - 1.0 && (a - b).abs() > 1.0 {
+        return Some((if a > b { axis } else { -axis }, a.max(b)));
+    }
+    let wall = |out: Vec3, end: f32| Some(first(out * (end - 1.0), out) - 1.0).filter(|f| *f < 3.5);
     let (into, past) = match (wall(-axis, -h.lo), wall(axis, h.hi)) {
         (None, Some(past)) => (h.axis, past),
         (Some(past), None) => (-h.axis, past),
@@ -3041,6 +3053,48 @@ mod tests {
             lib.put_virtual("tstud.dat", format!("0 Test Stud\n0 BFC CERTIFY CCW\n{peg}{more}").into_bytes());
             let g = lib.part("tstud.dat");
             assert_eq!(g.conns.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![ConnKind::Clip; holes], "{what}: {:?}", g.conns);
+        }
+    }
+
+    /// An axle hole may be drawn as an axle turned inside out (10152, 99386).
+    #[test]
+    fn an_axle_seen_from_inside_is_an_axle_hole() {
+        let mut lib = Library::new(None);
+        lib.put_virtual("axle.dat", b"0 Technic Axle Section\n0 BFC CERTIFY CCW\n4 16 1 0 0 1 1 0 -1 1 0 -1 0 0\n".to_vec());
+        for (what, flip, kind) in [("an axle", "", ConnKind::Axle), ("an axle's hole", "0 BFC INVERTNEXT\n", ConnKind::AxleHole)] {
+            lib.put_virtual("hub.dat", format!("0 Test Hub\n0 BFC CERTIFY CCW\n{flip}1 16 0 0 0 1 0 0 0 20 0 0 0 1 axle.dat\n").into_bytes());
+            assert_eq!(lib.part("hub.dat").conns.iter().map(|c| (c.kind, c.hi - c.lo)).collect::<Vec<_>>(), [(kind, 20.0)], "{what}");
+        }
+    }
+
+    /// The hole of the axle joiner 18948 is listed 27.5 deep, past the wall that closes it at 19.5.
+    #[test]
+    fn a_wall_inside_a_listed_hole_ends_it() {
+        let mut lib = Library::new(None);
+        let wall = |z: f32| format!("4 16 -9 -9 {z} 9 -9 {z} 9 9 {z} -9 9 {z}\n");
+        for (what, walls, want) in [
+            ("a wall before the listed end", wall(19.5) + &wall(39.5), Some(19.5)),
+            ("a wall at the end", wall(27.5), Some(27.5)),
+            ("a hole right through", String::new(), None),
+            ("a wall in the middle of a hole open at both ends", wall(13.75), None),
+        ] {
+            lib.put_virtual("a.dat", format!("0 a\n3 16 8 8 10 9 8 10 9 9 10\n{walls}").into_bytes());
+            let hole = Conn { kind: ConnKind::AxleHole, pos: Vec3::ZERO, axis: Vec3::Z, lo: 0.0, hi: 27.5 };
+            let deep = closed_end(&lib.part("a.dat"), &hole);
+            assert_eq!(deep.map(|d| (d.0.z, d.1)), want.map(|d| (1.0, d)), "{what}");
+        }
+    }
+
+    /// Studio lists the mouths of an axle hole as anti-studs too (32271's ends), and a pin's tip as a stud:
+    /// so a pin stayed in the axle hole. The opening under a brick is still one.
+    #[test]
+    fn an_axle_holes_mouth_is_no_anti_stud() {
+        let mut lib = Library::new(None);
+        let mouths = "0 !BC_CONN AntiStud 0 10 0 0 1 0\n0 !BC_CONN AntiStud 0 -10 0 0 -1 0\n0 !BC_CONN AntiStud 20 10 0 0 1 0\n";
+        for (hole, left) in [("AxleHole", vec![20.0]), ("PinHole", vec![0.0, 0.0, 20.0])] {
+            lib.put_virtual("a.dat", format!("0 a\n0 !BC_CONN {hole} 0 -10 0 0 1 0 0 20\n{mouths}").into_bytes());
+            let anti: Vec<f32> = lib.part("a.dat").conns.iter().filter(|c| c.kind == ConnKind::AntiStud).map(|c| c.pos.x).collect();
+            assert_eq!(anti, left, "{hole}");
         }
     }
 

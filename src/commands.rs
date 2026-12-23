@@ -802,7 +802,7 @@ impl App {
 
     /// Turns seams between bricks on or off (remembered), and redraws.
     pub fn set_seams(&mut self, on: bool) {
-        crate::render::SEAMS.store(on, std::sync::atomic::Ordering::Relaxed);
+        crate::render::set_seams(on);
         let mut s = load_settings();
         s["seams"] = serde_json::json!(on);
         save_settings(&s);
@@ -1671,7 +1671,7 @@ impl crate::editor::Editor {
             }
             "bc:Seams" => {
                 let on = !crate::render::seams_on();
-                crate::render::SEAMS.store(on, std::sync::atomic::Ordering::Relaxed);
+                crate::render::set_seams(on);
                 let mut s = crate::load_settings();
                 s["seams"] = serde_json::json!(on);
                 crate::save_settings(&s);

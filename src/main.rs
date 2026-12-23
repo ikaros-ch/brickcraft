@@ -276,6 +276,10 @@ fn settings_path() -> Option<PathBuf> {
     if let Some(d) = data_dir() {
         return Some(d.join("settings.json"));
     }
+    // The automatic tests leave the person's own settings alone.
+    if cfg!(test) {
+        return None;
+    }
     std::env::var("APPDATA").or_else(|_| std::env::var("HOME")).ok().map(|d| Path::new(&d).join("brickcraft").join("settings.json"))
 }
 
@@ -2738,7 +2742,7 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     // BrickCraft-Setup.exe / --setup, --install, --download-library, --uninstall.
     i18n::load();
-    render::SEAMS.store(load_settings().get("seams").and_then(|v| v.as_bool()).unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+    render::set_seams(load_settings().get("seams").and_then(|v| v.as_bool()).unwrap_or(true));
     if let Some(code) = setup::from_args(&args) {
         std::process::exit(code);
     }

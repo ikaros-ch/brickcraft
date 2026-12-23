@@ -2164,6 +2164,9 @@ mod tests {
             assert!(w.1 == "window" || names.iter().any(|n| n == w.1), "{} maps to unknown tool {}", w.0, w.1);
         }
         let runnable = command_handlers();
+        // They really run, the one that switches and saves the seams too. The person's own settings
+        // and the tests that measure pictures beside this one must not notice.
+        assert_eq!(crate::settings_path(), crate::data_dir().map(|d| d.join("settings.json")));
         for c in COMMANDS.iter().filter(|c| matches!(c.status, Status::Done | Status::Partial) && c.handler != "-") {
             let listed = WINDOW_ONLY.iter().any(|w| w.0 == c.handler);
             assert!(listed || runnable.contains(&c.handler), "{} ({}) is not reachable over MCP", c.label, c.handler);
@@ -2173,6 +2176,7 @@ mod tests {
                 assert!(ed.exec(c.handler), "{} ({}) is offered to run_command but needs the window", c.label, c.handler);
             }
         }
+        assert!(crate::render::seams_on());
     }
 
     /// "following" gives every later step slot the camera (needs a Studio file with several pages; skipped without one).

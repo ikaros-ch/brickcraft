@@ -49,11 +49,19 @@ pub const UNSTABLE: [f32; 3] = [1.0, 0.72, 0.0];
 /// smaller on every side and a shade lighter or darker than its neighbour, so bricks that touch
 /// show where one ends instead of looking like one block. Only the picture changes; snapping,
 /// connections and collisions use the real sizes.
-pub static SEAMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static SEAMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub const SEAM: f32 = 0.35;
 
 pub fn seams_on() -> bool {
     SEAMS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Turns them on or off. The automatic tests can't: they run side by side in one program, and one
+/// would change the picture that another is measuring.
+pub fn set_seams(on: bool) {
+    if !cfg!(test) {
+        SEAMS.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// `m` with the part pulled in by `SEAM` on each side of its body box `body` (as it is when

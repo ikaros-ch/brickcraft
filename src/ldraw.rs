@@ -1370,6 +1370,7 @@ impl Library {
         // one next to it is its rim: neither takes a pin. Other shallow ones are pieces of a deeper
         // pin hole or a hose's rings, or on their own no hole at all.
         let (plain, tubes): (Vec<Conn>, Vec<Conn>) = tubes.into_iter().partition(|c| c.kind == ConnKind::PinHole);
+        let (pegs, tubes): (Vec<Conn>, Vec<Conn>) = tubes.into_iter().partition(|c| c.kind != ConnKind::AntiStud);
         let all = g.conns.clone();
         g.conns.retain_mut(|c| {
             if !plain.iter().any(|p| (p.kind, p.pos, p.axis, p.lo, p.hi) == (c.kind, c.pos, c.axis, c.lo, c.hi)) {
@@ -1444,6 +1445,12 @@ impl Library {
                 }
             }
         }
+        // No pin goes into a peg or a stud, but a bar does if it is hollow (11203, the pin 32556b).
+        for bore in pegs.iter().filter(|c| c.kind == ConnKind::Bar) {
+            if !g.conns.iter().any(|c| c.joins_axially(bore)) {
+                g.conns.extend(pegs.iter().filter(|c| c.joins_axially(bore)));
+            }
+        }
         g.desc = shown_name(&n, &g.desc);
         for p in &pictures {
             crate::partpic::paint(&mut g, p);
@@ -1516,14 +1523,19 @@ impl Library {
                     let kind = if in_conn { None } else { classify_primitive(&norm_name(&name), &desc) };
                     let named = kind.is_some();
                     // Some parts (e.g. Technic plates) draw their holes as plain cylinders of
-                    // Technic-hole size; read those as pin holes, but not a peg or a stop ring
-                    // of that size, which is seen from outside.
+                    // Technic-hole size; read those as pin holes. One seen from outside is a peg,
+                    // a stud or a stop ring instead (Clip), which holds a bar if there is a bore of
+                    // that size in it (Bar): `part` puts the two together.
                     let kind = kind.or_else(|| {
                         let base = norm_name(&name);
-                        let round = base.rsplit('/').next() == Some("4-4cyli.dat")
-                            && (cm.x_axis.truncate().length() - 6.0).abs() < 0.35
-                            && (cm.z_axis.truncate().length() - 6.0).abs() < 0.35;
-                        (round && !in_conn && !in_stud && inside != Some(false)).then_some(ConnKind::PinHole)
+                        let round = |r: f32| [cm.x_axis, cm.z_axis].iter().all(|a| (a.truncate().length() - r).abs() < 0.35);
+                        if in_conn || in_stud || base.rsplit('/').next() != Some("4-4cyli.dat") {
+                            None
+                        } else if round(6.0) {
+                            Some(if inside == Some(false) { ConnKind::Clip } else { ConnKind::PinHole })
+                        } else {
+                            (round(4.0) && inside == Some(true)).then_some(ConnKind::Bar)
+                        }
                     });
                     let first_tri = g.tris.len();
                     if let Some(sub) = sub {
@@ -1558,7 +1570,7 @@ impl Library {
                         if k == ConnKind::AntiStud || !named {
                             tubes.push(conn);
                         }
-                        if k != ConnKind::AntiStud {
+                        if !matches!(k, ConnKind::AntiStud | ConnKind::Clip | ConnKind::Bar) {
                             g.conns.push(conn);
                         }
                     }
@@ -2983,6 +2995,25 @@ mod tests {
             lib.put_virtual("tpeg.dat", format!("0 Test Peg\n{part}").into_bytes());
             let g = lib.part("tpeg.dat");
             assert_eq!(g.conns.iter().filter(|c| c.kind == ConnKind::PinHole).count(), holes, "{what}: {:?}", g.conns);
+        }
+    }
+
+    /// A hollow stud (11203) or pin (32556b) is a cylinder of hole size from outside too. No pin goes in, but a bar does.
+    #[test]
+    fn a_hollow_peg_takes_a_bar() {
+        let (peg, bore) = ("1 16 0 0 0 6 0 0 0 8 0 0 0 6 4-4cyli.dat\n", "0 BFC INVERTNEXT\n1 16 0 0 0 4 0 0 0 8 0 0 0 4 4-4cyli.dat\n");
+        for (what, more, holes) in [
+            ("a hollow stud", bore, 1),
+            ("a solid peg", "", 0),
+            ("a peg with a bar on its end", "1 16 0 8 0 4 0 0 0 12 0 0 0 4 4-4cyli.dat\n", 0),
+            ("a stop ring round a bar", "1 16 0 -6 0 4 0 0 0 20 0 0 0 4 4-4cyli.dat\n", 0),
+            ("a hollow stud whose bar hole is known", "0 !BC_CONN Clip 0 0.5 0 0 -1 0 -8 0\n0 BFC INVERTNEXT\n1 16 0 0 0 4 0 0 0 8 0 0 0 4 4-4cyli.dat\n", 1),
+        ] {
+            let mut lib = Library::new(None);
+            lib.put_virtual("4-4cyli.dat", b"0 Cylinder 1.0\n0 BFC CERTIFY CCW\n4 16 1 0 0 1 1 0 -1 1 0 -1 0 0\n".to_vec());
+            lib.put_virtual("tstud.dat", format!("0 Test Stud\n0 BFC CERTIFY CCW\n{peg}{more}").into_bytes());
+            let g = lib.part("tstud.dat");
+            assert_eq!(g.conns.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![ConnKind::Clip; holes], "{what}: {:?}", g.conns);
         }
     }
 

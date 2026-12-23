@@ -134,6 +134,12 @@ fn shapes(name: &str) -> Option<Vec<S>> {
             v.extend(poly(&[(-0.7, 0.5), (-0.2, -0.05), (0.15, 0.3), (0.35, 0.15), (0.7, 0.5)], false, W));
             v
         }
+        "tool-light" => {
+            let mut v = arc(0.0, -0.15, 0.42, 0.75 * PI, 2.25 * PI, W);
+            v.extend([S::Seg(-0.3, 0.15, -0.18, 0.45, W), S::Seg(0.3, 0.15, 0.18, 0.45, W), S::Seg(-0.18, 0.45, 0.18, 0.45, W), S::Seg(-0.13, 0.7, 0.13, 0.7, W)]);
+            v.extend([(-0.9, -0.15, -0.68, -0.15), (0.68, -0.15, 0.9, -0.15), (0.0, -0.95, 0.0, -0.75), (-0.62, -0.75, -0.48, -0.6), (0.62, -0.75, 0.48, -0.6)].map(|(a, b, c, d)| S::Seg(a, b, c, d, 0.09)));
+            v
+        }
         "bot-tube" => vec![S::Ring(0.0, 0.0, 0.55, 0.16)],
         "bot-post" => vec![S::Disc(0.0, 0.0, 0.3)],
         "bot-tooth" => vec![S::Fill(-0.12, -0.55, 0.12, 0.55)],
@@ -217,8 +223,8 @@ mod tests {
 
 /// The names the Brick Creator uses.
 #[cfg(test)]
-const NAMES: [&str; 55] = [
-    "tool-select", "tool-element", "tool-brick", "tool-stud", "tool-stud-conn", "tool-bottom", "tool-bottom-conn", "tool-acc", "tool-acc-conn", "tool-hole", "tool-hole-conn", "tool-eraser", "tool-decal",
+const NAMES: [&str; 56] = [
+    "tool-select", "tool-element", "tool-brick", "tool-stud", "tool-stud-conn", "tool-bottom", "tool-bottom-conn", "tool-acc", "tool-acc-conn", "tool-hole", "tool-hole-conn", "tool-eraser", "tool-decal", "tool-light",
     "br-brick", "br-plate", "br-tile", "stud-regular", "stud-hollow", "bot-tube", "bot-post", "bot-tooth", "bot-empty", "acc-axle", "acc-clip", "acc-handle", "acc-pin", "acc-more",
     "hole-axle", "hole-axle-x", "hole-bar", "hole-pin", "hole-tech-pin", "hole-tech-pin-wo-end", "era-shape", "era-outline", "era-texture", "elm-stud", "elm-bottom", "elm-acc",
     "sel-union", "sel-subtract", "sel-intersect", "sel-difference", "sel-grid-coarse", "sel-grid-medium", "sel-grid-fine", "sel-snap", "sel-free-scale",

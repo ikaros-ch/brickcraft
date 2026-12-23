@@ -159,6 +159,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("creator_add_accessory", "Brick Creator: put an accessory on a face at x, y, z (design coordinates: studs across, plates up): axle (1 stud; long=true makes it 2), pin (a Technic pin, fixed length), clip (a ring a bar clips into), handle (a bar other parts clip onto; long=true makes it 2 studs). Each becomes a connection of its kind.", json!({ "kind": { "type": "string", "enum": ["axle", "clip", "handle", "pin"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "long": { "type": "boolean", "description": "Drag-length version" } }), &["kind"]),
         tool("creator_cut_hole", "Brick Creator: cut a hole into a face at x, y, z (design coordinates): techpin / round (Technic pin hole), axle / axlex (cross-shaped), bar (takes a bar or handle), pin (a small decorative bore, no connection). One hole is 1.2 studs deep; through=true cuts right through the part to the far face (open at both ends).", json!({ "kind": { "type": "string", "enum": ["axle", "axlex", "techpin", "bar", "pin", "round"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "through": { "type": "boolean" } }), &["kind"]),
         tool("creator_add_decal", "Brick Creator: put a picture (PNG or JPEG file) on a face at x, y, z; it fills most of the face and keeps its shape. It shows in every LDraw program as small coloured squares.", json!({ "path": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element }), &["path"]),
+        tool("creator_add_lamp", "Brick Creator: a spot of the part that lights up, such as an LED, on the face at x, y, z. shape round or square: a flat spot, size across in studs (default 0.4), in the light's colour. shape faces: the faces of the component there that hang together and have one colour light up themselves, for example a small brick you drew or an LED of an opened part. name: what set_light calls it, such as LED or Power light. color [r,g,b] and strength (4 normal, about 30 for something as small as an LED) are its usual light; on: true for lit when the part is placed. To change one, delete it and add it again.", json!({ "shape": { "type": "string", "enum": ["round", "square", "faces"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "size": { "type": "number" }, "name": { "type": "string" }, "color": { "type": "array", "items": { "type": "integer" } }, "strength": { "type": "number" }, "on": { "type": "boolean" } }), &["name"]),
         tool("creator_list", "Brick Creator: the components of the part being designed, with their sizes (studs and plates).", json!({}), &[]),
         tool("creator_open_part", "Right-click > Open in Brick Creator: a new design holding the model's part at index as it is (an .io's own custom parts too), to change or build on; export saves a new part.", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("creator_optimize_print", "Brick Creator > 3D Print: optimise the components at indices (default: all) for 3D printing. An imported part (a detailed mesh) becomes a plain block of its size with every connection it had rebuilt as a real feature: studs, Technic and axle holes cut in, pins and axles, tubes underneath, clips and handles. Decals are removed. Returns the counts and the new component list.", json!({ "indices": indices("Component indices (default: all)") }), &[]),
@@ -252,7 +253,7 @@ fn place_of(ed: &mut Editor, p: &PartLine, ldu: bool) -> Value {
 /// A part's light, as part_lamp gives it.
 /// The light that `part_lamp` add asks for.
 fn lamp_from(ed: &mut Editor, part: &str, a: &Value) -> Result<crate::lamp::Lamp, String> {
-    use crate::lamp::{bounds, of_shape, shapes, Faces, Lamp};
+    use crate::lamp::{bounds, is_big, of_shape, shapes, Faces, Lamp};
     let point = |v: &Value| Some(Vec3::from_slice(&v.as_array().filter(|v| v.len() == 3)?.iter().map(|n| n.as_f64().map(|n| n as f32)).collect::<Option<Vec<_>>>()?));
     let mut l = if let Some(at) = a.get("at") {
         let at = point(at).ok_or("at is [x, y, z]")?;
@@ -260,7 +261,10 @@ fn lamp_from(ed: &mut Editor, part: &str, a: &Value) -> Result<crate::lamp::Lamp
         let there = shapes(&g).into_iter().map(|s| (bounds(&g, &s), s)).filter(|(b, _)| at.cmpge(b.min - 0.5).all() && at.cmple(b.max + 0.5).all());
         let least = there.min_by(|(a, _), (b, _)| a.min.distance(a.max).total_cmp(&b.min.distance(b.max)));
         let shape = least.ok_or_else(|| format!("{part} has no face at {at} (action shapes says where its little shapes are)"))?.1;
-        of_shape(&g, &ed.lib.colours, &shape).ok_or("what is there is a big piece of the part: give faces round or square, and a box, for a light on it")?
+        if is_big(&g, &shape) {
+            return Err("what is there is a big piece of the part: give faces round or square, and a box, for a light on it".into());
+        }
+        of_shape(&g, &ed.lib.colours, &shape)
     } else {
         let faces = a.get("faces").map(|f| f.as_str().map_or_else(|| f.to_string(), String::from)).unwrap_or("all".into());
         let faces = Faces::read(faces.trim()).ok_or("faces is all, an LDraw colour (16: the part's own), round or square")?;
@@ -1301,6 +1305,26 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ed.cr_set_tool(CTool::Decal);
             creator_click(ed, a, false)
         }
+        "creator_add_lamp" => {
+            use crate::lamp::{valid_name, Faces, BAD_NAME};
+            let name = valid_name(need(a, "name")?).ok_or(BAD_NAME)?;
+            let c = &mut ed.creator;
+            c.light.faces = match text(a, "shape").unwrap_or("round") {
+                "round" => Faces::Round,
+                "square" => Faces::Square,
+                "faces" => Faces::All,
+                other => return Err(format!("unknown shape {other}: round, square or faces")),
+            };
+            c.light_size = num(a, "size").unwrap_or(0.4).clamp(0.05, 50.0) * 20.0;
+            let (at, n, _) = creator_spot(ed, a)?;
+            // Seen from just outside the component, as the mouse would.
+            let i = ed.cr_light_at(at + n, -n).ok_or("there is no face there")?;
+            let e = &mut ed.creator.elems[i];
+            let l = e.lamp().unwrap();
+            e.set_lamp(crate::lamp::Lamp { name, color: rgb(a).unwrap_or(l.color), strength: num(a, "strength").unwrap_or(l.strength).clamp(0.1, 100.0), on: flag(a, "on") == Some(true), ..l });
+            ed.creator.changed();
+            ok(elem_row(ed, i))
+        }
         "creator_open_part" => {
             let l = a.get("index").and_then(Value::as_u64).ok_or("index is required")? as usize;
             let (name, color) = ed.doc.part(l).map(|p| (p.name.clone(), p.color)).ok_or_else(|| bad_index(ed, l))?;
@@ -1530,6 +1554,7 @@ fn elem_row(ed: &Editor, i: usize) -> Value {
         "index": i,
         "component": e.label(),
         "kind": format!("{:?}", e.kind),
+        "color": fmt_color(e.color),
         "corner": { "x": e.min.x / 20.0, "z": e.min.z / 20.0, "y": -e.max.y / 8.0 },
         "size": { "w_studs": s.x / 20.0, "d_studs": s.z / 20.0, "h_plates": s.y / 8.0 },
     })
@@ -1540,8 +1565,8 @@ fn creator_list(ed: &Editor) -> Result<Vec<Value>, String> {
     ok(json!({ "components": rows }))
 }
 
-/// One click of the current Brick Creator tool on a face, as the mouse would.
-fn creator_click(ed: &mut Editor, a: &Value, drag: bool) -> Result<Vec<Value>, String> {
+/// The place a Brick Creator tool is asked to work at: the point, the way its face looks, the component.
+fn creator_spot(ed: &Editor, a: &Value) -> Result<(Vec3, Vec3, Option<usize>), String> {
     let (x, y, z) = (num(a, "x").unwrap_or(0.0) * 20.0, -num(a, "y").unwrap_or(0.0) * 8.0, num(a, "z").unwrap_or(0.0) * 20.0);
     let face = text(a, "face").unwrap_or("top");
     let n = match face {
@@ -1571,7 +1596,12 @@ fn creator_click(ed: &mut Editor, a: &Value, drag: bool) -> Result<Vec<Value>, S
         None if face == "top" => at.y = 0.0,
         None => return Err(format!("no component has a {face} face at that point (see creator_list)")),
     }
-    let start = ed.cr_anchor(at, n);
+    Ok((ed.cr_anchor(at, n), n, hit))
+}
+
+/// One click of the current Brick Creator tool on a face, as the mouse would.
+fn creator_click(ed: &mut Editor, a: &Value, drag: bool) -> Result<Vec<Value>, String> {
+    let (start, n, hit) = creator_spot(ed, a)?;
     let i = ed.cr_draw_at(start, n, hit, drag).ok_or("the tool made nothing there")?;
     ok(elem_row(ed, i))
 }

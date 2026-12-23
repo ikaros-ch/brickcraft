@@ -2206,7 +2206,7 @@ impl crate::editor::Editor {
         let sm = self.sm();
         let step = if self.all_steps && self.mode == Mode::Build { self.step_count() - 1 } else { self.step };
         let step = step.max(self.step);
-        let glow = lamp::placed(&self.lib.part(name));
+        let glow = lamp::lit(&self.lib.part(name), |l| l.on);
         let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow });
         for s in self.selection.iter_mut() {
             if *s >= idx {

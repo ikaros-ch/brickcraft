@@ -246,3 +246,8 @@ An AI assistant can do the same with the tool `part_lamp`, for example: "Give th
 Signal in the middle."
 
 They are kept as `lamp` lines in the same `part-extras.txt` as your own sockets.
+
+**On a part you design yourself**, use the *Light spot* tool of the Brick Creator. Choose *A round spot*, *A square spot*
+or *The faces there* in the bar above, and click. *The faces there* lights a whole component you drew, such as a small
+brick, or one LED of a part you opened. The light goes into the part's own file, so it works wherever the part goes. A
+part opened with *Open in Brick Creator* keeps the lights it has. An AI assistant uses the tool `creator_add_lamp`.

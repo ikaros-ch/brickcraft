@@ -90,7 +90,7 @@ impl Lamp {
     }
 
     /// The patch of a `round` or `square` light, as triangles.
-    fn patch(&self) -> Vec<[Vec3; 3]> {
+    pub fn patch(&self) -> Vec<[Vec3; 3]> {
         let Some((a, b)) = self.area else { return Vec::new() };
         let (mid, half) = ((a + b) * 0.5, (b - a) * 0.5);
         let thin = (0..3).min_by(|i, j| half[*i].total_cmp(&half[*j])).unwrap();
@@ -111,6 +111,8 @@ pub fn valid_name(name: &str) -> Option<String> {
     let ok = n.starts_with(char::is_alphabetic) && n.split(' ').next() != Some("on") && n.chars().count() <= 60 && !n.contains(char::is_control);
     ok.then_some(n)
 }
+
+pub const BAD_NAME: &str = "A light's name starts with a letter, and its first word is not \"on\".";
 
 fn rgb(v: &[f32]) -> Option<[u8; 3]> {
     let c: Vec<u8> = v.iter().filter(|v| v.fract() == 0.0 && (0.0..=255.0).contains(*v)).map(|v| *v as u8).collect();
@@ -156,10 +158,10 @@ pub struct PartLamp {
     pub patch: Vec<[Vec3; 3]>,
 }
 
-/// The lights of a part that are on when it is placed.
-pub fn placed(g: &PartGeom) -> Option<Arc<Lights>> {
+/// The lights of a part that `pick` chooses, switched on.
+pub fn lit(g: &PartGeom, pick: impl Fn(&Lamp) -> bool) -> Option<Arc<Lights>> {
     let mut l = Lights::default();
-    g.lamps.iter().filter(|p| p.lamp.on).for_each(|p| l.switch(&p.lamp, Some((None, None))));
+    g.lamps.iter().filter(|p| pick(&p.lamp)).for_each(|p| l.switch(&p.lamp, Some((None, None))));
     (!l.lamps.is_empty()).then(|| Arc::new(l))
 }
 
@@ -253,40 +255,78 @@ pub fn bounds(g: &PartGeom, tris: &[u32]) -> Aabb {
     b
 }
 
-fn new_lamp(colours: &ColourTable, c: u32, faces: Faces, area: (Vec3, Vec3)) -> Lamp {
+/// The light a thing of colour `c` gives.
+pub fn light_of(colours: &ColourTable, c: u32) -> [u8; 3] {
     let [r, g, b, _] = colours.get(c).rgba;
-    // Black gives no light, and neither does the colour each copy of the part has another of.
-    let color = if c == 16 || c == 24 || r.max(g).max(b) < 64 { [255; 3] } else { [r, g, b] };
+    // Black gives none, and neither does the colour each copy of a part has another of.
+    if c == 16 || c == 24 || r.max(g).max(b) < 64 { [255; 3] } else { [r, g, b] }
+}
+
+fn new_lamp(colours: &ColourTable, c: u32, faces: Faces, area: (Vec3, Vec3)) -> Lamp {
+    let color = light_of(colours, c);
     // Something as small as an LED (up to 12 across, 16.4 when turned) has to be strong to be seen on
     // what is around it.
     let strength = if (area.1 - area.0).max_element() < 17.0 { 30.0 } else { 6.0 };
     Lamp { faces, area: Some(area), color, strength, on: false, name: "Light".into() }
 }
 
-/// The light a shape of a part would be, if that isn't much of the part.
-pub fn of_shape(g: &PartGeom, colours: &ColourTable, shape: &[u32]) -> Option<Lamp> {
+/// The shape a face belongs to.
+pub fn shape_at(g: &PartGeom, k: u32) -> Vec<u32> {
+    shapes(g).into_iter().find(|s| s.binary_search(&k).is_ok()).unwrap_or_default()
+}
+
+/// A shape that is much of the part, such as its body.
+pub fn is_big(g: &PartGeom, shape: &[u32]) -> bool {
     let size = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length();
-    let of = |k: &u32| &g.tris[*k as usize];
-    if shape.iter().map(|k| size(&of(k).0)).sum::<f32>() * 4.0 > g.tris.iter().map(|t| size(&t.0)).sum() {
-        return None;
-    }
-    let (b, c) = (bounds(g, shape), of(shape.first()?).1);
+    shape.iter().map(|k| size(&g.tris[*k as usize].0)).sum::<f32>() * 4.0 > g.tris.iter().map(|t| size(&t.0)).sum()
+}
+
+/// The light a shape of a part would be.
+pub fn of_shape(g: &PartGeom, colours: &ColourTable, shape: &[u32]) -> Lamp {
+    let (b, c) = (bounds(g, shape), g.tris[shape[0] as usize].1);
     let area = (((b.min - 0.1) * 100.0).floor() / 100.0, ((b.max + 0.1) * 100.0).ceil() / 100.0);
-    Some(new_lamp(colours, c, Faces::Color(c), area))
+    new_lamp(colours, c, Faces::Color(c), area)
+}
+
+/// Where a round or square light goes that is put on the face `k` at the spot `at`, seen along `d`: just
+/// in front of the face, as straight as the side of the part it is on.
+pub fn spot(g: &PartGeom, k: u32, at: Vec3, d: Vec3, size: f32) -> (Vec3, Vec3) {
+    let t = g.tris[k as usize].0;
+    let thin = (t[1] - t[0]).cross(t[2] - t[0]).abs().max_position();
+    let (mut mid, mut half) = ((at * 2.0).round() / 2.0, Vec3::splat(size * 0.5));
+    (mid[thin], half[thin]) = (((at[thin] - 0.1 * d[thin].signum()) * 100.0).round() / 100.0, 0.0);
+    (mid - half, mid + half)
 }
 
 /// The light meant by a click on the face `k` of a part at the spot `at`, seen along `d`: the little
 /// shape there, or on a big one a round spot.
 pub fn at_face(g: &PartGeom, colours: &ColourTable, k: u32, at: Vec3, d: Vec3) -> Lamp {
-    let little = shapes(g).iter().find(|s| s.binary_search(&k).is_ok()).and_then(|s| of_shape(g, colours, s));
-    little.unwrap_or_else(|| {
-        let (t, c) = g.tris[k as usize];
-        // Just in front of the face, as straight as the side it is on.
-        let thin = (t[1] - t[0]).cross(t[2] - t[0]).abs().max_position();
-        let (mut mid, mut half) = ((at * 2.0).round() / 2.0, Vec3::splat(4.0));
-        (mid[thin], half[thin]) = (((at[thin] - 0.1 * d[thin].signum()) * 100.0).round() / 100.0, 0.0);
-        new_lamp(colours, c, Faces::Round, (mid - half, mid + half))
-    })
+    let shape = shape_at(g, k);
+    if is_big(g, &shape) {
+        new_lamp(colours, g.tris[k as usize].1, Faces::Round, spot(g, k, at, d, 8.0))
+    } else {
+        of_shape(g, colours, &shape)
+    }
+}
+
+/// The fields every light has, in a panel or a bar.
+pub fn fields(ui: &mut egui::Ui, l: &mut Lamp, name_width: f32) {
+    use crate::i18n::t;
+    ui.horizontal(|ui| {
+        ui.label(t("Name"));
+        let bad = valid_name(&l.name).is_none();
+        let r = ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(name_width).text_color_opt(bad.then_some(egui::Color32::from_rgb(235, 90, 80))));
+        if bad {
+            r.on_hover_text(BAD_NAME);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(t("Usual colour"));
+        ui.color_edit_button_srgb(&mut l.color);
+        ui.label(t("Strength"));
+        ui.add(egui::DragValue::new(&mut l.strength).speed(0.2).range(0.1..=100.0).max_decimals(1)).on_hover_text(t("4 is normal; something as small as an LED needs about 30"));
+    });
+    ui.checkbox(&mut l.on, t("On when the part is placed"));
 }
 
 /// What of a placed part is lit: faces by their number in `PartGeom::tris`, and patches in front of
@@ -433,7 +473,7 @@ impl crate::editor::Editor {
     /// Saves a light of the person's own on a part; `was`: the name it had, when it is there already.
     pub fn save_own_lamp(&mut self, part: &str, was: Option<&str>, l: Lamp) -> Result<(), String> {
         if valid_name(&l.name).as_ref() != Some(&l.name) {
-            return Err("A light's name starts with a letter, and its first word is not \"on\".".into());
+            return Err(BAD_NAME.into());
         }
         if Lamp::read(&l.text()).is_none() {
             return Err("A round or square light needs a box with a width and a height.".into());
@@ -496,7 +536,7 @@ impl crate::editor::Editor {
 #[derive(Default)]
 pub struct LampUi {
     /// A number is being dragged, or the colour picker is in use: all it changes is one undo step.
-    drag: bool,
+    pub drag: bool,
     /// The next click on a part makes a light there.
     pub picking: bool,
     /// The light of the person's own that is being changed: its part, the name it is saved with, and
@@ -546,17 +586,7 @@ impl crate::App {
         let (old, g) = (l.clone(), self.lib.part(&part));
         let (mut gone, mut close) = (false, false);
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(t("Name"));
-                ui.text_edit_singleline(&mut l.name);
-            });
-            ui.horizontal(|ui| {
-                ui.label(t("Usual colour"));
-                ui.color_edit_button_srgb(&mut l.color);
-                ui.label(t("Strength"));
-                ui.add(egui::DragValue::new(&mut l.strength).speed(0.2).range(0.1..=100.0).max_decimals(1)).on_hover_text(t("4 is normal; something as small as an LED needs about 30"));
-            });
-            ui.checkbox(&mut l.on, t("On when the part is placed"));
+            fields(ui, &mut l, 190.0);
             let says = |f: Faces| match f {
                 Faces::All => t("All faces there").to_string(),
                 Faces::Color(c) => format!("{} {}", t("Faces in"), self.lib.colours.name(c)),

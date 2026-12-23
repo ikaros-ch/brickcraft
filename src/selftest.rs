@@ -48,7 +48,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         let h = &app.creator.hud;
         st.add(
             "creator_hud",
-            h.tool_buttons == 9 && h.sub_toolbar && h.size_field && h.viewport && h.mode_tabs,
+            h.tool_buttons == 10 && h.sub_toolbar && h.size_field && h.viewport && h.mode_tabs,
             format!("Brick Creator: {} tool buttons, tool options bar {}, Shape / Connectivity tabs {}, size field {}, 3D view {}", h.tool_buttons, h.sub_toolbar, h.mode_tabs, h.size_field, h.viewport),
         );
         app.mode = crate::Mode::Build;

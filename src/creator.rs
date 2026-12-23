@@ -7,6 +7,7 @@
 //! Every element is written as LDraw with the usual stud, tube, pin and axle primitives, so a
 //! made part gets its snap points from its own geometry like any other part.
 
+use crate::lamp::{Faces, Lamp};
 use crate::ldraw::*;
 use crate::render::{self, Camera, Gpu, Look};
 use crate::{App, Mode};
@@ -41,11 +42,12 @@ pub enum Tool {
     Hole,
     Eraser,
     Decal,
+    Light,
 }
 
 impl Tool {
-    /// PartDesigner's tool column order (ToolSubModeT), Shape mode.
-    pub const SHAPE: [Tool; 9] = [Tool::Select, Tool::Element, Tool::Brick, Tool::Stud, Tool::Bottom, Tool::Acc, Tool::Hole, Tool::Eraser, Tool::Decal];
+    /// PartDesigner's tool column order (ToolSubModeT), Shape mode, then BrickCraft's own.
+    pub const SHAPE: [Tool; 10] = [Tool::Select, Tool::Element, Tool::Brick, Tool::Stud, Tool::Bottom, Tool::Acc, Tool::Hole, Tool::Eraser, Tool::Decal, Tool::Light];
     pub const CONN: [Tool; 5] = [Tool::Select, Tool::Stud, Tool::Bottom, Tool::Acc, Tool::Hole];
     pub fn label(self) -> &'static str {
         match self {
@@ -58,6 +60,7 @@ impl Tool {
             Tool::Hole => "Hole",
             Tool::Eraser => "Eraser",
             Tool::Decal => "Decal",
+            Tool::Light => "Light spot",
         }
     }
     fn icon(self, conn: bool) -> &'static str {
@@ -75,6 +78,7 @@ impl Tool {
             (Tool::Hole, true) => "tool-hole-conn",
             (Tool::Eraser, _) => "tool-eraser",
             (Tool::Decal, _) => "tool-decal",
+            (Tool::Light, _) => "tool-light",
         }
     }
     fn hint(self) -> &'static str {
@@ -88,6 +92,7 @@ impl Tool {
             Tool::Hole => "Cut holes: click for a wall-thickness hole, drag for a through-hole (H)",
             Tool::Eraser => "Erase shapes or outlines",
             Tool::Decal => "Put a picture on a face (choose it in the bar above)",
+            Tool::Light => "Make a spot of the part light up, like an LED",
         }
     }
 }
@@ -254,6 +259,9 @@ pub enum Kind {
     /// A picture on a face (`dir` points out of the face): drawn as small squares in the
     /// picture's own colours (LDraw direct colours), so every LDraw program shows it.
     Decal(Png),
+    /// A spot that lights up (lamp.rs): a patch in the element's box, or those faces of the components
+    /// there. The element's colour is the light's, as a direct colour.
+    Lamp { faces: Faces, strength: f32, on: bool, name: String },
     /// A connection with no shape, kept from an optimised part: a `!BC_CONN` kind (Edge,
     /// EdgeSlot...) at the component's middle, pointing along `dir`.
     Mark(String),
@@ -335,6 +343,18 @@ impl Elem {
     pub fn size(&self) -> Vec3 {
         self.max - self.min
     }
+    /// The light it is.
+    pub fn lamp(&self) -> Option<Lamp> {
+        let Kind::Lamp { faces, strength, on, name } = &self.kind else { return None };
+        let [_, r, g, b] = self.color.to_be_bytes();
+        Some(Lamp { faces: *faces, area: Some((self.min, self.max)), color: [r, g, b], strength: *strength, on: *on, name: name.clone() })
+    }
+    /// Makes it that light, where it is.
+    pub fn set_lamp(&mut self, l: Lamp) {
+        let [r, g, b] = l.color;
+        self.color = u32::from_be_bytes([2, r, g, b]);
+        self.kind = Kind::Lamp { faces: l.faces, strength: l.strength, on: l.on, name: l.name };
+    }
     pub fn is_conn(&self) -> bool {
         matches!(self.kind, Kind::Conn(_))
     }
@@ -353,6 +373,7 @@ impl Elem {
             Kind::Conn(c) => format!("{c:?} connectivity"),
             Kind::Import(n) => n.clone(),
             Kind::Decal(_) => "Decal".into(),
+            Kind::Lamp { name, .. } => format!("{} ({name})", crate::i18n::t("Light spot")),
             Kind::Mark(k) => format!("{} connection", k.split(':').next().unwrap_or(k)),
         }
     }
@@ -854,6 +875,17 @@ pub fn pieces(e: &Elem, cuts: &[Cut]) -> Vec<(Piece, String)> {
             sub(&mut s, m.w_axis.truncate(), m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate(), name);
         }
         Kind::Decal(png) => decal_text(&mut s, e, png),
+        Kind::Lamp { .. } => {
+            let mut l = e.lamp().unwrap();
+            l.name = crate::lamp::valid_name(&l.name).unwrap_or("Light".into());
+            // A patch is made of real faces, for every LDraw program to show; they are what lights up.
+            for [a, b, c] in l.patch() {
+                let (b, c) = if (b - a).cross(c - a).dot(e.dir) < 0.0 { (c, b) } else { (b, c) };
+                let _ = writeln!(s, "3 {} {} {} {}", fmt_color(e.color), n3(a), n3(b), n3(c));
+                l.faces = Faces::Color(e.color);
+            }
+            let _ = writeln!(s, "0 !BC_LAMP {}", l.text());
+        }
         // "ThreePin:1:12": its name, how it is turned and where its dot is.
         Kind::Mark(k) => {
             let mut t = k.split(':');
@@ -1019,6 +1051,7 @@ fn kind_tokens(k: &Kind) -> String {
         Kind::Conn(ConnMark::Hole(t)) => format!("conn-hole {}", t.token()),
         Kind::Import(_) => "import".into(),
         Kind::Decal(p) => format!("decal {}", crate::b64::encode(&p.0)),
+        Kind::Lamp { faces, strength, on, .. } => format!("lamp {} {strength} {}", faces.text(), *on as u8),
         Kind::Mark(k) => format!("mark {k}"),
     }
 }
@@ -1026,7 +1059,7 @@ fn kind_tokens(k: &Kind) -> String {
 /// One element as a meta line of a saved .part file.
 pub fn elem_line(e: &Elem) -> String {
     let m: Vec<String> = e.m.to_cols_array().iter().map(|v| fmt_num(*v)).collect();
-    let name = if let Kind::Import(n) = &e.kind { n.as_str() } else { "-" };
+    let name = if let Kind::Import(name) | Kind::Lamp { name, .. } = &e.kind { name.as_str() } else { "-" };
     format!("0 !BRICKCRAFT ELEM {} {} {} {} {} {} {} {}", kind_tokens(&e.kind), n3(e.min), n3(e.max), n3(e.dir), e.color, e.outline as u8, m.join(" "), name)
 }
 
@@ -1059,20 +1092,26 @@ pub fn parse_elem_line(l: &str) -> Option<Elem> {
         "import" => Kind::Import(String::new()),
         "decal" => Kind::Decal(Png(std::sync::Arc::new(crate::b64::decode(next()?)?))),
         "mark" => Kind::Mark(next()?.to_string()),
+        "lamp" => Kind::Lamp { faces: Faces::read(next()?)?, strength: next()?.parse().ok()?, on: next()? == "1", name: String::new() },
         _ => return None,
     };
     let mut f = || -> Option<f32> { next()?.parse().ok() };
     let min = Vec3::new(f()?, f()?, f()?);
     let max = Vec3::new(f()?, f()?, f()?);
     let dir = Vec3::new(f()?, f()?, f()?);
-    let color = f()? as u32;
+    // Not as a number with a point: a direct colour has more digits than those keep.
+    let color = parse_color(next()?)?;
+    let mut f = || -> Option<f32> { next()?.parse().ok() };
     let outline = f()? != 0.0;
     let mut m = [0f32; 16];
     for v in m.iter_mut() {
         *v = f()?;
     }
     let rest = t.get(i..).map(|r| r.join(" ")).unwrap_or_default();
-    let kind = if let Kind::Import(_) = kind { Kind::Import(rest) } else { kind };
+    let mut kind = kind;
+    if let Kind::Import(name) | Kind::Lamp { name, .. } = &mut kind {
+        *name = rest;
+    }
     Some(Elem { kind, min, max, dir, color, m: Mat4::from_cols_array(&m), outline })
 }
 
@@ -1230,6 +1269,18 @@ pub fn transform_text(text: &str, m: Mat4, color: u32, local: &dyn Fn(&str) -> O
                 let p = m.transform_point3(Vec3::new(v(3), v(4), v(5)));
                 let a = m.transform_vector3(Vec3::new(v(6), v(7), v(8))).normalize_or_zero();
                 let _ = writeln!(out, "0 !BC_CONN {} {} {} {} {}", t[2], n3(p), n3(a), fmt_num(v(9)), fmt_num(v(10)));
+            }
+            // A light: its box goes along, and 16 is the colour of what it is on.
+            Some("0") if t.get(1) == Some(&"!BC_LAMP") => {
+                let Some(mut l) = Lamp::read(&t[2..].join(" ")) else { continue };
+                if let Some((lo, hi)) = l.area {
+                    let b = Aabb { min: lo, max: hi }.transformed(&m);
+                    l.area = Some([b.min, b.max].map(|p| (p * 1000.0).round() / 1000.0).into());
+                }
+                if l.faces == Faces::Color(16) {
+                    l.faces = Faces::Color(color);
+                }
+                let _ = writeln!(out, "0 !BC_LAMP {}", l.text());
             }
             Some(k @ ("2" | "3" | "4" | "5")) => {
                 let n = match k {
@@ -1428,6 +1479,9 @@ pub struct Creator {
     /// The picture the Decal tool puts on faces: (file name, PNG).
     pub decal: Option<(String, Png)>,
     pub hover: Option<(Vec3, Vec3, Option<usize>)>,
+    /// What the Light tool makes: a round or square spot this wide, or (`All`) the faces that are there.
+    pub light: Lamp,
+    pub light_size: f32,
 }
 
 impl Creator {
@@ -1486,6 +1540,8 @@ impl Creator {
             studio_custom,
             decal: None,
             hover: None,
+            light: Lamp { faces: Faces::Round, area: None, color: [255; 3], strength: 30.0, on: false, name: "Light".into() },
+            light_size: 8.0,
         }
     }
 
@@ -1671,7 +1727,9 @@ impl Creator {
             self.push_undo();
         }
         let e = &mut self.elems[idx[0]];
-        let s = size.max(Vec3::ONE);
+        // What is flat, such as a decal or a light, stays flat.
+        let was = e.size();
+        let s = Vec3::select(was.cmplt(Vec3::ONE), was, size.max(Vec3::ONE));
         let bottom = e.max.y;
         e.max.x = e.min.x + s.x;
         e.max.z = e.min.z + s.z;
@@ -1882,7 +1940,7 @@ impl App {
         let painter = ui.painter_at(rect);
         let text = ui.visuals().text_color();
         // The face under the mouse and the snapped point a tool would use.
-        if let (Some((p, n, hit)), true) = (self.creator.hover, self.creator.drag.is_none() && self.creator.tool != Tool::Select) {
+        if let (Some((p, n, hit)), true) = (self.creator.hover, self.creator.drag.is_none() && !matches!(self.creator.tool, Tool::Select | Tool::Light)) {
             if let Some(s) = self.cr_to_screen(self.cr_anchor(p, n)) {
                 painter.circle_stroke(s, 5.0, egui::Stroke::new(1.5, ACCENT));
             }
@@ -1950,6 +2008,7 @@ impl App {
             Tool::Hole => "Click a face: wall-thickness hole  |  drag: through-hole",
             Tool::Eraser => "Click or drag over components to erase",
             Tool::Decal => "Click a face to put the chosen picture on it (Eraser > Texture removes it)",
+            Tool::Light => "Click the spot that should light up  |  the bar above has its name, colour and strength",
         };
         painter.text(rect.left_bottom() + EVec2::new(12.0, -10.0), egui::Align2::LEFT_BOTTOM, format!("{hint}  |  right-drag orbit, middle-drag pan, wheel zoom"), egui::FontId::proportional(12.0), text.gamma_multiply(0.75));
     }
@@ -2126,10 +2185,47 @@ impl App {
                         None => "Choose a picture, then click a face".into(),
                     });
                 }
+                Tool::Light => {
+                    for (f, what) in [(Faces::Round, "A round spot"), (Faces::Square, "A square spot"), (Faces::All, "The faces there")] {
+                        ui.selectable_value(&mut self.creator.light.faces, f, crate::i18n::t(what));
+                    }
+                    if self.creator.light.faces != Faces::All {
+                        let k = self.creator.unit.per_ldu();
+                        let mut v = self.creator.light_size * k;
+                        if ui.add(egui::DragValue::new(&mut v).speed(0.02).range(k..=(400.0 * k)).max_decimals(2)).on_hover_text(crate::i18n::t("Size")).changed() {
+                            self.creator.light_size = v / k;
+                        }
+                    }
+                }
             }
             ui.separator();
-            // Colour of new components (and of the selection).
-            for c in [15u32, 0, 4, 1, 14, 2, 71, 72, 19, 25, 70, 5] {
+            // The chosen light, or the next one.
+            let one = self.creator.selected();
+            let i = one.first().copied().filter(|i| one.len() == 1 && self.creator.elems[*i].lamp().is_some());
+            if i.is_some() || self.creator.tool == Tool::Light {
+                let was = i.map_or_else(|| self.creator.light.clone(), |i| self.creator.elems[i].lamp().unwrap());
+                let mut l = was.clone();
+                crate::lamp::fields(ui, &mut l, 110.0);
+                // Dragging a number, picking a colour or typing a name is one undo step.
+                let held = ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input();
+                let new = l != was;
+                match i {
+                    Some(i) if new => {
+                        if !self.lamp_ui.drag {
+                            self.creator.push_undo();
+                        }
+                        self.creator.elems[i].set_lamp(l);
+                        self.creator.changed();
+                    }
+                    None => self.creator.light = l,
+                    _ => {}
+                }
+                self.lamp_ui.drag = held && (self.lamp_ui.drag || new);
+                ui.separator();
+            }
+            // Colour of new components (and of the selection). A new light has its own, above.
+            let lights = self.creator.tool == Tool::Light;
+            for c in [15u32, 0, 4, 1, 14, 2, 71, 72, 19, 25, 70, 5].into_iter().filter(|_| !lights) {
                 let rgba = self.lib.colours.get(c).rgba;
                 let (r, resp) = ui.allocate_exact_size(EVec2::splat(16.0), Sense::click());
                 ui.painter().rect_filled(r, 3.0, Color32::from_rgb(rgba[0], rgba[1], rgba[2]));
@@ -2142,7 +2238,11 @@ impl App {
                     if !idx.is_empty() {
                         self.creator.push_undo();
                         for i in idx {
-                            self.creator.elems[i].color = c;
+                            let e = &mut self.ed.creator.elems[i];
+                            match e.lamp() {
+                                Some(l) => e.set_lamp(Lamp { color: [rgba[0], rgba[1], rgba[2]], ..l }),
+                                None => e.color = c,
+                            }
                         }
                         self.creator.changed();
                     }
@@ -2672,17 +2772,72 @@ impl crate::editor::Editor {
         let lib = self.cr_lib();
         lib.forget_prefix("bc-pd-");
         let mut names = Vec::new();
+        // A light on faces of the design is looked for in every component.
+        let on_faces = |e: &&Elem| matches!(e.kind, Kind::Lamp { faces: Faces::All | Faces::Color(_), .. });
+        let lamps: String = elems.iter().filter(on_faces).flat_map(|e| pieces(e, &cuts)).map(|p| p.1).collect();
         for (i, e) in elems.iter().enumerate() {
             let mut whole = String::from("0 Brick Creator element\n");
             for (p, t) in pieces(e, &cuts) {
                 let n = format!("bc-pd-{rev}-{i}-{}.dat", format!("{p:?}").to_lowercase());
-                lib.put_virtual(&n, format!("0 Brick Creator element\n{t}").into_bytes());
+                let lamps = if e.lamp().is_none() { lamps.as_str() } else { "" };
+                lib.put_virtual(&n, format!("0 Brick Creator element\n{lamps}{t}").into_bytes());
                 names.push((i, p, n));
                 whole.push_str(&t);
             }
             lib.put_virtual(&format!("bc-pd-{rev}-{i}-all.dat"), whole.into_bytes());
         }
         self.creator.names = names;
+    }
+
+    /// The Light tool on a ray: the face it meets gets a spot in front of it, or lights up itself with
+    /// those it hangs together with. The new light is the selected one.
+    pub fn cr_light_at(&mut self, o: Vec3, d: Vec3) -> Option<usize> {
+        if self.creator.mesh_dirty || self.creator.names.is_empty() {
+            self.cr_regenerate();
+        }
+        let rev = self.creator.rev;
+        let mut best: Option<(f32, u32, usize)> = None;
+        let parts: Vec<_> = (0..self.creator.elems.len()).map(|i| self.cr_lib().part(&format!("bc-pd-{rev}-{i}-all.dat"))).collect();
+        for (i, g) in parts.iter().enumerate().filter(|p| self.creator.elems[p.0].lamp().is_none()) {
+            if let Some((s, k)) = g.face_at(o, d).filter(|f| best.is_none_or(|b| f.0 < b.0)) {
+                best = Some((s, k, i));
+            }
+        }
+        let (s, k, on) = best?;
+        let (g, at, c) = (&parts[on], o + d * s, &self.creator);
+        let mut l = c.light.clone();
+        let mut dir = Vec3::ZERO;
+        if l.faces == Faces::All {
+            // What was drawn here lights up as a whole, of an opened part what hangs together there.
+            let whole = !matches!(c.elems[on].kind, Kind::Import(_));
+            let same = |t: &u32| g.tris[*t as usize].1 == g.tris[k as usize].1;
+            let shape = if whole { (0..g.tris.len() as u32).filter(same).collect() } else { crate::lamp::shape_at(g, k) };
+            let found = crate::lamp::of_shape(g, &self.lib.colours, &shape);
+            let color = if found.faces == Faces::Color(16) { crate::lamp::light_of(&self.lib.colours, c.elems[on].color) } else { found.color };
+            l = Lamp { color, on: l.on, name: l.name, ..found };
+        } else {
+            let t = g.tris[k as usize].0;
+            let thin = (t[1] - t[0]).cross(t[2] - t[0]).abs().max_position();
+            dir[thin] = -d[thin].signum();
+            l.area = Some(crate::lamp::spot(g, k, self.cr_anchor(at, dir), d, c.light_size));
+        }
+        let same = c.elems.iter().position(|e| e.lamp().is_some_and(|e| (e.faces, e.area) == (l.faces, l.area)));
+        let i = if let Some(i) = same {
+            i
+        } else {
+            let (base, mut n) = (l.name.clone(), 1);
+            while c.elems.iter().any(|e| matches!(&e.kind, Kind::Lamp { name, .. } if *name == l.name)) {
+                n += 1;
+                l.name = format!("{base} {n}");
+            }
+            let (lo, hi) = l.area?;
+            let mut e = Elem::new(Kind::Mark(String::new()), lo, hi, 0);
+            e.dir = dir;
+            e.set_lamp(l);
+            self.cr_add(e)
+        };
+        self.creator.sel = vec![(i, Piece::Whole)];
+        Some(i)
     }
 
     /// Connection points of one element, from its own geometry.
@@ -2696,8 +2851,9 @@ impl crate::editor::Editor {
 
     fn cr_view_items(&mut self) -> Vec<(Instance, Look)> {
         let mut items = Vec::new();
+        let glows: Vec<_> = self.creator.names.clone().iter().map(|n| crate::lamp::lit(&self.cr_lib().part(&n.2), |_| true)).collect();
         let c = &self.creator;
-        for (i, p, n) in &c.names {
+        for ((i, p, n), glow) in c.names.iter().zip(glows) {
             let e = &c.elems[*i];
             let sel = c.sel.iter().any(|(si, sp)| si == i && (*sp == Piece::Whole || sp == p));
             let look = if sel {
@@ -2705,9 +2861,9 @@ impl crate::editor::Editor {
             } else if (c.mode == PdMode::Conn) != e.is_conn() {
                 Look::Ghost
             } else {
-                Look::Normal
+                Look::Lit
             };
-            items.push((Instance { line: *i, step: 0, m: Mat4::IDENTITY, color: e.color, name: n.clone(), glow: None }, look));
+            items.push((Instance { line: *i, step: 0, m: Mat4::IDENTITY, color: e.color, name: n.clone(), glow }, look));
         }
         if let Some(g) = c.ghost.clone() {
             let ps = pieces(&g, &cuts_of(&c.elems));
@@ -2958,7 +3114,7 @@ impl crate::editor::Editor {
                 }
             }
             EraseMode::Texture => {
-                let near = |e: &Elem| matches!(e.kind, Kind::Decal(_)) && (0..3).all(|k| p[k] >= e.min[k] - 0.5 && p[k] <= e.max[k] + 0.5);
+                let near = |e: &Elem| matches!(e.kind, Kind::Decal(_) | Kind::Lamp { .. }) && (0..3).all(|k| p[k] >= e.min[k] - 0.5 && p[k] <= e.max[k] + 0.5);
                 let before = self.creator.elems.len();
                 if self.creator.elems.iter().any(near) {
                     self.creator.push_undo();
@@ -2967,7 +3123,7 @@ impl crate::editor::Editor {
                     self.creator.changed();
                 }
                 let gone = before - self.creator.elems.len();
-                self.creator.status = if gone == 0 { "No decal there".into() } else { format!("Erased {gone} decal(s)") };
+                self.creator.status = if gone == 0 { "No decal or light there".into() } else { format!("Erased {gone} decal(s) or light(s)") };
             }
             EraseMode::Shape => {
                 if hit.is_none() {
@@ -3165,6 +3321,12 @@ impl crate::editor::Editor {
             let Some(h) = hover else { return };
             let (o, d) = self.cr_ray(h);
             match (tool, self.cr_pick(o, d)) {
+                (Tool::Light, _) => {
+                    self.creator.status = match self.cr_light_at(o, d) {
+                        Some(i) => format!("Drew {}", self.creator.elems[i].label()),
+                        None => "There is no part there.".into(),
+                    };
+                }
                 (Tool::Select | Tool::Element | Tool::Eraser, Some((p, n, hit))) => self.cr_click(p, n, hit, add),
                 (Tool::Select | Tool::Element, None) => {
                     self.creator.sel.clear();
@@ -3215,7 +3377,8 @@ impl crate::editor::Editor {
         }
         let c = e.center();
         let mut out = Vec::new();
-        for ax in 0..3 {
+        // What is flat isn't pulled thicker.
+        for ax in (0..3).filter(|ax| e.size()[*ax] >= 1.0) {
             for side in [-1.0f32, 1.0] {
                 let mut p = c;
                 p[ax] = if side < 0.0 { e.min[ax] } else { e.max[ax] };
@@ -3340,7 +3503,7 @@ impl crate::editor::Editor {
         for &i in &idx {
             let e = self.creator.elems[i].clone();
             match &e.kind {
-                Kind::Decal(_) => {
+                Kind::Decal(_) | Kind::Lamp { .. } => {
                     gone.push(i);
                     decals += 1;
                 }
@@ -3452,7 +3615,7 @@ impl crate::editor::Editor {
         self.creator.elems.extend(add);
         self.creator.sel.clear();
         self.creator.changed();
-        self.creator.status = format!("Optimised for 3D printing: {blocks} detailed shape(s) made into blocks with {kept} connection(s) kept, {decals} decal(s) removed");
+        self.creator.status = format!("Optimised for 3D printing: {blocks} detailed shape(s) made into blocks with {kept} connection(s) kept, {decals} decal(s) or light(s) removed");
         (blocks, kept, decals)
     }
 
@@ -3618,7 +3781,12 @@ impl crate::editor::Editor {
         let main = first.map(|e| e.color);
         for &i in &idx {
             let e = &self.creator.elems[i];
-            let col = if Some(e.color) == main { 16 } else { e.color };
+            // A light's 16 is the colour of the component it is on.
+            // ponytail: the smallest one around its middle; keep its number if that is ever the wrong one
+            let around = |h: &&Elem| h.lamp().is_none() && e.center().cmpge(h.min - 0.01).all() && e.center().cmple(h.max + 0.01).all();
+            let on = e.lamp().and_then(|_| self.creator.elems.iter().filter(around).min_by(|a, b| a.size().element_product().total_cmp(&b.size().element_product())));
+            let col = on.unwrap_or(e).color;
+            let col = if Some(col) == main { 16 } else { col };
             for (_, t) in pieces(e, &cuts) {
                 transform_text(&t, Mat4::from_translation(-origin), col, &local, &mut s, 0);
             }
@@ -3804,6 +3972,126 @@ mod tests {
         let b = &els[0];
         assert_eq!((b.size(), b.min.y), (Vec3::new(100.0, 24.0, 20.0), -24.0));
         assert!(matches!(b.kind, Kind::Body { ty: BrickType::Brick, studs: Some(StudType::Regular), .. }));
+    }
+
+    #[test]
+    fn a_light_is_kept_in_the_part_file() {
+        for faces in [Faces::Round, Faces::All, Faces::Color(16), Faces::Color(0x2FF1003)] {
+            let mut e = Elem::new(Kind::Lamp { faces, strength: 12.5, on: true, name: "Front light 2".into() }, Vec3::new(-4.0, -12.0, -10.1), Vec3::new(4.0, -4.0, -10.1), 0x2FF1003);
+            e.dir = Vec3::NEG_Z;
+            assert_eq!(parse_elem_line(&elem_line(&e)), Some(e));
+        }
+    }
+
+    fn design(elems: Vec<Elem>) -> crate::editor::Editor {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, Creator::new(None, None));
+        ed.creator.elems = elems;
+        ed.creator.changed();
+        ed
+    }
+
+    /// Where each light of the exported part is: its name, its box and the colour of its faces.
+    fn exported(ed: &mut crate::editor::Editor, others: &[(&str, &str)]) -> Vec<(String, [Vec3; 2], u32)> {
+        let text = ed.cr_part_text("Lit", "lit.dat", false);
+        let mut lib = Library::new(None);
+        for (n, t) in others {
+            lib.put_virtual(n, t.as_bytes().to_vec());
+        }
+        lib.put_virtual("lit.dat", text.into_bytes());
+        let g = lib.part("lit.dat");
+        g.lamps.iter().map(|l| {
+            assert!(l.patch.is_empty(), "a spot is made of real faces, for other programs: {:?}", l.lamp);
+            let b = crate::lamp::bounds(&g, &l.tris);
+            (l.lamp.name.clone(), [b.min, b.max].map(|p| (p * 100.0).round() / 100.0), g.tris[l.tris[0] as usize].1)
+        }).collect()
+    }
+
+    /// Drawn with the Light tool: a spot on a brick, and all of a small plate of the design.
+    #[test]
+    fn a_light_drawn_on_a_part_shines_there_when_it_is_exported() {
+        let body = |a: [f32; 3], b: [f32; 3], c| Elem::new(Kind::Body { ty: BrickType::Tile, studs: None, bottom: Some(BottomType::Solid) }, a.into(), b.into(), c);
+        let plate = Kind::Body { ty: BrickType::Plate, studs: Some(StudType::Regular), bottom: Some(BottomType::Solid) };
+        let mut ed = design(vec![body([20.0, -24.0, -10.0], [80.0, 0.0, 10.0], 15), Elem::new(plate, Vec3::new(60.0, -32.0, -10.0), Vec3::new(80.0, -24.0, 10.0), 4)]);
+        assert_eq!(ed.cr_light_at(Vec3::new(500.0, -12.0, -99.0), Vec3::Z), None, "nothing there");
+        ed.creator.light.color = [255, 16, 3];
+        let spot = ed.cr_light_at(Vec3::new(50.0, -12.0, -99.0), Vec3::Z).unwrap();
+        assert_eq!(ed.creator.sel, [(spot, Piece::Whole)]);
+        ed.creator.light.faces = Faces::All;
+        // A click on the plate's stud: the whole plate.
+        let block = ed.cr_light_at(Vec3::new(71.0, -99.0, 0.0), Vec3::Y).unwrap();
+        // It takes the plate's colour, and the same light isn't made twice.
+        assert_eq!((ed.creator.elems[block].lamp().unwrap().color[0] > 150, ed.cr_light_at(Vec3::new(79.0, -99.0, 9.0), Vec3::Y)), (true, Some(block)));
+        // The part's middle, on top of the first brick, is at 50 -24 0 of the design.
+        let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let there = [("Light".to_string(), [v(-4.0, 8.0, -10.1), v(4.0, 16.0, -10.1)], 0x2FF1003), ("Light 2".into(), [v(10.0, -12.0, -10.0), v(30.0, 0.0, 10.0)], 4)];
+        assert_eq!(exported(&mut ed, &[]), there);
+        // The plate may get another colour, also the part's main one.
+        for (c, as_exported) in [(1, 1), (15, 16)] {
+            ed.creator.elems[1].color = c;
+            assert_eq!(exported(&mut ed, &[]).last().unwrap(), &("Light 2".to_string(), there[1].1, as_exported));
+        }
+        // In the workspace both shine too.
+        ed.cr_regenerate();
+        let items = ed.cr_view_items();
+        let lib = ed.creator.lib.as_mut().unwrap();
+        let shines = |i: &Instance, lib: &mut Library| !crate::lamp::shining(&lib.part(&i.name), i.glow.as_ref()).faces.is_empty();
+        let lit: std::collections::BTreeSet<usize> = items.iter().filter(|(i, _)| shines(i, lib)).map(|(i, _)| i.line).collect();
+        assert_eq!(Vec::from_iter(lit), [1, spot]);
+        // A printer can't print light.
+        ed.creator.sel.clear();
+        ed.cr_optimize_print();
+        assert!(ed.creator.elems.iter().all(|e| e.lamp().is_none()));
+    }
+
+    /// An opened part keeps the lights it has and gets another; turned, and also when it is a mesh that
+    /// is copied into the new part.
+    #[test]
+    fn an_opened_part_keeps_its_lights_and_gets_more() {
+        let block = |c: u32, a: [f32; 3], b: [f32; 3]| {
+            let p = |k: usize| format!("{} {} {}", [a, b][k & 1][0], [a, b][k >> 1 & 1][1], [a, b][k >> 2 & 1][2]);
+            [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].map(|q| format!("4 {c} {}\n", q.map(p).join(" "))).concat()
+        };
+        let board = format!("0 Board\n0 !BC_LAMP 4 19 -5 -3 27 0 3 255 0 0 30 on LED\n{}{}{}", block(16, [-40.0, 0.0, -20.0], [40.0, 8.0, 20.0]), block(4, [20.0, -4.0, -2.0], [26.0, 0.0, 2.0]), block(16, [-30.0, -4.0, 6.0], [-26.0, 0.0, 14.0]));
+        for name in ["board.dat", "bc-import-board.dat"] {
+            let mut ed = design(Vec::new());
+            ed.lib.put_virtual(name, board.clone().into_bytes());
+            ed.cr_open_part(name, 1);
+            ed.creator.sel = vec![(0, Piece::Whole)];
+            ed.creator.rotate_selection(false);
+            ed.creator.light.faces = Faces::All;
+            // The little block of the part's own colour: it was at -28 10 and is turned by a quarter.
+            let m = ed.creator.elems[0].m;
+            let new = ed.cr_light_at(m.transform_point3(Vec3::new(-28.0, -60.0, 10.0)), Vec3::Y).unwrap();
+            let named = Lamp { name: "Button".into(), ..ed.creator.elems[new].lamp().unwrap() };
+            ed.creator.elems[new].set_lamp(named);
+            let l = exported(&mut ed, &[("board.dat", &board)]);
+            let sizes: Vec<(&str, Vec3, u32)> = l.iter().map(|(n, [a, b], c)| (n.as_str(), *b - *a, *c)).collect();
+            assert_eq!(sizes, [("LED", Vec3::new(4.0, 4.0, 6.0), 4), ("Button", Vec3::new(8.0, 4.0, 4.0), 1)], "{name}");
+        }
+    }
+
+    /// The same by an assistant.
+    #[test]
+    fn an_assistant_puts_a_light_on_a_new_part() {
+        use serde_json::{json, Value};
+        let mut ed = design(Vec::new());
+        let mut call = |tool: &str, args: Value| crate::mcp::call(&mut ed, tool, &args).map(|c| serde_json::from_str::<Value>(c[0]["text"].as_str().unwrap()).unwrap());
+        call("creator_add_brick", json!({ "w": 2, "d": 2, "color": 4 })).unwrap();
+        let made = call("creator_add_lamp", json!({ "shape": "square", "face": "front", "y": 1.5, "size": 0.5, "name": "Front light", "color": [0, 255, 60], "strength": 20, "on": true })).unwrap();
+        assert_eq!((made["index"].as_u64(), made["color"].as_str()), (Some(1), Some("0x200FF3C")), "{made}");
+        for (args, says) in [
+            (json!({ "shape": "round", "name": "on fire" }), "starts with a letter"),
+            (json!({ "shape": "star", "name": "A" }), "shape"),
+            (json!({ "shape": "round", "face": "front", "x": 9, "name": "A" }), "front face"),
+        ] {
+            let e = call("creator_add_lamp", args.clone()).unwrap_err();
+            assert!(e.contains(says), "{args}: {e}");
+        }
+        assert_eq!(call("creator_list", json!({})).unwrap()["components"].as_array().unwrap().len(), 2);
+        let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        assert_eq!(exported(&mut ed, &[]), [("Front light".to_string(), [v(-5.0, 7.0, -20.1), v(5.0, 17.0, -20.1)], 0x200FF3C)]);
+        let l = ed.creator.elems[1].lamp().unwrap();
+        assert_eq!((l.color, l.strength, l.on), ([0, 255, 60], 20.0, true));
     }
 
     #[test]

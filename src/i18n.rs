@@ -381,6 +381,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("A round spot", "Στρογγυλό σημείο"),
     ("A square spot", "Τετράγωνο σημείο"),
     ("Middle", "Κέντρο"),
+    ("Light spot", "Φως"),
+    ("The faces there", "Οι επιφάνειες εκεί"),
     ("English", "English"),
     ("Every part is made in its colour.", "Κάθε κομμάτι φτιάχνεται στο χρώμα του."),
     ("Export PDF…", "Εξαγωγή PDF…"),

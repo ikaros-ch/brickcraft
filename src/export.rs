@@ -128,9 +128,10 @@ fn raster_core(mesh: &Mesh, sw: u32, sh: u32, proj: &dyn Fn([f32; 3]) -> Option<
             if area.abs() < 1e-6 {
                 continue;
             }
-            let k = 0.5 + 0.5 * Vec3::from(t[0].nrm).dot(light).abs();
-            let col = t[0].col;
-            let rgb = [col[0] * k, col[1] * k, col[2] * k];
+            let (n, col) = (Vec3::from(t[0].nrm), t[0].col);
+            let k = 0.5 + 0.5 * n.dot(light).abs();
+            // A normal twice as long: the face gives off light (as in render.rs's shader).
+            let rgb = [col[0], col[1], col[2]].map(|c| if n.length() > 1.5 { (c * 1.15 + 0.08).min(1.0) } else { c * k });
             let x0 = p.iter().map(|v| v.x).fold(f32::MAX, f32::min).max(0.0) as i32;
             let x1 = p.iter().map(|v| v.x).fold(f32::MIN, f32::max).min(sw as f32 - 1.0) as i32;
             let y0 = p.iter().map(|v| v.y).fold(f32::MAX, f32::min).max(0.0) as i32;

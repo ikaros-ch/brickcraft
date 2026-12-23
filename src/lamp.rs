@@ -2,7 +2,9 @@
 //! whole (right-click > Emit Light) or from those spots.
 
 use crate::ldraw::{fmt_color, parse_color, Extras, Glow, Line, PartGeom};
+use eframe::egui;
 use glam::{Mat4, Vec3};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The faces a light is on.
@@ -14,6 +16,17 @@ pub enum Faces {
     /// A flat patch of its own, in the middle of the box across its thinnest side.
     Round,
     Square,
+}
+
+impl Faces {
+    pub fn text(self) -> String {
+        match self {
+            Faces::All => "all".into(),
+            Faces::Color(c) => fmt_color(c),
+            Faces::Round => "round".into(),
+            Faces::Square => "square".into(),
+        }
+    }
 }
 
 /// A spot of a part that can light up: `lamp <part> = <this>` in a part-extras.txt, or
@@ -66,15 +79,9 @@ impl Lamp {
     }
 
     pub fn text(&self) -> String {
-        let faces = match self.faces {
-            Faces::All => "all".into(),
-            Faces::Color(c) => fmt_color(c),
-            Faces::Round => "round".into(),
-            Faces::Square => "square".into(),
-        };
         let area = self.area.map(|(a, b)| [a.x, a.y, a.z, b.x, b.y, b.z].map(|v| format!(" {}", v + 0.0)).concat()).unwrap_or_default();
         let [r, g, b] = self.color;
-        format!("{faces}{area} {r} {g} {b} {}{} {}", self.strength, if self.on { " on" } else { "" }, self.name)
+        format!("{}{area} {r} {g} {b} {}{} {}", self.faces.text(), self.strength, if self.on { " on" } else { "" }, self.name)
     }
 
     /// The patch of a `round` or `square` light, as triangles.
@@ -131,6 +138,10 @@ impl Lit {
     }
 }
 
+/// How to switch a light: off, or on with a colour and brightness; those not given stay as they
+/// were, or are the light's usual ones.
+pub type Switch = Option<(Option<[u8; 3]>, Option<u8>)>;
+
 /// A light of a part, and where it is: some of the part's faces, or a patch in front of them.
 #[derive(Clone, Debug)]
 pub struct PartLamp {
@@ -138,6 +149,13 @@ pub struct PartLamp {
     /// Numbers in `PartGeom::tris`.
     pub tris: Vec<u32>,
     pub patch: Vec<[Vec3; 3]>,
+}
+
+/// The lights of a part that are on when it is placed.
+pub fn placed(g: &PartGeom) -> Option<Arc<Lights>> {
+    let mut l = Lights::default();
+    g.lamps.iter().filter(|p| p.lamp.on).for_each(|p| l.switch(&p.lamp, Some((None, None))));
+    (!l.lamps.is_empty()).then(|| Arc::new(l))
 }
 
 /// The lights of one part file: its `own`, then the extras' for its description, then those for its
@@ -193,6 +211,27 @@ pub fn find(g: &mut PartGeom, first: usize, lamps: Vec<Lamp>, m: &Mat4, color: u
     }
 }
 
+/// What of a placed part is lit: faces by their number in `PartGeom::tris`, and patches in front of
+/// them, each with its light and how strong that is at its brightest.
+#[derive(Default)]
+pub struct Shining<'a> {
+    pub faces: HashMap<u32, (&'a Lit, f32)>,
+    pub patches: Vec<([Vec3; 3], (&'a Lit, f32))>,
+}
+
+/// Lights the part doesn't have are left out: it may be another version of the part, or its bundle
+/// isn't installed.
+pub fn shining<'a>(g: &'a PartGeom, lights: Option<&'a Arc<Lights>>) -> Shining<'a> {
+    let mut s = Shining::default();
+    for l in lights.iter().flat_map(|l| &l.lamps) {
+        if let Some(p) = g.lamps.iter().find(|p| p.lamp.name == l.name) {
+            s.faces.extend(p.tris.iter().map(|t| (*t, (l, p.lamp.strength))));
+            s.patches.extend(p.patch.iter().map(|t| (*t, (l, p.lamp.strength))));
+        }
+    }
+    s
+}
+
 /// The light of a placed part, kept with its line. It goes along to every `Instance`, so a part inside
 /// a submodel has it too.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -213,6 +252,24 @@ impl Lights {
     /// Those lines, as they are written.
     pub fn lines(&self) -> Vec<String> {
         self.lamps.iter().map(Lit::text).chain(self.whole.iter().map(Glow::meta)).collect()
+    }
+
+    fn switch(&mut self, lamp: &Lamp, to: Switch) {
+        let at = self.lamps.iter().position(|l| l.name == lamp.name);
+        let Some((color, percent)) = to else {
+            self.lamps.retain(|l| l.name != lamp.name);
+            return;
+        };
+        let was = at.map(|k| (self.lamps[k].color, self.lamps[k].percent));
+        let (c, p) = was.unwrap_or((lamp.color, 100));
+        let now = (color.unwrap_or(c), percent.unwrap_or(p));
+        if was != Some(now) {
+            let l = Lit { name: lamp.name.clone(), color: now.0, percent: now.1, orig: None };
+            match at {
+                Some(k) => self.lamps[k] = l,
+                None => self.lamps.push(l),
+            }
+        }
     }
 
     /// A part's own lights with `whole`, which may come from the submodel it is in.
@@ -254,6 +311,31 @@ impl crate::editor::Editor {
         n
     }
 
+    /// The lights the parts at `lines` have, by name, with how the first part that has it is set.
+    pub fn lights_of(&mut self, lines: &[usize]) -> Vec<(Lamp, Option<Lit>)> {
+        let mut out: Vec<(Lamp, Option<Lit>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for p in lines.iter().filter_map(|l| self.doc.part(*l)).filter(|p| seen.insert(p.name.as_str())) {
+            for l in &self.lib.part(&p.name).lamps {
+                if out.iter().all(|o| o.0.name != l.lamp.name) {
+                    let now = p.glow.iter().flat_map(|g| &g.lamps).find(|x| x.name == l.lamp.name);
+                    out.push((l.lamp.clone(), now.cloned()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Switches the lights that `pick` names, on every part at `lines` that has them.
+    pub fn set_lamps(&mut self, lines: &[usize], pick: impl Fn(&str) -> bool, to: Switch, step: bool) -> usize {
+        let has: HashMap<usize, Arc<PartGeom>> = lines.iter().filter_map(|l| Some((*l, self.lib.part(&self.doc.part(*l)?.name)))).collect();
+        self.edit_lights(lines, step, |line, lights| {
+            for l in has[&line].lamps.iter().map(|l| &l.lamp).filter(|l| pick(&l.name)) {
+                lights.switch(l, to);
+            }
+        })
+    }
+
     /// The light the whole part at `line` gives off.
     pub fn whole_light(&self, line: usize) -> Option<Glow> {
         self.doc.part(line)?.glow.as_ref()?.whole
@@ -267,6 +349,54 @@ impl crate::editor::Editor {
             self.status = format!("{n} part(s) {}", if lines.first().is_some_and(|x| x.1.is_some()) { "give off light" } else { "no longer give off light" });
         }
         n
+    }
+}
+
+impl crate::App {
+    /// The lights of the selected parts, in the side panel: a switch, colour and brightness for each.
+    pub fn light_list(&mut self, ui: &mut egui::Ui, sel: &[usize]) {
+        let lights = self.ed.lights_of(sel);
+        if lights.is_empty() {
+            return;
+        }
+        ui.strong(crate::i18n::t("Lights"));
+        // Which light to switch (none: all of them), and how.
+        let mut change: Option<(Option<usize>, Switch)> = None;
+        egui::Grid::new("lights").num_columns(3).show(ui, |ui| {
+            ui.spacing_mut().slider_width = 80.0;
+            for (k, (lamp, now)) in lights.iter().enumerate() {
+                let mut on = now.is_some();
+                if ui.checkbox(&mut on, &lamp.name).changed() {
+                    change = Some((Some(k), on.then_some((None, None))));
+                }
+                if let Some(l) = now {
+                    let (mut c, mut p) = (l.color, l.percent);
+                    if ui.color_edit_button_srgb(&mut c).changed() {
+                        change = Some((Some(k), Some((Some(c), None))));
+                    }
+                    if ui.add(egui::Slider::new(&mut p, 1..=100).suffix(" %").update_while_editing(false)).changed() {
+                        change = Some((Some(k), Some((None, Some(p)))));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        if lights.len() > 1 {
+            ui.horizontal(|ui| {
+                if ui.button(crate::i18n::t("All on")).clicked() {
+                    change = Some((None, Some((None, None))));
+                }
+                if ui.button(crate::i18n::t("All off")).clicked() {
+                    change = Some((None, None));
+                }
+            });
+        }
+        // Dragging a slider, or in the colour picker, is one undo step.
+        let held = ui.input(|i| i.pointer.any_down());
+        if let Some((k, to)) = change {
+            self.ed.set_lamps(sel, |n| k.is_none_or(|k| lights[k].0.name == n), to, !self.light_drag);
+        }
+        self.light_drag = held && (self.light_drag || change.is_some());
     }
 }
 
@@ -400,6 +530,146 @@ mod tests {
         assert!(painted.iter().any(on_light) && !painted.iter().all(on_light), "painted on both faces");
         let want: Vec<u32> = [0, 1].into_iter().chain(painted.into_iter().filter(on_light)).collect();
         assert_eq!(g.lamps[0].tris, want);
+    }
+
+    /// A grey base with a clear lens above it: the lens is one light, a patch on it the other.
+    fn lantern() -> Library {
+        let mut lib = Library::new(None);
+        let lamps = "0 !BC_LAMP 47 255 0 0 40 Lens\n0 !BC_LAMP round -2 -8.07 -2 2 -8.03 2 0 0 255 4 Dot\n";
+        lib.put_virtual("lantern.dat", format!("0 Lantern\n{lamps}{}{}", square(16, 0.0), square(47, -8.0)).into_bytes());
+        lib
+    }
+
+    fn lit(name: &str, color: [u8; 3], percent: u8) -> Lit {
+        Lit { name: name.into(), color, percent, orig: None }
+    }
+
+    fn placed(name: &str, glow: Lights) -> crate::ldraw::Instance {
+        crate::ldraw::Instance { line: 3, step: 0, m: Mat4::IDENTITY, color: 71, name: name.into(), glow: Some(Arc::new(glow)) }
+    }
+
+    #[test]
+    fn only_the_lit_spot_of_a_part_looks_lit() {
+        use crate::render::{build_mesh, Look, Mesh, Vertex, HIGHLIGHT};
+        let mut lib = lantern();
+        let mut mesh = |look: Look, whole: Option<Glow>, lamps: Vec<Lit>| -> Mesh { build_mesh(&mut lib, &[(placed("lantern.dat", Lights { whole, lamps }), look)], false) };
+        let bright = |v: &[Vertex]| v.iter().filter(|v| Vec3::from(v.nrm).length() > 1.5).count();
+        let bytes = |v: &[Vertex]| bytemuck::cast_slice::<Vertex, u8>(v).to_vec();
+        let whole = Some(Glow { color: [0, 255, 0], strength: 4.0 });
+        // As on an instruction page: no light, whatever is switched on. A light the part doesn't have is no matter.
+        let dark = mesh(Look::Normal, whole, vec![lit("Lens", [255, 0, 0], 100), lit("Dot", [0, 0, 255], 100)]);
+        assert_eq!((dark.opaque.len(), dark.trans.len(), bright(&dark.opaque) + bright(&dark.trans)), (6, 6, 0));
+        let off = mesh(Look::Lit, None, vec![lit("Lamp", [255, 0, 0], 100)]);
+        assert_eq!((bytes(&off.opaque), bytes(&off.trans)), (bytes(&dark.opaque), bytes(&dark.trans)));
+        // The lens is on: solid and red. The base is as it was.
+        let on = mesh(Look::Lit, None, vec![lit("Lens", [255, 0, 0], 100)]);
+        assert_eq!((on.opaque.len(), on.trans.len(), bright(&on.opaque)), (12, 0, 6));
+        assert_eq!((bytes(&on.opaque[..6]), on.opaque[6].col), (bytes(&dark.opaque), [1.0, 0.0, 0.0, 1.0]));
+        // Paler when it is turned down.
+        let dim = mesh(Look::Lit, None, vec![lit("Lens", [255, 0, 0], 10)]).opaque[6].col;
+        assert!(dim[1] > 0.3 && dim[1] < dark.trans[0].col[1] - 0.2 && dim[3] == 1.0, "{dim:?}");
+        // The patch is there only while it is lit.
+        let dot = mesh(Look::Lit, None, vec![lit("Dot", [0, 0, 255], 100)]);
+        assert_eq!((dot.opaque.len(), dot.trans.len(), bright(&dot.opaque)), (6 + 14 * 3, 6, 14 * 3));
+        // A selected part keeps its lights on; the rest of it is highlighted.
+        let sel = mesh(Look::Selected, None, vec![lit("Lens", [255, 0, 0], 100)]);
+        assert!(bright(&sel.opaque) == 6 && sel.opaque[0].col[2] > dark.opaque[0].col[2] + HIGHLIGHT[2] * 0.1);
+        // The whole part: every face is bright, and what is clear stays clear. A light of its own wins on its faces.
+        let all = mesh(Look::Lit, whole, vec![]);
+        assert_eq!((bright(&all.opaque), bright(&all.trans)), (6, 6));
+        assert!(all.opaque[0].col[1] == 1.0 && all.opaque[0].col[0] < 0.2);
+        let both = mesh(Look::Lit, whole, vec![lit("Lens", [255, 0, 0], 100)]);
+        assert_eq!((both.opaque[0].col[1], both.opaque[6].col), (1.0, [1.0, 0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn pictures_show_light_with_and_without_a_graphics_card() {
+        let mut ed = editor(&format!("0 !BRICKCRAFT LAMP 255 0 0 100 Lens\n1 71 {PLACE} lantern.dat\n"));
+        ed.lib = lantern();
+        ed.cam = crate::render::Camera { target: Vec3::new(0.0, -8.0, 0.0), yaw: 0.0, pitch: 1.5, dist: 60.0, ..Default::default() };
+        // The shader's rule for a face that gives off light: a little brighter than its colour.
+        let red = |img: image::RgbaImage| {
+            let p = img.get_pixel(32, 32).0;
+            assert!(p[0] == 255 && p[1].abs_diff(20) < 3 && p[2].abs_diff(20) < 3, "{p:?}");
+        };
+        red(ed.picture(64, 64, [255; 4]).0);
+        let mesh = crate::render::build_mesh(&mut ed.lib, &[(ed.instances[0].clone(), crate::render::Look::Lit)], false);
+        red(crate::export::raster_view(&mesh, 64, 64, ed.cam.view_proj(1.0), ed.cam.view(), [255; 4]));
+    }
+
+    /// Two lanterns with a brick between them.
+    fn lanterns() -> crate::editor::Editor {
+        let mut ed = editor(&format!("1 71 {PLACE} lantern.dat\n1 4 {PLACE} 3001.dat\n1 71 {PLACE} lantern.dat\n"));
+        ed.lib = lantern();
+        ed
+    }
+
+    /// The light lines of the model's parts.
+    fn lines(ed: &crate::editor::Editor) -> Vec<Vec<String>> {
+        ed.doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.glow.as_ref().map(|g| g.lines()).unwrap_or_default()) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_light_is_switched_on_every_part_that_has_it() {
+        let mut ed = lanterns();
+        let (all, lens) = ([1, 0, 2], |n: &str| n == "Lens");
+        let state = |ed: &mut crate::editor::Editor| ed.lights_of(&all).into_iter().map(|(l, now)| (l.name, now.map(|n| (n.color, n.percent)))).collect::<Vec<_>>();
+        assert_eq!(state(&mut ed), [("Lens".into(), None), ("Dot".into(), None)]);
+        // On: its usual colour, at its brightest.
+        assert_eq!(ed.set_lamps(&all, lens, Some((None, None)), true), 2);
+        assert_eq!(lines(&ed), [vec!["0 !BRICKCRAFT LAMP 255 0 0 100 Lens"], vec![], vec!["0 !BRICKCRAFT LAMP 255 0 0 100 Lens"]]);
+        // One thing at a time: the rest stays.
+        ed.set_lamps(&[0], lens, Some((Some([1, 2, 3]), None)), true);
+        ed.set_lamps(&[0], |_| true, Some((None, Some(40))), true);
+        assert_eq!(lines(&ed)[0], ["0 !BRICKCRAFT LAMP 1 2 3 40 Lens", "0 !BRICKCRAFT LAMP 0 0 255 40 Dot"]);
+        assert_eq!(state(&mut ed), [("Lens".into(), Some(([1, 2, 3], 40))), ("Dot".into(), Some(([0, 0, 255], 40)))]);
+        // Nothing to change is no undo step, and neither is the rest of a slider's drag.
+        assert_eq!((ed.undo.len(), ed.set_lamps(&all, lens, Some((None, None)), true), ed.undo.len()), (3, 0, 3));
+        assert_eq!((ed.set_lamps(&[0], lens, Some((None, Some(41))), false), ed.undo.len()), (1, 3));
+        // Off. The whole part's light and one the part doesn't have stay.
+        ed.edit_lights(&[0], true, |_, g| {
+            g.whole = Some(Glow { color: [9, 9, 9], strength: 1.0 });
+            g.lamps.push(lit("Gone", [5, 5, 5], 5));
+        });
+        ed.set_lamps(&all, |_| true, None, true);
+        assert_eq!(lines(&ed), [vec!["0 !BRICKCRAFT LAMP 5 5 5 5 Gone", "0 !BRICKCRAFT LIGHT 9 9 9 1"], vec![], vec![]]);
+        ed.undo();
+        assert_eq!(lines(&ed)[2].len(), 1);
+    }
+
+    #[test]
+    fn a_light_marked_on_is_lit_when_its_part_is_placed() {
+        let mut ed = editor("");
+        ed.lib.put_virtual("a.dat", format!("0 A\n0 !BC_LAMP all 1 2 3 4 on One\n0 !BC_LAMP all 1 2 3 4 Two\n{}", square(16, 0.0)).into_bytes());
+        ed.add_part("a.dat", Mat4::IDENTITY, 4);
+        assert_eq!(lines(&ed), [["0 !BRICKCRAFT LAMP 1 2 3 100 One"]]);
+    }
+
+    #[test]
+    fn an_assistant_finds_and_switches_lights() {
+        use serde_json::{json, Value};
+        let mut ed = lanterns();
+        let mut call = |tool: &str, args: Value| crate::mcp::call(&mut ed, tool, &args).map(|c| serde_json::from_str::<Value>(c[0]["text"].as_str().unwrap()).unwrap());
+        let l = call("part_lamp", json!({ "action": "list", "part": "lantern" })).unwrap();
+        assert_eq!(l["lights"][0], json!({ "name": "Lens", "faces": "47", "box": null, "color": [255, 0, 0], "strength": 40.0, "on": false, "center": [0.0, -8.0, 0.0], "triangles": 2 }));
+        assert_eq!((&l["lights"][1]["faces"], &l["lights"][1]["center"][1], l["lights"].as_array().unwrap().len()), (&json!("round"), &json!(-8.05), 2));
+        assert!(call("part_lamp", json!({ "action": "list", "part": "nothing" })).unwrap_err().contains("not in the parts library"));
+        let r = call("set_light", json!({ "indices": [0, 1, 2], "lamps": ["Lens"], "brightness": 60 })).unwrap();
+        assert_eq!(r["parts"], 2);
+        call("set_light", json!({ "indices": [0], "lamps": "all", "color": [1, 2, 3] })).unwrap();
+        let parts = call("list_parts", json!({})).unwrap()["parts"].clone();
+        assert_eq!(parts[0]["lights"], json!([{ "name": "Lens", "color": [1, 2, 3], "brightness": 60 }, { "name": "Dot", "color": [1, 2, 3], "brightness": 100 }]));
+        assert_eq!((parts[1].get("lights"), &parts[2]["lights"][0]["brightness"]), (None, &json!(60)));
+        // What can't be done says why.
+        let e = call("set_light", json!({ "indices": [0, 1], "lamps": ["Lens", "Lamp"] })).unwrap_err();
+        assert!(e.contains("Lamp") && e.contains("Lens, Dot"), "{e}");
+        assert!(call("set_light", json!({ "indices": [1], "lamps": "all" })).unwrap_err().contains("no lights of their own"));
+        assert!(call("set_light", json!({ "indices": [0], "lamps": "all", "strength": 9 })).unwrap_err().contains("brightness"));
+        call("set_light", json!({ "indices": [0], "lamps": ["Dot"], "off": true })).unwrap();
+        // The whole part's light, as before.
+        call("set_light", json!({ "indices": [0] })).unwrap();
+        let p = call("list_parts", json!({})).unwrap()["parts"][0].clone();
+        assert_eq!((p["lights"].as_array().unwrap().len(), &p["light"]), (1, &json!({ "color": [255, 214, 160], "strength": 4.0 })));
     }
 
     #[test]

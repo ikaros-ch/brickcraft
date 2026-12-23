@@ -182,15 +182,16 @@ impl crate::App {
         )
     }
 
-    /// The scene as a plain mesh (the quick view), made again only when the scene changes.
-    fn view_mesh_now(&mut self) {
-        let key = self.scene_key();
+    /// The scene as a plain mesh (the quick view), made again only when the scene changes. The
+    /// cartoon has no `lights`.
+    fn view_mesh_now(&mut self, lights: bool) {
+        let key = format!("{lights}|{}", self.scene_key());
         if self.photo.ui.view_mesh.as_ref().is_some_and(|m| m.0 == key) {
             return;
         }
         use crate::render::{Look, Vertex};
-        let look = |i: &Instance| i.glow.as_ref().and_then(|g| g.whole).map_or(Look::Normal, |g| Look::Glow(g.color));
-        let items: Vec<(Instance, Look)> = self.render_parts().into_iter().map(|i| { let l = look(&i); (i, l) }).collect();
+        let look = if lights { Look::Lit } else { Look::Normal };
+        let items: Vec<(Instance, Look)> = self.render_parts().into_iter().map(|i| (i, look)).collect();
         let mut mesh = crate::render::build_mesh(&mut self.ed.lib, &items, true);
         let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
         // The forest's LEGO trees are parts: made again with the model's own.
@@ -231,7 +232,7 @@ impl crate::App {
     /// The quick view from `cam`, `w` x `h` pixels, over the chosen background: on the graphics
     /// card, in software when there is none.
     fn quick_view(&mut self, cam: Camera, w: u32, h: u32) -> image::RgbaImage {
-        self.view_mesh_now();
+        self.view_mesh_now(true);
         let bg: [u8; 4] = match self.photo.ui.set.background {
             Background::Colour(c) => [c[0], c[1], c[2], 255],
             Background::Transparent => [0, 0, 0, 0],
@@ -252,7 +253,7 @@ impl crate::App {
     /// passes supersample 1 to stay quick). The window's own background replaces nothing: the
     /// cartoon settings hold theirs.
     fn cartoon_view(&mut self, cam: Camera, w: u32, h: u32, supersample: u32) -> image::RgbaImage {
-        self.view_mesh_now();
+        self.view_mesh_now(false);
         let s = crate::cartoon::CartoonSettings { supersample, ..self.photo.ui.cartoon.clone() };
         crate::cartoon::render(&self.photo.ui.view_mesh.as_ref().unwrap().1, w, h, cam.view_proj(w as f32 / h.max(1) as f32), cam.view(), &s)
     }

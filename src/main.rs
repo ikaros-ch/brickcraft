@@ -136,6 +136,8 @@ pub struct App {
     pub rb: ribbon::State,
     /// File > Render Image, Photo Realistic.
     pub photo: pathtrace::PhotoUi,
+    /// The mouse is held on a slider or colour of the lights list.
+    pub light_drag: bool,
     /// File > Import > 3D model: the chosen file and the options being set.
     pub sculpt_dlg: Option<(PathBuf, sculpt::Opts)>,
     /// The OBJ / STL export options window: (format, options, selected parts only).
@@ -454,6 +456,7 @@ impl App {
             own: Default::default(),
             rb: Default::default(),
             photo: Default::default(),
+            light_drag: false,
             sculpt_dlg: None,
             export_dlg: None,
             logo: None,
@@ -1160,6 +1163,7 @@ impl App {
                 // Three decimals: float noise (-15.999998) reads as -16.
                 let show = |v: f32| fmt_num(((v as f64 * 1000.0).round() / 1000.0) as f32);
                 ui.label(format!("Position  x {}  y {}  z {}", show(t.x), show(t.y), show(t.z)));
+                self.light_list(ui, &sel);
             });
         }
         ui.separator();
@@ -2197,7 +2201,8 @@ impl crate::editor::Editor {
         let sm = self.sm();
         let step = if self.all_steps && self.mode == Mode::Build { self.step_count() - 1 } else { self.step };
         let step = step.max(self.step);
-        let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow: None });
+        let glow = lamp::placed(&self.lib.part(name));
+        let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow });
         for s in self.selection.iter_mut() {
             if *s >= idx {
                 *s += n;
@@ -2532,12 +2537,12 @@ impl crate::editor::Editor {
             .enumerate()
             .filter(|(_, i)| self.visible(i))
             .map(|(k, i)| {
-                let look = match (self.look_at(k, &sel, &colliding), i.glow.as_ref().and_then(|g| g.whole)) {
-                    (Look::Normal, Some(g)) => Look::Glow(g.color),
-                    (l, _) => l,
+                let look = match self.look_at(k, &sel, &colliding) {
+                    Look::Normal => Look::Lit,
+                    l => l,
                 };
                 let look = match (&gear_paint, look) {
-                    (Some(gp), Look::Normal | Look::Glow(_)) => gp.get(&i.line).map(|c| Look::Paint(*c)).unwrap_or(Look::Ghost),
+                    (Some(gp), Look::Lit) => gp.get(&i.line).map(|c| Look::Paint(*c)).unwrap_or(Look::Ghost),
                     (_, l) => l,
                 };
                 (i.clone(), look)

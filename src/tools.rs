@@ -1482,7 +1482,7 @@ impl crate::editor::Editor {
     /// pixels over `bg`. The Render tool and MCP's render_view both draw here: on the GPU with
     /// no window, or in software when there is no GPU or the picture is bigger than it draws.
     pub fn picture(&mut self, w: u32, h: u32, bg: [u8; 4]) -> (image::RgbaImage, &'static str) {
-        let items: Vec<(Instance, Look)> = self.visible_instances().into_iter().map(|i| (i, Look::Normal)).collect();
+        let items: Vec<(Instance, Look)> = self.visible_instances().into_iter().map(|i| (i, Look::Lit)).collect();
         let mesh = render::build_mesh(&mut self.lib, &items, true);
         let (vp, view) = (self.cam.view_proj(w as f32 / h.max(1) as f32), self.cam.view());
         let f = |c: u8| c as f32 / 255.0;

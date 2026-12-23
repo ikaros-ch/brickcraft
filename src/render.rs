@@ -34,8 +34,8 @@ pub enum Look {
     Unstable,
     /// Drawn wholly in this LDraw colour (the clutch-power test's marks).
     Paint(u32),
-    /// Gives off light of this colour: drawn bright and unshaded.
-    Glow([u8; 3]),
+    /// Normal, with the light it gives off (`Instance::glow`): bright and unshaded.
+    Lit,
     /// An earlier step's part in an instruction picture: paler, so the new parts stand out.
     Faded,
 }
@@ -91,8 +91,17 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
     for (inst, look) in items {
         let g = lib.part(&inst.name);
         let m = if seams { seam_matrix(&inst.m, g.body()) } else { inst.m };
-        let shade = if seams && matches!(look, Look::Normal | Look::Paint(_)) { seam_shade(inst.line) } else { 1.0 };
-        for (v, c) in &g.tris {
+        let lights = inst.glow.as_ref().filter(|_| matches!(look, Look::Lit | Look::Selected));
+        let whole = lights.and_then(|l| l.whole).filter(|_| *look == Look::Lit);
+        let shining = crate::lamp::shining(&g, lights);
+        let shade = if seams && whole.is_none() && matches!(look, Look::Normal | Look::Lit | Look::Paint(_)) { seam_shade(inst.line) } else { 1.0 };
+        // A lit spot is solid and in the light's colour, paler when it is turned down.
+        let lamp = |own: [f32; 4], l: &crate::lamp::Lit| {
+            let k = 0.35 + 0.65 * l.percent as f32 / 100.0;
+            let mix = |c: usize| own[c] * (1.0 - k) + l.color[c] as f32 / 255.0 * k;
+            [mix(0), mix(1), mix(2), 1.0]
+        };
+        for (face, (v, c)) in g.tris.iter().enumerate() {
             let code = match look {
                 Look::Paint(p) => *p,
                 _ if *c == 16 => inst.color,
@@ -122,20 +131,19 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
                         col[k] = col[k] * 0.45 + UNSTABLE[k] * 0.55;
                     }
                 }
-                Look::Glow(g) => {
-                    for k in 0..3 {
-                        col[k] = (col[k] * 0.15 + g[k] as f32 / 255.0 * 1.0).min(1.0);
-                    }
-                }
-                Look::Normal | Look::Paint(_) => {}
+                Look::Normal | Look::Lit | Look::Paint(_) => {}
             }
             for k in 0..3 {
-                col[k] = (col[k] * shade).min(1.0);
+                col[k] = whole.map_or(col[k] * shade, |g| col[k] * 0.15 + g.color[k] as f32 / 255.0).min(1.0);
+            }
+            let spot = shining.faces.get(&(face as u32));
+            if let Some((l, _)) = spot {
+                col = lamp(colour.rgba.map(|x| x as f32 / 255.0), l);
             }
             let p = v.map(|p| m.transform_point3(p));
             let mut n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
             // A normal twice as long tells the shader the face gives off light.
-            if matches!(look, Look::Glow(_)) {
+            if spot.is_some() || whole.is_some() {
                 n *= 2.0;
             }
             let target = if col[3] < 0.99 { &mut mesh.trans } else { &mut mesh.opaque };
@@ -143,6 +151,12 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
                 bb.add(q);
                 target.push(Vertex { pos: q.into(), nrm: n.into(), col });
             }
+        }
+        let own = lib.colours.get(inst.color).rgba.map(|x| x as f32 / 255.0);
+        for (v, (l, _)) in &shining.patches {
+            let p = v.map(|p| m.transform_point3(p));
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * 2.0;
+            mesh.opaque.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col: lamp(own, l) }));
         }
         if edges || matches!(look, Look::Selected | Look::Colliding | Look::Unstable) {
             let ec = match look {

@@ -111,6 +111,54 @@ fn saved_and_opened_elsewhere(ext: &str) {
     }
 }
 
+/// Palettes go into a bundle by their names, and are palettes on the other computer.
+#[test]
+fn palettes_travel_in_a_bundle() {
+    let (home, away) = (data_dir("palette-home"), data_dir("palette-away"));
+    for d in [&home, &away] {
+        // A library of one part: its list is there at once.
+        std::fs::create_dir_all(d.join("ldraw/p")).unwrap();
+        std::fs::create_dir_all(d.join("ldraw/parts")).unwrap();
+        std::fs::write(d.join("ldraw/parts/bctest-brick.dat"), "0 Brick of a library\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n").unwrap();
+        std::fs::write(d.join("settings.json"), json!({ "ldraw": d.join("ldraw") }).to_string()).unwrap();
+    }
+    let folder = home.join("lamp-kit");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("bundle.json"), json!({ "format": 1, "id": "lamp-kit", "name": "Lamp kit", "version": "1.0" }).to_string()).unwrap();
+    // One of the person's own folders, and one that came with another bundle.
+    let mut c = start(&home);
+    install_bundle(&mut c);
+    c.call("palette_folder_add", json!({ "folder": "Lamps: small", "parts": ["3001.dat", "3005.dat"] }));
+    let made = c.call("bundles", json!({ "action": "make", "path": folder, "palettes": ["Folder: Lamps: small", "Robotic test palette"] }));
+    assert!(made["result"].as_str().unwrap().contains("2 palettes"), "{made}");
+    drop(c);
+
+    let mut c = start(&away);
+    c.call("bundles", json!({ "action": "install", "path": home.join("lamp-kit.brick") }));
+    let tiles = |c: &mut Client| -> Vec<(Value, Value, Value)> {
+        let l = c.call("palettes", json!({}));
+        let ours = |p: &&Value| ["Lamps_ small", "Robotic test palette"].iter().any(|n| p["name"] == *n);
+        l["palettes"].as_array().unwrap().iter().filter(ours).map(|p| (p["name"].clone(), p["section"].clone(), p["tiles"].clone())).collect()
+    };
+    let set = |name: &str| (json!(name), json!("set"), json!(2));
+    assert_eq!(tiles(&mut c), [set("Lamps_ small"), set("Robotic test palette")]);
+    let brick = |c: &mut Client, palette: &str| {
+        let p = c.call("palette_parts", json!({ "palette": palette, "search": "3001" }));
+        p["categories"][0]["tiles"][0].clone()
+    };
+    let (plain, counted) = (brick(&mut c, "Lamps_ small"), brick(&mut c, "Robotic test palette"));
+    assert_eq!((&plain["part"], &plain["colour"], &plain["quantity"]), (&json!("3001.dat"), &Value::Null, &Value::Null));
+    assert_eq!((&counted["part"], &counted["colour"], &counted["quantity"]), (&json!("3001.dat"), &json!(4), &json!(10)));
+    let unknown = c.try_call("bundles", json!({ "action": "make", "path": folder, "palettes": ["Nothing"] }));
+    assert!(unknown.is_err_and(|e| e.contains("no set palette or palette folder Nothing")));
+    c.call("bundles", json!({ "action": "remove", "id": "lamp-kit" }));
+    assert_eq!(tiles(&mut c), []);
+    drop(c);
+    for d in [home, away] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// An assistant makes a kind of cable and its sockets, uses it, and takes both away again.
 #[test]
 fn a_cable_of_ones_own_between_two_bricks() {

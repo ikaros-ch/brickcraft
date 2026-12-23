@@ -1,8 +1,8 @@
 # Bundles: `.brick` files
 
 A bundle is one file that adds a set of parts to BrickCraft, with what the parts' own files can't say: English
-names, sockets, colours, and the cables that go into those sockets. [BUNDLES.md](../BUNDLES.md) lists the ones there
-are.
+names, sockets, colours, the cables that go into those sockets, and palettes. [BUNDLES.md](../BUNDLES.md) lists the
+ones there are.
 
 - [Install or remove one](#install-or-remove-one)
 - [Make one](#make-one)
@@ -33,8 +33,9 @@ Nothing in a bundle is run: it is only parts and text.
 ## Make one
 
 1. Make a folder with a `bundle.json` and your parts in it, as [below](#what-is-in-it).
-2. *File > Import > Bundles of parts (.brick)… > Make a .brick file…* and choose the folder. The file is written
-   beside it. (Or `brickcraft --make-brick <folder> [file.brick]`, or ask an AI assistant.)
+2. *File > Import > Bundles of parts (.brick)…*: tick the [palettes](#palettesname) that should go with it, press
+   *Make a .brick file…* and choose the folder. The file is written beside it. (Or
+   `brickcraft --make-brick <folder> [file.brick]`, or ask an AI assistant.)
 3. Try it: install it, place its parts, then remove it.
 
 BrickCraft checks everything first and says what is wrong, and which files it left out because it has no use for them.
@@ -52,6 +53,7 @@ A `.brick` is an ordinary zip file with another ending:
 | `part-extras.txt` | English names, sockets and colours |
 | `flexible/*.json` | Kinds of cable or hose |
 | `flexible/*.dat` | The plugs of those cables |
+| `palettes/*` | Palettes: lists of parts to pick from the dropdown above the parts, such as what is in a kit |
 | `README.md`, `LICENSE`, other `.txt` and `.md` | Kept with it |
 
 Parts you export from the Brick Creator are in `%LOCALAPPDATA%\BrickCraft\CustomParts`, those from Studio's PartDesigner
@@ -166,6 +168,34 @@ A plug's file is a small LDraw part. In it, `0 0 0` is the socket's place, x poi
 socket, towards the cable. It may use parts from the library. Colour 16 is the cable's colour.
 
 If two bundles have a cable with the same `id`, BrickCraft uses one of them. One of your own always wins.
+
+### `palettes/<name>`
+
+A palette is a text file in Studio's own format. Its file name, without any ending, is the palette's name. You don't
+have to write one: tick your set palettes and palette folders under *Palettes to put in the .brick file you make*, and
+BrickCraft puts them into the folder. Studio's own set palettes are listed there too.
+
+To write one yourself:
+
+```
+~*Lamp kit
+0
+-1
+0 3001.dat
+1 Brick 2 x 4
+2 4
+4 10
+0 lamp.dat
+1 Lamp
+```
+
+The first three lines are `~*` with the name, a number, and `-1`. Then come the parts, one after the other: `0` and the
+part's file, `1` and its name, `2` and its LDraw colour, `4` and how many there are. A part without `2` is shown in the
+colour you are building with, and one without `4` shows no number.
+
+If someone already has a palette with the same name, theirs is listed. Palettes need BrickCraft 5.3.1 or later; an older
+one installs the rest of the bundle without them. Studio only shows the ones in its own folder,
+`%LOCALAPPDATA%\Stud.io\Buckets\Folders`; copy them there to have them in Studio too.
 
 ## Publish it
 

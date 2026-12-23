@@ -5,6 +5,7 @@
 //! Studio's set palettes.
 
 use crate::ldraw::{collect_instances, ColourTable, Document};
+use crate::studiopal::Item;
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -187,19 +188,25 @@ fn ldraw_colour(table: &ColourTable, rb: i64, name: Option<&String>) -> u32 {
     name.and_then(|n| table.code_by_name(n)).unwrap_or(rb as u32)
 }
 /// A palette file in Studio's format: the name, how many tiles, `-1`, then per tile its part,
-/// name, colour and count.
-pub fn palette_text(name: &str, items: &[(String, String, u32, u32)]) -> String {
+/// name and, when it has them, colour and count.
+pub fn palette_text(name: &str, items: &[Item]) -> String {
     let mut s = format!("~*{name}\n{}\n-1\n", items.len());
-    for (part, desc, colour, qty) in items {
-        s += &format!("0 {part}\n1 {desc}\n2 {colour}\n4 {qty}\n");
+    for it in items {
+        s += &format!("0 {}\n1 {}\n", it.part, it.desc);
+        s.extend(it.colour.map(|c| format!("2 {c}\n")));
+        s.extend(it.qty.map(|q| format!("4 {q}\n")));
     }
     s
 }
 
+/// The file a palette is kept in: its name, without what Windows doesn't allow.
+pub fn file_name(name: &str) -> String {
+    name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect::<String>().trim().to_string()
+}
+
 /// Writes palette `name` into BrickCraft's palette folder; returns its file.
 pub fn write_palette(name: &str, text: &str) -> Result<PathBuf, String> {
-    let file: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
-    let path = dir().join(file.trim());
+    let path = dir().join(file_name(name));
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(path)
@@ -218,7 +225,7 @@ impl crate::editor::Editor {
                 missing += 1;
             }
             let desc = self.lib.description(&file);
-            items.push((file, desc, ldraw_colour(&self.lib.colours, *colour, s.colours.get(colour)), *qty));
+            items.push(Item { part: file, desc, colour: Some(ldraw_colour(&self.lib.colours, *colour, s.colours.get(colour))), qty: Some(*qty) });
         }
         write_palette(&name, &palette_text(&name, &items))?;
         self.studio_palettes = None;
@@ -272,7 +279,7 @@ impl crate::editor::Editor {
             return Err(format!("{} has no parts", path.display()));
         }
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Model".into());
-        let items: Vec<(String, String, u32, u32)> = sum.into_iter().map(|((p, c), q)| (p.clone(), self.lib.description(&p), c, q)).collect();
+        let items: Vec<Item> = sum.into_iter().map(|((p, c), q)| Item { desc: self.lib.description(&p), part: p, colour: Some(c), qty: Some(q) }).collect();
         write_palette(&name, &palette_text(&name, &items))?;
         self.studio_palettes = None;
         Ok((name, items.len()))
@@ -362,7 +369,7 @@ mod tests {
         assert_eq!(fields(r#"10179-1,"Millennium Falcon, UCS ""Ultimate""",2007"#), vec!["10179-1", r#"Millennium Falcon, UCS "Ultimate""#, "2007"]);
         assert_eq!(set_number(" 45300 "), "45300-1");
         assert_eq!(set_number("9686-2"), "9686-2");
-        let text = palette_text("1-1 Test", &[("3001.dat".into(), "Brick 2 x 4".into(), 4, 2)]);
+        let text = palette_text("1-1 Test", &[Item { part: "3001.dat".into(), desc: "Brick 2 x 4".into(), colour: Some(4), qty: Some(2) }]);
         let (name, items) = crate::studiopal::parse_palette(&text);
         assert_eq!((name.as_str(), items[0].part.as_str(), items[0].colour, items[0].qty), ("1-1 Test", "3001.dat", Some(4), Some(2)));
     }

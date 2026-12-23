@@ -143,11 +143,11 @@ pub fn tool_list() -> Vec<Value> {
         tool("set_light", "Emit Light (right-click menu): the parts at indices (default: the selection) give off light of color [r,g,b] (default warm white) at strength (default 4; 1 soft, 10 a lamp), shown bright in the view and lighting the photo-real render; off: true removes it. Saved in the file as a 0 !BRICKCRAFT LIGHT line.", json!({ "indices": indices("Part indices"), "color": { "type": "array" }, "strength": { "type": "number" }, "off": { "type": "boolean" } }), &[]),
         tool("add_set_palette", "Model > Add Set Palette: a LEGO set's parts (spares and minifigures left out) as a palette, by its number (\"45300\" or \"45300-1\"), from Rebrickable's free database downloads (about 15 MB the first time, kept 30 days). Shown with Studio's set palettes.", json!({ "set": { "type": "string" } }), &["set"]),
         tool("palette_from_model", "A palette of every part of a model file (.io, .ldr, .mpd), each in its colour with how many.", json!({ "path": { "type": "string" } }), &["path"]),
-        tool("palettes", "The parts palette's dropdown, in Studio's order: Main (the whole library), New Parts, Custom Parts, Studio's contest and set palettes (read from the person's Stud.io folder), then palette folders (\"Folder: <name>\"), each with its tile count.", json!({}), &[]),
+        tool("palettes", "The parts palette's dropdown, in Studio's order: Main (the whole library), New Parts, Custom Parts, Studio's contest and set palettes (read from the person's Stud.io folder) and those of the installed bundles, then palette folders (\"Folder: <name>\"), each with its tile count.", json!({}), &[]),
         tool("palette_parts", "One palette's tiles under Studio's headings: tab shapes (default; Studio's Shapes categories with sub categories) or bl (BrickLink categories). category limits it to one heading, search filters by name or number. Each tile: part, description, colour and quantity (set palettes), sub category. limit = tiles per heading (default 200).", json!({ "palette": { "type": "string" }, "tab": { "type": "string", "enum": ["shapes", "bl"] }, "category": { "type": "string" }, "search": { "type": "string" }, "limit": { "type": "integer" } }), &[]),
         tool("palette_folder_add", "Add parts (default: the selected ones) to a palette folder, made when new.", json!({ "folder": { "type": "string" }, "parts": { "type": "array", "items": { "type": "string" } } }), &["folder"]),
         tool("palette_folder_remove", "Remove a part from a palette folder, or the whole folder when no part is given.", json!({ "folder": { "type": "string" }, "part": { "type": "string" } }), &["folder"]),
-        tool("bundles", "File > Import > Bundles of parts: a .brick file adds a set of parts with their English names, sockets, colours and cables. action list: the installed bundles, and those that can be installed from BrickCraft's list on GitHub (their url). install: a .brick file on this computer (path), or one from the list or any GitHub release (url); installing again brings it up to date. remove: take an installed one away (id). make: a .brick file from a folder (path) laid out as docs/bundles.md says, into out or beside the folder.", json!({ "action": { "type": "string", "enum": ["list", "install", "remove", "make"] }, "path": { "type": "string" }, "url": { "type": "string" }, "id": { "type": "string" }, "out": { "type": "string" } }), &["action"]),
+        tool("bundles", "File > Import > Bundles of parts: a .brick file adds a set of parts with their English names, sockets, colours, cables and palettes. action list: the installed bundles, and those that can be installed from BrickCraft's list on GitHub (their url). install: a .brick file on this computer (path), or one from the list or any GitHub release (url); installing again brings it up to date. remove: take an installed one away (id). make: a .brick file from a folder (path) laid out as docs/bundles.md says, into out or beside the folder; palettes (set palettes and palette folders, by their names in palettes) are put into it first.", json!({ "action": { "type": "string", "enum": ["list", "install", "remove", "make"] }, "path": { "type": "string" }, "url": { "type": "string" }, "id": { "type": "string" }, "out": { "type": "string" }, "palettes": { "type": "array", "items": { "type": "string" } } }), &["action"]),
         tool("exchange_import", "File > Import > Palettes and custom parts: read a *.bcpack.json (format brickcraft-exchange). Each palette becomes a palette folder, replacing a folder of the same name (any case); each customPart is written to the custom parts folder so it can be placed.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("exchange_export", "File > Export As > Palettes and custom parts: write a *.bcpack.json with the named palette folders (default all) and custom part files (default all).", json!({ "path": { "type": "string" }, "palettes": { "type": "array", "items": { "type": "string" } }, "custom_parts": { "type": "array", "items": { "type": "string" } } }), &["path"]),
         tool("creator_new", "Brick Creator: start a new, empty part design.", json!({}), &[]),
@@ -175,6 +175,10 @@ fn num(a: &Value, k: &str) -> Option<f32> {
 
 fn text<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str)
+}
+
+fn texts(a: &Value, k: &str) -> Option<Vec<String>> {
+    Some(a.get(k)?.as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect())
 }
 
 fn need<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
@@ -950,7 +954,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let quiet = |_: String| {};
             let said = match need(a, "action")? {
                 "list" => {
-                    let have: Vec<Value> = crate::bundle::installed().iter().map(|b| json!({ "id": b.info.id, "name": b.info.name, "version": b.info.version, "author": b.info.author, "about": b.info.about, "page": b.info.page, "parts": b.parts, "flexible_kinds": b.kinds })).collect();
+                    let have: Vec<Value> = crate::bundle::installed().iter().map(|b| json!({ "id": b.info.id, "name": b.info.name, "version": b.info.version, "author": b.info.author, "about": b.info.about, "page": b.info.page, "parts": b.parts, "flexible_kinds": b.kinds, "palettes": b.palettes })).collect();
                     let more: Vec<Value> = crate::bundle::listed().iter().map(|b| json!({ "id": b.id, "name": b.name, "about": b.about, "url": b.url, "installed": have.iter().any(|h| h["id"] == b.id.as_str()) })).collect();
                     return ok(json!({ "installed": have, "on_github": more }));
                 }
@@ -959,7 +963,10 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                     None => crate::bundle::install(Path::new(need(a, "path")?), &quiet)?,
                 },
                 "remove" => crate::bundle::remove(need(a, "id")?)?,
-                "make" => crate::bundle::make(Path::new(need(a, "path")?), text(a, "out").map(Path::new), &quiet)?.1,
+                "make" => {
+                    let palettes = ed.palette_files(&texts(a, "palettes").unwrap_or_default())?;
+                    crate::bundle::make(Path::new(need(a, "path")?), text(a, "out").map(Path::new), &palettes, &quiet)?.1
+                }
                 other => return Err(format!("unknown action {other}")),
             };
             ed.take_bundles();
@@ -967,8 +974,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
         }
         "exchange_import" => ok(json!({ "result": ed.exchange_import(Path::new(need(a, "path")?))? })),
         "exchange_export" => {
-            let list = |k: &str| a.get(k).and_then(Value::as_array).map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
-            ok(json!({ "result": ed.exchange_export(Path::new(need(a, "path")?), list("palettes").as_deref(), list("custom_parts").as_deref())? }))
+            ok(json!({ "result": ed.exchange_export(Path::new(need(a, "path")?), texts(a, "palettes").as_deref(), texts(a, "custom_parts").as_deref())? }))
         }
         "palette_folder_remove" => {
             let folder = need(a, "folder")?.to_string();

@@ -50,6 +50,12 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 5.3.1 (not released yet)
+
+- **Bundles bring palettes:** a `.brick` file can have palettes in it, such as the parts of a kit with their colours and how many there are. Installing the bundle puts them in the palette dropdown, removing it takes them away. To put your own in a bundle, tick them in *File > Import > Bundles of parts (.brick)…* before you press *Make a .brick file…* ([docs/bundles.md](docs/bundles.md)).
+
+New in the Robotic bricks bundle: five ELECFREAKS palettes, one with the electronics and one each for the Nezha 48 in 1, Nezha V2, Nezha Pro Space Science and Wukong 32 in 1 kits.
+
 ## What's new in 5.3.0
 
 - **Bundles of parts:** a `.brick` file adds a set of parts with their English names, sockets, colours and cables; the palette lists and finds them by those names. Double-click one, drop it on the window, or choose from the list in *File > Import > Bundles of parts (.brick)…*, where you can also update, remove and make them. [BUNDLES.md](BUNDLES.md) lists the ones there are, and [docs/bundles.md](docs/bundles.md) says how to make your own.

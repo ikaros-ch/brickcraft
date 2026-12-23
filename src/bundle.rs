@@ -2,8 +2,9 @@
 //! (docs/bundles.md has the format).
 //!
 //! Its parts go into the person's custom parts folder, where Studio finds them too. The rest (names,
-//! sockets, kinds of cable) stays in `bundles/<id>/` beside BrickCraft's settings, with a list of the
-//! files that were put there, so a bundle can be updated or removed without touching anything else.
+//! sockets, kinds of cable, palettes) stays in `bundles/<id>/` beside BrickCraft's settings, with a
+//! list of the files that were put there, so a bundle can be updated or removed without touching
+//! anything else.
 //! The person's own sockets and cables are kept the same way, in `bundles/mine/`.
 
 use crate::flex::{hash, FlexDef};
@@ -89,6 +90,8 @@ fn place(name: &str) -> Option<bool> {
     let own = match top {
         "" => name == "bundle.json" || ext == "txt" || ext == "md" || name == "LICENSE",
         "flexible" => !rest.contains('/') && (ext == "json" || ext == "dat"),
+        // Named as the palette, with no ending, like Studio's.
+        "palettes" => !rest.contains('/'),
         _ => false,
     };
     own.then_some(false)
@@ -193,6 +196,12 @@ impl Package {
         self.names("parts/", ".dat").len()
     }
 
+    /// How many parts and palettes it has, in words.
+    fn count(&self) -> String {
+        let n = self.names("palettes/", "").len();
+        format!("{} parts{}", self.parts(), if n > 0 { format!(", {n} palettes") } else { String::new() })
+    }
+
     /// Everything that can be wrong with it is found here, before a file is written.
     fn check(&mut self) -> Result<(), String> {
         let b = self.bytes("bundle.json")?;
@@ -209,6 +218,11 @@ impl Package {
             }
         }
         self.kinds()?;
+        for n in self.names("palettes/", "") {
+            if std::str::from_utf8(&self.bytes(&n)?).map_or(true, |t| crate::studiopal::parse_palette(t).1.is_empty()) {
+                return Err(format!("its {n} isn't a palette: no part is listed in it"));
+            }
+        }
         for n in self.names("connectivity/", ".conn") {
             if crate::ldraw::conns_for_io(&self.bytes(&n)?) {
                 return Err(format!("its {n} was taken from an .io file. Stud.io's custom parts folder needs the older layout, and Stud.io stops responding with this one"));
@@ -361,13 +375,15 @@ fn install_into(p: &mut Package, bundles: &Path, root: &Path, say: &dyn Fn(Strin
     std::fs::create_dir_all(&own).map_err(|e| format!("couldn't make {}: {e}", own.display()))?;
     new.write(&own)?;
     done?;
-    let _ = std::fs::remove_dir_all(own.join("flexible"));
+    for d in ["flexible", "palettes"] {
+        let _ = std::fs::remove_dir_all(own.join(d));
+    }
     let _ = std::fs::remove_file(own.join("part-extras.txt"));
     for n in p.files.keys().filter(|n| place(n) == Some(false)).cloned().collect::<Vec<_>>() {
         let b = p.bytes(&n)?;
         put(&own.join(&n), &b)?;
     }
-    let mut said = format!("{} {} is installed: {} parts", p.info.name, p.info.version, p.parts());
+    let mut said = format!("{} {} is installed: {}", p.info.name, p.info.version, p.count());
     let kinds: Vec<String> = p.kinds()?.into_iter().map(|k| k.name).collect();
     if !kinds.is_empty() {
         said += &format!(" and {} (Flexible tool)", kinds.join(", "));
@@ -449,16 +465,27 @@ pub fn kinds() -> Vec<FlexDef> {
     folders().iter().flat_map(|d| kinds_in(d)).collect()
 }
 
+/// The folders with the bundles' palettes.
+pub fn palette_dirs() -> Vec<PathBuf> {
+    folders().iter().map(|d| d.join("palettes")).collect()
+}
+
 /// An installed bundle, for the lists.
 pub struct Installed {
     pub info: Info,
     pub parts: usize,
     pub kinds: Vec<String>,
+    pub palettes: Vec<String>,
 }
 
 pub fn installed() -> Vec<Installed> {
     let count = |own: &Path| Record::read(own).map_or(0, |r| r.files.keys().filter(|n| n.starts_with("parts/")).count());
-    folders().iter().filter_map(|d| Some(Installed { info: read_info(d)?, parts: count(d), kinds: kinds_in(d).into_iter().map(|k| k.name).collect() })).collect()
+    let palettes = |own: &Path| {
+        let mut v: Vec<String> = std::fs::read_dir(own.join("palettes")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    };
+    folders().iter().filter_map(|d| Some(Installed { info: read_info(d)?, parts: count(d), kinds: kinds_in(d).into_iter().map(|k| k.name).collect(), palettes: palettes(d) })).collect()
 }
 
 /// The person's custom parts folder, made when there is none yet.
@@ -507,12 +534,18 @@ pub fn remove(id: &str) -> Result<String, String> {
 }
 
 /// Makes a `.brick` file from a folder laid out as docs/bundles.md says; without `out`, beside it.
-pub fn make(folder: &Path, out: Option<&Path>, say: &dyn Fn(String)) -> Result<(PathBuf, String), String> {
+/// `palettes` (file names and what is in them) are put into the folder first.
+pub fn make(folder: &Path, out: Option<&Path>, palettes: &[(String, Vec<u8>)], say: &dyn Fn(String)) -> Result<(PathBuf, String), String> {
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
     }
     let folder = std::path::absolute(folder).map_err(|e| e.to_string())?;
-    let mut p = Package::open(&folder).map_err(|e| format!("Couldn't make a bundle of {}: {e}", folder.display()))?;
+    let open = || Package::open(&folder).map_err(|e| format!("Couldn't make a bundle of {}: {e}", folder.display()));
+    let mut p = open()?;
+    if !palettes.is_empty() {
+        palettes.iter().try_for_each(|(n, b)| put(&folder.join("palettes").join(n), b))?;
+        p = open()?;
+    }
     let out = out.map(Path::to_path_buf).unwrap_or_else(|| folder.with_file_name(format!("{}.brick", p.info.id)));
     let tmp = out.with_extension("brick-tmp");
     let write = |p: &mut Package| -> Result<(), String> {
@@ -535,7 +568,7 @@ pub fn make(folder: &Path, out: Option<&Path>, say: &dyn Fn(String)) -> Result<(
     r?;
     let kinds = p.kinds()?.len();
     let left = if p.left_out.is_empty() { String::new() } else { format!(" Left out: {}.", p.left_out.join(", ")) };
-    Ok((out.clone(), format!("{} {} is in {}: {} parts, {} kinds of cable.{left}", p.info.name, p.info.version, out.display(), p.parts(), kinds)))
+    Ok((out.clone(), format!("{} {} is in {}: {}, {} kinds of cable.{left}", p.info.name, p.info.version, out.display(), p.count(), kinds)))
 }
 
 // ---------------------------------------------------------------- the list on GitHub
@@ -618,6 +651,7 @@ impl crate::editor::Editor {
             return;
         }
         self.bundles_seen = now;
+        self.studio_palettes = None;
         crate::ldraw::reload_extras();
         crate::flex::reload_kinds();
         if !crate::flex::FlexKind::all().contains(&self.tools.flex_kind) {
@@ -642,6 +676,8 @@ pub struct BundleUi {
     pub open: bool,
     /// A `.brick` file that was opened: the next frame installs it.
     pub wanted: Option<PathBuf>,
+    /// The palettes ticked for the next `.brick` that is made.
+    palettes: HashSet<String>,
     busy: bool,
     msg: String,
     list: Option<Vec<Listed>>,
@@ -745,14 +781,17 @@ impl crate::App {
         }
         let mut act = None;
         let have = installed();
+        // Set palettes and palette folders.
+        let palettes: Vec<String> = self.ed.palette_names().into_iter().filter(|p| p.1 >= 2).map(|p| p.0).collect();
         egui::Window::new(t("Bundles")).open(&mut open).collapsible(false).resizable(true).default_width(460.0).show(ctx, |ui| {
-            ui.label(t("A bundle adds a set of parts, with their sockets and cables. Its parts are in the palette under Custom."));
+            ui.label(t("A bundle adds a set of parts, with their sockets, cables and palettes. Its parts are in the palette under Custom."));
             ui.add_space(6.0);
             let free = !self.bundles.busy;
             for b in &have {
                 ui.horizontal(|ui| {
                     ui.strong(&b.info.name);
-                    ui.label(format!("{}{} · {} {}", b.info.version, if b.info.author.is_empty() { String::new() } else { format!(" · {}", b.info.author) }, b.parts, t("parts")));
+                    let palettes = if b.palettes.is_empty() { String::new() } else { format!(" · {} {}", b.palettes.len(), t("palettes")) };
+                    ui.label(format!("{}{} · {} {}{palettes}", b.info.version, if b.info.author.is_empty() { String::new() } else { format!(" · {}", b.info.author) }, b.parts, t("parts")));
                     if let Some(l) = self.bundles.list.iter().flatten().find(|l| l.id == b.info.id) {
                         if ui.add_enabled(free, egui::Button::new(t("Update"))).on_hover_text(&l.url).clicked() {
                             act = Some(Do::Fetch(l.url.clone()));
@@ -787,6 +826,18 @@ impl crate::App {
                     act = Some(Do::Make);
                 }
             });
+            self.bundles.palettes.retain(|p| palettes.contains(p));
+            if !palettes.is_empty() {
+                let title = format!("{} ({})", t("Palettes to put in the .brick file you make"), self.bundles.palettes.len());
+                egui::CollapsingHeader::new(title).id_salt("bundle-palettes").show(ui, |ui| {
+                    for p in &palettes {
+                        let mut on = self.bundles.palettes.contains(p);
+                        if ui.checkbox(&mut on, p).changed() {
+                            if on { self.bundles.palettes.insert(p.clone()) } else { self.bundles.palettes.remove(p) };
+                        }
+                    }
+                });
+            }
             if self.bundles.busy {
                 ui.horizontal(|ui| (ui.spinner(), ui.label(&self.bundles.msg)));
             } else {
@@ -800,7 +851,11 @@ impl crate::App {
             Some(Do::Open) => self.bundles.wanted = rfd::FileDialog::new().add_filter("BrickCraft bundle", &["brick"]).pick_file(),
             Some(Do::Make) => {
                 if let Some(p) = rfd::FileDialog::new().set_title("The bundle's folder").pick_folder() {
-                    self.bundle_work(ctx, move |say| make(&p, None, say).map(|m| m.1));
+                    let ticked: Vec<String> = self.bundles.palettes.iter().cloned().collect();
+                    match self.ed.palette_files(&ticked) {
+                        Ok(files) => self.bundle_work(ctx, move |say| make(&p, None, &files, say).map(|m| m.1)),
+                        Err(e) => self.bundles.msg = e,
+                    }
                 }
             }
             None => {}
@@ -846,7 +901,7 @@ mod tests {
         write(root.join("parts/same.dat"), "0 Same");
         write(root.join("parts/mine.dat"), "0 Mine");
         write(root.join("parts/other.dat"), "0 Other");
-        let (brick, said) = make(&src, None, &|_| {}).unwrap();
+        let (brick, said) = make(&src, None, &[], &|_| {}).unwrap();
         assert!(brick.ends_with("demo.brick") && said.contains("Left out: notes/idea.doc"), "{said}");
         let install = || install_into(&mut Package::open(&brick).unwrap(), &bundles, &root, &|_| {}).unwrap();
         assert!(install().contains("1 files of yours"));
@@ -858,7 +913,7 @@ mod tests {
         std::fs::remove_file(src.join("parts/new.dat")).unwrap();
         write(src.join("parts/mine.dat"), "0 Theirs, newer");
         write(root.join("parts/same.dat"), "0 Same, changed by the person");
-        make(&src, None, &|_| {}).unwrap();
+        make(&src, None, &[], &|_| {}).unwrap();
         install();
         assert_eq!((read("parts/new.dat"), read("parts/mine.dat").as_deref()), (None, Some("0 Theirs, newer")));
         let said = remove_from(&bundles, "demo").unwrap();
@@ -868,6 +923,30 @@ mod tests {
         assert!(said.contains("1 files of yours"), "{said}");
         assert_eq!(std::fs::read_to_string(bundles.join("demo/replaced/parts/same.dat")).unwrap(), "0 Same, changed by the person");
         assert!(remove_from(&bundles, "demo").is_err());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn palettes_come_and_go_with_their_bundle() {
+        let t = temp("palettes");
+        let (src, bundles, root) = (t.join("src"), t.join("bundles"), t.join("root"));
+        let kit = "~*Kit\r\n2\r\n-1\r\n0 3001.dat\r\n1 Brick 2 x 4\r\n2 4\r\n4 10\r\n0 new.dat\r\n1 New\r\n";
+        write(src.join("bundle.json"), INFO);
+        write(src.join("parts/new.dat"), "0 New");
+        write(src.join("palettes/Kit v1.2"), kit);
+        let made = || make(&src, None, &[], &|_| {}).unwrap();
+        let (brick, said) = made();
+        assert!(said.contains("1 parts, 1 palettes"), "{said}");
+        let install = || install_into(&mut Package::open(&brick).unwrap(), &bundles, &root, &|_| {}).unwrap();
+        let said = install();
+        assert!(said.contains("1 parts, 1 palettes"), "{said}");
+        let there = bundles.join("demo/palettes/Kit v1.2");
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), kit);
+        assert!(!root.join("palettes").exists());
+        // A newer version without it takes it away.
+        std::fs::remove_dir_all(src.join("palettes")).unwrap();
+        made();
+        assert!(!install().contains("palettes") && !there.exists());
         let _ = std::fs::remove_dir_all(&t);
     }
 
@@ -908,6 +987,9 @@ mod tests {
         assert!(open(&[info, ("connectivity/a.conn", &[1, 0, 0, 0, 5, 0, 0, 0])]).is_none());
         assert!(open(&[info, ("connectivity/a.conn", &[9, 0, 0, 0, 5, 0, 0, 0])]).unwrap().contains("taken from an .io"));
         assert!(open(&[info, ("part-extras.txt", b"conn x = Rj11 0 0")]).unwrap().contains("can't read: conn x"));
+        for bad in [&b"only words"[..], b"~*Kit\n1\n-1\n0 3001.dat\n1 \xff\n"] {
+            assert!(open(&[info, ("palettes/Kit", bad)]).is_some_and(|e| e.contains("isn't a palette")));
+        }
         // A newer BrickCraft's kind of line doesn't stop an install, but is a slip in one's own folder.
         let later = "lamp x = all 0 0 255 4 LED";
         assert!(open(&[info, ("part-extras.txt", later.as_bytes())]).is_none());
@@ -946,6 +1028,7 @@ mod tests {
             assert_eq!(FlexDef::read(&k.id, &k.json(), &plug).unwrap().json(), k.json());
         }
         Package::open(own).unwrap();
+        assert_eq!(installed()[0].palettes, ["Robotic test palette"]);
     }
 
     /// The page that says how to make a bundle: its examples make one, and it names every field.
@@ -954,7 +1037,9 @@ mod tests {
         let doc = include_str!("../docs/bundles.md").replace("\r\n", "\n");
         let json: Vec<&str> = doc.split("```json\n").skip(1).filter_map(|b| b.split("```").next()).collect();
         let at = temp("doc").join("robot-lamps.brick");
-        zip_of(&at, &[("bundle.json", json[0].as_bytes()), ("flexible/lamp-lead.json", json[1].as_bytes()), ("flexible/lamp-plug.dat", b"0 Plug\n4 16 -4 -4 0 4 -4 0 4 4 0 -4 4 0\n"), ("part-extras.txt", b"conn 3001 = LampPort 0 12 -20  0 0 -1")]);
+        let kit = &doc[doc.find("~*Lamp kit").unwrap()..];
+        let kit = kit.split("```").next().unwrap();
+        zip_of(&at, &[("palettes/Lamp kit", kit.as_bytes()), ("bundle.json", json[0].as_bytes()), ("flexible/lamp-lead.json", json[1].as_bytes()), ("flexible/lamp-plug.dat", b"0 Plug\n4 16 -4 -4 0 4 -4 0 4 4 0 -4 4 0\n"), ("part-extras.txt", b"conn 3001 = LampPort 0 12 -20  0 0 -1")]);
         let mut p = Package::open(&at).unwrap();
         let kind = p.kinds().unwrap().remove(0);
         assert_eq!((p.info.id.as_str(), kind.id.as_str(), kind.wires.len(), kind.ends[0].sticks_out), ("robot-lamps", "lamp-lead", 2, 12.0));

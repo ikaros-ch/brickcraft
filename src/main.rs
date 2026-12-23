@@ -2821,7 +2821,7 @@ fn main() -> eframe::Result {
         let r = match args[k].as_str() {
             "--install-brick" => bundle::install(Path::new(at), &|_| {}),
             "--remove-brick" => bundle::remove(at),
-            _ => bundle::make(Path::new(at), args.get(k + 2).map(Path::new), &|_| {}).map(|m| m.1),
+            _ => bundle::make(Path::new(at), args.get(k + 2).map(Path::new), &[], &|_| {}).map(|m| m.1),
         };
         match r {
             Ok(s) => println!("{s}"),

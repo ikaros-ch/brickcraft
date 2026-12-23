@@ -124,6 +124,7 @@ pub struct Palette {
     pub name: String,
     pub kind: Kind,
     pub items: Vec<Item>,
+    pub file: PathBuf,
 }
 
 /// Reads one palette file: its name (from the header) and its tiles.
@@ -164,7 +165,7 @@ fn read_dir_palettes(dir: &Path, kind: Kind) -> Vec<Palette> {
         .filter_map(|p| {
             // Studio lists a palette by its file name ("BDP Assembly Palette" holds "BDP Sub-assembly Palette").
             let (_, items) = parse_palette(&std::fs::read_to_string(&p).ok()?);
-            Some(Palette { name: p.file_name()?.to_string_lossy().into_owned(), kind, items })
+            Some(Palette { name: p.file_name()?.to_string_lossy().into_owned(), kind, items, file: p })
         })
         .collect()
 }
@@ -172,10 +173,10 @@ fn read_dir_palettes(dir: &Path, kind: Kind) -> Vec<Palette> {
 /// Studio's palettes on this computer: New Parts, then contest palettes, then set palettes.
 pub fn load_palettes(data: Option<&Path>, studio_user: Option<&Path>) -> Vec<Palette> {
     let mut out = Vec::new();
-    if let Some(t) = data.and_then(|d| std::fs::read_to_string(d.join("newparts.txt")).ok()) {
+    if let Some((file, t)) = data.map(|d| d.join("newparts.txt")).and_then(|f| std::fs::read_to_string(&f).ok().map(|t| (f, t))) {
         let (_, items) = parse_palette(&t);
         if !items.is_empty() {
-            out.push(Palette { name: "New Parts".into(), kind: Kind::New, items });
+            out.push(Palette { name: "New Parts".into(), kind: Kind::New, items, file });
         }
     }
     if let Some(u) = studio_user {
@@ -218,11 +219,29 @@ impl crate::editor::Editor {
         let root = self.lib.root.clone();
         self.studio_palettes.get_or_insert_with(|| {
             let mut v = load_palettes(crate::clutch::studio_data_dir(root.as_deref()).as_deref(), studio_user_dir().as_deref());
-            // BrickCraft's own set palettes (Rebrickable downloads, palettes from models), after Studio's.
-            let have: Vec<String> = v.iter().map(|p| p.name.to_lowercase()).collect();
-            v.extend(read_dir_palettes(&crate::sets::dir(), Kind::Set).into_iter().filter(|p| !have.contains(&p.name.to_lowercase())));
+            // BrickCraft's own set palettes (Rebrickable downloads, palettes from models), then the
+            // bundles', after Studio's. Of two with the same name the first is listed.
+            for d in std::iter::once(crate::sets::dir()).chain(crate::bundle::palette_dirs()) {
+                let have: Vec<String> = v.iter().map(|p| p.name.to_lowercase()).collect();
+                v.extend(read_dir_palettes(&d, Kind::Set).into_iter().filter(|p| !have.contains(&p.name.to_lowercase())));
+            }
             v
         })
+    }
+
+    /// Set palettes and palette folders, by their names in the dropdown, as files: what each is
+    /// called and what is in it.
+    pub fn palette_files(&mut self, names: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let mut one = |name: &String| {
+            if let Some(p) = self.studio_palette_list().iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+                return Ok((p.name.clone(), std::fs::read(&p.file).map_err(|e| format!("{}: {e}", p.file.display()))?));
+            }
+            let folder = name.strip_prefix(FOLDER).unwrap_or(name);
+            let folder = self.palette_folders.iter().find(|f| f.0.eq_ignore_ascii_case(folder)).ok_or_else(|| format!("there is no set palette or palette folder {name}"))?.0.clone();
+            let items = self.palette_items(&format!("{FOLDER}{folder}"))?;
+            Ok((crate::sets::file_name(&folder), crate::sets::palette_text(&folder, &items).into_bytes()))
+        };
+        names.iter().map(&mut one).collect()
     }
 
     /// The palette dropdown, in Studio's order: Main, New Parts, Custom Parts, contest
@@ -344,6 +363,16 @@ mod tests {
         assert_eq!((b.shape.as_str(), b.sub.as_str(), b.bl.as_str(), b.shape_order), ("Brick", "", "Brick", 5001));
         let r = c.get("3062b.dat").unwrap();
         assert_eq!((r.shape.as_str(), r.sub.as_str(), r.desc.as_str(), r.bl_order), ("Brick, Round", "Brick, Round", "Brick, Round 1 x 1", 1305));
+    }
+
+    /// What a bundle brings is in the dropdown with Studio's set palettes.
+    #[test]
+    fn a_bundles_palettes_are_listed() {
+        let mut ed = crate::editor::Editor::new(crate::ldraw::Library::new(None), None, crate::creator::Creator::new(None, None));
+        let name = "Robotic test palette";
+        assert!(ed.palette_names().contains(&(name.to_string(), 2)));
+        let tiles = ed.palette_items(name).unwrap();
+        assert_eq!((tiles.len(), tiles[1].part.as_str(), tiles[1].colour, tiles[1].qty), (2, "3001.dat", Some(4), Some(10)));
     }
 
     /// The person's Studio install, when there is one: every Studio part gets a named category.

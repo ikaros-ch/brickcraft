@@ -465,9 +465,8 @@ fn run_technic_snap(app: &mut App, st: &mut SelfTest) {
                 // The loose part lies far from the fixed one, turned off-axis; click its shaft, then the hole.
                 let far = Mat4::from_translation(Vec3::new(140.0, -90.0, 100.0)) * Mat4::from_rotation_x(0.7) * shaft.m;
                 let l = app.add_part(&shaft.name, far, 1);
-                let li = app.instances.iter().find(|i| i.line == l).cloned().unwrap();
-                let end = world_conns(&mut app.lib, &li).into_iter().find(|c| c.kind == case.kind);
-                match end.and_then(|c| app.to_screen(c.pos)) {
+                let end = app.tool_spots().into_iter().find(|s| s.0.line == l && s.0.conn.kind == case.kind);
+                match end.and_then(|s| app.to_screen(s.0.at)) {
                     Some((from, _)) => {
                         let first = app.connect_click(from);
                         let joined = app.connect_click(at);

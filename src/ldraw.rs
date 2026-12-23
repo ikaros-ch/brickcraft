@@ -1045,7 +1045,10 @@ impl Library {
         if let Some(b) = self.own_file(&n) {
             return Some(b);
         }
-        if let Some(root) = &self.root {
+        // The parts library, then Studio's for the parts only it has (the WeDo 2.0 hub), when the
+        // library is another one such as the LDraw download.
+        let studio = self.root.as_ref().and_then(|_| studio_ldraw());
+        for root in self.root.iter().chain(&studio) {
             for dir in ["parts", "p", "models", "unofficial/parts", "unofficial/p", "UnOfficial/parts", "UnOfficial/p"] {
                 let p = root.join(dir).join(&n);
                 if let Ok(b) = std::fs::read(&p) {
@@ -2451,6 +2454,20 @@ mod tests {
         let ys: Vec<f32> = g.conns.iter().filter(|c| c.kind == ConnKind::Stud).map(|c| c.pos.y).collect();
         assert_eq!(ys.len(), 2, "{:?}", g.conns);
         assert!(ys.iter().all(|y| y.abs() < 1e-4), "{ys:?}");
+    }
+
+    /// Parts only Studio has (the WeDo 2.0 hub, the ball-joint brick) load when the parts library
+    /// is another one, such as the LDraw download. Needs Studio's library.
+    #[test]
+    fn studio_only_parts_load_with_another_library() {
+        if studio_ldraw().is_none_or(|r| !r.join("UnOfficial/parts/19071c01.dat").is_file()) {
+            eprintln!("skipped: no Studio library");
+            return;
+        }
+        let mut lib = Library::new(Some(std::env::temp_dir().join("brickcraft-no-such-library")));
+        for part in ["19071c01.dat", "57909b.dat"] {
+            assert!(!lib.part(part).missing, "{part}");
+        }
     }
 
     /// Where cables go on LEGO's electric parts, by number. Needs Studio's library.

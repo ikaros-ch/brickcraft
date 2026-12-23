@@ -2269,6 +2269,37 @@ mod tests {
         let m = ed.snap("block.dat", Mat4::IDENTITY, at, None, &[]).unwrap();
         assert!(m.w_axis.truncate().length() < 0.1, "not on the pin but at {}", m.w_axis);
     }
+
+    /// Of a hole you see the opening. Its closed end inside the part can lie behind the opening of the hole
+    /// beside it: on the WeDo motor a pin went into the lower hole when you clicked the right one.
+    #[test]
+    fn a_pin_goes_into_the_hole_whose_opening_you_point_at() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let cam = crate::render::Camera { target: Vec3::ZERO, yaw: 0.9, pitch: 0.5, ..Default::default() };
+        // Two holes that go 20 in from the face at x 0. The second one, listed in two pieces, ends right behind
+        // the middle of the view, and the first one's opening is a little beside that.
+        let first = Vec3::NEG_Y * 3.0;
+        let inner = cam.dir() * (-20.0 / cam.dir().x);
+        let second = inner + Vec3::X * 20.0;
+        let hole = |p: Vec3, lo: f32, hi: f32| format!("0 !BC_CONN PinHole {} {} {} 1 0 0 {lo} {hi}\n", p.x, p.y, p.z);
+        let (one, two) = (hole(first, -20.0, 0.0), hole(second, -18.0, 0.0) + &hole(inner, 0.0, 2.0));
+        let side = "4 16 0 -60 -9 0 -60 9 0 -50 9 0 -50 -9\n";
+        ed.lib.put_virtual("both.dat", format!("0 both\n{side}{one}{two}").into_bytes());
+        ed.lib.put_virtual("second.dat", format!("0 second\n{side}{two}").into_bytes());
+        ed.lib.put_virtual("peg.dat", b"0 peg\n4 16 0 -8 -8 0 8 -8 0 8 8 0 -8 8\n0 !BC_CONN Pin 0 0 0 -1 0 0 0 20\n".to_vec());
+        for (part, what, point, want) in [
+            ("both.dat", "at the first opening, off its middle", inner, first),
+            ("both.dat", "at the second opening", second, second),
+            ("second.dat", "at the inside of the only hole", inner, second),
+        ] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            ed.add_part(part, Mat4::IDENTITY, 15);
+            ed.cam = cam;
+            let at = ed.to_screen(point).unwrap().0;
+            let m = ed.snap("peg.dat", Mat4::IDENTITY, at, None, &[]).unwrap();
+            assert!(m.w_axis.truncate().distance(want) < 0.1, "pointing {what}: the pin is at {}, not at {want}", m.w_axis);
+        }
+    }
 }
 
 /// How much of a circle each rotate arc covers (radians).

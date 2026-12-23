@@ -1792,7 +1792,7 @@ fn placed(conns: &[Conn], m: &Mat4) -> Vec<Conn> {
 
 /// The whole pin, axle or hole that `c` is a piece of: parts list them in pieces end to end (an
 /// axle's with notches between). A pin's two halves point apart and stay two.
-fn whole(conns: &[Conn], c: &Conn) -> Conn {
+pub fn whole(conns: &[Conn], c: &Conn) -> Conn {
     let gap = if c.kind == ConnKind::Axle { 4.0 } else { 0.5 };
     let mut w = *c;
     loop {

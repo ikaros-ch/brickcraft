@@ -2456,7 +2456,7 @@ impl crate::editor::Editor {
                 .filter(|k| own.iter().any(|o| matches!((o.kind, k.kind), (ConnKind::Pin, ConnKind::PinHole) | (ConnKind::PinHole, ConnKind::Pin)) && fits(o, k)))
                 .copied()
                 .collect();
-            for t in conns {
+            for &t in &conns {
                 // Most points are nowhere near the mouse. Without this, a big plate lags behind it.
                 if !t.kind.axial() && self.to_screen(t.pos).is_none_or(|(p, _)| p.distance(mouse) >= SNAP_RADIUS_PX) {
                     continue;
@@ -2471,9 +2471,20 @@ impl crate::editor::Editor {
                 let t = if t.kind != ConnKind::PinHole || o.kind == ConnKind::Pin { slide_along_shaft(t, ro, rd) } else { t };
                 if let Some((sp, depth)) = self.to_screen(t.pos) {
                     let px = sp.distance(mouse);
+                    if px >= SNAP_RADIUS_PX {
+                        continue;
+                    }
+                    // Of two holes the one whose opening you point at: behind it may lie the inside of the other.
+                    let off = if (o.kind, t.kind) == (ConnKind::Pin, ConnKind::PinHole) {
+                        let w = whole(&conns, &t);
+                        let ends = [(w.axis, w.hi), (-w.axis, -w.lo)].into_iter().filter(|(out, _)| out.dot(rd) < 0.2);
+                        ends.filter_map(|(out, end)| self.to_screen(w.pos + out * end)).map(|(p, _)| p.distance(mouse)).fold(f32::MAX, f32::min)
+                    } else {
+                        px
+                    };
                     let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
-                    let score = px + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
-                    if px < SNAP_RADIUS_PX && best.as_ref().map(|b| score < b.0).unwrap_or(true) {
+                    let score = off + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
+                    if best.as_ref().is_none_or(|b| score < b.0) {
                         best = Some((score, *o, t, flex::plug_up(&i.m, &t), i.clone()));
                     }
                 }

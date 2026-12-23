@@ -892,6 +892,8 @@ pub struct PartExtra {
     pub colors: Vec<(u32, Vec3, Vec3)>,
     /// Its spots that can light up.
     pub lamps: Vec<Lamp>,
+    /// Its rings of teeth, or the lines a motor's outputs turn about.
+    pub turns: Vec<crate::motion::Ring>,
 }
 
 pub type Extras = HashMap<String, PartExtra>;
@@ -962,6 +964,11 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                     crate::lamp::put(&mut m.entry(desc.to_string()).or_default().lamps, l);
                 }
                 ok
+            }
+            Some(("turn", desc, v)) => {
+                let r = crate::motion::Ring::read(v);
+                m.entry(desc.to_string()).or_default().turns.extend(r);
+                r.is_some()
             }
             Some(("color", desc, v)) => {
                 let mut t = v.split_whitespace();

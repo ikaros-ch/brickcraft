@@ -24,6 +24,7 @@ mod ins;
 mod insextra;
 mod lxf;
 mod meshsimplify;
+mod motion;
 mod mcp;
 mod measure;
 mod ownflex;

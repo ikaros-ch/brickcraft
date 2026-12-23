@@ -21,6 +21,10 @@ conn bb0961c01 = PoweredUpPort 50 -40 -20  1 0 0
 conn bb1165c01 = PoweredUpPort -50 -40 -60  -1 0 0
 conn bb1165c01 = PoweredUpPort 50 -40 -60  1 0 0
 conn 59510 = PowerFunctionsPort 70 -119 20  0 0 -1
+# A propeller whose pin hole is drawn face by face, but for a ring that a pin from behind clicks into. From
+# in front a pin goes in up to that ring.
+conn 2479 = PinHole 0 24 0  0 -1 0  0 18
+conn 2479 = PinHole 0 6 0  0 1 0  0 18
 
 # Their lights: spots that can be switched on. Off until then.
 # WeDo 2.0 hub (19071, 19071c01): the milky window round the green button

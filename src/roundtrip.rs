@@ -199,12 +199,14 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
             for (sub, ext) in STUDIO_SIDE_FILES {
                 let side = format!("CustomParts/{sub}/{stem}.{ext}");
                 if io.get(&side).is_none() {
-                    let mut data = lib.side_file(&n, sub, ext).unwrap_or_default();
-                    if ext == "conn" && io.newer_conns() {
-                        data = crate::ldraw::studio_conns_for_io(&data);
-                    }
-                    io.entries.push((side, data));
+                    io.entries.push((side, lib.side_file(&n, sub, ext).unwrap_or_default()));
                 }
+            }
+        }
+        if io.newer_conns() {
+            // Also those BrickCraft 5.2.0 and older put in just as the parts folder has them.
+            for (_, b) in io.entries.iter_mut().filter(|e| e.0.starts_with("CustomParts/") && e.0.ends_with(".conn")) {
+                *b = crate::ldraw::studio_conns_for_io(b);
             }
         }
     }
@@ -421,6 +423,11 @@ mod tests {
             io.set_entry(".info", info.into());
             assert_eq!(io_for_save(&mut l, &doc, Some(io), None).get("CustomParts/connectivity/p.conn").map(|b| b.len()), Some(len), "{info}");
         }
+        // One that is in the .io already in the older layout is put right with the next change.
+        let mut io = IoFile::default();
+        io.set_entry("CustomParts/parts/p.dat", b"0 P\n".to_vec());
+        io.set_entry("CustomParts/connectivity/p.conn", hole);
+        assert_eq!(io_for_save(&mut l, &doc, Some(io), None).get("CustomParts/connectivity/p.conn").map(|b| b.len()), Some(65));
         // Studio keeps some of its custom files in p/: those aren't written a second time.
         let mut old = IoFile::default();
         old.set_entry("CustomParts/p/p.dat", b"0 P\n".to_vec());

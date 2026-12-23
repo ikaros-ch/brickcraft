@@ -187,6 +187,13 @@ impl Editor {
         self.rebuild_catalogue();
     }
 
+    /// Reads the custom parts folder again. The library is as it was, and reading it can take minutes;
+    /// its first list may still be on the way.
+    pub fn rescan_custom(&mut self) {
+        let (first, custom) = (self.catalogue_job.take(), self.lib.custom_root.clone());
+        self.catalogue_job = Some(std::thread::spawn(move || (first.and_then(|j| j.join().ok()?.0), custom.map(crate::scan_library))));
+    }
+
     /// Takes in the custom parts folder's list, by the names the parts are shown under.
     pub fn set_custom(&mut self, list: Vec<Entry>) {
         self.custom_names = list.iter().map(|e| e.0.clone()).collect();

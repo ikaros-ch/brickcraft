@@ -625,10 +625,7 @@ impl crate::editor::Editor {
         }
         let set = crate::load_settings().get("custom_parts").and_then(Value::as_str).map(PathBuf::from);
         self.lib.set_custom_root(crate::ldraw::find_custom_parts_dir(set.as_deref(), true));
-        // The library itself is as it was, and reading it can take a minute; its first list may still
-        // be on the way.
-        let (first, custom) = (self.catalogue_job.take(), self.lib.custom_root.clone());
-        self.catalogue_job = Some(std::thread::spawn(move || (first.and_then(|j| j.join().ok()?.0), custom.map(crate::scan_library))));
+        self.rescan_custom();
         self.refresh();
     }
 }

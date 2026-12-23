@@ -1433,7 +1433,7 @@ impl eframe::App for App {
         });
         for (list, custom) in got {
             if custom {
-                // Not over the newer list from after a bundle came.
+                // The list from the start, but not over a newer one from after a bundle came.
                 if self.bundles_seen == 0 {
                     self.set_custom(list);
                 }

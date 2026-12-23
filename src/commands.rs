@@ -964,9 +964,9 @@ impl App {
                             let mut s = load_settings();
                             s["custom_parts"] = serde_json::Value::String(dir.to_string_lossy().to_string());
                             save_settings(&s);
-                            self.lib.set_custom_root(Some(dir.clone()));
+                            self.lib.set_custom_root(Some(dir));
                             self.thumbs.clear();
-                            self.scans.push(spawn_scan(ui.ctx(), dir, true));
+                            self.rescan_custom();
                             self.refresh();
                             self.status = "Custom parts folder set".into();
                         }

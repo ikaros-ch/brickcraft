@@ -103,7 +103,7 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   in brackets; one in Latin letters is replaced.
 - **`conn` with a socket**: a place where a cable plugs in. `x y z` is where, and `ax ay az` the way it opens, towards
   the cable. The plug's top is at the part's top (at its -z side when the socket opens up or down); `turn` turns it by
-  quarter turns. `dot` moves the dot you click that far back into the part.
+  quarter turns. `dot` moves the mark you click that far back into the part.
 - **`conn` with a connection**: `Stud`, `AntiStud`, `Pin`, `PinHole`, `Axle`, `AxleHole`, `Bar` or `Clip`, for a part
   whose own files lack it. `from` and `to` say how far a pin, axle or hole runs along its direction.
 - **`color`**: gives a colour to the uncoloured faces inside a box, from its low corner to its high one.
@@ -147,7 +147,7 @@ A kind of cable or hose for the Flexible tool. The file's name is its `id`: smal
 ```json
 {
   "name": "Lamp lead",
-  "hint": "Click a lamp (dot), then the battery (dot).",
+  "hint": "Click a lamp (its mark), then the battery.",
   "start": { "sockets": ["LampPort"], "plug": "lamp-plug.dat", "sticks_out": 12 },
   "end": { "sockets": ["BatteryPort"] },
   "wires": [0, 4],

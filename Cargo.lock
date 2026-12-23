@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "brickcraft"
-version = "5.4.1"
+version = "5.4.2"
 dependencies = [
  "bytemuck",
  "eframe",

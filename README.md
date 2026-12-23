@@ -50,6 +50,15 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 5.4.2
+
+- **Submodels and balls connect:** a group of parts (a submodel) now snaps by the pins and holes of its parts when you drag it. Before, it never did. A ball goes into its socket however it is turned.
+- **Dragging takes the part you press on:** before, a quick drag could miss a thin part such as the micro:bit, or take a big part in front because of the box around it.
+- **New connection marks:** the *Connect* and *Flexible* tools show each snap type with its own shape and colour instead of a dot. A filled mark goes into the hollow one of its colour. The free ones you can see stand out; used and hidden ones appear faintly near the mouse. After your first click only what fits is left, and a pin goes in from the side you click.
+- **What is taken stays taken:** a part goes on the free half of a pin or into the free hole beside it, not where another part already sits.
+- **Pins and axles keep to where they fit:** an upright pin no longer goes through the top of a brick, and a pin only goes into an axle hole that has a round opening in front of it. An axle stops where the hole ends or gets too narrow (18948, 32054, 66727, 18976). The axle holes of some 25 parts, such as 10152 and 99386, are no longer taken for axles. A pin fits anywhere in the slot of the bent beam 32009.
+- **Corrected custom parts reach your saved models:** a model keeps a copy of its custom parts' connections. When the same part is installed on your computer, the installed connections now count, and saving the model updates its copy.
+
 ## What's new in 5.4.1
 
 - **Pins and axles stop where they should:** a pin goes in up to its collar, and pins and axles stop at the closed end of a hole. Before, they went through the back wall of the holes in the WeDo 2.0 hub and motor, and on ordinary beams many pins sat too deep or not deep enough. This holds for dragging, the Connect tool and AI assistants. Pins in the models you already have stay where they are: take one out and put it in again to correct it. In 18948 and 10152 an axle still doesn't stop where it should.

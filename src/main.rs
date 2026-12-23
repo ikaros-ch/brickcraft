@@ -1383,8 +1383,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;x,y" clicks those window
-    /// points (or types the text) (one every 20 frames from frame 40), so menus and popups can be photographed.
+    /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;r:x,y;k:Escape" clicks those
+    /// window points (r: with the right button), types the text or presses the key (one every 20 frames
+    /// from frame 40), so menus and popups can be photographed.
     /// The real mouse is left out: passing over the window, it would spoil the clicks.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.shot.is_none() {
@@ -1400,10 +1401,17 @@ impl eframe::App for App {
                 }
                 continue;
             }
+            let at = 40 + 20 * k as u64;
+            if let Some(key) = p.strip_prefix("k:").and_then(egui::Key::from_name) {
+                if self.frames == at {
+                    raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+                }
+                continue;
+            }
+            let (p, button) = p.strip_prefix("r:").map_or((p, egui::PointerButton::Primary), |p| (p, egui::PointerButton::Secondary));
             let Some((x, y)) = p.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))) else { continue };
             let pos = Pos2::new(x, y);
-            let at = 40 + 20 * k as u64;
-            let ev = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            let ev = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
             if self.frames == at {
                 raw.events.extend([egui::Event::PointerMoved(pos), ev(true)]);
             } else if self.frames == at + 2 {

@@ -162,7 +162,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("creator_add_lamp", "Brick Creator: a spot of the part that lights up, such as an LED, on the face at x, y, z. shape round or square: a flat spot, size across in studs (default 0.4), in the light's colour. shape faces: the faces of the component there that hang together and have one colour light up themselves, for example a small brick you drew or an LED of an opened part. name: what set_light calls it, such as LED or Power light. color [r,g,b] and strength (4 normal, about 30 for something as small as an LED) are its usual light; on: true for lit when the part is placed. To change one, delete it and add it again.", json!({ "shape": { "type": "string", "enum": ["round", "square", "faces"] }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "face": face, "element": element, "size": { "type": "number" }, "name": { "type": "string" }, "color": { "type": "array", "items": { "type": "integer" } }, "strength": { "type": "number" }, "on": { "type": "boolean" } }), &["name"]),
         tool("creator_list", "Brick Creator: the components of the part being designed, with their sizes (studs and plates).", json!({}), &[]),
         tool("creator_open_part", "Right-click > Open in Brick Creator: a new design holding the model's part at index as it is (an .io's own custom parts too), to change or build on; export saves a new part.", json!({ "index": { "type": "integer" } }), &["index"]),
-        tool("creator_optimize_print", "Brick Creator > 3D Print: optimise the components at indices (default: all) for 3D printing. An imported part (a detailed mesh) becomes a plain block of its size with every connection it had rebuilt as a real feature: studs, Technic and axle holes cut in, pins and axles, tubes underneath, clips and handles. Decals are removed. Returns the counts and the new component list.", json!({ "indices": indices("Component indices (default: all)") }), &[]),
+        tool("creator_optimize_print", "Brick Creator > 3D Print: optimise the components at indices (default: all) for 3D printing. An imported part (a detailed mesh) becomes a plain block of its size with every connection it had rebuilt as a real feature: studs, Technic and axle holes cut in, pins and axles, tubes underneath, clips and handles. Decals and lights are removed. Returns the counts and the new component list.", json!({ "indices": indices("Component indices (default: all)") }), &[]),
         tool("creator_delete", "Brick Creator: delete components by index.", json!({ "indices": indices("Component indices from creator_list") }), &["indices"]),
         tool("creator_save", "Brick Creator: save the design as a .part file.", json!({ "path": { "type": "string" } }), &["path"]),
         tool("creator_export", "Brick Creator: export the design as a part into BrickCraft's custom parts folder; place_part can use it at once.", json!({ "file": { "type": "string", "description": "File name, e.g. my-brick (.dat is added)" }, "name": { "type": "string", "description": "Description shown in the palette" }, "overwrite": { "type": "boolean" }, "to_studio": { "type": "boolean", "description": "Also copy it to Studio's custom parts folder" } }), &["file"]),
@@ -250,7 +250,6 @@ fn place_of(ed: &mut Editor, p: &PartLine, ldu: bool) -> Value {
     json!({ "x": r(o.x / 20.0), "y": r(-b.max.y / 8.0), "z": r(o.z / 20.0) })
 }
 
-/// A part's light, as part_lamp gives it.
 /// The light that `part_lamp` add asks for.
 fn lamp_from(ed: &mut Editor, part: &str, a: &Value) -> Result<crate::lamp::Lamp, String> {
     use crate::lamp::{bounds, is_big, of_shape, shapes, Faces, Lamp};
@@ -292,6 +291,7 @@ fn rgb(a: &Value) -> Option<[u8; 3]> {
     v.try_into().ok()
 }
 
+/// A part's light, as part_lamp gives it.
 fn lamp_json(l: &crate::lamp::PartLamp, g: &crate::ldraw::PartGeom) -> Value {
     let points: Vec<Vec3> = l.tris.iter().map(|t| g.tris[*t as usize].0).chain(l.patch.iter().copied()).flatten().collect();
     let lo = points.iter().copied().fold(Vec3::MAX, Vec3::min);

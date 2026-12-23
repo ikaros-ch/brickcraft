@@ -1234,6 +1234,9 @@ impl Library {
     /// nothing and are skipped.
     pub fn side_file(&self, part: &str, folder: &str, ext: &str) -> Option<Vec<u8>> {
         let file = format!("{}.{ext}", norm_name(part).trim_end_matches(".dat").trim_end_matches(".ldr"));
+        if let Some(b) = self.installed_side(part, folder, ext) {
+            return Some(b).filter(|b| !b.is_empty());
+        }
         let from_disk = |root: &Option<PathBuf>| root.as_ref().and_then(|r| std::fs::read(r.join(folder).join(&file)).ok());
         self.custom
             .get(&format!("{folder}/{file}"))
@@ -1244,6 +1247,16 @@ impl Library {
             // Studio's own files, also when the parts library is another (the LDraw download).
             .or_else(|| from_disk(&studio_ldraw()).filter(|b| !b.is_empty()))
             .or_else(|| from_disk(&self.root).filter(|b| !b.is_empty()))
+    }
+
+    /// The connection or collider file of a part that the open model brings along, as the very same part
+    /// has it in the custom parts folder. The model's is from when it was saved; this one may have been put
+    /// right since.
+    pub fn installed_side(&self, part: &str, folder: &str, ext: &str) -> Option<Vec<u8>> {
+        let n = norm_name(part);
+        let (own, root) = (self.custom.get(&n)?, self.custom_root.as_ref()?);
+        std::fs::read(root.join("parts").join(&n)).ok().filter(|b| b == own)?;
+        std::fs::read(root.join(folder).join(n.trim_end_matches(".dat")).with_added_extension(ext)).ok()
     }
 
     /// A part file that isn't the parts library's: the open file's own, the Brick Creator's or

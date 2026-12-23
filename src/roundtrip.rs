@@ -203,6 +203,14 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
                 }
             }
         }
+        for n in have.keys().filter(|n| n.ends_with(".dat")) {
+            for (sub, ext) in STUDIO_SIDE_FILES {
+                let side = format!("customparts/{sub}/{}.{ext}", n.trim_end_matches(".dat"));
+                if let (Some(e), Some(b)) = (io.entries.iter_mut().find(|e| crate::ldraw::norm_name(&e.0) == side), lib.installed_side(n, sub, ext)) {
+                    e.1 = b;
+                }
+            }
+        }
         if io.newer_conns() {
             // Also those BrickCraft 5.2.0 and older put in just as the parts folder has them.
             for (_, b) in io.entries.iter_mut().filter(|e| e.0.starts_with("CustomParts/") && e.0.ends_with(".conn")) {
@@ -433,6 +441,41 @@ mod tests {
         old.set_entry("CustomParts/p/p.dat", b"0 P\n".to_vec());
         l.custom = old.custom_parts();
         assert_eq!(names(&io_for_save(&mut l, &Document::parse(format!("1 4 {AT} p.dat\n").as_bytes()), Some(old), None)), ["CustomParts/p/p.dat"]);
+    }
+
+    /// A model keeps its custom parts' connection files as they were when it was saved. Where the very same
+    /// part is installed that one's count, as they may have been put right since, and saving passes them on.
+    #[test]
+    fn a_part_in_a_model_takes_the_connections_of_the_same_part_installed() {
+        let hole = |x: f32| {
+            let mut b: Vec<u8> = [0i16, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+            b.extend([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, 0.0, 0.0f32].iter().flat_map(|v| v.to_le_bytes()));
+            b.extend([&[0, 0][..], &20f32.to_le_bytes(), &[0, 0]].concat());
+            b
+        };
+        let dir = std::env::temp_dir().join(format!("brickcraft-same-part-{}", std::process::id()));
+        let mut io = IoFile::default();
+        // The same part; one that was changed; the same with no connection at all by now.
+        let part = |name: &str| format!("0 {name}\n3 16 0 0 0 10 0 0 0 0 10\n").into_bytes();
+        for (n, installed, in_model, conn) in [("a", "A", "A", hole(7.0)), ("b", "B", "Other B", hole(7.0)), ("c", "C", "C", vec![])] {
+            for (sub, ext, bytes) in [("parts", "dat", part(installed)), ("connectivity", "conn", conn)] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+                std::fs::write(dir.join(sub).join(format!("{n}.{ext}")), bytes).unwrap();
+            }
+            io.set_entry(&format!("CustomParts/parts/{n}.dat"), part(in_model));
+            io.set_entry(&format!("CustomParts/connectivity/{n}.conn"), hole(1.0));
+        }
+        let mut l = Library::new(None);
+        l.set_custom_root(Some(dir.clone()));
+        l.set_custom(io.custom_parts());
+        let holes: Vec<Vec<f32>> = ["a.dat", "b.dat", "c.dat"].iter().map(|n| l.part(n).conns.iter().map(|c| c.pos.x).collect()).collect();
+        let saved = io_for_save(&mut l, &Document::parse(format!("1 4 {AT} a.dat\n").as_bytes()), Some(io), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(holes, [vec![7.0], vec![1.0], vec![]]);
+        let new = |b: Vec<u8>| crate::ldraw::studio_conns_for_io(&b);
+        for (n, want) in [("a", new(hole(7.0))), ("b", new(hole(1.0))), ("c", vec![])] {
+            assert_eq!(saved.get(&format!("CustomParts/connectivity/{n}.conn")), Some(want.as_slice()), "{n}");
+        }
     }
 
     #[test]

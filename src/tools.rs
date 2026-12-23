@@ -806,7 +806,8 @@ impl App {
             }
         }
         if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Flex | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
-            if let Some(p) = press {
+            // Where the button went down: once it counts as a drag the mouse is some way off, beside a thin part.
+            if let Some(p) = resp.ctx.input(|i| i.pointer.press_origin()).or(press) {
                 match self.handle_at(p) {
                     Some(Handle::Axis(a)) => self.start_axis_drag(a, p),
                     Some(Handle::Cube) => {
@@ -2340,6 +2341,51 @@ mod tests {
             let got = ed.snap(part, Mat4::IDENTITY, at, None, &[]).map(|m| m.w_axis.truncate()).filter(|p| p.x.abs() < 0.1 && p.z.abs() < 0.1 && p.y < -30.0).map(|p| p.y);
             assert_eq!(got, want, "{part} seen from {}", if above { "above" } else { "below" });
         }
+    }
+
+    /// A beam went on the half of a pin that was in another beam already, and so into that beam. It goes on the
+    /// free half, whichever of the two you point at, and a pin goes into the hole that is free.
+    #[test]
+    fn what_is_taken_already_takes_no_more() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let side = "4 16 -9 -9 0 -9 9 0 -9 9 20 -9 -9 20\n4 16 9 -9 0 9 9 0 9 9 20 9 -9 20\n";
+        ed.lib.put_virtual("beam.dat", format!("0 beam\n{side}0 !BC_CONN PinHole 0 0 0 0 0 1 0 20\n").into_bytes());
+        ed.lib.put_virtual("pin.dat", b"0 pin\n4 16 -6 0 -20 6 0 -20 6 0 20 -6 0 20\n0 !BC_CONN Pin 0 0 0 0 0 1 0 20\n0 !BC_CONN Pin 0 0 0 0 0 -1 0 20\n".to_vec());
+        ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
+        ed.lib.put_virtual("cap.dat", b"0 cap\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN AntiStud 0 0 0 0 1 0\n0 !BC_CONN Stud 0 -8 0 0 -1 0\n".to_vec());
+        ed.add_part("beam.dat", Mat4::IDENTITY, 15);
+        ed.add_part("pin.dat", Mat4::IDENTITY, 15);
+        (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::ZERO, FRAC_PI_2, 0.2);
+        for z in [-12.0, 4.0, 12.0] {
+            let at = ed.to_screen(Vec3::Z * z).unwrap().0;
+            let m = ed.snap("beam.dat", Mat4::IDENTITY, at, None, &[]).unwrap();
+            assert!(m.w_axis.truncate().distance(Vec3::Z * -20.0) < 0.1, "pointing at {z}: the beam is at {}", m.w_axis);
+        }
+        // An axle pin's axle half in another part counts as well, but a gear still goes on an axle where one is.
+        ed.lib.put_virtual("arm.dat", format!("0 arm\n{side}0 !BC_CONN AxleHole 0 0 0 0 0 1 0 20\n").into_bytes());
+        ed.lib.put_virtual("axlepin.dat", b"0 axlepin\n4 16 -6 0 -20 6 0 -20 6 0 20 -6 0 20\n0 !BC_CONN Axle 0 0 0 0 0 1 0 20\n0 !BC_CONN Pin 0 0 0 0 0 -1 0 20\n".to_vec());
+        ed.add_part("arm.dat", Mat4::from_translation(Vec3::Y * 200.0), 15);
+        ed.add_part("axlepin.dat", Mat4::from_translation(Vec3::Y * 200.0), 15);
+        ed.cam.target = Vec3::Y * 200.0;
+        for z in [-12.0, 4.0, 12.0] {
+            let at = ed.to_screen(Vec3::new(0.0, 200.0, z)).unwrap().0;
+            let m = ed.snap("beam.dat", Mat4::IDENTITY, at, None, &[]).unwrap();
+            assert!(m.w_axis.truncate().distance(Vec3::new(0.0, 200.0, -20.0)) < 0.1, "axle pin, pointing at {z}: the beam is at {}", m.w_axis);
+        }
+        let at = ed.to_screen(Vec3::new(0.0, 200.0, 10.0)).unwrap().0;
+        assert!(ed.snap("arm.dat", Mat4::IDENTITY, at, None, &[]).unwrap().w_axis.truncate().distance(Vec3::Y * 200.0) < 20.1);
+        ed.cam.target = Vec3::ZERO;
+        // The pin itself may go back into its own hole.
+        let pin = ed.instances.iter().find(|i| i.name == "pin.dat").unwrap().line;
+        let at = ed.to_screen(Vec3::Z * 2.0).unwrap().0;
+        assert!(ed.snap("pin.dat", Mat4::IDENTITY, at, None, &[pin]).unwrap().w_axis.truncate().length() < 20.1);
+        // A cap on a knob: the next one goes on the cap, not over it.
+        ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+        ed.add_part("knob.dat", Mat4::IDENTITY, 15);
+        ed.add_part("cap.dat", Mat4::IDENTITY, 15);
+        (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::ZERO, 0.4, 0.5);
+        let at = ed.to_screen(Vec3::Y).unwrap().0;
+        assert_eq!(ed.snap("cap.dat", Mat4::IDENTITY, at, None, &[]).unwrap().w_axis.truncate().round(), Vec3::Y * -8.0);
     }
 
     /// A ball turns any way in its socket, so it snaps however it is held. A hinge's two sides

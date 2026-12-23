@@ -1371,9 +1371,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;r:x,y;k:Escape" clicks those
-    /// window points (r: with the right button), types the text or presses the key (one every 20 frames
-    /// from frame 40), so menus and popups can be photographed.
+    /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;r:x,y;k:Escape;d:x,y>x,y" clicks
+    /// those window points (r: with the right button), types the text, presses the key or drags from one
+    /// point to the other (one every 20 frames from frame 40), so menus and popups can be photographed.
     /// The real mouse is left out: passing over the window, it would spoil the clicks.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.shot.is_none() {
@@ -1397,8 +1397,20 @@ impl eframe::App for App {
                 continue;
             }
             let (p, button) = p.strip_prefix("r:").map_or((p, egui::PointerButton::Primary), |p| (p, egui::PointerButton::Secondary));
-            let Some((x, y)) = p.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))) else { continue };
-            let pos = Pos2::new(x, y);
+            let point = |p: &str| p.split_once(',').and_then(|(x, y)| Some(Pos2::new(x.trim().parse().ok()?, y.trim().parse().ok()?)));
+            if let Some((a, b)) = p.strip_prefix("d:").and_then(|p| p.split_once('>')).and_then(|(a, b)| Some((point(a)?, point(b)?))) {
+                let k = self.frames as f32 - at as f32;
+                let pos = a + (b - a) * ((k - 2.0) / 12.0).clamp(0.0, 1.0);
+                let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+                if (0.0..=16.0).contains(&k) {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                }
+                if k == 0.0 || k == 16.0 {
+                    raw.events.push(press(k == 0.0));
+                }
+                continue;
+            }
+            let Some(pos) = point(p) else { continue };
             let ev = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
             if self.frames == at {
                 raw.events.extend([egui::Event::PointerMoved(pos), ev(true)]);
@@ -2430,6 +2442,27 @@ impl crate::editor::Editor {
         }
     }
 
+    /// Whether something sits at point `t` of part `on` already, other than the lines being moved: a pin's
+    /// half that is in a hole takes no more, nor does a hole with a pin in it or a stud with a brick on it.
+    fn taken(&mut self, t: &Conn, on: &Instance, all: &[Instance], moving: &[usize]) -> bool {
+        if !matches!(t.kind, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::Stud | ConnKind::AntiStud) {
+            return false;
+        }
+        // A pin or hole where it is pointed at, a little way from its ends.
+        let at = if t.kind.axial() && t.hi - t.lo > 6.0 { t.pos + t.axis * 0.0f32.clamp(t.lo + 3.0, t.hi - 3.0) } else { t.pos };
+        for i in all {
+            if std::ptr::eq(i, on) || moving.contains(&i.line) || !self.visible(i) {
+                continue;
+            }
+            let (b, p) = (self.lib.part(&i.name).bbox(), i.m.inverse().transform_point3(at));
+            let near = p.cmpge(b.min - 3.0).all() && p.cmple(b.max + 3.0).all();
+            if near && world_conns(&mut self.lib, i).iter().any(|c| t.kind.mates(c.kind) && if t.kind.axial() { c.covers(at, t.axis) } else { c.pos.distance(at) < 1.5 }) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Where a part with rotation `rot` lands for the mouse at `mouse`: the nearest matching
     /// connection point (stud/anti-stud, pin/hole, axle/hole) on screen, else the ground grid.
     pub fn snap(&mut self, name: &str, rot: Mat4, mouse: Pos2, grab_local: Option<Vec3>, exclude: &[usize]) -> Option<Mat4> {
@@ -2473,11 +2506,11 @@ impl crate::editor::Editor {
         };
         // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.
         let tips: Vec<bool> = own.iter().map(|(o, k)| own.iter().any(|(p, j)| j == k && p.kind == ConnKind::Pin && p.holds(o))).collect();
-        for i in candidates {
-            if exclude.contains(&i.line) || !self.visible(&i) {
+        for i in &candidates {
+            if exclude.contains(&i.line) || !self.visible(i) {
                 continue;
             }
-            let conns = world_conns(&mut self.lib, &i);
+            let conns = world_conns(&mut self.lib, i);
             // Pins and pin holes this part can go on or in: not on the studs that stand for them.
             // Worked out for the first point near the mouse, as a submodel has many to try.
             let mut pins: Option<Vec<Conn>> = None;
@@ -2524,7 +2557,12 @@ impl crate::editor::Editor {
                     };
                     let score = off + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
                     if best.as_ref().is_none_or(|b| score < b.0) {
-                        best = Some((score, o, k, t, flex::plug_up(&i.m, &t), i.clone()));
+                        // An axle has room beside what is on it, so there it only loses to what is free.
+                        let used = self.taken(&t, i, &candidates, exclude);
+                        let score = score + if used { SNAP_RADIUS_PX } else { 0.0 };
+                        if (!used || t.kind == ConnKind::Axle) && best.as_ref().is_none_or(|b| score < b.0) {
+                            best = Some((score, o, k, t, flex::plug_up(&i.m, &t), i.clone()));
+                        }
                     }
                 }
             }

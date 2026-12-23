@@ -3,7 +3,7 @@
 
 use crate::lamp::{Lamp, Lights, Lit, PartLamp};
 use crate::meshsimplify::ray_tri;
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1867,16 +1867,19 @@ fn way_in(lib: &mut Library, i: &Instance, h: &Conn) -> Option<(Vec3, f32)> {
 pub fn closed_end(g: &PartGeom, h: &Conn) -> Option<(Vec3, f32)> {
     let (pos, axis) = (h.pos, h.axis);
     let (u, v) = axis.any_orthonormal_pair();
-    // Seen from the hole, the part's faces that its line may meet.
-    let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - pos)).filter(|t| t.iter().any(|p| p.dot(u) < 0.5) && t.iter().any(|p| p.dot(u) > -0.5)).collect();
-    // How far from `o` along `d` the first of them is, by lines round the middle, where a part's shape
-    // often has a seam.
-    let first = |o: Vec3, d: Vec3| {
-        let from = [(0.37, 0.21), (-0.41, 0.33), (0.29, -0.47)].map(|(x, y)| o + u * x + v * y);
-        from.iter().flat_map(|o| faces.iter().filter_map(|t| ray_tri(*o, d, t))).fold(f32::MAX, f32::min)
-    };
+    // Seen from the hole, the part's faces that a shaft in it may meet.
+    let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - pos)).filter(|t| t.iter().any(|p| p.dot(u) < 5.0) && t.iter().any(|p| p.dot(u) > -5.0)).collect();
+    let free = |o: Vec3, d: Vec3| faces.iter().filter_map(|t| ray_tri(o, d, t)).fold(f32::MAX, f32::min);
+    // How far from `o` along `d` a shaft gets: by lines round the middle, where a part's shape often has a
+    // seam, and by a ring of them, as the bore may go on too narrow for it (a cross leaves some of those free).
+    let middle = |o: Vec3, d: Vec3| [(0.37, 0.21), (-0.41, 0.33), (0.29, -0.47)].map(|(x, y)| free(o + u * x + v * y, d)).into_iter().fold(f32::MAX, f32::min);
+    let ring = |o: Vec3, d: Vec3| (0..16).map(|k| Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_8 + 0.1) * 4.8).map(|p| free(o + u * p.x + v * p.y, d)).fold(0.0, f32::max);
+    let (at_lo, at_hi) = (axis * (h.lo - 1.0), axis * (h.hi + 1.0));
+    // Blocked at both ends the ring says nothing: the hole is only roughly drawn.
+    let rough = ring(at_lo, axis).max(ring(at_hi, -axis)) < 4.0;
+    let first = |o: Vec3, d: Vec3| if rough { middle(o, d) } else { middle(o, d).min(ring(o, d)) };
     // A wall inside it, short of the end that is listed: it is as deep as it is open from its mouth.
-    let (a, b) = (first(axis * (h.lo - 1.0), axis) - 1.0, first(axis * (h.hi + 1.0), -axis) - 1.0);
+    let (a, b) = (first(at_lo, axis) - 1.0, first(at_hi, -axis) - 1.0);
     if a.max(b) < h.hi - h.lo - 1.0 && (a - b).abs() > 1.0 {
         return Some((if a > b { axis } else { -axis }, a.max(b)));
     }
@@ -3080,12 +3083,21 @@ mod tests {
         }
     }
 
-    /// The hole of the axle joiner 18948 is listed 27.5 deep, past the wall that closes it at 19.5.
+    /// The hole of the axle joiner 18948 is listed 27.5 deep, past the wall that closes it at 19.5. Behind the
+    /// one in the wheel rim 66727 a bore for a bar goes on, too narrow for a pin or an axle.
     #[test]
     fn a_wall_inside_a_listed_hole_ends_it() {
         let mut lib = Library::new(None);
         let wall = |z: f32| format!("4 16 -9 -9 {z} 9 -9 {z} 9 9 {z} -9 9 {z}\n");
+        // A wall with a round opening.
+        let ring = |z: f32, r: f32| -> String {
+            let at = |k: i32, r: f32| ((k as f32 * std::f32::consts::FRAC_PI_4).cos() * r, (k as f32 * std::f32::consts::FRAC_PI_4).sin() * r);
+            (0..8).map(|k| [at(k, r), at(k + 1, r), at(k + 1, 12.0), at(k, 12.0)]).map(|q| q.map(|(x, y)| format!("{x} {y} {z}")).join(" ")).map(|q| format!("4 16 {q}\n")).collect()
+        };
         for (what, walls, want) in [
+            ("a narrower bore that goes on", ring(27.5, 4.0), Some(27.5)),
+            ("one that starts before the listed end", ring(19.5, 4.0) + &ring(29.5, 4.0), Some(19.5)),
+            ("an opening as wide as the hole", ring(27.5, 6.5), None),
             ("a wall before the listed end", wall(19.5) + &wall(39.5), Some(19.5)),
             ("a wall at the end", wall(27.5), Some(27.5)),
             ("a hole right through", String::new(), None),
@@ -3094,7 +3106,7 @@ mod tests {
             lib.put_virtual("a.dat", format!("0 a\n3 16 8 8 10 9 8 10 9 9 10\n{walls}").into_bytes());
             let hole = Conn { kind: ConnKind::AxleHole, pos: Vec3::ZERO, axis: Vec3::Z, lo: 0.0, hi: 27.5 };
             let deep = closed_end(&lib.part("a.dat"), &hole);
-            assert_eq!(deep.map(|d| (d.0.z, d.1)), want.map(|d| (1.0, d)), "{what}");
+            assert_eq!(deep.map(|d| (d.0.z, (d.1 * 10.0).round() / 10.0)), want.map(|d| (1.0, d)), "{what}");
         }
     }
 

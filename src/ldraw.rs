@@ -1,7 +1,8 @@
 //! LDraw documents (exact round-trip), the parts library, geometry flattening and
 //! connection points derived from LDraw primitives. Line parsing is done by `weldr`.
 
-use glam::{Mat4, Vec3, Vec4};
+use crate::meshsimplify::ray_tri;
+use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -604,7 +605,7 @@ pub fn studio_conns(b: &[u8]) -> Vec<Conn> {
                         _ => None,
                     };
                     if let Some(kind) = kind {
-                        out.push(Conn { kind, pos, axis, lo: 0.0, hi: f(i + 2).max(0.0) });
+                        out.push(studio_axial(kind, pos, axis, &b[i..]));
                     }
                 } else if matches!(t, 1 | 4 | 6 | 8) {
                     out.push(Conn { kind: ConnKind::Joint(t, sub), pos, axis, lo: 0.0, hi: 0.0 });
@@ -686,7 +687,7 @@ fn studio_conns_v1(b: &[u8]) -> Vec<Conn> {
                     _ => None,
                 };
                 if let Some(kind) = kind {
-                    out.push(Conn { kind, pos, axis, lo: 0.0, hi: f(i + 2).max(0.0) });
+                    out.push(studio_axial(kind, pos, axis, &b[i..]));
                 }
                 i += 9;
             }
@@ -714,12 +715,24 @@ fn studio_conns_v1(b: &[u8]) -> Vec<Conn> {
     out
 }
 
+/// One of Studio's axial records: a byte for each end that is closed, then its length from `pos`.
+/// A pin is closed at its collar.
+fn studio_axial(kind: ConnKind, pos: Vec3, axis: Vec3, data: &[u8]) -> Conn {
+    let len = f32::from_le_bytes([data[2], data[3], data[4], data[5]]).max(0.0);
+    if kind == ConnKind::Pin && data[0] == 0 && data[1] != 0 {
+        Conn { kind, pos, axis: -axis, lo: -len, hi: 0.0 }
+    } else {
+        Conn { kind, pos, axis, lo: 0.0, hi: len }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Conn {
     pub kind: ConnKind,
     pub pos: Vec3,
     pub axis: Vec3,
-    /// Pins, axles and holes run from `pos + lo*axis` to `pos + hi*axis` (0, 0 for studs).
+    /// Pins, axles and holes run from `pos + lo*axis` to `pos + hi*axis` (0, 0 for studs), a pin
+    /// from its collar to its tip.
     pub lo: f32,
     pub hi: f32,
 }
@@ -747,6 +760,18 @@ impl Conn {
         let overlap = a1.min(b1) - a0.max(b0);
         let point = a1 - a0 < 0.1 || b1 - b0 < 0.1;
         overlap > 0.1 || point && overlap > -0.5
+    }
+
+    /// A pin's tip is listed as a stud too, and a pin hole's mouth as an anti-stud: whether `stud`
+    /// is that point of this pin or hole (whose last 2 LDU, a rim, may not be listed).
+    pub fn holds(&self, stud: &Conn) -> bool {
+        let (off, way) = (stud.pos - self.pos, stud.axis.dot(self.axis));
+        let at = off.dot(self.axis);
+        matches!(stud.kind, ConnKind::Stud | ConnKind::AntiStud)
+            && (self.kind == ConnKind::Pin && way > 0.9 || self.kind == ConnKind::PinHole && way.abs() > 0.9)
+            && (off - self.axis * at).length() < AXIAL_SIDE_TOLERANCE
+            && at > self.lo - 2.5
+            && at < self.hi + 2.5
     }
 
     /// How far this pin or axle must slide along its own axis to pass through `hole`, when the
@@ -778,7 +803,7 @@ impl Conn {
 /// its connectors in that pose): a pin or axle (or the part with the hole) that is not yet
 /// through the hole slides along it until it is. `Vec3::ZERO` when any connector of the part
 /// already joins `target`: a pin has several, and the one used to place it may sit on the face.
-pub fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
+fn insertion_slide(placed: &[Conn], o: &Conn, target: &Conn) -> Vec3 {
     let shaft_moves = o.kind.male();
     let through = |c: &Conn| if shaft_moves { c.joins_axially(target) } else { target.joins_axially(c) };
     if placed.iter().any(through) {
@@ -960,6 +985,8 @@ pub struct PartGeom {
     pub tris: Vec<([Vec3; 3], u32)>,
     pub edges: Vec<[Vec3; 2]>,
     pub conns: Vec<Conn>,
+    /// Holes as long as Studio has them where `conns` has the drawing's, which may lack a rim: for `put_on`.
+    pub holes: Vec<Conn>,
     pub bbox: Option<Aabb>,
     /// Bounding box without studs: used for collisions and resting on the ground.
     pub body: Option<Aabb>,
@@ -1238,6 +1265,8 @@ impl Library {
                     let same = |k: &Conn| k.kind == sc.kind || k.kind == ConnKind::Hinge && matches!(sc.kind, ConnKind::Joint(..));
                     if !g.conns.iter().any(|k| same(k) && k.pos.distance(sc.pos) < 2.0) {
                         g.conns.push(sc);
+                    } else if matches!(sc.kind, ConnKind::PinHole | ConnKind::AxleHole) {
+                        g.holes.push(sc);
                     }
                 }
             }
@@ -1564,16 +1593,118 @@ pub struct Warning {
 }
 
 pub fn world_conns(lib: &mut Library, inst: &Instance) -> Vec<Conn> {
-    let g = lib.part(&inst.name);
-    g.conns
-        .iter()
-        .map(|c| Conn {
-            kind: c.kind,
-            pos: inst.m.transform_point3(c.pos),
-            axis: inst.m.transform_vector3(c.axis).normalize_or_zero(),
-            ..*c
-        })
-        .collect()
+    placed(&lib.part(&inst.name).conns, &inst.m)
+}
+
+fn placed(conns: &[Conn], m: &Mat4) -> Vec<Conn> {
+    conns.iter().map(|c| Conn { pos: m.transform_point3(c.pos), axis: m.transform_vector3(c.axis).normalize_or_zero(), ..*c }).collect()
+}
+
+/// The whole pin, axle or hole that `c` is a piece of: parts list them in pieces end to end (an
+/// axle's with notches between). A pin's two halves point apart and stay two.
+fn whole(conns: &[Conn], c: &Conn) -> Conn {
+    let gap = if c.kind == ConnKind::Axle { 4.0 } else { 0.5 };
+    let mut w = *c;
+    loop {
+        let was = (w.lo, w.hi);
+        for k in conns.iter().filter(|k| k.kind == c.kind) {
+            let (off, way) = (k.pos - c.pos, k.axis.dot(c.axis));
+            let at = off.dot(c.axis);
+            if (if c.kind == ConnKind::Pin { way } else { way.abs() }) < AXIAL_PARALLEL || (off - c.axis * at).length() > AXIAL_SIDE_TOLERANCE {
+                continue;
+            }
+            let (p, q) = (at + way.signum() * k.lo, at + way.signum() * k.hi);
+            if p.min(q) <= w.hi + gap && p.max(q) >= w.lo - gap {
+                (w.lo, w.hi) = (w.lo.min(p.min(q)), w.hi.max(p.max(q)));
+            }
+        }
+        if (w.lo, w.hi) == was {
+            return w;
+        }
+    }
+}
+
+/// The way into hole `h` of part `i` and how deep it is, when it has only one: towards the end that a
+/// wall of the part closes (in the library's parts within 3 LDU of the hole's end, or not for 4).
+fn way_in(lib: &mut Library, i: &Instance, h: &Conn) -> Option<(Vec3, f32)> {
+    let g = lib.part(&i.name);
+    let back = i.m.inverse();
+    let (pos, axis) = (back.transform_point3(h.pos), back.transform_vector3(h.axis).normalize_or_zero());
+    let (u, v) = axis.any_orthonormal_pair();
+    // Seen from the hole, the part's faces that its line may meet.
+    let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - pos)).filter(|t| t.iter().any(|p| p.dot(u) < 0.5) && t.iter().any(|p| p.dot(u) > -0.5)).collect();
+    let wall = |out: Vec3, end: f32| {
+        // Lines round the middle, where a part's shape often has a seam.
+        let from = [(0.37, 0.21), (-0.41, 0.33), (0.29, -0.47)].map(|(x, y)| out * (end - 1.0) + u * x + v * y);
+        let far = from.iter().flat_map(|o| faces.iter().filter_map(|t| ray_tri(*o, out, t))).fold(f32::MAX, f32::min) - 1.0;
+        Some(far).filter(|f| *f < 3.5)
+    };
+    let (into, past) = match (wall(-axis, -h.lo), wall(axis, h.hi)) {
+        (None, Some(past)) => (h.axis, past),
+        (Some(past), None) => (-h.axis, past),
+        _ => return None,
+    };
+    // Holes are whole or half studs deep; where only the drawing lists one its last 2 LDU, a rim, may
+    // be missing.
+    let len = h.hi - h.lo;
+    Some((into, len.max(((len + past + 0.05) / 10.0).floor() * 10.0)))
+}
+
+/// The move that puts part `i` with its pin, axle, bar, clip or hole `a` on `b` of part `on`: turned by
+/// the smaller turn (`over`: the other way round), then slid to where it stops. A pin goes in up to
+/// its collar, and neither pin nor axle through a hole's closed end; where the parts show no such
+/// stop `insertion_slide` says. `None` when it only goes in the other way round.
+pub fn put_on(lib: &mut Library, i: &Instance, a: &Conn, on: &Instance, b: &Conn, over: bool) -> Option<Mat4> {
+    let want = if (a.axis.dot(b.axis) >= 0.0) != over { b.axis } else { -b.axis };
+    let turn = Mat4::from_quat(Quat::from_rotation_arc(a.axis.normalize(), want.normalize()));
+    let t = Mat4::from_translation(b.pos) * turn * Mat4::from_translation(-a.pos);
+    let (i, a) = (&Instance { m: t * i.m, ..i.clone() }, &Conn { pos: b.pos, axis: want, ..*a });
+    let as_is = Some(Mat4::from_translation(insertion_slide(&world_conns(lib, i), a, b)) * t);
+    let shaft_moves = a.kind.male();
+    let mut all = |i: &Instance| {
+        let g = lib.part(&i.name);
+        [placed(&g.conns, &i.m), placed(&g.holes, &i.m)].concat()
+    };
+    let (mine, other) = (whole(&all(i), a), whole(&all(on), b));
+    let (s, h, shafted, holed) = if shaft_moves { (mine, other, i, on) } else { (other, mine, on, i) };
+    let pin = s.kind == ConnKind::Pin;
+    if !pin && s.kind != ConnKind::Axle {
+        return as_is;
+    }
+    let closed = way_in(lib, holed, &h);
+    // Pieces shorter than a plate is thick are often no pin hole at all.
+    if closed.is_none() && (!pin || h.hi - h.lo < 7.5) {
+        return as_is;
+    }
+    let into = closed.map_or(s.axis, |c| c.0);
+    let ((s0, s1), (h0, h1), at) = (s.span_along(into), h.span_along(into), b.pos.dot(into));
+    let mut by = f32::INFINITY;
+    if pin {
+        if s.axis.dot(into) < 0.0 {
+            return None;
+        }
+        // On a pin that stays, as many holes' lengths out from the collar as the mouse is.
+        let holes = |len: f32| (len / (h1 - h0) + 0.01).floor();
+        by = h0 - s0 - if shaft_moves { 0.0 } else { holes(at - s0).min(holes(s1 - s0) - 1.0).max(0.0) * (h1 - h0) };
+    } else {
+        // An axle's end that its part goes on past (an axle pin's collar) is no tip.
+        let (body, back) = (lib.part(&shafted.name).body(), shafted.m.inverse());
+        let reach = |d: Vec3| {
+            let l = back.transform_vector3(d);
+            (body.min * l).max(body.max * l).element_sum() + shafted.m.w_axis.truncate().dot(d)
+        };
+        let (tip, far_tip) = (reach(into) < s1 + 1.0, reach(-into) < 1.0 - s0);
+        if far_tip && (!tip || !shaft_moves && at - s0 < s1 - at) {
+            return None;
+        }
+        if !tip {
+            return as_is;
+        }
+    }
+    if let Some((_, deep)) = closed {
+        by = by.min(h0 + deep - s1);
+    }
+    Some(Mat4::from_translation(into * if shaft_moves { by } else { -by }) * t)
 }
 
 /// How far apart (LDU) a stud and its anti-stud (or two hinge halves) may be and still join.

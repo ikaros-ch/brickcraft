@@ -139,7 +139,7 @@ impl Bvh {
                 sp += 2;
             } else {
                 for t in &self.tris[nd.a as usize..(nd.a + nd.n) as usize] {
-                    if ray_tri(o, d, t) {
+                    if ray_tri(o, d, t).is_some() {
                         return true;
                     }
                 }
@@ -149,25 +149,26 @@ impl Bvh {
     }
 }
 
-fn ray_tri(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> bool {
+/// How far ahead (in lengths of `d`) the line from `o` along `d` meets the triangle.
+pub fn ray_tri(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> Option<f32> {
     let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
     let p = d.cross(e2);
     let det = e1.dot(p);
     if det.abs() < 1e-12 {
-        return false;
+        return None;
     }
     let inv = 1.0 / det;
     let s = o - t[0];
     let u = s.dot(p) * inv;
     if !(0.0..=1.0).contains(&u) {
-        return false;
+        return None;
     }
     let q = s.cross(e1);
     let v = d.dot(q) * inv;
     if v < 0.0 || u + v > 1.0 {
-        return false;
+        return None;
     }
-    e2.dot(q) * inv > 1e-5
+    Some(e2.dot(q) * inv).filter(|far| *far > 1e-5)
 }
 
 // ------------------------------------------------------------------ simplify

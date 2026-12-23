@@ -2371,67 +2371,68 @@ impl crate::editor::Editor {
             .iter()
             .map(|c| Conn { pos: rot.transform_point3(c.pos), axis: rot.transform_vector3(c.axis).normalize_or_zero(), ..*c })
             .collect();
-        // The spot to snap to, and which way is up for a plug there.
-        let mut best: Option<(f32, Conn, Vec3)> = None;
+        // Its connector and the spot to snap to, which way is up for a plug there, and the part it is on.
+        let mut best: Option<(f32, Option<Conn>, Conn, Vec3, Instance)> = None;
         // Snap off: skip the connectors and go straight to the ground grid.
         let candidates = if self.tools.snap_on { self.instances.clone() } else { Vec::new() };
         // Studs and anti-studs on a face turned away from you (a plate's underside seen from
         // above) lose to the ones you can see, so a part goes on top unless you look from below.
         let (ro, rd) = self.ray_at(mouse);
+        // Which of its connectors go on `t`: a stud faces it, a pin, axle or hole is up to ~45° off.
+        let fits = |o: &Conn, t: &Conn| {
+            let d = o.axis.dot(t.axis).abs();
+            o.kind.mates(t.kind) && (o.kind.keyed() || if o.kind.axial() { d >= SHAFT_TURN_COS } else { d > 0.9 })
+        };
+        let near = |a: &Conn, b: &Conn| a.pos.distance(grab).total_cmp(&b.pos.distance(grab));
         for i in candidates {
             if exclude.contains(&i.line) || !self.visible(&i) {
                 continue;
             }
-            for t in world_conns(&mut self.lib, &i) {
-                if !own.iter().any(|o| o.kind.mates(t.kind)) {
+            let conns = world_conns(&mut self.lib, &i);
+            // Pins and pin holes this part can go on or in: not on the studs that stand for them.
+            let pins: Vec<Conn> = conns
+                .iter()
+                .filter(|k| own.iter().any(|o| matches!((o.kind, k.kind), (ConnKind::Pin, ConnKind::PinHole) | (ConnKind::PinHole, ConnKind::Pin)) && fits(o, k)))
+                .copied()
+                .collect();
+            for t in conns {
+                if !own.iter().any(|o| o.kind.mates(t.kind)) || pins.iter().any(|k| k.holds(&t)) {
                     continue;
                 }
-                let t = slide_along_shaft(t, ro, rd);
+                // The one nearest to where the part is held.
+                let o = own.iter().filter(|o| fits(o, &t)).min_by(|a, b| near(a, b)).copied();
+                // A pin goes in up to its collar wherever along the hole you point; an axle's depth
+                // follows the hole's own point.
+                let t = if t.kind != ConnKind::PinHole || o.is_some_and(|o| o.kind == ConnKind::Pin) { slide_along_shaft(t, ro, rd) } else { t };
                 if let Some((sp, depth)) = self.to_screen(t.pos) {
                     let px = sp.distance(mouse);
                     let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
                     let score = px + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
                     if px < SNAP_RADIUS_PX && best.as_ref().map(|b| score < b.0).unwrap_or(true) {
-                        best = Some((score, t, flex::plug_up(&i.m, &t)));
+                        best = Some((score, o, t, flex::plug_up(&i.m, &t), i.clone()));
                     }
                 }
             }
         }
-        if let Some((_, t, up)) = best {
-            let o = own
-                .iter()
-                .filter(|o| {
-                    let d = o.axis.dot(t.axis).abs();
-                    o.kind.mates(t.kind) && (o.kind.keyed() || if o.kind.axial() { d >= SHAFT_TURN_COS } else { d > 0.9 })
-                })
-                .min_by(|a, b| a.pos.distance(grab).total_cmp(&b.pos.distance(grab)));
-            if let Some(o) = o {
-                // Pins, axles and holes up to ~45° off the other's axis are turned onto it, by the
-                // smaller turn (either end first), about the connection point. A plug turns to go
-                // into its socket whichever way the part is held.
-                let q = if o.kind.keyed() {
-                    flex::plug_turn(o, flex::plug_up(&rot, o), &t, up)
-                } else if o.kind.axial() {
-                    let want = if o.axis.dot(t.axis) >= 0.0 { t.axis } else { -t.axis };
-                    glam::Quat::from_rotation_arc(o.axis.normalize(), want.normalize())
-                } else {
-                    glam::Quat::IDENTITY
-                };
-                let turn = Mat4::from_translation(o.pos) * Mat4::from_quat(q) * Mat4::from_translation(-o.pos);
-                let shift = t.pos - o.pos;
-                // A shaft whose end only touches the hole's face is pushed through it.
-                let slide = if o.kind.axial() {
-                    let placed: Vec<Conn> = own
-                        .iter()
-                        .map(|c| Conn { pos: turn.transform_point3(c.pos) + shift, axis: turn.transform_vector3(c.axis).normalize_or_zero(), ..*c })
-                        .collect();
-                    let at = Conn { pos: t.pos, axis: turn.transform_vector3(o.axis).normalize_or_zero(), ..*o };
-                    insertion_slide(&placed, &at, &t)
-                } else {
-                    Vec3::ZERO
-                };
-                return Some(Mat4::from_translation(shift + slide) * turn * rot);
+        if let Some((_, Some(o), t, up, on)) = best {
+            if o.kind.axial() {
+                // Of a pin's halves first the one that goes in away from you: you point at the end of
+                // the hole that you see.
+                let toward = |o: &Conn| o.kind == ConnKind::Pin && o.axis.dot(t.axis) * t.axis.dot(rd) < 0.0;
+                let mut ways: Vec<&Conn> = own.iter().filter(|k| k.kind == o.kind && fits(k, &t)).collect();
+                ways.sort_by(|a, b| toward(a).cmp(&toward(b)).then(near(a, b)));
+                // Turned onto the other's axis by the smaller turn (either end first), or right over
+                // when that is the only way in.
+                let held = Instance { line: usize::MAX, step: 0, m: rot, color: 0, name: name.to_string() };
+                for over in [false, true] {
+                    if let Some(m) = ways.iter().find_map(|o| put_on(&mut self.lib, &held, o, &on, &t, over)) {
+                        return Some(m * rot);
+                    }
+                }
             }
+            // A plug turns to go into its socket whichever way the part is held.
+            let q = if o.kind.keyed() { flex::plug_turn(&o, flex::plug_up(&rot, &o), &t, up) } else { glam::Quat::IDENTITY };
+            return Some(Mat4::from_translation(t.pos) * Mat4::from_quat(q) * Mat4::from_translation(-o.pos) * rot);
         }
         // Ground: anti-studs sit on the stud grid, on the work plane (the build's lowest point).
         let gy = self.place_y;
@@ -2618,10 +2619,10 @@ fn attach_console() {
     }
 }
 
-/// An axle or bar is a line, not a point: a gear or wheel goes where the mouse points along it
-/// (in half-stud steps), not only onto its one recorded end.
+/// An axle, bar, pin or pin hole is a line, not a point: a gear or wheel goes where the mouse points
+/// along it (in half-stud steps), not only onto its one recorded end.
 pub fn slide_along_shaft(t: Conn, ro: Vec3, rd: Vec3) -> Conn {
-    if !matches!(t.kind, ConnKind::Axle | ConnKind::Bar) || t.hi - t.lo <= 10.0 {
+    if !matches!(t.kind, ConnKind::Axle | ConnKind::Bar | ConnKind::Pin | ConnKind::PinHole) || t.hi - t.lo <= 10.0 {
         return t;
     }
     let a = t.axis.normalize_or_zero();

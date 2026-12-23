@@ -1298,12 +1298,15 @@ impl crate::editor::Editor {
         Ok(crate::flex::FlexSpec { kind, a: a.pos, da: a.axis, b: b.pos, db: b.axis, slack, ra, rb, ua, ub })
     }
 
+    /// The part on `line` that has connector `c`: a submodel's parts share its line.
+    fn part_with(&mut self, line: usize, c: &Conn) -> Option<Instance> {
+        let of: Vec<Instance> = self.instances.iter().filter(|i| i.line == line).cloned().collect();
+        of.into_iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5))
+    }
+
     /// Which way is up for a plug at connector `c` of the part on `line` (`flex::plug_up`).
     fn up_at(&mut self, line: usize, c: &Conn) -> Vec3 {
-        // A submodel's parts share its line: the one that has this connector.
-        let of: Vec<Instance> = self.instances.iter().filter(|i| i.line == line).cloned().collect();
-        let i = of.iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5));
-        crate::flex::plug_up(&i.map_or(Mat4::IDENTITY, |i| i.m), c)
+        crate::flex::plug_up(&self.part_with(line, c).map_or(Mat4::IDENTITY, |i| i.m), c)
     }
 
     /// How far a band wrapped round the part at a connector sits from its axle: just inside
@@ -1422,33 +1425,39 @@ impl crate::editor::Editor {
             return false;
         }
         self.tools.connect_first = None;
-        if !a.kind.mates(c.kind) {
+        if !self.join_connectors((first_line, a), (line, c)) {
             self.status = format!("A {:?} doesn't fit a {:?}: pick a stud and an anti-stud, or a pin/axle and a hole.", a.kind, c.kind);
             return false;
         }
-        self.join_connectors((first_line, a), (line, c));
         true
     }
 
-    /// Move part `line` so its connector `a` sits on connector `b` of the part on `onto`, turned to match.
-    pub fn join_connectors(&mut self, (line, a): (usize, Conn), (onto, b): (usize, Conn)) {
-        let rot = Mat4::from_quat(if a.kind.keyed() {
-            let (ua, ub) = (self.up_at(line, &a), self.up_at(onto, &b));
-            crate::flex::plug_turn(&a, ua, &b, ub)
+    /// Move part `line` so its connector `a` sits on connector `b` of the part on `onto`, turned to
+    /// match. False when the two don't go together.
+    pub fn join_connectors(&mut self, (line, a): (usize, Conn), (onto, b): (usize, Conn)) -> bool {
+        let (Some(i), Some(on)) = (self.part_with(line, &a), self.part_with(onto, &b)) else { return false };
+        // A pin's tip and a hole's mouth are listed as studs too: those two mean the pin and the hole.
+        let mut meant = |i: &Instance, c: Conn| world_conns(&mut self.lib, i).into_iter().filter(|k| k.holds(&c)).chain([c]).collect::<Vec<_>>();
+        let (xs, ys) = (meant(&i, a), meant(&on, b));
+        let Some((x, y)) = xs.iter().find_map(|x| ys.iter().find(|y| x.kind.mates(y.kind)).map(|y| (*x, *y))) else { return false };
+        let t = if x.kind.axial() {
+            let ways: Vec<Mat4> = [false, true].into_iter().filter_map(|over| put_on(&mut self.lib, &i, &x, &on, &y, over)).collect();
+            // A pin goes in at the end of the hole that was picked: from there towards the hole's middle.
+            let pin = x.kind == ConnKind::Pin || y.kind == ConnKind::Pin;
+            let way = |c: &Conn, picked: &Conn| if c.kind == ConnKind::PinHole { c.pos + c.axis * ((c.lo + c.hi) / 2.0) - picked.pos } else { c.axis };
+            match ways.iter().find(|t| !pin || t.transform_vector3(way(&x, &a)).dot(way(&y, &b)) > -0.1).or(ways.first()) {
+                Some(t) => *t,
+                None => return false,
+            }
         } else {
-            let want = if a.kind.axial() && a.axis.dot(b.axis) >= 0.0 { b.axis } else { -b.axis };
-            Quat::from_rotation_arc(a.axis.normalize(), want.normalize())
-        });
-        let mut t = Mat4::from_translation(b.pos) * rot * Mat4::from_translation(-a.pos);
-        if a.kind.axial() {
-            // `a` now sits on `b`. A shaft whose end only touches the hole's face is pushed through.
-            let a_at = Conn { pos: b.pos, axis: rot.transform_vector3(a.axis).normalize_or_zero(), ..a };
-            let placed: Vec<Conn> = match self.instances.iter().find(|i| i.line == line) {
-                Some(i) => world_conns(&mut self.lib, &Instance { m: t * i.m, ..i.clone() }),
-                None => Vec::new(),
+            let turn = if a.kind.keyed() {
+                let (ua, ub) = (self.up_at(line, &a), self.up_at(onto, &b));
+                crate::flex::plug_turn(&a, ua, &b, ub)
+            } else {
+                Quat::from_rotation_arc(a.axis.normalize(), -b.axis.normalize())
             };
-            t = Mat4::from_translation(insertion_slide(&placed, &a_at, &b)) * t;
-        }
+            Mat4::from_translation(b.pos) * Mat4::from_quat(turn) * Mat4::from_translation(-a.pos)
+        };
         self.push_undo();
         if let Some(p) = self.doc.part_mut(line) {
             p.m = t * p.m;
@@ -1456,6 +1465,7 @@ impl crate::editor::Editor {
         self.selection = vec![line];
         self.status = "Joined.".into();
         self.changed();
+        true
     }
 
     /// PNG of the current camera view (hidden parts left out) with the chosen background.
@@ -2127,6 +2137,115 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A pin goes in up to its collar, and no shaft through the closed end of a hole (WeDo 2.0's motor
+    /// and hub): dragged from either side or joined, whichever way round it is held. The same for a
+    /// part put on a pin.
+    #[test]
+    fn pins_go_in_to_the_collar_and_no_shaft_through_a_closed_end() {
+        use std::f32::consts::PI;
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // Shafts lie along X, with the connectors the library has for a pin, a long pin (its collar is off
+        // the middle) and an axle. A pin's tips are studs too.
+        for (name, half, conns) in [
+            ("pin.dat", 20, "Pin 0 0 0 -1 0 0 0 20|Pin 0 0 0 1 0 0 0 20|Pin 20 0 0 1 0 0 -20 0|Pin -20 0 0 -1 0 0 -20 0|Stud 16 0 0 1 0 0|Stud -16 0 0 -1 0 0"),
+            ("long.dat", 30, "Pin -10 0 0 -1 0 0 0 20|Pin 10 0 0 1 0 0 0 20|Pin -10 0 0 1 0 0 0 20|Pin -30 0 0 -1 0 0 -20 0|Pin 30 0 0 1 0 0 -40 0|Stud 26 0 0 1 0 0|Stud -26 0 0 -1 0 0"),
+            ("axle.dat", 40, "Axle 40 0 0 1 0 0 -80 0"),
+        ] {
+            let c: String = conns.split('|').map(|c| format!("0 !BC_CONN {c}\n")).collect();
+            ed.lib.put_virtual(name, format!("0 shaft\n4 16 -{half} -5 0 {half} -5 0 {half} 5 0 -{half} 5 0\n{c}").into_bytes());
+        }
+        // A hole from z -20 to 0, in pieces as real parts have it, with a place for a stud at its mouth:
+        // open at both ends like a beam's, or closed at z 0 like a motor's.
+        let hole = "0 block\n4 16 -9 -9 -20 -9 9 -20 -9 9 0 -9 -9 0\n0 !BC_CONN PinHole 0 0 -10 0 0 -1 -8 10\n0 !BC_CONN PinHole 0 0 0 0 0 -1 0 20\n0 !BC_CONN AntiStud 0 0 -20 0 0 -1\n";
+        ed.lib.put_virtual("open.dat", format!("{hole}0 !BC_CONN AntiStud 0 0 0 0 0 1\n").into_bytes());
+        ed.lib.put_virtual("closed.dat", format!("{hole}4 16 -9 -9 0 9 -9 0 9 9 0 -9 9 0\n").into_bytes());
+        let turned = Mat4::from_rotation_y;
+        // Where a part runs along z.
+        let run = |ed: &mut crate::editor::Editor, name: &str, m: Mat4| {
+            let b = ed.lib.part(name).body().transformed(&m);
+            (b.min.z.round() as i32, b.max.z.round() as i32)
+        };
+        let start = |ed: &mut crate::editor::Editor, part: &str, m: Mat4| {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            ed.add_part(part, m, 15)
+        };
+        let mut wrong = Vec::new();
+        let mut check = |what: String, got: (i32, i32), want: &[(i32, i32)]| {
+            if !want.contains(&got) {
+                wrong.push(format!("{what}: z {got:?}, not {want:?}"));
+            }
+        };
+        for (shaft, len) in [("pin.dat", 40), ("long.dat", 60), ("axle.dat", 80)] {
+            for (block, yaw, mouth) in [("closed.dat", PI, -20), ("open.dat", PI, -20), ("open.dat", 0.0, 0)] {
+                // An axle has no collar: how deep it goes into an open hole is up to the hole's point.
+                if (block, shaft) == ("open.dat", "axle.dat") {
+                    continue;
+                }
+                // In to the bottom, or to the collar at one of these ends (a long pin by either half).
+                let seats = |ends: &[i32]| -> Vec<(i32, i32)> {
+                    let of = |f: &i32| match (block, shaft) {
+                        ("closed.dat", _) => vec![(-len, 0)],
+                        (_, "pin.dat") => vec![(f - 20, f + 20)],
+                        _ => vec![(f - 40, f + 20), (f - 20, f + 40)],
+                    };
+                    ends.iter().flat_map(of).collect()
+                };
+                for quarter in [FRAC_PI_2, -FRAC_PI_2] {
+                    let on = start(&mut ed, block, Mat4::IDENTITY);
+                    (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::Z * mouth as f32, yaw, 0.4);
+                    let at = ed.to_screen(ed.cam.target).unwrap().0;
+                    let m = ed.snap(shaft, turned(quarter), at, None, &[]).unwrap();
+                    check(format!("{shaft} dragged to {block} from {mouth}, turned {quarter}"), run(&mut ed, shaft, m), &seats(&[mouth]));
+                    // Joined by any point of each: at the end of the hole that was picked, if one was.
+                    let loose = Mat4::from_translation(Vec3::new(300.0, 0.0, 500.0)) * turned(quarter);
+                    let line = ed.add_part(shaft, loose, 15);
+                    let of = |ed: &mut crate::editor::Editor, l: usize| {
+                        let i = ed.instances.iter().find(|i| i.line == l).cloned().unwrap();
+                        world_conns(&mut ed.lib, &i)
+                    };
+                    for a in of(&mut ed, line) {
+                        for b in of(&mut ed, on) {
+                            ed.join_connectors((line, a), (on, b));
+                            let m = ed.doc.part(line).unwrap().m;
+                            let picked = b.pos.z.round() as i32;
+                            check(format!("{shaft} joined {a:?} to {block} {b:?}"), run(&mut ed, shaft, m), &seats(if picked == -10 { &[-20, 0] } else { std::slice::from_ref(&picked) }));
+                            ed.doc.part_mut(line).unwrap().m = loose;
+                            ed.changed();
+                        }
+                    }
+                }
+            }
+        }
+        // A block put on a pin (along z, collar at 0) from its tip: its mouth at the collar.
+        for block in ["open.dat", "closed.dat"] {
+            for quarter in [0.0, PI] {
+                for aim in [-20.0, -12.0] {
+                    start(&mut ed, "pin.dat", turned(FRAC_PI_2));
+                    (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::Z * aim, PI, 0.4);
+                    let at = ed.to_screen(ed.cam.target).unwrap().0;
+                    let m = ed.snap(block, turned(quarter), at, None, &[]).unwrap();
+                    check(format!("{block} on the pin, mouse at {aim}, turned {quarter}"), run(&mut ed, block, m), &[(-20, 0)]);
+                    if block == "closed.dat" {
+                        let z = m.transform_point3(Vec3::Z * -20.0).z.round() as i32;
+                        check(format!("its mouth, mouse at {aim}, turned {quarter}"), (z, z), &[(0, 0)]);
+                    }
+                }
+            }
+        }
+        // The Connect tool, clicked on the pin's tip and on the hole's mouth: there both parts have a stud's
+        // point as well.
+        start(&mut ed, "closed.dat", Mat4::IDENTITY);
+        let line = ed.add_part("pin.dat", Mat4::from_translation(Vec3::X * 60.0) * turned(FRAC_PI_2), 15);
+        (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::new(30.0, 0.0, -20.0), PI, 0.4);
+        for p in [Vec3::new(60.0, 0.0, -16.0), Vec3::new(0.0, 0.0, -20.0)] {
+            let at = ed.to_screen(p).unwrap().0;
+            ed.connect_click(at);
+        }
+        let m = ed.doc.part(line).unwrap().m;
+        check(format!("clicked with Connect ({})", ed.status), run(&mut ed, "pin.dat", m), &[(-40, 0)]);
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     }
 }
 

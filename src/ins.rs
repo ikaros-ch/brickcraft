@@ -1577,7 +1577,7 @@ pub fn pic_instances(pic: &Pic, doc: &Document, steps: &[FlatStep]) -> Vec<Insta
         }
         Pic::Sub(j) => collect_instances(doc, &subs[*j]),
         Pic::Model => collect_instances(doc, &subs[0]),
-        Pic::Part(name, color) => vec![Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: *color, name: name.clone() }],
+        Pic::Part(name, color) => vec![Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: *color, name: name.clone(), glow: None }],
         Pic::File(_) => Vec::new(),
     }
 }

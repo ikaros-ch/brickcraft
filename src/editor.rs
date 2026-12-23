@@ -24,6 +24,8 @@ pub struct Editor {
     pub cam: Camera,
     pub mesh_dirty: bool,
     pub instances: Vec<Instance>,
+    /// Goes up whenever the model may look different, for pictures that are kept.
+    pub changes: u64,
     pub warnings: Vec<Warning>,
     pub placing: Option<String>,
     pub ghost: Option<Mat4>,
@@ -103,6 +105,7 @@ impl Editor {
             cam: Camera::default(),
             mesh_dirty: true,
             instances: Vec::new(),
+            changes: 0,
             warnings: Vec::new(),
             placing: None,
             ghost: None,

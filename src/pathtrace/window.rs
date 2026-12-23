@@ -7,7 +7,7 @@
 
 use super::env::{self, Surround};
 use super::*;
-use crate::ldraw::{collect_instances, Document, Glow, Instance};
+use crate::ldraw::{collect_instances, Document, Instance};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -30,7 +30,7 @@ pub const LIGHT_DIRS: [(&str, f32); 6] = [("Left-Front", 0.0), ("Front", 45.0), 
 pub struct Extra {
     pub name: String,
     pub path: PathBuf,
-    parts: Vec<(Instance, Option<Glow>)>,
+    parts: Vec<Instance>,
     pub pos: Vec3,
     pub yaw: f32,
 }
@@ -116,28 +116,26 @@ impl Extra {
             lib.custom.entry(k).or_insert(v);
         }
         let subs = doc.submodels();
-        let insts = collect_instances(&doc, &subs[0]);
-        if insts.is_empty() {
+        let mut parts = collect_instances(&doc, &subs[0]);
+        if parts.is_empty() {
             return Err(format!("{} has no parts", path.display()));
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for i in &insts {
+        for i in &parts {
             let b = lib.part(&i.name).body().transformed(&i.m);
             lo = lo.min(b.min);
             hi = hi.max(b.max);
         }
         let shift = glam::Mat4::from_translation(Vec3::new(-(lo.x + hi.x) / 2.0, -hi.y, -(lo.z + hi.z) / 2.0));
-        let parts = insts.into_iter().map(|mut i| {
-            let glow = doc.part(i.line).and_then(|p| p.glow);
+        for i in &mut parts {
             i.m = shift * i.m;
-            (i, glow)
-        }).collect();
+        }
         Ok(Extra { name: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), path: path.to_path_buf(), parts, pos: Vec3::ZERO, yaw: 0.0 })
     }
 
-    fn placed(&self) -> impl Iterator<Item = (Instance, Option<Glow>)> + '_ {
+    fn placed(&self) -> impl Iterator<Item = Instance> + '_ {
         let m = glam::Mat4::from_translation(self.pos) * glam::Mat4::from_rotation_y(self.yaw.to_radians());
-        self.parts.iter().map(move |(i, g)| (Instance { m: m * i.m, ..i.clone() }, *g))
+        self.parts.iter().map(move |i| Instance { m: m * i.m, ..i.clone() })
     }
 }
 
@@ -156,19 +154,14 @@ impl crate::App {
         }
     }
 
-    /// The parts the render shows: this model's visible parts (with their lights) and the
-    /// other models in the scene where they stand.
-    fn render_parts(&mut self) -> Vec<(Instance, Option<Glow>)> {
-        let glows = self.ed.glows();
-        let mut parts: Vec<(Instance, Option<Glow>)> = self.ed.visible_instances().into_iter().map(|i| {
-            let g = glows.get(&i.line).copied();
-            (i, g)
-        }).collect();
+    /// The parts the render shows: this model's visible parts and the other models in the scene
+    /// where they stand.
+    fn render_parts(&mut self) -> Vec<Instance> {
+        let mut parts = self.ed.visible_instances();
         if self.photo.ui.set.settle {
-            let insts: Vec<Instance> = parts.iter().map(|p| p.0.clone()).collect();
-            let ms = super::settle_each(&mut self.ed.lib, &insts);
+            let ms = super::settle_each(&mut self.ed.lib, &parts);
             for (p, m) in parts.iter_mut().zip(ms) {
-                p.0.m = m * p.0.m;
+                p.m = m * p.m;
             }
         }
         for e in &self.photo.ui.models {
@@ -181,12 +174,9 @@ impl crate::App {
     fn scene_key(&self) -> String {
         let r = &self.photo.ui;
         format!(
-            "{}|{}/{}/{}/{}|{:?}|{}",
+            "{}|{}|{:?}|{}",
             crate::render::seams_on(),
-            self.ed.undo.len(),
-            self.ed.redo.len(),
-            self.ed.doc.lines.len(),
-            self.ed.glows().len(),
+            self.ed.changes,
             r.models.iter().map(|m| (m.path.clone(), m.pos.to_array().map(|v| v.round() as i64), (m.yaw * 10.0).round() as i64)).collect::<Vec<_>>(),
             r.surround.as_ref().map(Surround::key).unwrap_or_default() + if r.set.settle { "|settle" } else { "" }
         )
@@ -199,7 +189,8 @@ impl crate::App {
             return;
         }
         use crate::render::{Look, Vertex};
-        let items: Vec<(Instance, Look)> = self.render_parts().into_iter().map(|(i, g)| (i, g.map(|g| Look::Glow(g.color)).unwrap_or(Look::Normal))).collect();
+        let look = |i: &Instance| i.glow.as_ref().and_then(|g| g.whole).map_or(Look::Normal, |g| Look::Glow(g.color));
+        let items: Vec<(Instance, Look)> = self.render_parts().into_iter().map(|i| { let l = look(&i); (i, l) }).collect();
         let mut mesh = crate::render::build_mesh(&mut self.ed.lib, &items, true);
         let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
         // The forest's LEGO trees are parts: made again with the model's own.
@@ -284,7 +275,7 @@ impl crate::App {
                     err = Some(e);
                 }
             }
-            Arc::new(scene_parts(&mut self.ed.lib, &parts, &surround_fn))
+            Arc::new(scene_with(&mut self.ed.lib, &parts, &surround_fn))
         };
         self.photo.ui.error = err;
         self.photo.ui.scene = Some((key, sc.clone()));
@@ -892,14 +883,14 @@ impl crate::App {
             }
             anim::AnimKind::Steps => {
                 let all = self.render_parts();
-                let last = all.iter().map(|p| p.0.step).max().unwrap_or(0);
+                let last = all.iter().map(|p| p.step).max().unwrap_or(0);
                 let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
                 let sf = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
                 // The surroundings are sized to the whole model, so they stay put as it grows.
-                let whole = scene_parts(&mut self.ed.lib, &all, &|_, _| env::Built::default()).bounds();
+                let whole = scene(&mut self.ed.lib, &all).bounds();
                 (0..=last).map(|s| {
-                    let parts: Vec<(Instance, Option<Glow>)> = all.iter().filter(|p| p.0.step <= s).cloned().collect();
-                    (Arc::new(scene_parts(&mut self.ed.lib, &parts, &|_, _| sf(whole.0, whole.1))), cam)
+                    let parts: Vec<Instance> = all.iter().filter(|p| p.step <= s).cloned().collect();
+                    (Arc::new(scene_with(&mut self.ed.lib, &parts, &|_, _| sf(whole.0, whole.1))), cam)
                 }).collect()
             }
         };

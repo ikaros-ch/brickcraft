@@ -2707,7 +2707,7 @@ impl crate::editor::Editor {
             } else {
                 Look::Normal
             };
-            items.push((Instance { line: *i, step: 0, m: Mat4::IDENTITY, color: e.color, name: n.clone() }, look));
+            items.push((Instance { line: *i, step: 0, m: Mat4::IDENTITY, color: e.color, name: n.clone(), glow: None }, look));
         }
         if let Some(g) = c.ghost.clone() {
             let ps = pieces(&g, &cuts_of(&c.elems));
@@ -2715,7 +2715,7 @@ impl crate::editor::Editor {
             for (k, (_, t)) in ps.iter().enumerate() {
                 let n = format!("bc-ghost-{k}.dat");
                 lib.put_virtual(&n, format!("0 ghost\n{t}").into_bytes());
-                items.push((Instance { line: usize::MAX, step: 0, m: Mat4::IDENTITY, color: g.color, name: n }, Look::Ghost));
+                items.push((Instance { line: usize::MAX, step: 0, m: Mat4::IDENTITY, color: g.color, name: n, glow: None }, Look::Ghost));
             }
         }
         items

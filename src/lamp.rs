@@ -1,0 +1,437 @@
+//! Light: which spots of a part can light up (`lamp` lines), and what a placed part gives off, as a
+//! whole (right-click > Emit Light) or from those spots.
+
+use crate::ldraw::{fmt_color, parse_color, Extras, Glow, Line, PartGeom};
+use glam::{Mat4, Vec3};
+use std::sync::Arc;
+
+/// The faces a light is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Faces {
+    All,
+    /// Those of one LDraw colour; 16 is the colour the piece was given.
+    Color(u32),
+    /// A flat patch of its own, in the middle of the box across its thinnest side.
+    Round,
+    Square,
+}
+
+/// A spot of a part that can light up: `lamp <part> = <this>` in a part-extras.txt, or
+/// `0 !BC_LAMP <this>` in the part's file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lamp {
+    pub faces: Faces,
+    /// Only the faces wholly inside this box, from its low corner to its high one.
+    pub area: Option<(Vec3, Vec3)>,
+    pub color: [u8; 3],
+    /// As Emit Light's: 4 is normal.
+    pub strength: f32,
+    /// Lit when the part is placed.
+    pub on: bool,
+    pub name: String,
+}
+
+impl Lamp {
+    /// `<faces> [x y z  x y z]  <r> <g> <b> <strength> [on] <Name>`
+    pub fn read(text: &str) -> Option<Lamp> {
+        let mut t = text.split_whitespace().peekable();
+        let faces = match t.next()? {
+            "all" => Faces::All,
+            "round" => Faces::Round,
+            "square" => Faces::Square,
+            c => Faces::Color(parse_color(c)?),
+        };
+        // Numbers, up to the first word.
+        let mut n: Vec<f32> = Vec::new();
+        while let Some(v) = t.next_if(|w| !w.starts_with(char::is_alphabetic)) {
+            n.push(v.parse().ok().filter(|v: &f32| v.is_finite())?);
+        }
+        let on = t.next_if_eq(&"on").is_some();
+        let name = valid_name(&t.collect::<Vec<_>>().join(" "))?;
+        let (at, light) = n.split_at_checked(n.len().checked_sub(4)?)?;
+        let area = match *at {
+            [] => None,
+            [a, b, c, d, e, f] => {
+                let (p, q) = (Vec3::new(a, b, c), Vec3::new(d, e, f));
+                Some((p.min(q), p.max(q)))
+            }
+            _ => return None,
+        };
+        // A patch needs a box that isn't just a line.
+        if matches!(faces, Faces::Round | Faces::Square) && area.is_none_or(|(a, b)| (b - a).cmpgt(Vec3::ZERO).bitmask().count_ones() < 2) {
+            return None;
+        }
+        let strength = Some(light[3]).filter(|s| (0.1..=100.0).contains(s))?;
+        Some(Lamp { faces, area, color: rgb(&light[..3])?, strength, on, name })
+    }
+
+    pub fn text(&self) -> String {
+        let faces = match self.faces {
+            Faces::All => "all".into(),
+            Faces::Color(c) => fmt_color(c),
+            Faces::Round => "round".into(),
+            Faces::Square => "square".into(),
+        };
+        let area = self.area.map(|(a, b)| [a.x, a.y, a.z, b.x, b.y, b.z].map(|v| format!(" {}", v + 0.0)).concat()).unwrap_or_default();
+        let [r, g, b] = self.color;
+        format!("{faces}{area} {r} {g} {b} {}{} {}", self.strength, if self.on { " on" } else { "" }, self.name)
+    }
+
+    /// The patch of a `round` or `square` light, as triangles.
+    fn patch(&self) -> Vec<[Vec3; 3]> {
+        let Some((a, b)) = self.area else { return Vec::new() };
+        let (mid, half) = ((a + b) * 0.5, (b - a) * 0.5);
+        let thin = (0..3).min_by(|i, j| half[*i].total_cmp(&half[*j])).unwrap();
+        let side = |k: usize| Vec3::AXES[(thin + k) % 3] * half[(thin + k) % 3];
+        let corners: Vec<Vec3> = match self.faces {
+            Faces::Round => (0..16).map(|k| k as f32 * std::f32::consts::TAU / 16.0).map(|t| mid + side(1) * t.cos() + side(2) * t.sin()).collect(),
+            Faces::Square => [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(u, v)| mid + side(1) * u + side(2) * v).to_vec(),
+            _ => return Vec::new(),
+        };
+        corners[1..].windows(2).map(|w| [corners[0], w[0], w[1]]).collect()
+    }
+}
+
+/// A light's name with single spaces, when it is one: it starts with a letter, and not with the word
+/// "on", which has a meaning of its own in a line.
+pub fn valid_name(name: &str) -> Option<String> {
+    let n = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ok = n.starts_with(char::is_alphabetic) && n.split(' ').next() != Some("on") && n.chars().count() <= 60 && !n.contains(char::is_control);
+    ok.then_some(n)
+}
+
+fn rgb(v: &[f32]) -> Option<[u8; 3]> {
+    let c: Vec<u8> = v.iter().filter(|v| v.fract() == 0.0 && (0.0..=255.0).contains(*v)).map(|v| *v as u8).collect();
+    c.try_into().ok()
+}
+
+/// A light that is on: `0 !BRICKCRAFT LAMP <r> <g> <b> <percent> <Name>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lit {
+    pub name: String,
+    pub color: [u8; 3],
+    /// Of the light's strength, 1 to 100.
+    pub percent: u8,
+    /// Its line as it was read, written back while nothing about it changes.
+    pub orig: Option<String>,
+}
+
+impl Lit {
+    pub fn parse(raw: &str) -> Option<Lit> {
+        let rest = raw.trim().strip_prefix("0")?.trim_start().strip_prefix("!BRICKCRAFT")?.trim_start().strip_prefix("LAMP ")?;
+        let t: Vec<&str> = rest.split_whitespace().collect();
+        let n: Vec<f32> = t.get(..4)?.iter().map_while(|v| v.parse().ok()).collect();
+        let percent = n.get(3).copied().filter(|p| p.fract() == 0.0 && (1.0..=100.0).contains(p))? as u8;
+        Some(Lit { name: valid_name(&t[4..].join(" "))?, color: rgb(&n[..3])?, percent, orig: Some(raw.to_string()) })
+    }
+
+    pub fn text(&self) -> String {
+        let [r, g, b] = self.color;
+        self.orig.clone().unwrap_or_else(|| format!("0 !BRICKCRAFT LAMP {r} {g} {b} {} {}", self.percent, self.name))
+    }
+}
+
+/// A light of a part, and where it is: some of the part's faces, or a patch in front of them.
+#[derive(Clone, Debug)]
+pub struct PartLamp {
+    pub lamp: Lamp,
+    /// Numbers in `PartGeom::tris`.
+    pub tris: Vec<u32>,
+    pub patch: Vec<[Vec3; 3]>,
+}
+
+/// The lights of one part file: its `own`, then the extras' for its description, then those for its
+/// file name. A later one takes the place of an earlier one with the same name.
+pub fn of_file(mut own: Vec<Lamp>, file: &str, desc: &str, extras: &Extras) -> Vec<Lamp> {
+    for key in [desc.trim(), file.trim_end_matches(".dat")] {
+        for l in extras.get(key).iter().flat_map(|x| &x.lamps) {
+            put(&mut own, l.clone());
+        }
+    }
+    own
+}
+
+/// Adds a light, in the place of one with the same name.
+pub fn put(lamps: &mut Vec<Lamp>, l: Lamp) {
+    match lamps.iter_mut().find(|o| o.name == l.name) {
+        Some(o) => *o = l,
+        None => lamps.push(l),
+    }
+}
+
+/// Adds the `lamps` of a piece to the part's. The piece's faces are those from `first` on, `m` is its
+/// place in the part, and `color` the colour it was given.
+pub fn find(g: &mut PartGeom, first: usize, lamps: Vec<Lamp>, m: &Mat4, color: u32) {
+    // Boxes are in the piece's own coordinates.
+    let inv = m.inverse();
+    for mut lamp in lamps {
+        let inside = |v: &[Vec3; 3]| lamp.area.is_none_or(|(a, b)| v.iter().map(|p| inv.transform_point3(*p)).all(|p| p.cmpge(a - 0.01).all() && p.cmple(b + 0.01).all()));
+        let on = |c: u32| match lamp.faces {
+            Faces::All => true,
+            Faces::Color(16) => c == color,
+            Faces::Color(k) => c == k,
+            Faces::Round | Faces::Square => false,
+        };
+        let tris: Vec<u32> = (first..g.tris.len()).filter(|k| on(g.tris[*k].1) && inside(&g.tris[*k].0)).map(|k| k as u32).collect();
+        let patch: Vec<[Vec3; 3]> = lamp.patch().iter().map(|t| t.map(|p| m.transform_point3(p))).collect();
+        if tris.is_empty() && patch.is_empty() {
+            continue;
+        }
+        // A piece used twice has "LED" and "LED 2". The same light found again (a part inside another
+        // of the same description) takes the place of the first.
+        let near = |a: &[[Vec3; 3]], b: &[[Vec3; 3]]| a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(p, q)| p.distance(*q) < 0.01);
+        let (base, mut k) = (lamp.name.clone(), 1);
+        while g.lamps.iter().any(|o| o.lamp.name == lamp.name && !(o.tris == tris && near(&o.patch, &patch))) {
+            k += 1;
+            lamp.name = format!("{base} {k}");
+        }
+        let new = PartLamp { lamp, tris, patch };
+        match g.lamps.iter_mut().find(|o| o.lamp.name == new.lamp.name) {
+            Some(o) => *o = new,
+            None => g.lamps.push(new),
+        }
+    }
+}
+
+/// The light of a placed part, kept with its line. It goes along to every `Instance`, so a part inside
+/// a submodel has it too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lights {
+    /// The whole part's: a `0 !BRICKCRAFT LIGHT` line.
+    pub whole: Option<Glow>,
+    /// Those of its lights that are on.
+    pub lamps: Vec<Lit>,
+}
+
+impl Lights {
+    /// Of the light lines right before a part.
+    pub fn read(lines: &[&str]) -> Option<Arc<Lights>> {
+        let l = Lights { whole: lines.last().and_then(|l| Glow::parse(l)), lamps: lines.iter().filter_map(|l| Lit::parse(l)).collect() };
+        (l != Lights::default()).then(|| Arc::new(l))
+    }
+
+    /// Those lines, as they are written.
+    pub fn lines(&self) -> Vec<String> {
+        self.lamps.iter().map(Lit::text).chain(self.whole.iter().map(Glow::meta)).collect()
+    }
+
+    /// A part's own lights with `whole`, which may come from the submodel it is in.
+    pub fn inherit(own: Option<&Arc<Lights>>, whole: Option<Glow>) -> Option<Arc<Lights>> {
+        if own.and_then(|o| o.whole) == whole {
+            return own.cloned();
+        }
+        Some(Arc::new(Lights { whole, ..own.map(|o| (**o).clone()).unwrap_or_default() }))
+    }
+}
+
+impl crate::editor::Editor {
+    /// Changes the light of the parts at `lines`; `step`: as an undo step. Returns how many changed.
+    pub fn edit_lights(&mut self, lines: &[usize], step: bool, change: impl Fn(usize, &mut Lights)) -> usize {
+        let new: Vec<(usize, Lights)> = lines
+            .iter()
+            .filter_map(|l| {
+                let old = self.doc.part(*l)?.glow.as_deref().cloned().unwrap_or_default();
+                let mut new = old.clone();
+                change(*l, &mut new);
+                (new != old).then_some((*l, new))
+            })
+            .collect();
+        if new.is_empty() {
+            return 0;
+        }
+        if step {
+            self.push_undo();
+        }
+        let n = new.len();
+        for (l, g) in new {
+            // Not `part_mut`: the part's own line stays as it was written.
+            if let Some(Line::Part(p)) = self.doc.lines.get_mut(l) {
+                p.glow = (g != Lights::default()).then(|| Arc::new(g));
+            }
+        }
+        self.dirty = true;
+        self.collect();
+        n
+    }
+
+    /// The light the whole part at `line` gives off.
+    pub fn whole_light(&self, line: usize) -> Option<Glow> {
+        self.doc.part(line)?.glow.as_ref()?.whole
+    }
+
+    /// Emit Light: sets or clears the light of whole parts (one undo step).
+    pub fn set_glow(&mut self, lines: &[(usize, Option<Glow>)]) -> usize {
+        let at: Vec<usize> = lines.iter().map(|x| x.0).collect();
+        let n = self.edit_lights(&at, true, |l, g| g.whole = lines.iter().find(|x| x.0 == l).and_then(|x| x.1));
+        if n > 0 {
+            self.status = format!("{n} part(s) {}", if lines.first().is_some_and(|x| x.1.is_some()) { "give off light" } else { "no longer give off light" });
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ldraw::{collect_instances, Document, Library};
+
+    const PLACE: &str = "0 0 0 1 0 0 0 1 0 0 0 1";
+
+    fn editor(model: &str) -> crate::editor::Editor {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.set_doc(Document::parse(model.as_bytes()), None, None, "t".into());
+        ed
+    }
+
+    #[test]
+    fn a_lamp_line_says_where_a_light_is() {
+        for l in [
+            "all 0 110 255 6 Light",
+            "16 255 244 224 20 LED",
+            "4 -15.1 -41.48 -11.35 7.6 -12.53 10.17 255 40 30 6 on LED 1",
+            "round 44.48 -28.83 -52.9 49.27 -28.81 -48.1 255 50 40 30 x0 y0",
+            "0x2FF8000 1 2 3 0.5 Κόκκινο φως",
+        ] {
+            assert_eq!(Lamp::read(l).map(|x| x.text()).as_deref(), Some(l));
+        }
+        let l = Lamp::read("all  4 -3 2  -4 3 -2   1 2 3 4  LED   1").unwrap();
+        assert_eq!((l.area, l.name.as_str(), l.on), (Some((Vec3::new(-4.0, -3.0, -2.0), Vec3::new(4.0, 3.0, 2.0))), "LED 1", false));
+        for bad in [
+            "", "all", "all LED", "all 1 2 3 LED", "all 1 2 3 4", "all 1 2 3 4 5 LED", "all 1 2 3 4 on", "all 1 2 3 4 on on", "all 1 2 3 4 7 LED",
+            "all 256 2 3 4 LED", "all 1.5 2 3 4 LED", "all -1 2 3 4 LED", "all 1 2 3 0 LED", "all 1 2 3 101 LED", "red 1 2 3 4 LED",
+            "round 1 2 3 4 LED", "square 0 0 0 5 0 0 1 2 3 4 LED", "all 0 0 0 1e39 1 1 1 2 3 4 LED", "all 1 2 3 4 LED\u{7}",
+        ] {
+            assert_eq!(Lamp::read(bad), None, "{bad}");
+        }
+        assert!(Lamp::read(&format!("all 1 2 3 4 {}", "x".repeat(61))).is_none());
+    }
+
+    #[test]
+    fn a_models_light_lines_come_back_as_they_were() {
+        let part = format!("1 4 {PLACE} 3001.dat");
+        let model = [
+            "0 !BRICKCRAFT LAMP 255 40 30 60 LED0", "0 !BRICKCRAFT LAMP  40 255 60 100  LED  1 ", "0 !BRICKCRAFT LIGHT 1 2 3 4", &part,
+            // Another line in between: they are nobody's.
+            "0 !BRICKCRAFT LAMP 1 2 3 50 A", "0 a comment", &part,
+            // The whole part's light is the last before the part.
+            "0 !BRICKCRAFT LIGHT 1 2 3 4", "0 !BRICKCRAFT LAMP 1 2 3 50 B", &part,
+            // No such lines.
+            "0 !BRICKCRAFT LAMP 1 2 3 0 C", "0 !BRICKCRAFT LAMP 1 2 3 101 C", "0 !BRICKCRAFT LAMP 1 2 300 50 C", "0 !BRICKCRAFT LAMP 1 2 3 50", &part,
+            "0 !BRICKCRAFT LAMP 1 2 3 50 D",
+        ].join("\r\n");
+        let doc = Document::parse(model.as_bytes());
+        assert_eq!(String::from_utf8(doc.serialize()).unwrap(), model);
+        let lights: Vec<(Vec<(&str, u8)>, bool)> = doc.lines.iter().filter_map(|l| match l {
+            Line::Part(p) => Some(p.glow.as_ref().map_or((vec![], false), |g| (g.lamps.iter().map(|l| (l.name.as_str(), l.percent)).collect(), g.whole.is_some()))),
+            _ => None,
+        }).collect();
+        assert_eq!(lights, [(vec![("LED0", 60), ("LED 1", 100)], true), (vec![], false), (vec![("B", 50)], false), (vec![], false)]);
+    }
+
+    /// A 8 x 8 square of colour `c`, facing up at height `y`.
+    fn square(c: u32, y: f32) -> String {
+        format!("4 {c} -4 {y} -4 4 {y} -4 4 {y} 4 -4 {y} 4\n")
+    }
+
+    #[test]
+    fn a_light_is_on_the_faces_its_line_says() {
+        // Two faces of the given colour (triangles 0 to 3), one above the other, and a red one.
+        let lens = |lamp: &str| format!("0 Lens\n0 !BC_LAMP {lamp} 1 2 3 4 LED\n{}{}{}", square(16, 0.0), square(16, -8.0), square(4, -8.0));
+        let mut lib = Library::new(None);
+        let mut lamps = |name: &str, text: String| {
+            lib.put_virtual(name, text.into_bytes());
+            lib.part(name).lamps.clone()
+        };
+        for (line, want) in [
+            ("all", vec![0, 1, 2, 3, 4, 5]),
+            ("16", vec![0, 1, 2, 3]),
+            ("4", vec![4, 5]),
+            ("all -4 -8.1 -4 4 -7.9 4", vec![2, 3, 4, 5]),
+            ("16 -4 -8 -4 4 -8 4", vec![2, 3]),
+            // A box that cuts through the faces has none of them wholly inside.
+            ("all -4 -8.1 -4 3 -7.9 4", vec![]),
+        ] {
+            let l = lamps("lens.dat", lens(line));
+            assert_eq!(l.iter().flat_map(|l| l.tris.clone()).collect::<Vec<_>>(), want, "{line}");
+            assert_eq!(l.len(), !want.is_empty() as usize);
+        }
+        // The piece twice in a part, blue, turned on its side and moved, after a face of the part's own.
+        lamps("lens.dat", lens("16 -4 -8.1 -4 4 -7.9 4"));
+        let twice = format!("0 Twice\n{}1 1 50 0 0 0 1 0 1 0 0 0 0 1 lens.dat\n1 1 90 5 0 0 1 0 1 0 0 0 0 1 lens.dat\n", square(16, 0.0));
+        let l = lamps("twice.dat", twice);
+        assert_eq!(l.iter().map(|l| (l.lamp.name.as_str(), l.tris.clone())).collect::<Vec<_>>(), [("LED", vec![4, 5]), ("LED 2", vec![10, 11])]);
+        // A patch of its own lies across the box's thinnest side, and goes along with the piece.
+        lamps("lens.dat", lens("round -4 -8.07 -4 4 -8.03 4"));
+        let l = lamps("once.dat", "0 Once\n1 1 50 0 0 0 1 0 1 0 0 0 0 1 lens.dat\n".into());
+        let points: Vec<Vec3> = l[0].patch.iter().flatten().copied().collect();
+        assert!(l[0].tris.is_empty() && points.len() > 20);
+        assert!(points.iter().all(|p| (p.x - 41.95).abs() < 0.001 && (Vec3::new(0.0, p.y, p.z).length() - 4.0).abs() < 0.001), "{points:?}");
+        let l = lamps("lens.dat", lens("square -4 -8.07 -4 4 -8.03 2"));
+        let area: f32 = l[0].patch.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() / 2.0).sum();
+        assert!((area - 48.0).abs() < 0.01, "{area}");
+    }
+
+    #[test]
+    fn a_later_line_takes_the_place_of_an_earlier_one() {
+        let mut x = Extras::new();
+        let odd = crate::ldraw::read_extras("lamp Lens = 4  1 0 0 4 A\nlamp lens = 16  2 0 0 4 A\nlamp Lens = all  3 0 0 4 B\nlamp lens = 16  4 0 0 4 on A\nlamp lens = all 1 2 3 LED", Some(&mut x));
+        assert_eq!(odd, ["lamp lens = all 1 2 3 LED"]);
+        let own = |t: &str| Lamp::read(t).unwrap();
+        let l = of_file(vec![own("all 9 0 0 4 B"), own("all 9 0 0 4 C")], "lens.dat", " Lens ", &x);
+        let names: Vec<_> = l.iter().map(|l| (l.name.as_str(), l.color[0])).collect();
+        assert_eq!(names, [("B", 3), ("C", 9), ("A", 4)]);
+        assert!(l[2].on && l[2].faces == Faces::Color(16));
+    }
+
+    #[test]
+    fn a_picture_painted_over_a_light_belongs_to_it() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 90, 20, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        // The light's face, one beside it at the same height, and a picture over both.
+        let part = format!(
+            "0 Printed\n0 !BC_LAMP all -4 -1 -4 4 1 4 1 2 3 4 LED\n0 PE_TEX_INFO 4 0 0 16 0 0 0 2 0 0 0 8 -8 4 8 -4 {}\n{}4 16 4 0 -4 12 0 -4 12 0 4 4 0 4\n",
+            crate::b64::encode(&png), square(16, 0.0),
+        );
+        let mut lib = Library::new(None);
+        lib.put_virtual("printed.dat", part.into_bytes());
+        let g = lib.part("printed.dat");
+        let on_light = |k: &u32| g.tris[*k as usize].0.iter().all(|p| p.x < 4.3);
+        let painted: Vec<u32> = (4..g.tris.len() as u32).collect();
+        assert!(painted.iter().any(on_light) && !painted.iter().all(on_light), "painted on both faces");
+        let want: Vec<u32> = [0, 1].into_iter().chain(painted.into_iter().filter(on_light)).collect();
+        assert_eq!(g.lamps[0].tris, want);
+    }
+
+    #[test]
+    fn a_light_in_a_submodel_shines_in_the_model_around_it() {
+        let light = |r: u8| format!("0 !BRICKCRAFT LIGHT {r} 0 0 4");
+        // The main model has a plain reference and one with a light of its own (2). The submodel has a
+        // part with a light (1), a plain one, and a submodel of its own.
+        let model = [
+            "0 FILE main.ldr".to_string(), format!("1 4 {PLACE} sub.ldr"), light(2), format!("1 4 {PLACE} sub.ldr"),
+            "0 FILE sub.ldr".into(), light(1), format!("1 4 {PLACE} 3001.dat"), format!("1 4 {PLACE} 3005.dat"), format!("1 4 {PLACE} deep.ldr"),
+            "0 FILE deep.ldr".into(), format!("1 4 {PLACE} 3003.dat"),
+        ].join("\n");
+        let doc = Document::parse(model.as_bytes());
+        let red: Vec<_> = collect_instances(&doc, &doc.submodels()[0]).iter().map(|i| (i.name.clone(), i.glow.as_ref().and_then(|g| g.whole).map(|g| g.color[0]))).collect();
+        let want = [("3001.dat", Some(1)), ("3005.dat", None), ("3003.dat", None), ("3001.dat", Some(1)), ("3005.dat", Some(2)), ("3003.dat", Some(2))];
+        assert_eq!(red, want.map(|(n, c)| (n.to_string(), c)));
+    }
+
+    #[test]
+    fn switching_a_light_changes_only_the_light_line() {
+        // Numbers another program wrote: BrickCraft would write them shorter.
+        let brick = "1 4 0.000 0.000 0.000 1.000 0 0 0 1.000 0 0 0 1.000 3001.dat\n";
+        let mut ed = editor(brick);
+        let (seen, glow) = (ed.changes, Glow { color: [1, 2, 3], strength: 4.0 });
+        assert_eq!(ed.set_glow(&[(0, Some(glow))]), 1);
+        assert_eq!(String::from_utf8(ed.doc.serialize()).unwrap(), format!("0 !BRICKCRAFT LIGHT 1 2 3 4\n{brick}"));
+        assert_eq!(ed.instances[0].glow.as_ref().unwrap().whole, Some(glow), "the view draws it at once");
+        assert!(ed.changes > seen && ed.mesh_dirty && ed.dirty);
+        // The same again is no change; undo takes the light away, and whoever draws hears of it.
+        assert_eq!((ed.set_glow(&[(0, Some(glow))]), ed.undo.len()), (0, 1));
+        let seen = ed.changes;
+        ed.undo();
+        assert!(ed.instances[0].glow.is_none() && ed.changes > seen);
+    }
+}

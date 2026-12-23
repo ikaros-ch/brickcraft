@@ -897,9 +897,7 @@ impl App {
         }
         self.drag.as_mut().unwrap().moved = true;
         // Warnings are re-checked when the drag ends, not every frame.
-        let sm = self.sm();
-        self.instances = collect_instances(&self.doc, &sm);
-        self.mesh_dirty = true;
+        self.collect();
     }
 
     // ------------------------------------------------------------ selected-piece status line
@@ -1947,9 +1945,7 @@ impl crate::editor::Editor {
             }
         }
         self.tools.handle_drag.as_mut().unwrap().applied = amount;
-        let sm = self.sm();
-        self.instances = collect_instances(&self.doc, &sm);
-        self.mesh_dirty = true;
+        self.collect();
     }
 
     pub fn finish_axis_drag(&mut self) {
@@ -1996,9 +1992,7 @@ impl crate::editor::Editor {
         }
         self.tools.ring_drag.as_mut().unwrap().applied = deg;
         self.status = format!("Turned {deg:.0}°");
-        let sm = self.sm();
-        self.instances = collect_instances(&self.doc, &sm);
-        self.mesh_dirty = true;
+        self.collect();
     }
 
     pub fn finish_ring_drag(&mut self) {

@@ -189,7 +189,7 @@ pub const VIEW_YAW: f32 = 0.6;
 pub const VIEW_PITCH: f32 = 0.5;
 
 pub fn part_picture(lib: &mut Library, name: &str, color: u32, size: u32, bg: [u8; 3]) -> image::RgbImage {
-    let inst = Instance { line: 0, step: 0, m: Mat4::IDENTITY, color, name: name.to_string() };
+    let inst = Instance { line: 0, step: 0, m: Mat4::IDENTITY, color, name: name.to_string(), glow: None };
     let mesh = build_mesh(lib, &[(inst, Look::Normal)], true);
     raster(&mesh, size, size, VIEW_YAW, VIEW_PITCH, bg)
 }

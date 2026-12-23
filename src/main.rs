@@ -31,6 +31,7 @@ mod pagedesign;
 mod palette;
 mod partpic;
 mod pathtrace;
+mod lamp;
 mod ldraw;
 mod refimg;
 mod render;
@@ -2051,11 +2052,17 @@ impl crate::editor::Editor {
     }
 
     pub fn refresh(&mut self) {
-        let sm = self.sm();
-        self.instances = collect_instances(&self.doc, &sm);
+        self.collect();
         self.warnings = analyse(&mut self.lib, &self.instances);
         self.selection.retain(|l| self.doc.part(*l).is_some());
+    }
+
+    /// Lists the parts to draw again.
+    pub fn collect(&mut self) {
+        let sm = self.sm();
+        self.instances = collect_instances(&self.doc, &sm);
         self.mesh_dirty = true;
+        self.changes += 1;
     }
 
     pub fn changed(&mut self) {
@@ -2525,7 +2532,7 @@ impl crate::editor::Editor {
             .enumerate()
             .filter(|(_, i)| self.visible(i))
             .map(|(k, i)| {
-                let look = match (self.look_at(k, &sel, &colliding), self.doc.part(i.line).and_then(|p| p.glow)) {
+                let look = match (self.look_at(k, &sel, &colliding), i.glow.as_ref().and_then(|g| g.whole)) {
                     (Look::Normal, Some(g)) => Look::Glow(g.color),
                     (l, _) => l,
                 };
@@ -2537,7 +2544,7 @@ impl crate::editor::Editor {
             })
             .collect();
         if let (Some(name), Some(m)) = (&self.placing, self.ghost) {
-            items.push((Instance { line: usize::MAX, step: 0, m, color: self.cur_color, name: name.clone() }, Look::Ghost));
+            items.push((Instance { line: usize::MAX, step: 0, m, color: self.cur_color, name: name.clone(), glow: None }, Look::Ghost));
         }
         items
     }

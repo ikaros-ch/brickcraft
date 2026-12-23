@@ -1164,7 +1164,7 @@ impl App {
         }
         ui.add_enabled_ui(sel, |ui| {
             ui.menu_button(crate::i18n::t("Emit Light"), |ui| {
-                let now = self.selection.first().and_then(|l| self.doc.part(*l)).and_then(|p| p.glow);
+                let now = self.selection.first().and_then(|l| self.whole_light(*l));
                 let cur = self.lib.colours.get(self.cur_color).rgba;
                 let presets: [(&str, [u8; 3]); 7] = [("Warm white", [255, 214, 160]), ("White", [255, 255, 255]), ("Part colour", [0, 0, 0]), ("Current colour", [cur[0], cur[1], cur[2]]), ("Red", [255, 60, 40]), ("Green", [60, 255, 90]), ("Blue", [70, 140, 255])];
                 for (name, rgb) in presets {
@@ -1180,7 +1180,7 @@ impl App {
                 if let Some(g) = now {
                     let mut s = g.strength;
                     if ui.add(egui::Slider::new(&mut s, 0.5..=30.0).logarithmic(true).text("Brightness")).changed() {
-                        let lines: Vec<(usize, Option<crate::ldraw::Glow>)> = self.selection.iter().filter_map(|l| self.doc.part(*l).and_then(|p| p.glow).map(|g| (*l, Some(crate::ldraw::Glow { strength: s, ..g })))).collect();
+                        let lines: Vec<(usize, Option<crate::ldraw::Glow>)> = self.selection.iter().filter_map(|l| Some((*l, Some(crate::ldraw::Glow { strength: s, ..self.whole_light(*l)? })))).collect();
                         self.ed.set_glow(&lines);
                     }
                     if ui.button(crate::i18n::t("No light")).clicked() {

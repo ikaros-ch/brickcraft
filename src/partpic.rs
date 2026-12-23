@@ -33,9 +33,9 @@ pub fn paint(g: &mut PartGeom, line: &str) -> Option<()> {
     }
     let (nx, ny) = (((w / CELL) as usize).clamp(1, 512), ((h / CELL) as usize).clamp(1, 512));
     let (cw, ch) = (w / nx as f32, h / ny as f32);
-    // How deep the outermost face in the box is, under the middle of each square.
-    let mut depth = vec![f32::INFINITY; nx * ny];
-    for (v, _) in &g.tris {
+    // How deep the outermost face in the box is, under the middle of each square, and which it is.
+    let mut depth = vec![(f32::INFINITY, 0); nx * ny];
+    for (at_face, (v, _)) in g.tris.iter().enumerate() {
         let n = (v[1] - v[0]).cross(v[2] - v[0]).normalize_or_zero();
         if n.dot(y).abs() < 0.7 {
             continue;
@@ -55,17 +55,21 @@ pub fn paint(g: &mut PartGeom, line: &str) -> Option<()> {
                 let d = p[0].y + b * (p[1].y - p[0].y) + c * (p[2].y - p[0].y);
                 if b >= -1e-4 && c >= -1e-4 && b + c <= 1.0002 && d.abs() <= half.y && px.abs() <= half.x && pz.abs() <= half.z {
                     let k = &mut depth[j * nx + i];
-                    *k = k.min(d);
+                    if d < k.0 {
+                        *k = (d, at_face as u32);
+                    }
                 }
             }
         }
     }
     let small = image::imageops::resize(&img, nx as u32, ny as u32, image::imageops::FilterType::Triangle);
-    // Colour (16 shades a channel, so smooth edges stay few faces) and depth of each square.
-    let mut cell: Vec<Option<(u32, i32)>> = (0..nx * ny).map(|k| {
+    // Colour (16 shades a channel, so smooth edges stay few faces) and depth of each square, and the
+    // light it is painted over: the picture lights up with it.
+    let light: std::collections::HashMap<u32, usize> = g.lamps.iter().enumerate().flat_map(|(l, p)| p.tris.iter().map(move |t| (*t, l))).collect();
+    let mut cell: Vec<Option<(u32, i32, Option<usize>)>> = (0..nx * ny).map(|k| {
         let p = small.get_pixel((k % nx) as u32, (k / nx) as u32);
         let q = |v: u8| (v as u32 + 8) / 17 * 17;
-        (p[3] >= 128 && depth[k].is_finite()).then(|| (0x200_0000 | q(p[0]) << 16 | q(p[1]) << 8 | q(p[2]), (depth[k] * 20.0).round() as i32))
+        (p[3] >= 128 && depth[k].0.is_finite()).then(|| (0x200_0000 | q(p[0]) << 16 | q(p[1]) << 8 | q(p[2]), (depth[k].0 * 20.0).round() as i32, light.get(&depth[k].1).copied()))
     }).collect();
     for j in 0..ny {
         for i in 0..nx {
@@ -78,6 +82,9 @@ pub fn paint(g: &mut PartGeom, line: &str) -> Option<()> {
             }
             let q = |i: usize, j: usize| at + x * (x0 + i as f32 * cw) + y * (c.1 as f32 / 20.0 - 0.08) + z * (z0 + j as f32 * ch);
             let q = [q(i, j), q(i1, j), q(i1, j1), q(i, j1)];
+            if let Some(l) = c.2 {
+                g.lamps[l].tris.extend([g.tris.len() as u32, g.tris.len() as u32 + 1]);
+            }
             g.tris.push(([q[0], q[1], q[2]], c.0));
             g.tris.push(([q[0], q[2], q[3]], c.0));
         }

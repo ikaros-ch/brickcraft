@@ -66,14 +66,14 @@ impl crate::editor::Editor {
     /// `photo`: path-traced frames with `set`; otherwise quick view pictures.
     pub fn render_animation(&mut self, kind: AnimKind, count: u32, fps: u32, photo: bool, set: Settings, path: &Path, mut report: impl FnMut(usize, usize) -> bool) -> Result<(usize, PathBuf), String> {
         let frames = self.animation_frames(kind, count);
-        let glows = self.glows();
+
         let all = self.visible_instances_all_steps();
-        let floor = scene_lit(&mut self.lib, &all, &glows).hi.y;
+        let floor = scene(&mut self.lib, &all).hi.y;
         let mut out = Vec::new();
         let n = frames.len();
         for (k, f) in frames.into_iter().enumerate() {
             let img = if photo {
-                let sc = scene_lit(&mut self.lib, &f.insts, &glows);
+                let sc = scene(&mut self.lib, &f.insts);
                 render_scene(&sc, &f.cam, Settings { floor_at: Some(floor), ..set }, &AtomicBool::new(false), |_| true)
             } else {
                 let keep = (self.cam, self.step, self.all_steps);

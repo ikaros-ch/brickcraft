@@ -180,31 +180,20 @@ pub struct Scene {
     ground: Option<env::Ground>,
 }
 
-/// Triangles of the instances, with normals smoothed across edges flatter than 35 degrees.
-#[cfg(test)]
+/// Triangles of the instances with the light they give off, their normals smoothed across edges
+/// flatter than 35 degrees.
 pub fn scene(lib: &mut Library, insts: &[Instance]) -> Scene {
-    scene_lit(lib, insts, &Default::default())
+    scene_with(lib, insts, &|_, _| env::Built::default())
 }
 
-/// Triangles of the instances; parts in `glows` (by line) give off light.
-pub fn scene_lit(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>) -> Scene {
-    scene_with(lib, insts, glows, &|_, _| env::Built::default())
-}
-
-/// `scene_lit` with surroundings: `surround` gets the model's bounds and gives the triangles
-/// around it (env.rs).
-pub fn scene_with(lib: &mut Library, insts: &[Instance], glows: &std::collections::HashMap<usize, crate::ldraw::Glow>, surround: &dyn Fn(Vec3, Vec3) -> env::Built) -> Scene {
-    let parts: Vec<(Instance, Option<crate::ldraw::Glow>)> = insts.iter().map(|i| (i.clone(), glows.get(&i.line).copied())).collect();
-    scene_parts(lib, &parts, surround)
-}
-
-/// The scene from parts that may come from several models, each with its own light.
-pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::Glow>)], surround: &dyn Fn(Vec3, Vec3) -> env::Built) -> Scene {
+/// `scene` with surroundings: `surround` gets the model's bounds and gives the triangles around
+/// it (env.rs).
+pub fn scene_with(lib: &mut Library, insts: &[Instance], surround: &dyn Fn(Vec3, Vec3) -> env::Built) -> Scene {
     let mut tris: Vec<Tri> = Vec::new();
     let mut mats: Vec<Material> = Vec::new();
-    let mut mat_of: std::collections::HashMap<(u32, Option<[u32; 4]>, bool), u32> = Default::default();
-    for (inst, glow) in parts {
-        add_part(lib, inst, *glow, &mut tris, &mut mats, &mut mat_of);
+    let mut mat_of: std::collections::HashMap<MatKey, u32> = Default::default();
+    for inst in insts {
+        add_part(lib, inst, &mut tris, &mut mats, &mut mat_of);
     }
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for t in &tris {
@@ -219,7 +208,7 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
     let built = surround(lo, hi);
     // The surroundings' LEGO trees are real parts: they shade and cast shadows like the model.
     for inst in tree_instances(lib, hi.y, &built.trees) {
-        add_part(lib, &inst, None, &mut tris, &mut mats, &mut mat_of);
+        add_part(lib, &inst, &mut tris, &mut mats, &mut mat_of);
     }
     smooth(&mut tris);
     // The surroundings: flat faces, their own materials.
@@ -240,8 +229,9 @@ pub fn scene_parts(lib: &mut Library, parts: &[(Instance, Option<crate::ldraw::G
 type MatKey = (u32, Option<[u32; 4]>, bool);
 
 /// One part's triangles with its materials.
-fn add_part(lib: &mut Library, inst: &Instance, glow: Option<crate::ldraw::Glow>, tris: &mut Vec<Tri>, mats: &mut Vec<Material>, mat_of: &mut std::collections::HashMap<MatKey, u32>) {
+fn add_part(lib: &mut Library, inst: &Instance, tris: &mut Vec<Tri>, mats: &mut Vec<Material>, mat_of: &mut std::collections::HashMap<MatKey, u32>) {
     let g = lib.part(&inst.name);
+    let glow = inst.glow.as_ref().and_then(|g| g.whole);
     // Tyres, rubber bands and belts are matte rubber whatever their colour is called.
     let desc = lib.description(&inst.name).to_lowercase();
     let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
@@ -280,7 +270,7 @@ pub fn tree_instances(lib: &mut Library, floor_y: f32, trees: &[env::Tree]) -> V
     let mut out = Vec::new();
     for t in trees {
         let foot = glam::Mat4::from_translation(Vec3::new(t.x, floor_y, t.z)) * glam::Mat4::from_scale(Vec3::splat(t.scale));
-        let inst = |name: &str, color: u32, y: f32| Instance { line: usize::MAX, step: 0, m: foot * glam::Mat4::from_translation(Vec3::new(0.0, y, 0.0)), color, name: name.to_string() };
+        let inst = |name: &str, color: u32, y: f32| Instance { line: usize::MAX, step: 0, m: foot * glam::Mat4::from_translation(Vec3::new(0.0, y, 0.0)), color, name: name.to_string(), glow: None };
         // A 2x2 round brick is 24 high with its origin at its top.
         let mut y = 0.0;
         for _ in 0..t.trunk {
@@ -1070,30 +1060,6 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
 }
 
 impl crate::editor::Editor {
-    /// Emit Light: sets or clears each part's light (one undo step).
-    pub fn set_glow(&mut self, lines: &[(usize, Option<crate::ldraw::Glow>)]) -> usize {
-        if lines.iter().all(|(l, g)| self.doc.part(*l).is_none_or(|p| p.glow == *g)) {
-            return 0;
-        }
-        self.push_undo();
-        let mut n = 0;
-        for (l, g) in lines {
-            if let Some(p) = self.doc.part_mut(*l) {
-                p.glow = *g;
-                n += 1;
-            }
-        }
-        self.dirty = true;
-        self.mesh_dirty = true;
-        self.status = format!("{n} part(s) {}", if lines.first().is_some_and(|x| x.1.is_some()) { "give off light" } else { "no longer give off light" });
-        n
-    }
-
-    /// The parts that give off light, by line (for the renderer).
-    pub fn glows(&self) -> std::collections::HashMap<usize, crate::ldraw::Glow> {
-        self.instances.iter().filter_map(|i| self.doc.part(i.line).and_then(|p| p.glow).map(|g| (i.line, g))).collect()
-    }
-
     /// A photo-real picture of what the camera sees (hidden parts and later steps left out).
     pub fn photoreal(&mut self, set: Settings) -> (image::RgbaImage, String) {
         self.photoreal_in(set, &env::Surround::None)
@@ -1109,10 +1075,9 @@ impl crate::editor::Editor {
             }
         }
         let cam = self.cam;
-        let glows = self.glows();
         let sf = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
         let set = if *surround == env::Surround::None { set } else { Settings { floor: false, background: Background::Environment, ..set } };
-        let sc = scene_with(&mut self.lib, &insts, &glows, &sf);
+        let sc = scene_with(&mut self.lib, &insts, &sf);
         let mut device = String::new();
         let img = render_scene(&sc, &cam, set, &AtomicBool::new(false), |p| {
             device = p.device.clone();
@@ -1296,8 +1261,7 @@ impl crate::App {
         set.width = w;
         set.height = h;
         let insts = self.visible_instances();
-        let glows = self.ed.glows();
-        let sc = scene_lit(&mut self.ed.lib, &insts, &glows);
+        let sc = scene(&mut self.ed.lib, &insts);
         let cam = self.cam;
         self.photo.job = Some(Job::start(Arc::new(sc), cam, set, ctx.clone()));
         self.photo.tex = None;
@@ -1319,11 +1283,10 @@ impl crate::App {
             return;
         }
         let frames = self.ed.animation_frames(kind, count);
-        let glows = self.ed.glows();
         let all: Vec<crate::ldraw::Instance> = frames.last().map(|f| f.insts.clone()).unwrap_or_default();
-        let floor = scene_lit(&mut self.ed.lib, &all, &glows).hi.y;
+        let floor = scene(&mut self.ed.lib, &all).hi.y;
         // Turntable frames share one scene's parts; each is built once here (they need the library).
-        let scenes: Vec<(Arc<Scene>, Camera)> = frames.into_iter().map(|f| (Arc::new(scene_lit(&mut self.ed.lib, &f.insts, &glows)), f.cam)).collect();
+        let scenes: Vec<(Arc<Scene>, Camera)> = frames.into_iter().map(|f| (Arc::new(scene(&mut self.ed.lib, &f.insts)), f.cam)).collect();
         let n = scenes.len();
         let job = anim::start(scenes, Settings { floor_at: Some(floor), ..set }, fps, path, ctx.clone());
         job.progress.lock().unwrap().unit = "frames";
@@ -1432,9 +1395,9 @@ mod tests {
     #[test]
     fn a_top_heavy_model_falls_over_and_rests() {
         let mut lib = Library::new(None);
-        let brick = Instance { line: 0, step: 0, m: glam::Mat4::from_translation(Vec3::new(0.0, -100.0, 0.0)), color: 4, name: "3005.dat".into() };
-        let plate = Instance { line: 1, step: 0, m: glam::Mat4::from_translation(Vec3::new(150.0, -124.0, 0.0)), color: 1, name: "3001.dat".into() };
-        let wide = Instance { line: 2, step: 0, m: glam::Mat4::from_translation(Vec3::new(300.0, -148.0, 0.0)), color: 1, name: "3001.dat".into() };
+        let brick = Instance { line: 0, step: 0, m: glam::Mat4::from_translation(Vec3::new(0.0, -100.0, 0.0)), color: 4, name: "3005.dat".into(), glow: None };
+        let plate = Instance { line: 1, step: 0, m: glam::Mat4::from_translation(Vec3::new(150.0, -124.0, 0.0)), color: 1, name: "3001.dat".into(), glow: None };
+        let wide = Instance { line: 2, step: 0, m: glam::Mat4::from_translation(Vec3::new(300.0, -148.0, 0.0)), color: 1, name: "3001.dat".into(), glow: None };
         let insts = [brick, plate, wide];
         let m = settle(&mut lib, &insts);
         let corners: Vec<Vec3> = insts.iter().flat_map(|i| lib.part(&i.name).body().transformed(&(m * i.m)).corners()).collect();
@@ -1445,7 +1408,7 @@ mod tests {
         // Resting: more than one point touches the floor.
         assert!(corners.iter().filter(|p| (p.y - low).abs() < 0.6).count() >= 3);
         // A model already standing on its own base stays as it is.
-        let base = [Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() }];
+        let base = [Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None }];
         assert!(settle(&mut lib, &base).abs_diff_eq(glam::Mat4::IDENTITY, 1e-3));
     }
 
@@ -1453,7 +1416,7 @@ mod tests {
     #[test]
     fn gpu_matches_cpu() {
         let mut lib = Library::new(None);
-        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() };
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None };
         let sc = scene(&mut lib, &[inst]);
         let mut cam = Camera::default();
         cam.target = Vec3::new(0.0, -12.0, 0.0);
@@ -1476,7 +1439,7 @@ mod tests {
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "each card is listed once: {names:?}");
         let mut lib = Library::new(None);
-        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() };
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None };
         let sc = scene(&mut lib, &[inst]);
         let mut cam = Camera::default();
         cam.target = Vec3::new(0.0, -12.0, 0.0);
@@ -1495,7 +1458,7 @@ mod tests {
     #[test]
     fn renders_a_brick_with_shadow_and_alpha() {
         let mut lib = Library::new(None);
-        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into() };
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None };
         let mut cam = Camera::default();
         cam.target = Vec3::new(0.0, -12.0, 0.0);
         cam.dist = 260.0;

@@ -214,8 +214,8 @@ mod tests {
         let map = Mapping::parse(TABLE, None);
         let turned = Mat4::from_cols_array(&[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 50.0, -70.0, 110.0, 1.0]);
         let inst = vec![
-            Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(20.0, -24.0, -40.0)), color: 4, name: "3001.dat".into() },
-            Instance { line: 1, step: 0, m: turned, color: 1, name: "41239.dat".into() },
+            Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(20.0, -24.0, -40.0)), color: 4, name: "3001.dat".into(), glow: None },
+            Instance { line: 1, step: 0, m: turned, color: 1, name: "41239.dat".into(), glow: None },
         ];
         let x = export(&inst, "t", &map);
         assert!(x.contains("designID=\"3001\"") && x.contains("materials=\"21:0\""));

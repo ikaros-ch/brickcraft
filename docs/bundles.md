@@ -215,6 +215,10 @@ one installs the rest of the bundle without them. Studio only shows the ones in 
 3. BrickCraft's Bundles window shows the table in [BUNDLES.md](../BUNDLES.md). To get your bundle into it, open an issue
    with that address.
 
+Name the release's tag `v` and the version in `bundle.json` (`v1.2.0`): that is how BrickCraft sees that there is something
+newer, for a bundle in the table or with its repository as `page`. People find the update under *Help > Check for Updates*.
+A `.brick` file they open or drop on the window is passed over for a newer release, when GitHub has one and can be reached.
+
 Only pack parts you may share, and say in its README where they come from.
 
 ## Your own cables and sockets, without a bundle

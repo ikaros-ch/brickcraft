@@ -589,6 +589,75 @@ fn brick_url(u: &str) -> bool {
     p.len() == 6 && p.iter().all(|s| word(s)) && p[2] == "releases" && (p[3] == "download" || p[3] == "latest" && p[4] == "download") && p[5].ends_with(".brick")
 }
 
+/// The version in a link to one release (`…/releases/download/v1.2.0/x.brick`: "1.2.0").
+fn version_of(url: &str) -> Option<String> {
+    let p: Vec<&str> = url.split('/').collect();
+    // brick_url first: it says the address has exactly these pieces.
+    (brick_url(url) && p[6] == "download").then(|| p[7].strip_prefix(['v', 'V']).unwrap_or(p[7]).to_string())
+}
+
+/// Where newer versions of a bundle come from: its row in the list, else its own GitHub page.
+fn source(info: &Info, list: &[Listed]) -> Option<String> {
+    if let Some(l) = list.iter().find(|l| l.id == info.id) {
+        return Some(l.url.clone());
+    }
+    let page = info.page.trim_end_matches('/').trim_end_matches(".git");
+    Some(format!("{page}/releases/latest/download/{}.brick", info.id)).filter(|u| brick_url(u))
+}
+
+/// The newest release of a bundle on GitHub.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Newest {
+    pub version: String,
+    pub url: String,
+}
+
+/// What to install instead of a file of version `file`: only something newer than it.
+fn newer_than(file: &str, newest: Result<Newest, String>) -> Option<Newest> {
+    newest.ok().filter(|n| crate::update::newer(&n.version, file))
+}
+
+/// The version a link leads to now. GitHub is only asked where it goes: nothing is downloaded.
+fn released(url: &str) -> Result<String, String> {
+    if let Some(v) = version_of(url) {
+        return Ok(v);
+    }
+    let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut c = std::process::Command::new("curl");
+    c.args(["-sSfI", "--proto", "=https", "-A", "BrickCraft", "--max-time", "10", "-o", nowhere, "-w", "%{redirect_url}", url]);
+    let to = crate::update::run(c)?;
+    version_of(String::from_utf8_lossy(&to).trim()).ok_or_else(|| format!("GitHub names no release for {url}"))
+}
+
+fn newest(url: String) -> Result<Newest, String> {
+    released(&url).map(|version| Newest { version, url })
+}
+
+/// The newest release of every installed bundle that says, or is listed with, where it comes from.
+pub fn newest_of_installed() -> Vec<(String, Result<Newest, String>)> {
+    let have = installed();
+    if have.is_empty() {
+        return Vec::new();
+    }
+    let list = listed();
+    have.into_iter().filter_map(|b| Some((b.info.id.clone(), newest(source(&b.info, &list)?)))).collect()
+}
+
+/// Installs a `.brick` file the person opened, or what GitHub has that is newer than it.
+pub fn install_newest(path: &Path, say: &dyn Fn(String)) -> Result<String, String> {
+    // A file that can't be opened gets its error from `install`.
+    let newer = Package::open(path).ok().and_then(|p| {
+        // The built-in list: GitHub is then asked only once.
+        let url = source(&p.info, &read_list(LIST_HERE))?;
+        say(format!("Looking on GitHub for a newer {}", p.info.name));
+        newer_than(&p.info.version, newest(url))
+    });
+    match newer.and_then(|n| fetch(&n.url, say).ok()) {
+        Some(said) => Ok(format!("{said} That is newer than the file you opened.")),
+        None => install(path, say),
+    }
+}
+
 /// The rows of a Markdown table that link to a `.brick`: name, what it is, links.
 fn read_list(md: &str) -> Vec<Listed> {
     let plain = |s: &str| {
@@ -678,8 +747,9 @@ pub struct BundleUi {
     pub wanted: Option<PathBuf>,
     /// The palettes ticked for the next `.brick` that is made.
     palettes: HashSet<String>,
-    busy: bool,
-    msg: String,
+    /// Also shown by Check for Updates, which updates bundles too.
+    pub busy: bool,
+    pub msg: String,
     list: Option<Vec<Listed>>,
     asked: bool,
     rx: Option<mpsc::Receiver<Msg>>,
@@ -689,8 +759,8 @@ pub struct BundleUi {
 }
 
 impl crate::App {
-    /// Does `work` on a thread of its own and shows what it says in the Bundles window.
-    fn bundle_work(&mut self, ctx: &egui::Context, work: impl FnOnce(&dyn Fn(String)) -> Result<String, String> + Send + 'static) {
+    /// Does `work` on a thread of its own; what it says is kept for the window to show.
+    pub fn bundle_work(&mut self, ctx: &egui::Context, work: impl FnOnce(&dyn Fn(String)) -> Result<String, String> + Send + 'static) {
         if self.bundles.busy {
             return;
         }
@@ -707,7 +777,6 @@ impl crate::App {
         });
         self.bundles.rx = Some(rx);
         self.bundles.busy = true;
-        self.bundles.open = true;
     }
 
     /// Each frame: a `.brick` file to install, and a bundle that came or went, here or in another
@@ -718,7 +787,8 @@ impl crate::App {
         }
         if !self.bundles.busy {
             if let Some(p) = self.bundles.wanted.take() {
-                self.bundle_work(ctx, move |say| install(&p, say));
+                self.bundle_work(ctx, move |say| install_newest(&p, say));
+                self.bundles.open = true;
             }
         }
         let focused = ctx.input(|i| i.focused);
@@ -1016,6 +1086,40 @@ mod tests {
         for u in ["http://github.com/a/b/releases/download/v1/x.brick", "https://github.com.evil.com/a/b/releases/download/v1/x.brick", "https://github.com/a/b/releases/download/v1/x.exe", "https://github.com/a/b/releases/download/v1/..", "https://github.com/a/b/raw/main/x/x.brick"] {
             assert!(!brick_url(u), "{u}");
         }
+    }
+
+    #[test]
+    fn a_link_to_one_release_says_its_version() {
+        let v = |u: &str| version_of(u);
+        assert_eq!(v("https://github.com/o/r/releases/download/v1.2.0/x.brick").as_deref(), Some("1.2.0"));
+        assert_eq!(v("https://github.com/o/r/releases/download/1.3/x.brick").as_deref(), Some("1.3"));
+        assert_eq!(v("https://github.com/o/r/releases/latest/download/x.brick"), None);
+        assert_eq!(v("https://github.com.evil.com/o/r/releases/download/v1/x.brick"), None);
+        assert_eq!(v(""), None);
+    }
+
+    #[test]
+    fn newer_versions_come_from_the_list_or_the_bundles_own_page() {
+        let info = |page: &str| Info { id: "demo".into(), page: page.into(), ..Default::default() };
+        let row = Listed { id: "demo".into(), name: "Demo".into(), about: String::new(), url: "https://github.com/a/b/releases/latest/download/demo.brick".into() };
+        assert_eq!(source(&info("https://github.com/o/r"), std::slice::from_ref(&row)), Some(row.url.clone()));
+        let own = Some("https://github.com/o/r/releases/latest/download/demo.brick".to_string());
+        for page in ["https://github.com/o/r", "https://github.com/o/r/", "https://github.com/o/r.git"] {
+            assert_eq!(source(&info(page), &[]), own, "{page}");
+        }
+        for page in ["", "https://example.com/o/r", "https://github.com/o", "https://github.com/o/r/wiki", "http://github.com/o/r"] {
+            assert_eq!(source(&info(page), &[]), None, "{page}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_passed_over_only_for_something_newer() {
+        let n = |v: &str| Newest { version: v.into(), url: "u".into() };
+        assert_eq!(newer_than("1.1.1", Ok(n("1.2.0"))), Some(n("1.2.0")));
+        for same_or_older in ["1.1.1", "1.0"] {
+            assert_eq!(newer_than("1.1.1", Ok(n(same_or_older))), None);
+        }
+        assert_eq!(newer_than("1.1.1", Err("no internet".into())), None);
     }
 
     #[test]

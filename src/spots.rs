@@ -3,9 +3,10 @@
 //! What fits together shares them: filled on the side that goes in, hollow on the side that takes it.
 
 use crate::ldraw::{closed_end, placed, whole, Conn, ConnKind, Instance, Library, PartGeom};
+use crate::meshsimplify::ray_tri;
 use crate::tools::Tool;
 use eframe::egui::{epaint::PathShape, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2 as EVec2};
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Vec2, Vec3};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -81,6 +82,50 @@ pub fn of_part(g: &PartGeom) -> Vec<Spot> {
         }
     }
     out
+}
+
+/// The open ends of a part's pin holes as places for a stud, where its file lists none.
+pub fn mouths(g: &PartGeom) -> &[Conn] {
+    g.mouths.get_or_init(|| {
+        if !g.conns.iter().any(|c| c.kind == ConnKind::PinHole) {
+            return Vec::new();
+        }
+        let ends = g.spots.get_or_init(|| of_part(g)).iter().filter(|s| s.conn.kind == ConnKind::PinHole && s.out != Vec3::ZERO);
+        ends.filter(|s| !listed(g, s)).filter_map(|s| mouth(g, s)).map(|(pos, axis)| Conn { kind: ConnKind::AntiStud, pos, axis, lo: 0.0, hi: 0.0 }).collect()
+    })
+}
+
+/// Whether the part's file has a place for a stud at this end of a pin hole.
+fn listed(g: &PartGeom, s: &Spot) -> bool {
+    g.conns.iter().any(|c| c.kind == ConnKind::AntiStud && c.axis.dot(s.out) > 0.9 && c.pos.distance(s.at) < 2.6)
+}
+
+/// Where a stud goes in at this end of a pin hole, and which way the end faces. Not into a hollow stud's narrow
+/// hole, nor deep in the part (a wheel's hub), where the brick below the stud doesn't get.
+fn mouth(g: &PartGeom, s: &Spot) -> Option<(Vec3, Vec3)> {
+    let (u, v) = s.out.any_orthonormal_pair();
+    // The faces round the end, seen from it.
+    let round = |t: &[Vec3; 3]| [(u, -9.0, 9.0), (v, -9.0, 9.0), (s.out, -3.0, 8.0)].iter().all(|(d, lo, hi)| t.iter().any(|p| p.dot(*d) > *lo) && t.iter().any(|p| p.dot(*d) < *hi));
+    let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - s.at)).filter(round).collect();
+    // How far each line of a ring gets that starts 2.5 in front of the end.
+    let ring = |r: f32, d: Vec3| {
+        let from = (0..16).map(move |k| Vec2::from_angle(k as f32 * TAU / 16.0 + 0.1) * r).map(|p| s.out * 2.5 + u * p.x + v * p.y);
+        from.map(|o| faces.iter().filter_map(|t| ray_tri(o, d, t)).fold(f32::MAX, f32::min)).collect::<Vec<_>>()
+    };
+    if ring(5.0, -s.out).iter().filter(|d| **d < 5.0).count() > 4 || ring(9.0, s.out).iter().filter(|d| **d < 5.5).count() >= 8 {
+        return None;
+    }
+    // The hole may be listed without its rim: the stud's brick lies on the face round it.
+    let mut face = ring(8.7, -s.out);
+    face.sort_by(f32::total_cmp);
+    let rim = 2.5 - face[8];
+    Some((s.at + s.out * if rim > 0.3 { rim } else { 0.0 }, s.out))
+}
+
+/// A placed part's connections and, after those, its mouths.
+pub fn with_mouths(lib: &mut Library, i: &Instance) -> Vec<Conn> {
+    let g = lib.part(&i.name);
+    [placed(&g.conns, &i.m), placed(mouths(&g), &i.m)].concat()
 }
 
 /// The places of all parts in `inst`, in the world, and which of them are taken.

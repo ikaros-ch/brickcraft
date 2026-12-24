@@ -1117,9 +1117,17 @@ pub struct PartGeom {
     pub lamps: Vec<PartLamp>,
     /// Where it connects, as the Connect tool shows it (worked out when first asked for).
     pub spots: std::sync::OnceLock<Vec<crate::spots::Spot>>,
+    /// See `spots::mouths`.
+    pub mouths: std::sync::OnceLock<Vec<Conn>>,
 }
 
 impl PartGeom {
+    /// Whether it is a screw. Its bar runs from the underside of its head to its tip, and what it holds
+    /// lies against the head. By its name, as a minifig's tools have heads too.
+    pub fn screw(&self) -> bool {
+        self.desc.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("screw")) && self.conns.iter().any(|c| c.kind == ConnKind::Bar)
+    }
+
     /// Whether a ray meets any of its faces.
     pub fn meets(&self, o: Vec3, d: Vec3) -> bool {
         let b = self.bbox();
@@ -1855,6 +1863,24 @@ pub fn whole(conns: &[Conn], c: &Conn) -> Conn {
     }
 }
 
+/// A part's connections in the world, its holes as deep as they really are.
+pub fn deep_conns(lib: &mut Library, i: &Instance) -> Vec<Conn> {
+    let g = lib.part(&i.name);
+    [placed(&g.conns, &i.m), placed(&g.holes, &i.m)].concat()
+}
+
+/// How far the holes on the line of `s` reach from `from` along `d`, one against the other: what a screw
+/// holds already, or what lies on the hole it goes into.
+pub fn stacked(conns: &[Conn], s: &Conn, from: f32, d: Vec3) -> f32 {
+    let on_line = |c: &&Conn| {
+        let off = c.pos - s.pos;
+        c.kind.axial() && !c.kind.male() && c.axis.dot(d).abs() > AXIAL_PARALLEL && (off - d * off.dot(d)).length() < AXIAL_SIDE_TOLERANCE
+    };
+    let mut spans: Vec<(f32, f32)> = conns.iter().filter(on_line).map(|c| c.span_along(d)).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spans.iter().fold(from, |to, s| if s.0 < to + 0.5 { to.max(s.1) } else { to })
+}
+
 /// The way into hole `h` of part `i` and how deep it is, when it has only one: towards the end that a
 /// wall of the part closes (in the library's parts within 3 LDU of the hole's end, or not for 4).
 fn way_in(lib: &mut Library, i: &Instance, h: &Conn) -> Option<(Vec3, f32)> {
@@ -1868,7 +1894,7 @@ pub fn closed_end(g: &PartGeom, h: &Conn) -> Option<(Vec3, f32)> {
     let (pos, axis) = (h.pos, h.axis);
     let (u, v) = axis.any_orthonormal_pair();
     // Seen from the hole, the part's faces that a shaft in it may meet.
-    let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - pos)).filter(|t| t.iter().any(|p| p.dot(u) < 5.0) && t.iter().any(|p| p.dot(u) > -5.0)).collect();
+    let faces: Vec<[Vec3; 3]> = g.tris.iter().map(|(t, _)| t.map(|p| p - pos)).filter(|t| [u, v].iter().all(|d| t.iter().any(|p| p.dot(*d) < 5.0) && t.iter().any(|p| p.dot(*d) > -5.0))).collect();
     let free = |o: Vec3, d: Vec3| faces.iter().filter_map(|t| ray_tri(o, d, t)).fold(f32::MAX, f32::min);
     // How far from `o` along `d` a shaft gets: by lines round the middle, where a part's shape often has a
     // seam, and by a ring of them, as the bore may go on too narrow for it (a cross leaves some of those free).
@@ -1899,35 +1925,38 @@ pub fn closed_end(g: &PartGeom, h: &Conn) -> Option<(Vec3, f32)> {
 /// the smaller turn (`over`: the other way round), then slid to where it stops. A pin goes in up to
 /// its collar, and neither pin nor axle through a hole's closed end; where the parts show no such
 /// stop `insertion_slide` says. `None` when it only goes in the other way round.
-pub fn put_on(lib: &mut Library, i: &Instance, a: &Conn, on: &Instance, b: &Conn, over: bool) -> Option<Mat4> {
+/// A screw goes in up to its head, or to what it holds already: for that `moving` and `staying` are all
+/// connections of what moves (as it is held) and of what doesn't.
+pub fn put_on(lib: &mut Library, (i, a, moving): (&Instance, &Conn, &[Conn]), (on, b, staying): (&Instance, &Conn, &[Conn]), over: bool) -> Option<Mat4> {
     let want = if (a.axis.dot(b.axis) >= 0.0) != over { b.axis } else { -b.axis };
     let turn = Mat4::from_quat(Quat::from_rotation_arc(a.axis.normalize(), want.normalize()));
     let t = Mat4::from_translation(b.pos) * turn * Mat4::from_translation(-a.pos);
     let (i, a) = (&Instance { m: t * i.m, ..i.clone() }, &Conn { pos: b.pos, axis: want, ..*a });
     let as_is = Some(Mat4::from_translation(insertion_slide(&world_conns(lib, i), a, b)) * t);
     let shaft_moves = a.kind.male();
-    let mut all = |i: &Instance| {
-        let g = lib.part(&i.name);
-        [placed(&g.conns, &i.m), placed(&g.holes, &i.m)].concat()
-    };
-    let (mine, other) = (whole(&all(i), a), whole(&all(on), b));
+    let (mine, other) = (whole(&deep_conns(lib, i), a), whole(&deep_conns(lib, on), b));
     let (s, h, shafted, holed) = if shaft_moves { (mine, other, i, on) } else { (other, mine, on, i) };
     let pin = s.kind == ConnKind::Pin;
-    if !pin && s.kind != ConnKind::Axle {
+    let screw = s.kind == ConnKind::Bar && lib.part(&shafted.name).screw();
+    if !pin && !screw && s.kind != ConnKind::Axle {
         return as_is;
     }
     let closed = way_in(lib, holed, &h);
     // Pieces shorter than a plate is thick are often no pin hole at all.
-    if closed.is_none() && (!pin || h.hi - h.lo < 7.5) {
+    if !screw && closed.is_none() && (!pin || h.hi - h.lo < 7.5) {
         return as_is;
     }
     let into = closed.map_or(s.axis, |c| c.0);
     let ((s0, s1), (h0, h1), at) = (s.span_along(into), h.span_along(into), b.pos.dot(into));
     let mut by = f32::INFINITY;
-    if pin {
-        if s.axis.dot(into) < 0.0 {
-            return None;
-        }
+    if (pin || screw) && s.axis.dot(into) < 0.0 {
+        return None;
+    }
+    if screw {
+        let turned = placed(moving, &t);
+        let (held, met) = if shaft_moves { (&turned[..], staying) } else { (staying, &turned[..]) };
+        by = -stacked(met, &s, -h0, -into) - stacked(held, &s, s0, into);
+    } else if pin {
         // On a pin that stays, as many holes' lengths out from the collar as the mouse is.
         let holes = |len: f32| (len / (h1 - h0) + 0.01).floor();
         by = h0 - s0 - if shaft_moves { 0.0 } else { holes(at - s0).min(holes(s1 - s0) - 1.0).max(0.0) * (h1 - h0) };
@@ -2037,12 +2066,15 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     // Pins and axles, and holes bucketed by where their point is (cells of HOLE_CELL LDU).
     let mut males: Vec<(usize, Conn)> = Vec::new();
     let mut holes: HashMap<(i32, i32, i32), Vec<(usize, Conn)>> = HashMap::new();
+    // The open ends of pin holes, which take a stud as well.
+    let mut mouths: Vec<(usize, Conn)> = Vec::new();
     // Parts joined by a pin or axle sit inside each other's holes: not a collision.
     let mut pinned: std::collections::HashSet<(usize, usize)> = Default::default();
     // Parts threaded on the same pin or axle may nest (a bush in a rim's hub): they get more
     // room along it.
     let mut nested: HashMap<(usize, usize), (Vec3, Vec3)> = HashMap::new();
     for (pi, i) in inst.iter().enumerate() {
+        mouths.extend(placed(crate::spots::mouths(&lib.part(&i.name)), &i.m).into_iter().map(|c| (pi, c)));
         for c in world_conns(lib, i) {
             match c.kind {
                 ConnKind::Pin | ConnKind::Axle | ConnKind::Bar => males.push((pi, c)),
@@ -2098,6 +2130,23 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
                     if !(ca.kind == ConnKind::Hinge && joint_pairs.contains(&pair)) {
                         links.entry(pair).or_default().push(clutch_weight(ca, cb));
                     }
+                }
+            }
+        }
+    }
+    for (pa, m) in &mouths {
+        let (cx, cy, cz) = point_cell(m.pos);
+        for (dx, dy, dz) in neighbour_cells() {
+            for &k in cells.get(&(cx + dx, cy + dy, cz + dz)).into_iter().flatten() {
+                let (pb, c) = &flat[k];
+                if pa == pb || c.kind != ConnKind::Stud || c.axis.dot(m.axis) > -AXIAL_PARALLEL || c.pos.distance(m.pos) >= POINT_TOLERANCE {
+                    continue;
+                }
+                // A pin's tip is listed as a stud too: it only touches the hole beyond its own.
+                let own = males.partition_point(|x| x.0 < *pb);
+                if !males[own..].iter().take_while(|x| x.0 == *pb).any(|x| x.1.holds(c)) {
+                    join(&mut parent, *pa, *pb);
+                    links.entry((*pa.min(pb), *pa.max(pb))).or_default().push(clutch_weight(m, c));
                 }
             }
         }
@@ -2965,6 +3014,29 @@ mod tests {
         assert!(ov.pinned.contains(&(7, 9)) && ov.pinned.contains(&(8, 10)));
         let w = analyse(&mut lib, &inst);
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// A stud in a pin hole holds the two together, also where the holed part's collision box fills the hole.
+    /// A pin's tip that only touches the next part's hole holds nothing, nor does a stud pointing out of one.
+    #[test]
+    fn a_stud_in_a_pin_hole_holds_and_a_pins_tip_beside_one_does_not() {
+        let mut lib = Library::new(None);
+        lib.put_virtual("sensor.dat", b"0 sensor\n4 16 -9 -16 -9 -9 0 -9 -9 0 9 -9 -16 9\n4 16 9 -16 -9 9 0 -9 9 0 9 9 -16 9\n0 !BC_CONN PinHole 0 -16 0 0 1 0 0 16\n".to_vec());
+        lib.put_virtual("collider/sensor.col", b"9 0 1 0 0 0 1 0 0 0 1 0 -8 0 9 8 9 null\n".to_vec());
+        lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n4 16 -9 0 -9 9 0 -9 9 24 -9 -9 24 -9\n4 16 -4 0 -4 4 0 -4 4 -4 -4 -4 -4 -4\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
+        lib.put_virtual("collider/knob.col", b"9 0 1 0 0 0 1 0 0 0 1 0 10 0 9 14 9 null\n".to_vec());
+        lib.put_virtual("peg.dat", b"0 peg\n4 16 -6 -16 0 6 -16 0 6 0 0 -6 0 0\n0 !BC_CONN Pin 0 -16 0 0 1 0 0 16\n0 !BC_CONN Stud 0 0 0 0 1 0\n".to_vec());
+        let at = |name: &str, m: Mat4, line: usize| Instance { line, step: 0, m, color: 15, name: name.into(), glow: None };
+        let (up, over) = (|y: f32| Mat4::from_translation(Vec3::Y * y), Mat4::from_rotation_x(std::f32::consts::PI));
+        let said = |lib: &mut Library, v: &[Instance]| analyse(lib, v).into_iter().map(|w| w.kind).collect::<Vec<_>>();
+        let sensor = at("sensor.dat", Mat4::IDENTITY, 0);
+        assert_eq!(said(&mut lib, &[sensor.clone(), at("knob.dat", Mat4::IDENTITY, 1)]), Vec::<&str>::new(), "from below");
+        assert_eq!(said(&mut lib, &[sensor.clone(), at("knob.dat", up(-16.0) * over, 1)]), Vec::<&str>::new(), "from above");
+        // The peg is in the first sensor's hole and ends where the second one's begins.
+        let v = [sensor.clone(), at("peg.dat", Mat4::IDENTITY, 1), at("sensor.dat", up(16.0), 2)];
+        assert_eq!(said(&mut lib, &v), ["Not connected"]);
+        // The stud stands at the lower mouth, but points away from it.
+        assert!(said(&mut lib, &[sensor, at("knob.dat", over, 1)]).contains(&"Not connected"));
     }
 
     #[test]

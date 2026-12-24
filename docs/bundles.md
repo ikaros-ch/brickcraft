@@ -106,6 +106,10 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   quarter turns. `dot` moves the mark you click that far back into the part.
 - **`conn` with a connection**: `Stud`, `AntiStud`, `Pin`, `PinHole`, `Axle`, `AxleHole`, `Bar` or `Clip`, for a part
   whose own files lack it. `from` and `to` say how far a pin, axle or hole runs along its direction.
+  A pin hole's open ends take studs too, without a line of their own.
+  Screws: give the screw one `Bar`, from the underside of its head (`from` 0) to its tip, and a name with the word
+  "Screw" in it. Every hole it goes through, also a washer's or nut's, is a `Clip` as long as the part is thick there. The
+  screw then goes in up to its head, into pin holes as well, and what it holds lies one against the other.
 - **`color`**: gives a colour to the uncoloured faces inside a box, from its low corner to its high one.
 - **`lamp`**: a spot that can light up, such as an LED. `<faces>` are the ones that shine: `all`, or those of one LDraw
   colour (`16` is the colour the part was given), and with a box only the ones wholly inside it. `round` and `square` are

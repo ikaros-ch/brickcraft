@@ -575,7 +575,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Palettes to put in the .brick file you make", "Παλέτες που θα μπουν στο αρχείο .brick που φτιάχνεις"),
     ("Update", "Ενημέρωση"),
     ("Update all", "Ενημέρωση όλων"),
-    ("newest version", "νεότερη έκδοση"),
+    ("newest version", "τελευταία έκδοση"),
     ("couldn't look on GitHub", "δεν έγινε έλεγχος στο GitHub"),
     ("Looking for bundles…", "Αναζήτηση πακέτων…"),
     ("Install a .brick file…", "Εγκατάσταση αρχείου .brick…"),

@@ -906,11 +906,6 @@ pub fn laid(name: &str, text: &str, m: &Mat4) -> Option<(FlexSpec, Vec<Vec3>)> {
     bend_of(kind, text, m)
 }
 
-/// Where the ground was for a flexible part that fell to it.
-pub fn fell_to(text: &str, m: &Mat4) -> Option<f32> {
-    numbers(text, "0 !BC_LAID ").filter(|f| f.len() == 17).map(|f| m.w_axis.y + f[16])
-}
-
 /// The bend of a cable, hose or string without plugs, worked out from its faces: its file doesn't say.
 fn bend_of(kind: FlexKind, text: &str, m: &Mat4) -> Option<(FlexSpec, Vec<Vec3>)> {
     // Rings of so many corners, one after the other, and a cap at each end.

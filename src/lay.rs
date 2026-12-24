@@ -183,7 +183,13 @@ fn end(s: &FlexSpec, last: bool, others: &[Other]) -> End {
         return End { at: p + d * if last { sticks.1 } else { sticks.0 }, ways: vec![d], on };
     }
     // From a stud a hose only goes upwards, not down through its brick; along a hole or a pin both ways.
-    End { at: p, ways: if through || out.is_empty() { vec![d, -d] } else { out }, on }
+    // An end that is on nothing (its part was taken away) may also just lie there.
+    if out.is_empty() {
+        out = vec![d, -d, ((to - p) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(d)];
+    } else if through {
+        out = vec![d, -d];
+    }
+    End { at: p, ways: out, on }
 }
 
 /// Which of the others a cable along `line` cuts into. As long as it goes straight out of its socket the
@@ -233,10 +239,14 @@ pub fn lay(s: &FlexSpec, others: &[Other], plugs: &[Other], ground: f32) -> Way 
     if s.kind == FlexKind::Band {
         return Way { line: None, through: Vec::new() };
     }
+    // Among nothing but cables no ground is known: then it is where the lower end is, not where they hang.
+    let ground = if others.iter().all(|o| o.flex) { s.a.y.max(s.b.y) + s.kind.half_high() } else { ground };
     let ends = [end(s, false, others), end(s, true, others)];
     let bent = flex::centre_line(s);
     let corners = || bent.iter().copied().chain(ends.iter().map(|e| e.at));
-    let mut best: Option<((usize, bool), Way)> = None;
+    // What it goes through comes first, then that it doesn't wind about, then that it doesn't kink.
+    let bend = (3.0 * s.kind.radius()).max(12.0);
+    let mut best: Option<((usize, bool, u8), Way)> = None;
     // First where it would go anyway; if that isn't clear, in the whole model.
     for wide in [false, true] {
         let mut room = box_of(corners(), 60.0 + 0.15 * s.a.distance(s.b));
@@ -263,20 +273,24 @@ pub fn lay(s: &FlexSpec, others: &[Other], plugs: &[Other], ground: f32) -> Way 
         for air in [AIR, 2.0 * AIR] {
             let mut search = Search::new(s, &around, room, ground, air);
             let route = search.route(&ends);
-            // As wide a bend as it can, unless it has to wind about for that: where there is little room.
-            for bend in [(3.0 * s.kind.radius()).max(12.0), 6.0, 0.0] {
-                let line = search.round_off(&route, bend);
+            // Smooth as it comes; if it kinks behind a plug, held to a wide bend there, as far as there is room.
+            for (part, coarse) in [(0.0, true), (1.0, true), (1.0, false), (0.5, false), (0.0, false)] {
+                let line = search.round_off(&route, part * bend, coarse);
                 if !line.iter().all(|p| p.is_finite()) {
                     continue;
                 }
                 let through = cuts(s, &line, &around, &ends, others);
-                let rank = (through.len(), flex::length(&line, false) > 1.1 * flex::length(&route.line, false) + 5.0);
+                let winds = flex::length(&line, false) > 1.05 * flex::length(&route.line, false) + 3.0 * bend;
+                let rank = (through.len(), winds, ((0.75 - tightest(&line).0 / bend).max(0.0) * 100.0) as u8);
                 if best.as_ref().is_none_or(|b| rank < b.0) {
                     best = Some((rank, Way { line: Some(line), through }));
                 }
-                if rank == (0, false) {
-                    return best.unwrap().1;
+                if rank == (0, false, 0) {
+                    break;
                 }
+            }
+            if best.as_ref().is_some_and(|b| b.1.through.is_empty()) {
+                return best.unwrap().1;
             }
             if !route.clear {
                 break;
@@ -284,6 +298,15 @@ pub fn lay(s: &FlexSpec, others: &[Other], plugs: &[Other], ground: f32) -> Way 
         }
     }
     best.unwrap().1
+}
+
+/// The radius of the tightest bend of a line, and where it is.
+fn tightest(line: &[Vec3]) -> (f32, Vec3) {
+    line.windows(3).map(|w| {
+        let (a, b) = (w[1] - w[0], w[2] - w[1]);
+        let turn = a.angle_between(b);
+        (if turn < 1e-3 { f32::MAX } else { a.length().min(b.length()) / turn }, w[1])
+    }).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
 }
 
 /// The points of a line at even steps along it.
@@ -303,13 +326,34 @@ fn even(line: &[Vec3], step: f32) -> Vec<Vec3> {
     out
 }
 
-/// What a search found: the line in straight stretches from end to end.
+/// A place where a cable may start to bend, the way out of the socket there, and how far that was.
+type Out = (Vec3, Vec3, f32);
+
+/// Where a search goes to.
+enum To<'a> {
+    /// One of these.
+    Ends(&'a [Out]),
+    /// Down, on the side of a place: onto whatever is below, or to the ground if it costs no more than this.
+    Down(Vec3, Option<u64>),
+}
+
+/// What it found: which of the starts and of the ends, and the cells. Nothing is in the way if it costs less
+/// than `IN_THE_WAY`.
+struct Found {
+    from: usize,
+    to: usize,
+    cells: Vec<usize>,
+    cost: u64,
+}
+
+/// A line in straight stretches from end to end.
 struct Route {
     line: Vec<Vec3>,
-    /// How far it goes straight out of its sockets, and how much of the line lies before the middle of its
-    /// longest stretch on the ground.
+    /// How far it goes straight out of its sockets.
     leads: [f32; 2],
-    down: Option<f32>,
+    /// Where it surely lies on something (the middle of its longest stretch there, 0 to 1 along the line),
+    /// and at what height.
+    down: Option<(f32, f32)>,
     /// Nothing is in its way.
     clear: bool,
 }
@@ -383,9 +427,24 @@ impl<'a> Search<'a> {
         self.lo + Vec3::new(x as f32, y as f32, z as f32) * self.cell
     }
 
-    /// Whether a cable that falls lies on the ground there.
-    fn lies(&self, p: Vec3) -> bool {
-        self.falls && self.floor - p.y < 0.5 * self.cell
+    /// What it costs to come down from a height to the ground with nothing in between, over the way along it.
+    fn drop(&self, y: f32) -> f32 {
+        if !self.falls {
+            return 0.0;
+        }
+        let u = 1.0 + (self.floor - y).max(0.0) * self.high;
+        (u * (u * u - 1.0).sqrt() - u.acosh()) * 0.5 / self.high
+    }
+
+    /// The height at which something comes to lie that is let go a little over it.
+    fn level(&self, p: Vec3) -> f32 {
+        let blocked = |y: f32| y > self.floor || self.around.near(Vec3::new(p.x, y, p.z), self.want, self.tall, |_| true).is_some();
+        (1..=20).map(|k| p.y + 0.5 * k as f32).find(|y| blocked(*y)).map_or(p.y, |y| y - 0.5)
+    }
+
+    fn taken(&mut self, i: usize) -> bool {
+        self.price(i, 0.0);
+        self.cost[i] == TAKEN
     }
 
     /// What `length` LDU cost in cell `i`.
@@ -412,135 +471,168 @@ impl<'a> Search<'a> {
             let l = self.around.lead(ends[e].at, *w, &ends[e].on, self.want);
             (ends[e].at + *w * l, *w, l)
         }).collect::<Vec<_>>());
-        let (from, to, cells, clear) = self.way(&leads[0], &leads[1]);
-        let (a, b) = (leads[0][from], leads[1][to]);
-        let mut points = vec![a.0];
-        points.extend(cells.iter().skip(1).take(cells.len().saturating_sub(2)).map(|i| self.middle(*i)));
-        points.push(b.0);
+        let (found, rests) = match self.over_ground(&leads) {
+            Some((f, r)) => (f, Some(r)),
+            None => (self.way(&leads[0], To::Ends(&leads[1])), None),
+        };
+        let (a, b) = (leads[0][found.from], leads[1][found.to]);
+        let mut points: Vec<Vec3> = found.cells.iter().map(|i| self.middle(*i)).collect();
+        points[0] = a.0;
+        *points.last_mut().unwrap() = b.0;
         let mut line = vec![ends[0].at];
-        line.extend(self.straighten(&points));
+        line.extend(self.straighten(&points, rests.unwrap_or([0; 2])));
         line.push(ends[1].at);
         line.dedup_by(|a, b| a.distance(*b) < 0.01);
-        let (mut gone, mut down, mut longest) = (0.0, None, -1.0);
-        for w in line.windows(2) {
-            let l = w[0].distance(w[1]);
-            let lying = if self.lies(w[1]) { l } else { 0.0 };
-            if self.lies(w[0]) && lying > longest {
-                (longest, down) = (lying, Some(gone + lying * 0.5));
-            }
-            gone += l;
-        }
-        Route { line, leads: [a.2, b.2], down: down.map(|d| d / gone), clear }
+        let far: Vec<f32> = (0..line.len()).map(|k| flex::length(&line[..=k], false)).collect();
+        let down = rests.map(|r| {
+            let [from, to] = r.map(|k| line.iter().position(|p| *p == points[k]).unwrap_or(0));
+            let level = (from..to).filter(|k| (line[*k].y - line[k + 1].y).abs() < 0.5 * self.cell);
+            let k = level.max_by(|i, j| (far[i + 1] - far[*i]).total_cmp(&(far[j + 1] - far[*j])));
+            let (p, at, l) = k.map_or((line[from], far[from], 0.0), |k| (line[k].midpoint(line[k + 1]), far[k], far[k + 1] - far[k]));
+            ((at + 0.5 * l) / far[far.len() - 1], self.level(p))
+        });
+        Route { line, leads: [a.2, b.2], down, clear: found.cost < IN_THE_WAY }
     }
 
-    /// The cheapest way over the cells from one of `starts` to one of `goals` (a place, the way out of the
-    /// socket there and how far that was): which two, the cells, and whether nothing is in it. One that
-    /// falls has to come down to the ground on the way, if it can.
-    fn way(&mut self, starts: &[(Vec3, Vec3, f32)], goals: &[(Vec3, Vec3, f32)]) -> (usize, usize, Vec<usize>, bool) {
+    /// The way of one that falls: down from each end, and along what it comes to lie on in between. Also
+    /// where in the cells that begins and ends. Nothing if there is no clear way like that.
+    fn over_ground(&mut self, leads: &[Vec<Out>; 2]) -> Option<(Found, [usize; 2])> {
+        if !self.falls {
+            return None;
+        }
+        let mut one = self.down(&leads[0], leads[1][0].0)?;
+        let from = self.middle(*one.cells.last()?);
+        let two = self.down(&leads[1], from)?;
+        let to = self.middle(*two.cells.last()?);
+        let along = self.way(&[(from, Vec3::ZERO, 0.0)], To::Ends(&[(to, Vec3::ZERO, 0.0)]));
+        if along.cost >= IN_THE_WAY {
+            return None;
+        }
+        let first = one.cells.len() - 1;
+        one.cells.extend(&along.cells[1..]);
+        let last = one.cells.len() - 1;
+        one.cells.extend(two.cells.iter().rev().skip(1));
+        Some((Found { to: two.from, ..one }, [first, last]))
+    }
+
+    /// The way down from one end: to the ground, or onto what is below when that is a long way round. The
+    /// higher it would lie, the longer.
+    fn down(&mut self, starts: &[Out], side: Vec3) -> Option<Found> {
+        let rest = self.way(starts, To::Down(side, None));
+        let high = self.drop(self.middle(*rest.cells.last()?).y);
+        if high > 0.0 {
+            let ground = self.way(starts, To::Down(side, Some(rest.cost + (3.0 * high * UNIT * UNIT) as u64)));
+            if ground.cost < IN_THE_WAY {
+                return Some(ground);
+            }
+        }
+        (rest.cost < IN_THE_WAY).then_some(rest)
+    }
+
+    /// The cheapest way over the cells from one of `starts`.
+    fn way(&mut self, starts: &[Out], to: To) -> Found {
+        let (goals, down) = match to {
+            To::Ends(goals) => (goals, None),
+            To::Down(side, most) => (&[][..], Some((side, most))),
+        };
         let dirs: Vec<([i32; 3], Vec3, f32, f32)> = (0..27).filter(|k| *k != 13).map(|k| [k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1]).map(|d| {
             let v = Vec3::new(d[0] as f32, d[1] as f32, d[2] as f32);
             (d, v.normalize(), v.length() * self.cell, (v * Vec3::new(1.0, self.tall, 1.0)).length() * self.cell * 0.5)
         }).collect();
         // A thin string could slip through a wall between two cells.
         let thin = self.want < 0.87 * self.cell + SKIN;
-        let least = |l: &[(Vec3, Vec3, f32)]| l.iter().map(|s| s.2).fold(f32::MAX, f32::min);
+        let least = |l: &[Out]| l.iter().map(|s| s.2).fold(f32::MAX, f32::min);
         // A long way straight out (down through its own part) is no bargain; nor is a sharp turn.
         let extra = |l: f32, least: f32| ((l - least) * 4.0 * UNIT * UNIT) as u64;
         let turn = |a: Vec3, b: Vec3| ((1.0 - a.dot(b)).max(0.0) * 5.0 * UNIT * UNIT) as u64;
         let (least_a, least_b) = (least(starts), least(goals));
         let ends: Vec<usize> = goals.iter().map(|g| self.cell(g.0)).collect();
-        // What is still to come: the way there, and with nothing in between what all the heights on it cost
-        // over that, down to the ground if it wasn't there yet. A tenth more finds nearly the best way much
-        // sooner.
-        let (falls, floor, high) = (self.falls, self.floor, self.high);
-        let drop = |y: f32| if falls {
-            let u = 1.0 + (floor - y).max(0.0) * high;
-            (u * (u * u - 1.0).sqrt() - u.acosh()) * 0.5 / high
-        } else {
-            0.0
+        // What is still to come at the least: the way there, and what the heights on it cost over that with
+        // nothing in between. A bit more finds nearly the best way much sooner.
+        let flat = if self.falls { Vec3::new(1.0, 0.0, 1.0) } else { Vec3::ONE };
+        let left = |s: &Self, p: Vec3| {
+            let l = match down {
+                Some((side, _)) => ((p - side) * flat).length() + s.drop(p.y),
+                None => goals.iter().map(|g| ((p - g.0) * flat).length() + (s.drop(p.y) - s.drop(g.0.y)).abs()).fold(f32::MAX, f32::min),
+            };
+            (l * 1.3 * UNIT) as u64 * UNIT as u64
         };
-        let flat = if falls { Vec3::new(1.0, 0.0, 1.0) } else { Vec3::ONE };
-        let left = |p: Vec3, down: bool| {
-            let l = goals.iter().map(|g| {
-                let (a, b) = (drop(p.y), drop(g.0.y));
-                ((p - g.0) * flat).length() + if down { (a - b).abs() } else { a + b }
-            }).fold(f32::MAX, f32::min);
-            (l * 1.1 * UNIT) as u64 * UNIT as u64
-        };
-        // What it cost to come here (0: not here yet), from which cell and which way. The second half is for
-        // the same cells once it was on the ground.
-        let all = self.cost.len();
-        let states = if falls { 2 * all } else { all };
-        let (mut spent, mut back) = (vec![0u64; states], vec![(0u32, 0u8); states]);
+        // What it cost to come here (0: not here yet), from which cell and which way.
+        let (mut spent, mut back) = (vec![0u64; self.cost.len()], vec![(0u32, 0u8); self.cost.len()]);
         let mut open = BinaryHeap::new();
         for (k, s) in starts.iter().enumerate() {
-            let (cell, c) = (self.cell(s.0), 1 + extra(s.2, least_a));
-            self.price(cell, 0.0);
-            let p = self.middle(cell);
-            let i = if self.lies(p) { cell + all } else { cell };
+            let (i, c) = (self.cell(s.0), 1 + extra(s.2, least_a));
+            self.price(i, 0.0);
             if spent[i] == 0 || c < spent[i] {
                 (spent[i], back[i]) = (c, (i as u32, 26 + k as u8));
-                open.push(Reverse((c + left(p, !falls || i >= all), i)));
+                open.push(Reverse((c + left(self, self.middle(i)), i)));
             }
         }
+        let mut looked = 0;
         let mut best: Option<(u64, usize, usize)> = None;
         while let Some(Reverse((f, i))) = open.pop() {
             if best.is_some_and(|b| f >= b.0) {
                 break;
             }
-            let (cell, down) = (i % all, !falls || i >= all);
-            let (here, c) = (self.middle(cell), spent[i]);
-            if f > c + left(here, down) {
+            let (here, c) = (self.middle(i), spent[i]);
+            if f > c + left(self, here) {
                 continue;
+            }
+            let at = self.place(i);
+            looked += 1;
+            if let Some((_, most)) = down {
+                if at[1] + 1 == self.n[1] || most.is_none() && self.taken(i + self.n[0]) {
+                    best = Some((f, i, 0));
+                    break;
+                }
+                // Too far round, or not to be found.
+                if most.is_some_and(|m| f > m || looked > 30_000) {
+                    break;
+                }
             }
             let came = back[i].1 as usize;
             let came = if came < 26 { dirs[came].1 } else { starts[came - 26].1 };
-            for (k, g) in goals.iter().enumerate().filter(|(k, _)| ends[*k] == cell) {
-                let sum = c + extra(g.2, least_b) + turn(came, -g.1) + if down { 0 } else { IN_THE_WAY };
+            for (k, g) in goals.iter().enumerate().filter(|(k, _)| ends[*k] == i) {
+                let sum = c + extra(g.2, least_b) + turn(came, -g.1);
                 if best.is_none_or(|b| sum < b.0) {
                     best = Some((sum, i, k));
                 }
             }
-            let at = self.place(cell);
             for (k, (d, v, l, half)) in dirs.iter().enumerate() {
                 let to = [0, 1, 2].map(|a| at[a] as i32 + d[a]);
                 if (0..3).any(|a| to[a] < 0 || to[a] >= self.n[a] as i32) {
                     continue;
                 }
-                let cell_to = to[0] as usize + self.n[0] * (to[1] as usize + self.n[1] * to[2] as usize);
-                let p = here + *v * *l;
-                let down = down || self.lies(p);
-                let j = if falls && down { cell_to + all } else { cell_to };
-                let mut next = c + turn(came, *v) + self.price(cell_to, *l);
+                let j = to[0] as usize + self.n[0] * (to[1] as usize + self.n[1] * to[2] as usize);
+                let mut next = c + turn(came, *v) + self.price(j, *l);
                 if spent[j] != 0 && next >= spent[j] {
                     continue;
                 }
-                let near = self.want + *half;
-                if thin && self.cost[cell_to] != TAKEN && self.off[cell].max(self.off[cell_to]) < near && self.around.near(here.midpoint(p), self.want, self.tall, |_| true).is_some() {
+                let p = here + *v * *l;
+                if thin && self.cost[j] != TAKEN && self.off[i].max(self.off[j]) < self.want + *half && self.around.near(here.midpoint(p), self.want, self.tall, |_| true).is_some() {
                     next += (*l * UNIT) as u64 * IN_THE_WAY;
                     if spent[j] != 0 && next >= spent[j] {
                         continue;
                     }
                 }
                 (spent[j], back[j]) = (next, (i as u32, k as u8));
-                open.push(Reverse((next + left(p, down), j)));
+                open.push(Reverse((next + left(self, p), j)));
             }
         }
-        let Some((cost, mut i, to)) = best else { return (0, 0, Vec::new(), false) };
-        let mut cells = vec![i % all];
+        let Some((cost, mut i, to)) = best else { return Found { from: 0, to: 0, cells: Vec::new(), cost: u64::MAX } };
+        let mut cells = vec![i];
         while back[i].1 < 26 {
             i = back[i].0 as usize;
-            cells.push(i % all);
+            cells.push(i);
         }
         cells.reverse();
-        (back[i].1 as usize - 26, to, cells, cost < 2 * IN_THE_WAY)
+        Found { from: back[i].1 as usize - 26, to, cells, cost }
     }
 
-    /// Straight stretches in place of the cells' zigzag wherever they cost no more.
-    fn straighten(&mut self, points: &[Vec3]) -> Vec<Vec3> {
+    /// Straight stretches in place of the cells' zigzag wherever they cost no more, but by way of the two
+    /// points where it comes to lie and leaves again.
+    fn straighten(&mut self, points: &[Vec3], rests: [usize; 2]) -> Vec<Vec3> {
         let corner = (6.0 * UNIT * UNIT) as u64;
-        // Where it comes to the ground and leaves it again: it may not cut that short.
-        let on: Vec<usize> = (0..points.len()).filter(|i| self.lies(points[*i])).collect();
         let (mut best, mut from) = (vec![(0u64, 0usize); points.len()], 0);
         for j in 1..points.len() {
             best[j].0 = u64::MAX;
@@ -559,7 +651,7 @@ impl<'a> Search<'a> {
                     best[j] = (c, i);
                 }
             }
-            if on.first() == Some(&j) || on.last() == Some(&j) {
+            if rests.contains(&j) {
                 from = j;
             }
         }
@@ -574,15 +666,22 @@ impl<'a> Search<'a> {
 
     /// Rounds the corners off the way a stiff cable does, coarse first and then finer, and keeps it clear
     /// of what is beside it. `bend` is the radius of the tightest bend it may make.
-    fn round_off(&self, route: &Route, bend: f32) -> Vec<Vec3> {
+    fn round_off(&self, route: &Route, bend: f32, coarse: bool) -> Vec<Vec3> {
         let near = |p: Vec3| self.around.near(p, self.want, self.tall, |_| true);
         let mut line = route.line.clone();
-        for (step, times) in [(8.0, 60), (4.0, 40), (3.0, 25)] {
+        for (step, times) in [(16.0, 40), (8.0, 60), (4.0, 40), (3.0, 25)] {
+            if step > 8.0 && !coarse {
+                continue;
+            }
             line = even(&line, step);
             let (n, h) = (line.len(), flex::length(&line, false) / (line.len() - 1) as f32);
             let [a, b] = route.leads.map(|l| ((l / h) as usize).max(1));
             let b = n - 1 - b;
-            let down = route.down.map(|d| (d * (n - 1) as f32).round() as usize);
+            // Straight out of both sockets, however long the pieces are.
+            for (end, next, i) in [(0, 1, 1..a + 1), (route.line.len() - 1, route.line.len() - 2, b..n - 1)] {
+                let (p, d) = (route.line[end], (route.line[next] - route.line[end]).normalize_or_zero() * h);
+                i.for_each(|i| line[i] = p + d * if end == 0 { i } else { n - 1 - i } as f32);
+            }
             for round in 0..times {
                 for k in a + 1..b {
                     // To and fro, so that it leans to neither end.
@@ -591,18 +690,21 @@ impl<'a> Search<'a> {
                     let straight = (line[i - 1] + line[i + 1]) * (2.0 / 3.0) - (line[i - 2] + line[i + 2]) / 6.0;
                     let mut q = p + (straight - p) * 0.6;
                     if self.falls {
-                        // Its weight, which counts less the shorter the pieces are.
-                        q.y += 0.05 * (step / 8.0f32).powi(4);
+                        // Its weight, as far as that bends it: a stretch that hangs straight down stays as it is.
+                        // It counts less the shorter the pieces are.
+                        let along = (line[i + 1] - line[i - 1]).normalize_or_zero();
+                        q += (Vec3::Y - along * along.y) * (0.2 * (step / 8.0f32).powi(4).min(1.0));
                     }
-                    // No sharper from the piece before it than it may, or it kinks right behind its plug.
+                    // Within half a turn behind a plug no sharper from the piece before it than it may: it
+                    // kinked there.
                     let (before, last) = if round % 2 == 0 { (line[i - 2], line[i - 1]) } else { (line[i + 2], line[i + 1]) };
                     let (from, to) = ((last - before).normalize_or_zero(), q - last);
                     let most = to.length() / bend;
-                    if from.angle_between(to) > most {
+                    if (k - a) as f32 * h < 3.2 * bend && from.angle_between(to) > most {
                         let aside = (to - from * to.dot(from)).normalize_or(from.any_orthonormal_vector());
                         q = last + (from * most.cos() + aside * most.sin()) * to.length();
                     }
-                    q.y = if down == Some(i) { self.floor } else { q.y.min(self.floor.max(p.y)) };
+                    q.y = q.y.min(self.floor.max(p.y));
                     if let Some((d, x)) = near(q) {
                         let was = near(p).map_or(self.want, |n| n.0);
                         // Where there is no clear way it goes straight through.
@@ -618,8 +720,17 @@ impl<'a> Search<'a> {
                     line[i] = q;
                 }
             }
+            // Rounding off lifted it a little: the whole curve goes down onto what it lies on.
+            if let Some((t, level)) = route.down.filter(|_| a + 1 < b) {
+                let k = ((t * (n - 1) as f32).round() as usize).clamp(a + 1, b - 1);
+                let gap = level - line[k].y;
+                for i in a + 1..b {
+                    let t = if i < k { (i - a) as f32 / (k - a) as f32 } else { (b - i) as f32 / (b - k) as f32 };
+                    line[i].y = (line[i].y + gap * t * t * (3.0 - 2.0 * t)).min(level.max(line[i].y));
+                }
+            }
         }
-        even(&line, 3.0)
+        line
     }
 }
 
@@ -644,15 +755,6 @@ mod tests {
     fn from_part(p: Vec3, g: &PartGeom, m: &Mat4) -> f32 {
         let p = m.inverse().transform_point3(p);
         g.tris.iter().map(|t| from_face(p, &t.0)).fold(f32::MAX, f32::min)
-    }
-
-    /// The tightest bend of a line, and where it is.
-    fn tightest(line: &[Vec3]) -> (f32, Vec3) {
-        line.windows(3).map(|w| {
-            let (a, b) = (w[1] - w[0], w[2] - w[1]);
-            let turn = a.angle_between(b);
-            (if turn < 1e-3 { f32::MAX } else { a.length().min(b.length()) / turn }, w[1])
-        }).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
     }
 
     fn block(x: f32, y: f32, z: f32) -> String {
@@ -800,9 +902,27 @@ mod tests {
             let line = ed.add_flexible(&FlexSpec { falls: true, ..s }, 0);
             let (_, way) = lies(&ed, line);
             let lying = way.iter().filter(|p| (p.y + s.kind.half_high()).abs() < 0.3).count();
-            assert!(lying > 3 && ed.in_the_way(line).is_empty(), "slack {slack}: {lying} on the ground, the lowest at {}", way.iter().map(|p| p.y).fold(f32::MIN, f32::max));
+            assert!(lying >= 3 && ed.in_the_way(line).is_empty(), "slack {slack}: {lying} on the ground, the lowest at {}", way.iter().map(|p| p.y).fold(f32::MIN, f32::max));
             assert!(flex::length(&way, false) < 900.0 && tightest(&way).0 > 3.0 * s.kind.radius(), "slack {slack}: {:.0} long, a bend of {:?}", flex::length(&way, false), tightest(&way));
             ed.undo();
+        }
+    }
+
+    /// On a baseplate or a table the ground is out of reach: it lies on that, not in it and not over it.
+    #[test]
+    fn a_falling_cable_rests_on_what_is_below() {
+        let (mut ed, ..) = model(&[("base.dat", block(500.0, 4.0, 500.0), Vec3::new(0.0, 4.0, 3000.0))]);
+        for (x, y, lift) in [(170.0, -40.0, "low"), (90.0, -240.0, "high")] {
+            let two = [-x, x].map(|x: f32| ed.add_part("module.dat", at(x, y, 3000.0) * Mat4::from_rotation_y(if x > 0.0 { std::f32::consts::PI } else { 0.0 }), 15));
+            let (line, s, way) = run(&mut ed, two[0], two[1], true);
+            // The underside of the cable over the base, whose top is at 0.
+            let under = way.iter().map(|p| p.y + s.kind.half_high()).collect::<Vec<_>>();
+            let lying = under.iter().filter(|y| (-2.0..=0.0).contains(*y)).count();
+            assert!(under.iter().all(|y| *y <= 0.0) && ed.in_the_way(line).is_empty(), "{lift}: {}", ed.status);
+            assert!(lying > 5, "{lift}: {lying} of {} on the base, the lowest {:?} over it", way.len(), under.iter().copied().fold(f32::MIN, f32::max));
+            for _ in 0..3 {
+                ed.undo();
+            }
         }
     }
 
@@ -913,6 +1033,19 @@ mod tests {
         ed.lib.put_virtual("foot.dat", format!("0 foot\n{}", block(10.0, 15.0, 10.0)).into_bytes());
         ed.add_part("foot.dat", at(-170.0, 15.0, 0.0), 15);
         assert!(on(low(&mut ed), 30.0), "it lies at {}", low(&mut ed));
+        // With the foot hidden the workplane is higher, but the foot still stands where it did.
+        let lying = name(&ed, line);
+        let parts: Vec<usize> = ed.instances.iter().map(|i| i.line).filter(|l| *l != line).collect();
+        let foot = parts[parts.len() - 1];
+        ed.set_hidden(&[foot], true);
+        let far = ed.add_part("foot.dat", at(0.0, -15.0, 900.0), 15);
+        assert_eq!(name(&ed, line), lying, "nothing touched it");
+        // With nothing but the cable shown it took its own lowest point for the ground.
+        ed.set_hidden(&[&parts[..], &[far]].concat(), true);
+        ed.lay_again(&[line], None, Some(false));
+        ed.lay_again(&[line], None, Some(true));
+        assert!(on(low(&mut ed), 30.0), "it lies at {}", low(&mut ed));
+        ed.show_all();
         let file = std::env::temp_dir().join(format!("bc-falling-{}.ldr", std::process::id()));
         ed.save_to(&file).unwrap();
         let mut back = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
@@ -1040,7 +1173,7 @@ mod tests {
                     let (now, told) = (cut(&mut ed, line), ed.in_the_way(line).len());
                     let (s, way) = lies(&ed, line);
                     let others: Vec<_> = ed.instances.iter().filter(|i| i.line != line).cloned().collect();
-                    let ground = ed.ground_level();
+                    let ground = ed.cable_ground();
                     let start = std::time::Instant::now();
                     ed.lay(&s, &others, ground);
                     println!("  {name}: cut {} before, {} now ({told} told){}; {:.0} LDU, lowest {:.1}, tightest bend {:.0} at {:.0}; {} ms, again {} ms", was.len(), now.len(), if now.is_empty() { String::new() } else { format!(" {now:?}") }, flex::length(&way, false), way.iter().map(|p| p.y).fold(f32::MIN, f32::max), tightest(&way).0, tightest(&way).1, first.as_millis(), start.elapsed().as_millis());

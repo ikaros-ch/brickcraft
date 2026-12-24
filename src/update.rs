@@ -7,6 +7,7 @@
 //! A running Windows program can't be overwritten but can be renamed: the old one becomes
 //! `brickcraft-old.exe` beside it (removed at the next start) and the new one takes its name.
 
+use crate::bundle::Newest;
 use eframe::egui;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -237,6 +238,8 @@ pub fn restart_if_asked() {
 pub enum Msg {
     Checked(Result<Release, String>, bool),
     Installed(Result<String, String>),
+    /// The newest release of each installed bundle, and whether this was the check at start.
+    Bundles(Vec<(String, Result<Newest, String>)>, bool),
 }
 
 /// Help > Check for Updates: what was found, and the work going on in the background.
@@ -249,7 +252,10 @@ pub struct UpdateUi {
     pub msg: String,
     pub found: Option<Release>,
     pub installed: Option<String>,
-    rx: Option<std::sync::mpsc::Receiver<Msg>>,
+    /// The bundles' newest releases; None while GitHub is being asked.
+    bundles: Option<Vec<(String, Result<Newest, String>)>>,
+    /// One channel for all the threads, so that no answer gets lost when another one starts.
+    chan: Option<(std::sync::mpsc::Sender<Msg>, std::sync::mpsc::Receiver<Msg>)>,
 }
 
 fn setting(key: &str, default: bool) -> bool {
@@ -282,10 +288,21 @@ impl crate::App {
     }
 
     fn spawn_update(&mut self, ctx: &egui::Context, install_this: Option<Release>, auto: bool) {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = self.upd.chan.get_or_insert_with(std::sync::mpsc::channel).0.clone();
         let ctx = ctx.clone();
         let auto_install = auto && setting("update_auto", false) && installed_exe().is_ok();
         self.upd.busy = Some(if install_this.is_some() { "install" } else { "check" });
+        if install_this.is_none() {
+            self.upd.bundles = None;
+            if !self.bundles.busy {
+                self.bundles.msg.clear();
+            }
+            let (tx, ctx) = (tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Bundles(crate::bundle::newest_of_installed(), auto));
+                ctx.request_repaint();
+            });
+        }
         std::thread::spawn(move || {
             match install_this {
                 Some(r) => drop(tx.send(Msg::Installed(install(&r)))),
@@ -300,7 +317,6 @@ impl crate::App {
             }
             ctx.request_repaint();
         });
-        self.upd.rx = Some(rx);
     }
 
     pub fn update_window(&mut self, ctx: &egui::Context) {
@@ -312,7 +328,7 @@ impl crate::App {
             }
             self.spawn_update(ctx, None, auto);
         }
-        let msgs: Vec<Msg> = self.upd.rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        let msgs: Vec<Msg> = self.upd.chan.as_ref().map(|c| c.1.try_iter().collect()).unwrap_or_default();
         for m in msgs {
             match m {
                 Msg::Checked(Ok(r), auto) => {
@@ -344,6 +360,20 @@ impl crate::App {
                     self.upd.busy = None;
                     self.upd.msg = format!("The update didn't install: {e}");
                 }
+                Msg::Bundles(found, auto) => {
+                    let first = crate::bundle::installed().iter().find_map(|b| {
+                        let n = found.iter().find(|f| f.0 == b.info.id)?.1.as_ref().ok()?;
+                        newer(&n.version, &b.info.version).then(|| format!("{} {}", b.info.name, n.version))
+                    });
+                    if let Some(what) = first.filter(|_| auto) {
+                        // A newer BrickCraft keeps the status line.
+                        if self.upd.found.is_none() {
+                            self.status = format!("{what} is available: Help > Check for Updates");
+                        }
+                        self.upd.open = true;
+                    }
+                    self.upd.bundles = Some(found);
+                }
             }
         }
         if !self.upd.open {
@@ -351,6 +381,7 @@ impl crate::App {
         }
         let mut open = true;
         let mut action: Option<&str> = None;
+        let mut fetch: Vec<String> = Vec::new();
         egui::Window::new("Check for Updates").open(&mut open).collapsible(false).resizable(true).default_width(380.0).show(ctx, |ui| {
             ui.label(format!("You have BrickCraft {}.", current()));
             if let Some(what) = self.upd.busy {
@@ -382,10 +413,50 @@ impl crate::App {
             if ui.add_enabled(self.upd.busy.is_none(), egui::Button::new(crate::i18n::t("Check again"))).clicked() {
                 action = Some("check");
             }
+            let have = crate::bundle::installed();
+            if !have.is_empty() {
+                use crate::i18n::t;
+                ui.separator();
+                ui.heading(t("Bundles"));
+                let free = !self.bundles.busy;
+                let mut all = Vec::new();
+                for b in &have {
+                    ui.horizontal(|ui| {
+                        ui.strong(&b.info.name);
+                        ui.label(&b.info.version);
+                        match self.upd.bundles.as_ref().map(|l| l.iter().find(|f| f.0 == b.info.id)) {
+                            None => drop(ui.spinner()),
+                            Some(Some((_, Ok(n)))) if newer(&n.version, &b.info.version) => {
+                                ui.label(format!("→ {}", n.version));
+                                if ui.add_enabled(free, egui::Button::new(t("Update"))).on_hover_text(&n.url).clicked() {
+                                    fetch = vec![n.url.clone()];
+                                }
+                                all.push(n.url.clone());
+                            }
+                            Some(Some((_, Ok(_)))) => drop(ui.label(t("newest version"))),
+                            Some(Some((_, Err(e)))) => drop(ui.label(t("couldn't look on GitHub")).on_hover_text(e)),
+                            // It doesn't say where it comes from.
+                            Some(None) => {}
+                        }
+                    });
+                }
+                if all.len() > 1 && ui.add_enabled(free, egui::Button::new(t("Update all"))).clicked() {
+                    fetch = all;
+                }
+                if self.bundles.busy {
+                    ui.horizontal(|ui| (ui.spinner(), ui.label(&self.bundles.msg)));
+                } else if !self.bundles.msg.is_empty() {
+                    ui.label(&self.bundles.msg);
+                }
+            }
             ui.separator();
             ui.small("Checking at start and installing by itself: Settings (the gear at the top) > Updates.");
         });
         self.upd.open = open;
+        if !fetch.is_empty() {
+            // One after the other; one that fails doesn't stop the rest.
+            self.bundle_work(ctx, move |say| Ok(fetch.iter().map(|u| crate::bundle::fetch(u, say).unwrap_or_else(|e| e)).collect::<Vec<_>>().join(" ")));
+        }
         match action {
             Some("install") => {
                 let r = self.upd.found.clone();

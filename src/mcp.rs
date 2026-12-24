@@ -126,7 +126,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("tutorial", "Help > Start Tutorial (the snail build). action: start (puts the open model aside, stage 1), next, prev, goto (with stage 1-19; builds that stage's scene), status, finish (brings the model back). Returns the stage, its title and text, and whether its mission check passes now. search = the palette search text, for the search mission (stage 11).", json!({ "action": { "type": "string", "enum": ["start", "next", "prev", "goto", "status", "finish"] }, "stage": { "type": "integer" }, "search": { "type": "string" } }), &["action"]),
         tool("recent_parts", "The recently used parts (newest first).", json!({}), &[]),
         tool("palette_folders", "The palette folders and the parts in each.", json!({}), &[]),
-        tool("check_for_updates", "Help > Check for Updates: the newest BrickCraft release on GitHub , whether it is newer than this one, and its notes.", json!({}), &[]),
+        tool("check_for_updates", "Help > Check for Updates: the newest BrickCraft release on GitHub , whether it is newer than this one, and its notes. Also, for each installed bundle, its newest release on GitHub.", json!({}), &[]),
         tool("install_update", "Download the newest release's brickcraft.exe and put it in place of this program (the running one is renamed aside). It is used from the next start. Refused for development builds and when nothing newer exists.", json!({}), &[]),
         tool("color_check", "Color Validator: parts of the current submodel in a colour LEGO doesn't make them in (from the Studio install's element list), grouped by part and colour, each with its part indices and up to 6 colours it is made in (nearest first); repaint with set_color. Also how many parts couldn't be checked.", json!({}), &[]),
         tool("part_colors", "The LDraw colours a part is made in (Studio's element list).", json!({ "part": { "type": "string" } }), &["part"]),
@@ -857,7 +857,15 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
         "recent_parts" => ok(json!({ "parts": ed.recent_parts })),
         "check_for_updates" => {
             let r = crate::update::latest()?;
-            ok(json!({ "current": crate::update::current(), "latest": r.version, "newer": r.is_newer(), "notes": r.notes, "via": r.via, "can_install": crate::update::installed_exe().map(|p| p.display().to_string()).unwrap_or_else(|e| e) }))
+            let found = crate::bundle::newest_of_installed();
+            let bundles: Vec<Value> = crate::bundle::installed()
+                .iter()
+                .map(|b| {
+                    let n = found.iter().find(|f| f.0 == b.info.id).and_then(|f| f.1.as_ref().ok());
+                    json!({ "id": b.info.id, "name": b.info.name, "installed": b.info.version, "newest": n.map(|n| &n.version), "newer": n.is_some_and(|n| crate::update::newer(&n.version, &b.info.version)), "url": n.map(|n| &n.url) })
+                })
+                .collect();
+            ok(json!({ "current": crate::update::current(), "latest": r.version, "newer": r.is_newer(), "notes": r.notes, "via": r.via, "can_install": crate::update::installed_exe().map(|p| p.display().to_string()).unwrap_or_else(|e| e), "bundles": bundles }))
         }
         "install_update" => {
             let r = crate::update::latest()?;

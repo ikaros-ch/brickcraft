@@ -85,14 +85,14 @@ fn saved_and_opened_elsewhere(ext: &str) {
     assert!(std::fs::read(&again).unwrap() == std::fs::read(&file).unwrap(), "an unedited save changed the file");
 
     // Without the bundle the cable was still there. With it, the cable follows the module it is
-    // plugged into, also in the model that was open already; the hose stays as it was.
+    // plugged into, also in the model that was open already, and so does the hose.
     install_bundle(&mut c);
     let flex = |v: &[Value], what: &str| v.iter().find(|p| p["description"].as_str().unwrap().starts_with(what)).unwrap()["part"].as_str().unwrap().to_string();
     c.call("select", json!({ "indices": [index(&back[1])] }));
     c.call("move_selection", json!({ "dx": 100, "dy": 0, "dz": 60, "units": "ldu" }));
     let moved = parts(&mut c);
     assert_ne!(flex(&moved, "Flexible RJ11"), flex(&back, "Flexible RJ11"));
-    assert_eq!(flex(&moved, "Flexible Hose"), flex(&back, "Flexible Hose"));
+    assert_ne!(flex(&moved, "Flexible Hose"), flex(&back, "Flexible Hose"));
 
     // Only the bend in use is written, and an .io made from this file has every part too.
     let io = away.join("cables.io");

@@ -2785,7 +2785,7 @@ mod extras_tests {
         }
         // Every socket listed opens away from its part's middle; one lying on its side turns its plug.
         let all: Vec<Conn> = part_extras().values().flat_map(|x| &x.conns).filter_map(|c| bc_conn_line(c, &Mat4::IDENTITY)).filter(|c| c.kind.wire_end() == Some("Rj11")).collect();
-        assert_eq!(all.len(), 7 + 8 + 24 + 4 + 12 + 4);
+        assert_eq!(all.len(), 7 + 8 + 24 + 4 + 12 + 4 + 8);
         assert!(all.iter().all(|c| c.pos.dot(c.axis) > 30.0));
         let up = |x: f32, turn: f32| crate::flex::plug_up(&Mat4::IDENTITY, &Conn { axis: Vec3::X * x, lo: turn, ..all[0] });
         assert!(up(1.0, 0.0).distance(-Vec3::Y) < 1e-5 && up(-1.0, 1.0).distance(Vec3::Z) < 1e-5 && up(1.0, 3.0).distance(Vec3::Z) < 1e-5);

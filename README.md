@@ -56,6 +56,22 @@ or only the library: `brickcraft --download-library <folder>`.
   worms, racks, wheels, cranks, rods and claws. Every motor has its own switch, speed and direction, and can turn round
   and round or to and fro. No motor? Click a gear, a wheel or an axle to turn it by hand. A motor whose parts are locked
   says so. The model itself doesn't change.
+- **Studs go into pin holes:** a beam, a Technic brick or a sensor sits with its pin holes on studs, as with real bricks.
+  Drag it there, or click a stud and a hole with *Connect*. A hole or a stud that is taken stays taken.
+- **Screws, washers and nuts:** a screw goes through a screw hole or a pin hole up to its head; a washer or a nut slides
+  onto it, up to the head or to what is there already. Select a sensor with its screw and washer to put them on a beam
+  in one piece. The Octopus modules of the Robotic bricks bundle (1.5.0 or newer) are made for it.
+- **Cables find a clear way:** a cable, hose or string (Build > Make > Flexible) goes round the parts between its two
+  ends. If there is no clear way, the status line names what it goes through. Put a part in its way and it moves aside.
+  Tick *Falls to the ground* and it hangs down and lies on the ground, still connected. *Lay again* does this for the
+  cables a model already has: the selected ones, or all of them.
+- **Render with cables on the ground:** *Cables fall to the ground* in the Render window does it for the picture only.
+- **The workplane fits the build:** the grid grows and shrinks with the model. *Right-click > Drop to Workplane* lets the
+  selected parts fall onto it, as one piece.
+- **Esc** ends the current tool and goes back to *Select*. The next Esc drops the selection.
+- **Bundles stay up to date:** *Help > Check for Updates* finds newer versions of your bundles too and installs them, one
+  by one or all together. When you open a `.brick` file and GitHub has a newer version of it, you get the newer one.
+- **The WeDo 2.0 hub and ball-joint brick** show without Stud.io too.
 
 ## What's new in 5.4.2
 

@@ -431,7 +431,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("In-app server", "Διακομιστής εντός εφαρμογής"),
     ("Install", "Εγκατάσταση"),
     ("Install folder", "Φάκελος εγκατάστασης"),
-    ("It only goes online to check for updates (Updates, above) and when you ask it to download the LDraw parts library.", "Συνδέεται στο διαδίκτυο μόνο για να ελέγξει για ενημερώσεις (Ενημερώσεις, παραπάνω) και όταν του ζητήσετε να κατεβάσει τη βιβλιοθήκη κομματιών LDraw."),
+    ("It only goes online to check for updates (Updates, above, and for a bundle when you open its .brick file) and when you ask it to download the LDraw parts library.", "Συνδέεται στο διαδίκτυο μόνο για να ελέγξει για ενημερώσεις (Ενημερώσεις, παραπάνω, και για ένα πακέτο όταν ανοίγετε το αρχείο .brick του) και όταν του ζητήσετε να κατεβάσει τη βιβλιοθήκη κομματιών LDraw."),
     ("Joint", "Σημείο σύνδεσης"),
     ("LDD (.lxf)…", "LDD (.lxf)…"),
     ("LDraw (.ldr, .mpd)…", "LDraw (.ldr, .mpd)…"),

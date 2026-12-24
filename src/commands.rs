@@ -990,7 +990,7 @@ impl App {
                 }
                 _ => {
                     ui.label(crate::i18n::t("BrickCraft collects nothing and sends nothing anywhere: no analytics, no accounts."));
-                    ui.label(crate::i18n::t("It only goes online to check for updates (Updates, above) and when you ask it to download the LDraw parts library."));
+                    ui.label(crate::i18n::t("It only goes online to check for updates (Updates, above, and for a bundle when you open its .brick file) and when you ask it to download the LDraw parts library."));
                 }
             }
         });

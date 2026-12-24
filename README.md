@@ -61,6 +61,8 @@ or only the library: `brickcraft --download-library <folder>`.
 - **Screws, washers and nuts:** a screw goes through a screw hole or a pin hole up to its head; a washer or a nut slides
   onto it, up to the head or to what is there already. Select a sensor with its screw and washer to put them on a beam
   in one piece. The Octopus modules of the Robotic bricks bundle (1.5.0 or newer) are made for it.
+- **For Stud.io:** the clips, bars, screws and screw holes of custom parts keep their connections in a model saved as
+  `.io`. Before, Stud.io couldn't read them there.
 - **Cables find a clear way:** a cable, hose or string (Build > Make > Flexible) goes round the parts between its two
   ends. If there is no clear way, the status line names what it goes through. Put a part in its way and it moves aside.
   Tick *Falls to the ground* and it hangs down and lies on the ground, still connected. *Lay again* does this for the

@@ -4,6 +4,13 @@ const strip = new Image();
 strip.onload = strip.onerror = () => wordmark.classList.add('go');
 strip.src = 'img/wordmark-steps.webp';
 
+// The words this script writes, in the page's language.
+const say = document.documentElement.lang === 'el'
+  ? { play: 'Αναπαραγωγή', pause: 'Παύση', added: 'Κομμάτια που προστέθηκαν', copy: 'Αντιγραφή εντολής', copied: 'Αντιγράφηκε', manual: 'Πατήστε Ctrl+C για αντιγραφή',
+      count: (step, last, now, all) => `Βήμα ${step} από ${last}: προστέθηκαν ${now} κομμάτια, ${all} συνολικά` }
+  : { play: 'Play', pause: 'Pause', added: 'Parts added', copy: 'Copy command', copied: 'Copied', manual: 'Press Ctrl+C to copy',
+      count: (step, last, now, all) => `Step ${step} of ${last}: ${now} parts added, ${all} in all` };
+
 // The step player: one render and one parts box per building step.
 const added = [11, 14, 16, 17, 5, 14, 17, 17, 18, 24, 23, 16, 18, 13, 18, 15, 16, 16, 17, 12, 14, 14, 15, 13, 15, 11, 9, 12];
 const kinds = [3,5,3,3,4,4,2,5,4,10,9,9,12,5,5,4,3,5,4,4,3,5,5,4,5,4,3,4];
@@ -57,16 +64,16 @@ function show(step) {
     tile.style.backgroundPosition = `-${Math.round(12 + (i % 10) * 100.35)}px -${12 + Math.floor(i / 10) * 130}px`;
     return tile;
   }));
-  box.setAttribute('aria-label', `Parts added: ${words[step - 1]}`);
+  box.setAttribute('aria-label', `${say.added}: ${words[step - 1]}`);
   byId('step-no').textContent = step;
   const sofar = added.slice(0, step).reduce((a, b) => a + b, 0);
-  byId('count').textContent = `Step ${step} of ${last}: ${added[step - 1]} parts added, ${sofar} in all`;
+  byId('count').textContent = say.count(step, last, added[step - 1], sofar);
 }
 
 function stop() {
   clearInterval(timer);
   timer = 0;
-  play.textContent = 'Play';
+  play.textContent = say.play;
   byId('count').setAttribute('aria-live', 'polite');
 }
 
@@ -76,7 +83,7 @@ play.addEventListener('click', () => {
   let step = Number(slider.value);
   if (step >= last) step = 1;
   show(step);
-  play.textContent = 'Pause';
+  play.textContent = say.pause;
   byId('count').setAttribute('aria-live', 'off');
   timer = setInterval(() => {
     const next = Number(slider.value) + 1;
@@ -113,10 +120,10 @@ byId('copy').addEventListener('click', async (e) => {
   const button = e.currentTarget;
   try {
     await navigator.clipboard.writeText(byId('mcp').textContent);
-    button.textContent = 'Copied';
+    button.textContent = say.copied;
   } catch {
-    button.textContent = 'Press Ctrl+C to copy';
+    button.textContent = say.manual;
     getSelection().selectAllChildren(byId('mcp'));
   }
-  setTimeout(() => (button.textContent = 'Copy command'), 2500);
+  setTimeout(() => (button.textContent = say.copy), 2500);
 });

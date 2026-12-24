@@ -53,8 +53,8 @@ p { margin: 0 0 18px; max-width: 34em; }
 .bar-in { display: flex; align-items: center; gap: 24px; min-height: 64px; }
 .brand { display: flex; align-items: center; gap: 8px; color: var(--white); font-weight: 700; font-stretch: 82%; font-size: 1.4rem; text-decoration: none; }
 .bar nav { display: flex; gap: 22px; margin-inline: auto; }
-.bar nav a, .repo { color: var(--text); font-size: 1rem; text-decoration: none; }
-.bar nav a:hover, .repo:hover { color: var(--white); text-decoration: underline; }
+.bar nav a, .repo, .lang { color: var(--text); font-size: 1rem; text-decoration: none; white-space: nowrap; }
+.bar nav a:hover, .repo:hover, .lang:hover { color: var(--white); text-decoration: underline; }
 
 /* The wordmark is a strip of nine renders, one per course of bricks, played once. */
 .hero { padding-top: clamp(24px, 5vw, 64px); }
@@ -137,15 +137,34 @@ section.download { background: var(--red); color: var(--white); padding: clamp(4
 .studs { position: absolute; left: 0; right: 0; bottom: calc(100% - 1px); height: 17px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='88' height='17'%3E%3Crect x='18' width='52' height='24' rx='6' fill='%23b40000'/%3E%3C/svg%3E") 50% 0 repeat-x; }
 .download a:not(.btn) { color: var(--white); }
 .note { margin: 24px 0 0; font-size: 1rem; }
+.sac { margin-top: 16px; font-size: 1rem; }
+.sac summary { cursor: pointer; font-weight: 600; }
+.sac ol { max-width: 34em; padding-left: 1.4em; }
+.sac li { margin-bottom: 8px; }
+.sac p { margin: 14px 0 0; }
 
 footer { padding-block: 40px 56px; font-size: .95rem; color: #9aa0a3; }
 footer p { max-width: 60em; }
 
+/* The catalogue of parts only Stud.io has: a filter bar over pale tiles, as the pictures are drawn. */
+.bar nav a[aria-current] { color: var(--white); text-decoration: underline; }
+.catalog { padding-top: clamp(32px, 5vw, 64px); }
+.catalog h1 { font-size: clamp(2.2rem, 4.4vw, 3.4rem); }
+.filters { display: flex; flex-wrap: wrap; gap: 16px; margin: 32px 0 16px; }
+.filters label { display: grid; gap: 4px; flex: 1 1 200px; min-width: 0; font-size: 1rem; }
+.filters input, .filters select { width: 100%; min-width: 0; font: inherit; font-size: 1rem; color: var(--white); background: #141414; border: 1px solid #555; border-radius: 4px; padding: 10px; }
+.grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 20px 14px; }
+.grid li { min-width: 0; font-size: .88rem; line-height: 1.35; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 260px; }
+.grid li[hidden] { display: none; }
+.grid img { width: 100%; aspect-ratio: 1; background: #eef1f6; border-radius: 6px; margin-bottom: 8px; }
+.grid b { display: block; color: var(--white); }
+
 @media (max-width: 900px) {
-  /* No room for the whole row; the Bundles tab stays. */
-  .bar nav a:not([href="#bundles"]) { display: none; }
-  .repo { margin-left: auto; }
-  .bar-in { gap: 16px; }
+  /* No room for one row: the tabs get their own, which scrolls sideways. */
+  html { scroll-padding-top: 116px; }
+  .bar-in { flex-wrap: wrap; gap: 0 16px; }
+  .brand { margin-right: auto; min-height: 60px; }
+  .bar nav { order: 1; flex-basis: 100%; margin: 0; gap: 20px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none; }
   .hero-text,.player, .split, .split-flip, .assistants-in { grid-template-columns: 1fr; }
   .hero-text { gap: 24px; }
   .split-flip .split-text { order: 0; }
@@ -161,7 +180,7 @@ footer p { max-width: 60em; }
 
 @media (max-width: 420px) {
   .repo { display: none; }
-  .bar-in { gap: 12px; }
+  .bar-in { column-gap: 12px; }
   .brand { font-size: 1.2rem; }
   .brand img { width: 28px; height: 28px; }
   .bar .btn-small { padding-inline: 10px; }

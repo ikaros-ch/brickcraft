@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrickCraft: σχεδίαση με τουβλάκια και οδηγίες κατασκευής</title>
+<meta name="description" content="Δωρεάν πρόγραμμα σχεδίασης με τουβλάκια, ανοιχτού κώδικα, για Windows. Φτιάξτε μοντέλα, κάντε τα οδηγίες βήμα βήμα, σχεδιάστε δικά σας κομμάτια και αποδώστε τα φωτορεαλιστικά.">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://ikaros-ch.github.io/brickcraft/el.html">
+<link rel="alternate" hreflang="en" href="https://ikaros-ch.github.io/brickcraft/">
+<link rel="alternate" hreflang="el" href="https://ikaros-ch.github.io/brickcraft/el.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="BrickCraft">
+<meta property="og:description" content="Δωρεάν πρόγραμμα σχεδίασης με τουβλάκια και οδηγιών κατασκευής, ανοιχτού κώδικα, για Windows.">
+<meta property="og:url" content="https://ikaros-ch.github.io/brickcraft/el.html">
+<meta property="og:image" content="https://ikaros-ch.github.io/brickcraft/img/social.png">
+<meta property="og:locale" content="el_GR">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="img/icon.png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<link rel="preload" as="image" href="img/wordmark-steps.webp">
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.className = 'js';</script>
+</head>
+<body>
+<a class="skip" href="#main">Μετάβαση στο περιεχόμενο</a>
+
+<header class="bar">
+  <div class="wrap bar-in">
+    <a class="brand" href="#main"><img src="img/icon.png" alt="" width="36" height="36">BrickCraft</a>
+    <nav aria-label="Κύρια πλοήγηση">
+      <a href="#steps">Βήματα</a>
+      <a href="#instructions">Οδηγίες</a>
+      <a href="#parts">Κομμάτια</a>
+      <a href="#bundles">Πακέτα</a>
+      <a href="#render">Απόδοση</a>
+      <a href="#assistants">AI</a>
+    </nav>
+    <a class="repo" href="https://github.com/ikaros-ch/brickcraft">GitHub</a>
+    <a class="lang" href="./" hreflang="en" lang="en">English</a>
+    <a class="btn btn-small" href="#download">Λήψη</a>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero wrap">
+  <div class="wordmark" role="img" aria-label="BrickCraft, γραμμένο με κόκκινα και μπλε τουβλάκια"></div>
+  <div class="hero-text">
+    <h1>Χτίστε μοντέλα με τουβλάκια και τις οδηγίες τους</h1>
+    <div>
+      <p>Το BrickCraft είναι ένα δωρεάν πρόγραμμα σχεδίασης με τουβλάκια, ανοιχτού κώδικα, για Windows. Ανοίξτε ένα μοντέλο από το BrickLink Studio ή το LDraw, ή ξεκινήστε ένα καινούργιο, και κάντε το βήματα κατασκευής και οδηγίες σε PDF.</p>
+      <div class="actions">
+        <a class="btn" href="https://github.com/ikaros-ch/brickcraft/releases/latest/download/BrickCraft-Setup.exe">Λήψη για Windows</a>
+        <a class="btn btn-line" href="https://github.com/ikaros-ch/brickcraft">Δείτε τον κώδικα</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<figure class="app wrap">
+  <img src="img/app.webp" width="1440" height="900" alt="Το παράθυρο του BrickCraft με ανοιχτό ένα μεσαιωνικό σπίτι: αριστερά η παλέτα κομματιών, στη μέση το μοντέλο, δεξιά τα χρώματα και η λίστα βημάτων">
+</figure>
+
+<section id="steps" class="player wrap" aria-labelledby="steps-title">
+  <div class="player-text">
+    <h2 id="steps-title">Δείτε το σπίτι να χτίζεται</h2>
+    <p>420 κομμάτια σε 28 βήματα, από τη βάση ως την καμινάδα. Πατήστε αναπαραγωγή ή σύρετε τον δείκτη.</p>
+    <div class="callout">
+      <span class="step-no" id="step-no" aria-hidden="true">28</span>
+      <div class="parts" id="parts-box" role="img" aria-label="Κομμάτια που προστίθενται σε αυτό το βήμα"></div>
+    </div>
+    <p class="count" id="count" aria-live="polite">Βήμα 28 από 28: προστέθηκαν 12 κομμάτια, 420 συνολικά</p>
+  </div>
+  <div class="player-view">
+    <img id="frame" src="img/house/28.webp" width="1055" height="937" alt="Ένα μεσαιωνικό σπίτι με ξύλινο σκελετό και κόκκινη στέγη σε περιτοιχισμένο κήπο, χτισμένο με τουβλάκια">
+    <div class="controls">
+      <button type="button" class="btn" id="play">Αναπαραγωγή</button>
+      <input type="range" id="slider" min="1" max="28" value="28" aria-label="Βήμα κατασκευής">
+    </div>
+  </div>
+</section>
+
+<section id="instructions" class="split wrap" aria-labelledby="instructions-title">
+  <div class="split-text">
+    <h2 id="instructions-title">Οδηγίες που μπορείτε να δώσετε σε κάποιον</h2>
+    <p>Κάθε βήμα έχει τη δική του εικόνα και κουτί κομματιών, και το φυλλάδιο αποκτά εξώφυλλο και λίστα κομματιών. Στήστε τις σελίδες με το χέρι: μετακινήστε και αλλάξτε μέγεθος στις εικόνες, προσθέστε βέλη, κείμενο και πλαίσια υπομοντέλων, και κάντε εξαγωγή σε PDF ή PNG.</p>
+    <p>Ανοίγουν και οι διατάξεις σελίδων που φτιάχτηκαν στο Studio, και αποθηκεύονται πάλι στο αρχείο <code>.io</code>.</p>
+  </div>
+  <div class="split-media pages">
+    <img src="img/page-parts.webp" width="1000" height="707" loading="lazy" alt="Μια εξαγόμενη σελίδα λίστας κομματιών, με κάθε κομμάτι, την ποσότητα, τον αριθμό και το χρώμα του">
+    <img src="img/page-step.webp" width="1000" height="707" loading="lazy" alt="Μια εξαγόμενη σελίδα για το βήμα 14: το κουτί κομματιών πάνω από την εικόνα του σπιτιού ως εκεί">
+  </div>
+</section>
+
+<section id="parts" class="split split-flip wrap" aria-labelledby="parts-title">
+  <div class="split-text">
+    <h2 id="parts-title">Σχεδιάστε το κομμάτι που σας λείπει</h2>
+    <p>Το Brick Creator φτιάχνει τουβλάκια, πλάκες, πλακίδια και κομμάτια Technic σε κάθε μέγεθος. Ανοίξτε πραγματικές τρύπες, προσθέστε κουμπάκια, κλιπ, λαβές και στάμπες, και βάλτε το κομμάτι σας αμέσως στο μοντέλο.</p>
+    <p>Για 3D εκτυπωτή, ένα κουμπί μετατρέπει ένα λεπτομερές σχήμα σε συμπαγές σώμα, με κάθε κουμπάκι και τρύπα ξαναχτισμένα.</p>
+  </div>
+  <div class="split-media">
+    <img class="screen" src="img/creator.webp" width="1440" height="900" loading="lazy" alt="Το Brick Creator με επιλεγμένο ένα τουβλάκι Technic και τις λαβές του, δίπλα σε μια πλάκα και έναν άξονα">
+  </div>
+</section>
+
+<section class="split wrap" aria-labelledby="cables-title">
+  <div class="split-text">
+    <h2 id="cables-title">Καλώδια που κουμπώνουν</h2>
+    <p>Κάντε κλικ σε δύο θύρες για να περάσετε ένα καλώδιο EV3, WeDo 2.0, SPIKE ή Power Functions, με το βύσμα και το χρώμα της LEGO. Μετακινήστε έναν κινητήρα και το καλώδιό του λυγίζει και τον ακολουθεί.</p>
+    <p>Για δικά σας καλώδια, σωλήνες και υποδοχές, με τα χρώματα και τα βύσματά σας, επιλέξτε My own στο Flexible.</p>
+    <p>Περισσότερα καλώδια υπάρχουν στα <a href="#bundles">επιπλέον πακέτα</a>.</p>
+  </div>
+  <div class="split-media">
+    <img src="img/cables.webp" width="1100" height="610" loading="lazy" alt="Ένα SPIKE hub με δύο κινητήρες συνδεδεμένους στις πλαϊνές θύρες με πλακέ λευκά καλώδια">
+  </div>
+</section>
+
+<section id="bundles" class="split split-flip wrap" aria-labelledby="bundles-title">
+  <div class="split-text">
+    <h2 id="bundles-title">Επιπλέον πακέτα</h2>
+    <p>Ένα πακέτο είναι ένα αρχείο <code>.brick</code> που προσθέτει κομμάτια, υποδοχές, καλώδια και παλέτες. Κατεβάστε το και κάντε διπλό κλικ, ή σύρετέ το στο παράθυρο του BrickCraft.</p>
+    <h3>Robotic bricks</h3>
+    <p>152 κομμάτια για ρομπότ με micro:bit: πλακέτες, κινητήρες, σερβοκινητήρες, αισθητήρες και μονάδες Octopus της ELECFREAKS, και το Adafruit CLUE. Έχει επτά είδη καλωδίων (RJ11, σερβοκινητήρα, κινητήρα, 3 ακίδων, 4 ακίδων και δύο προσαρμογείς RJ11) και φώτα στις πλακέτες και τις μονάδες.</p>
+    <p>Επτά παλέτες δείχνουν τα ηλεκτρονικά, τις μονάδες Octopus και το περιεχόμενο πέντε κιτ: Nezha 48 in 1, Nezha Inventor’s Kit V2, Nezha Pro Space Science, Wukong 32 in 1 και TPBot Science and Technology Pack. Χρειάζεται την τελευταία έκδοση του BrickCraft.</p>
+    <div class="actions">
+      <a class="btn" href="https://github.com/ikaros-ch/robotic-bricks-bundle/releases/latest/download/robotic-bricks.brick">Λήψη robotic-bricks.brick</a>
+      <a class="btn btn-line" href="https://github.com/ikaros-ch/robotic-bricks-bundle">Δείτε όλα τα κομμάτια</a>
+    </div>
+    <p class="note">37 MB. Φτιαγμένο από θαυμαστές· δεν προέρχεται από την ELECFREAKS ή την Adafruit, ούτε έχει την έγκρισή τους.</p>
+  </div>
+  <div class="split-media">
+    <img src="img/bundle-robotic.webp" width="979" height="642" loading="lazy" alt="Μια πλακέτα ELECFREAKS Nezha με έναν κινητήρα, έναν σερβοκινητήρα και τρεις αισθητήρες συνδεδεμένους με καλώδια">
+  </div>
+</section>
+
+<section id="render" class="render" aria-labelledby="render-title">
+  <div class="wrap render-head">
+    <h2 id="render-title">Φωτίστε το σαν φωτογραφία</h2>
+    <p>Path tracing στην κάρτα γραφικών σας, με φως στούντιο, ημέρας ή νύχτας, κομμάτια που λάμπουν, βάθος πεδίου και κινούμενες εικόνες. Το δάσος γύρω από αυτό το σπίτι είναι ένα από τα έτοιμα περιβάλλοντα.</p>
+  </div>
+  <img class="night" src="img/night.webp" srcset="img/night-960.webp 960w, img/night.webp 1920w" sizes="100vw" width="1920" height="1080" loading="lazy" alt="Το ίδιο σπίτι τη νύχτα, σε δάσος από δέντρα με τουβλάκια, με τα φανάρια του κήπου αναμμένα">
+  <div class="wrap pair">
+    <figure>
+      <img src="img/house/28.webp" width="1055" height="937" loading="lazy" alt="Το σπίτι με ρεαλιστικό φως και σκιές">
+      <figcaption>Φωτορεαλιστική απόδοση</figcaption>
+    </figure>
+    <figure>
+      <img src="img/toon.webp" loading="lazy" width="1055" height="937" alt="Το σπίτι με επίπεδα χρώματα και σκούρα περιγράμματα">
+      <figcaption>Καρτούν, με περιγράμματα που ρυθμίζετε</figcaption>
+    </figure>
+  </div>
+  <div class="wrap render-head">
+    <h3>Ανάψτε τα φώτα ένα ένα</h3>
+    <p>Τα LED σε hub, πλακέτες, φωτεινά τουβλάκια και αισθητήρες ανάβουν το καθένα χωριστά, με δικό του χρώμα και φωτεινότητα, και στη φωτορεαλιστική απόδοση φωτίζουν ό,τι βρίσκεται γύρω τους. Σχεδιάστε σε μια οθόνη κουκκίδα κουκκίδα, ή προσθέστε φως σε όποιο κομμάτι θέλετε κάνοντας κλικ στο σημείο.</p>
+  </div>
+  <div class="wrap pair">
+    <figure>
+      <img src="img/lights.webp" width="750" height="490" loading="lazy" alt="Ένα hub, μια πλακέτα micro:bit, ένας δακτύλιος LED και τρεις μονάδες LED αναμμένα μπλε, κίτρινα, πράσινα και κόκκινα">
+      <figcaption>Κάθε LED χωριστά, σε φωτορεαλιστική απόδοση</figcaption>
+    </figure>
+    <figure>
+      <img class="screen" src="img/lights-draw.webp" width="974" height="627" loading="lazy" alt="Το BrickCraft με επιλεγμένη μια οθόνη LED 8 επί 16, όπου σχεδιάζεται μια καρδιά από το πλαϊνό πλαίσιο">
+      <figcaption>Σχεδίαση σε οθόνη</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="more wrap" aria-labelledby="more-title">
+  <h2 id="more-title">Ακόμα στο BrickCraft</h2>
+  <ul>
+    <li>Προειδοποιήσεις για συγκρούσεις και ασύνδετα κομμάτια, με σημεία σύνδεσης που διαβάζονται από το σχήμα των ίδιων των κομματιών</li>
+    <li>Δοκιμή σταθερότητας και έλεγχος συγκράτησης για αδύναμες ενώσεις</li>
+    <li>Σχέσεις μετάδοσης, με βέλη που δείχνουν προς τα πού γυρίζει κάθε γρανάζι</li>
+    <li>Καλώδια, ραβδωτοί σωλήνες, σπάγκοι και λαστιχάκια που κρεμούν και τυλίγονται</li>
+    <li>Μοντέλα OBJ και STL σε γλυπτά από τουβλάκια, και εικόνες σε μωσαϊκά</li>
+    <li>Παλέτα κομματιών για οποιοδήποτε σετ LEGO, από τον αριθμό του</li>
+    <li>Υπομοντέλα, εικόνες αναφοράς και έως τέσσερις προβολές μαζί</li>
+    <li>Σκούρο, φωτεινό και θέμα Studio, και ελληνική μετάφραση του προγράμματος σε εξέλιξη</li>
+  </ul>
+  <dl class="files">
+    <div><dt>Ανοίγει</dt><dd>Studio <code>.io</code>, LDraw <code>.ldr</code> και <code>.mpd</code>, LDD <code>.lxf</code> και <code>.lxfml</code></dd></div>
+    <div><dt>Αποθηκεύει</dt><dd><code>.io</code>, <code>.ldr</code> και <code>.mpd</code>. Μια αποθήκευση χωρίς αλλαγές κρατά κάθε καταχώριση byte προς byte.</dd></div>
+    <div><dt>Εξάγει</dt><dd>Οδηγίες PDF και PNG, λίστα κομματιών CSV, wanted list για BrickLink, OBJ, STL, Collada, POV-Ray</dd></div>
+  </dl>
+</section>
+
+<section id="assistants" class="assistants" aria-labelledby="ai-title">
+  <div class="wrap assistants-in">
+    <div>
+      <h2 id="ai-title">Αφήστε έναν βοηθό να χτίσει μαζί σας</h2>
+      <p>Το BrickCraft μιλά MCP, οπότε το Claude Code, το opencode ή το Claude Desktop μπορούν να τοποθετούν κομμάτια, να ελέγχουν το μοντέλο και να στήνουν οδηγίες όσο παρακολουθείτε. Υπάρχει και παράθυρο συνομιλίας μέσα στο πρόγραμμα για Claude Code, Ollama και LM Studio.</p>
+    </div>
+    <div class="command">
+      <p>Για να συνδέσετε το Claude Code, εκτελέστε αυτό στο PowerShell (η διαδρομή είναι ο προεπιλεγμένος φάκελος της εγκατάστασης):</p>
+      <pre tabindex="0"><code id="mcp">claude mcp add brickcraft '--' "$env:LOCALAPPDATA\BrickCraft\brickcraft.exe" --mcp --window</code></pre>
+      <button type="button" class="btn btn-line" id="copy">Αντιγραφή εντολής</button>
+    </div>
+  </div>
+</section>
+
+<section id="download" class="download" aria-labelledby="download-title">
+  <div class="studs" aria-hidden="true"></div>
+  <div class="wrap">
+    <h2 id="download-title">Αποκτήστε το BrickCraft</h2>
+    <p>Εκτελέστε το πρόγραμμα εγκατάστασης και επιλέξτε βιβλιοθήκη κομματιών: μπορεί να κατεβάσει τη δωρεάν βιβλιοθήκη LDraw (περίπου 137 MB) ή να χρησιμοποιήσει μία που έχετε ήδη, όπως του BrickLink Studio. Οι ενημερώσεις έρχονται από το Help και μετά Check for Updates.</p>
+    <p><strong>Μερικά κομμάτια υπάρχουν μόνο στη βιβλιοθήκη του BrickLink Studio</strong>, όπως το hub του WeDo 2.0. Η δωρεάν βιβλιοθήκη LDraw δεν τα έχει: αν είναι εγκατεστημένο το Studio, το BrickCraft τα παίρνει από εκεί, και χωρίς αυτό εμφανίζονται ως απλά κουτιά. Για να τα βρίσκετε στην αναζήτηση της παλέτας, επιλέξτε τη βιβλιοθήκη του Studio στο Settings, στην ενότητα Parts &amp; Studio.</p>
+    <a class="btn btn-white" href="https://github.com/ikaros-ch/brickcraft/releases/latest/download/BrickCraft-Setup.exe">Λήψη BrickCraft-Setup.exe</a>
+    <p class="note">Για Windows, περίπου 30 MB. Το BrickCraft δεν είναι ακόμη υπογεγραμμένο, οπότε τα Windows μπορεί να προειδοποιήσουν ότι ο εκδότης είναι άγνωστος.</p>
+    <p class="note"><strong>Ο Έξυπνος έλεγχος εφαρμογών των Windows 11 το μπλοκάρει.</strong> Δεν υπάρχει εξαίρεση για μία μόνο εφαρμογή: θα χρειαστεί να τον απενεργοποιήσετε για όλα τα προγράμματα και να τον αφήσετε ανενεργό όσο χρησιμοποιείτε το BrickCraft.</p>
+    <details class="sac">
+      <summary>Πώς απενεργοποιείται ο Έξυπνος έλεγχος εφαρμογών</summary>
+      <p>Έτσι χάνετε αυτή την προστασία για όλες τις εφαρμογές, όχι μόνο για το BrickCraft. Απενεργοποιήστε τον μόνο αν εμπιστεύεστε όσα εγκαθιστάτε.</p>
+      <ol>
+        <li>Ανοίξτε τις <b>Ρυθμίσεις</b>, μετά το <b>Windows Update</b>, και εγκαταστήστε όσες ενημερώσεις εκκρεμούν. Χάρη στις πρόσφατες ενημερώσεις μπορείτε αργότερα να τον ενεργοποιήσετε ξανά.</li>
+        <li>Ανοίξτε το μενού Έναρξη, γράψτε <b>Ασφάλεια των Windows</b> (Windows Security) και ανοίξτε την εφαρμογή.</li>
+        <li>Επιλέξτε <b>Έλεγχος εφαρμογών &amp; προγραμμάτων περιήγησης</b> (App &amp; browser control).</li>
+        <li>Επιλέξτε <b>Ρυθμίσεις Έξυπνου ελέγχου εφαρμογών</b> (Smart App Control settings).</li>
+        <li>Επιλέξτε <b>Ανενεργό</b> (Off) και επιβεβαιώστε.</li>
+        <li>Εκτελέστε ξανά το <b>BrickCraft-Setup.exe</b>.</li>
+      </ol>
+      <p>Για να τον ενεργοποιήσετε ξανά, επιλέξτε <b>Ενεργό</b> (On) στην ίδια οθόνη. Όσο είναι ενεργός, το BrickCraft μπλοκάρεται πάλι. Σε υπολογιστή δουλειάς ή σχολείου τη ρύθμιση την ελέγχει ο διαχειριστής. <a href="https://support.microsoft.com/el-gr/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions">Ερωτήσεις και απαντήσεις της Microsoft</a></p>
+    </details>
+    <p class="note"><a href="https://github.com/ikaros-ch/brickcraft/releases">Όλες οι εκδόσεις και οι σημειώσεις τους</a></p>
+  </div>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <p>Το BrickCraft διατίθεται με την <a href="https://github.com/ikaros-ch/brickcraft/blob/main/LICENSE">άδεια MIT</a>. Κάθε εικόνα εδώ φτιάχτηκε με το BrickCraft, με σχήματα κομματιών από τη <a href="https://www.ldraw.org/">βιβλιοθήκη LDraw</a> (CC BY). Τα ηλεκτρονικά στις εικόνες του πακέτου και των φώτων είναι σχέδια προϊόντων της ELECFREAKS, και το σχήμα του hub ανάμεσα στα φώτα είναι από τη βιβλιοθήκη του BrickLink Studio.</p>
+  <p>Το LEGO® είναι εμπορικό σήμα του LEGO Group, και τα BrickLink® και Studio ανήκουν στην BrickLink του LEGO Group. Κανένας τους δεν χορηγεί ούτε εγκρίνει αυτό το έργο.</p>
+</footer>
+
+<script src="main.js"></script>
+</body>
+</html>

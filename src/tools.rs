@@ -1426,6 +1426,17 @@ impl crate::editor::Editor {
         parts.iter().map(|i| crate::lay::Other { geom: self.lib.part(&i.name), m: i.m, flex: crate::flex::is_flex(&i.name) }).collect()
     }
 
+    /// The ground that cables fall to: the workplane. With nothing but cables shown that is their own lowest
+    /// point; then it is the lowest of the hidden parts.
+    pub fn cable_ground(&mut self) -> f32 {
+        if self.instances.iter().any(|i| !crate::flex::is_flex(&i.name) && self.visible(i)) {
+            return self.ground_level();
+        }
+        let all = self.instances.clone();
+        let b = build_box(&mut self.lib, &all);
+        if b.is_empty() { 0.0 } else { b.max.y }
+    }
+
     /// Finds the way for a flexible part among `others` and makes its file: its name, how long it is in
     /// studs, and which of the others it goes through.
     pub fn lay(&mut self, spec: &crate::flex::FlexSpec, others: &[Instance]) -> (String, f32, Vec<usize>) {
@@ -1436,7 +1447,7 @@ impl crate::editor::Editor {
             }
             plugs.push(crate::lay::Other { geom: self.lib.part(&name), m, flex: true });
         }
-        let ground = self.ground_level();
+        let ground = self.cable_ground();
         let way = crate::lay::lay(spec, &self.among(others), &plugs, ground);
         let (name, bytes, len) = crate::flex::part_file_on(spec, way.line.as_deref(), ground);
         self.lib.custom.insert(name.clone(), bytes);
@@ -1553,7 +1564,10 @@ impl crate::editor::Editor {
             }
         }
         self.collect();
-        let ground = self.ground_level();
+        // Where the whole model stands, before and after.
+        let (was, is) = (build_box(&mut self.lib, &old), build_box(&mut self.lib, &new));
+        let rigid = new.iter().any(|i| !is_flex(&i.name));
+        let sunk = (was.max.y - is.max.y).abs() > 0.05;
         let news: Vec<Instance> = new.iter().zip(&fresh).filter(|(i, f)| **f && !is_flex(&i.name)).map(|(i, _)| i.clone()).collect();
         let (news, away) = (self.among(&news), self.among(&gone));
         let mut again = Vec::new();
@@ -1591,15 +1605,17 @@ impl crate::editor::Editor {
                 continue;
             }
             // What it lay on, or went round, may be gone, and the ground may be another one.
-            let text = String::from_utf8_lossy(&self.lib.read_file(&new[k].name).unwrap_or_default()).into_owned();
             let loose = if s.falls {
-                crate::flex::fell_to(&text, &new[k].m).is_some_and(|g| (g - ground).abs() > 0.05) || away.iter().any(|o| {
+                rigid && (sunk || away.iter().any(|o| {
                     let b = o.geom.bbox().transformed(&o.m);
                     let room = Vec3::splat(s.kind.half_wide() + 3.0);
                     way.iter().any(|p| p.cmpge(b.min - room).all() && p.cmple(b.max + room).all())
-                })
+                }))
             } else {
-                text.contains("0 !BC_LAID") && !crate::lay::through(&s, &crate::flex::centre_line(&s), &away).is_empty()
+                // Led round something: straight there again if that is gone.
+                let bend = crate::flex::centre_line(&s);
+                let round = way.len() != bend.len() || way.iter().zip(&bend).any(|(p, q)| p.distance(*q) > 0.1);
+                round && !crate::lay::through(&s, &bend, &away).is_empty()
             };
             if loose || !crate::lay::through(&s, &way, &news).is_empty() {
                 again.push((k, s));

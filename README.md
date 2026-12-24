@@ -91,7 +91,7 @@ New in the Robotic bricks bundle:
 - **The ELECFREAKS parts are a bundle now:** the RJ11, servo, motor, 3-pin and 4-pin cables, the sockets they go into, the micro:bit slots and the parts' English names are no longer built into BrickCraft. Install [Robotic bricks](https://github.com/ikaros-ch/robotic-bricks-bundle) once to have them all, parts included. Without it, cables already in your models still show, but don't bend again when you move a part.
 - **Your own cables, hoses and sockets:** *Flexible > My own…* makes a cable or hose with your colours, sizes and plugs (any part can be a plug), and puts sockets for it on any part with a click. AI assistants have the tools `flexible_kind` and `cable_socket` for it.
 - **Custom parts in `.io` files keep their snap points in Stud.io:** Stud.io reads a custom part's connection file in one format in its custom parts folder and in another inside a model. BrickCraft now writes the right one for the model. A model that an older BrickCraft saved is put right the next time you change and save it.
-- **The WeDo 2.0 hub is no longer a plain box:** LDraw's own parts library has neither the hub (19071c01) nor the ball-joint brick 57909b. With that library BrickCraft now takes them from Stud.io, if it is installed.
+- **The WeDo 2.0 hub is no longer a plain box:** Stud.io calls the hub 19071c01 and the ball-joint brick 57909b, and LDraw's own parts library has them only as 19071 and 57909. With that library BrickCraft now takes Stud.io's numbers from Stud.io, if it is installed.
 
 New in the Robotic bricks bundle since 5.2.0:
 

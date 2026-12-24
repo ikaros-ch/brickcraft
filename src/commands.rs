@@ -889,7 +889,7 @@ impl App {
                         }
                     });
                     if crate::i18n::greek() {
-                        ui.small("Η ελληνική μετάφραση είναι σε εξέλιξη: μενού, εργαλεία, πάνελ, οθόνη υποδοχής, ρυθμίσεις και απόδοση είναι μεταφρασμένα, τα υπόλοιπα είναι ακόμη στα αγγλικά. (Greek is a work in progress.)");
+                        ui.small("Η ελληνική μετάφραση είναι σε εξέλιξη: μενού, εργαλεία, πάνελ, οθόνη υποδοχής, ρυθμίσεις και render είναι μεταφρασμένα, τα υπόλοιπα είναι ακόμη στα αγγλικά. (Greek is a work in progress.)");
                     }
                     let mut seams = crate::render::seams_on();
                     if ui.checkbox(&mut seams, crate::i18n::t("Show seams between bricks")).on_hover_text("Each brick drawn a hair smaller and a shade lighter or darker, so bricks that touch don't look like one block (also in renders)").changed() {

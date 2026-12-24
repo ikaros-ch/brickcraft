@@ -1041,6 +1041,7 @@ impl crate::editor::Editor {
             return;
         }
         self.transform_selection(Mat4::from_translation(Vec3::Y * fall));
+        self.status = crate::i18n::t("Dropped to the workplane.").into();
     }
 
     /// Horizontal and vertical step for moves (1 LDU each with the grid off).
@@ -2141,9 +2142,14 @@ mod tests {
         let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
         let (low, a, b) = (ed.add_part("box.dat", at(0.0, 40.0), 15), ed.add_part("box.dat", at(60.0, -100.0), 15), ed.add_part("box.dat", at(80.0, -130.0), 15));
         let y = |ed: &crate::editor::Editor, l: usize| ed.doc.part(l).unwrap().m.w_axis.y;
+        // A drop after one that found nothing to do must not still say so.
+        ed.selection = vec![low];
+        ed.drop_selection();
+        let idle = ed.status.clone();
         ed.selection = vec![a, b];
         ed.drop_selection();
         assert_eq!((y(&ed, low), y(&ed, a), y(&ed, b)), (40.0, 40.0, 10.0));
+        assert_ne!(ed.status, idle);
         ed.drop_selection();
         ed.selection = vec![low];
         ed.drop_selection();

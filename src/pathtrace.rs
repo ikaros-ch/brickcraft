@@ -87,11 +87,13 @@ pub struct Settings {
     /// Fall to the ground: the model drops onto the floor and tips over until it rests the way
     /// it would really land.
     pub settle: bool,
+    /// Every cable, hose and string falls to the ground, still connected.
+    pub cables_fall: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false, settle: false }
+        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false, settle: false, cables_fall: false }
     }
 }
 
@@ -1181,6 +1183,7 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
         gpu: a.get("gpu").and_then(|v| v.as_bool()).unwrap_or(true),
         gpu_index: a.get("gpu_index").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         settle: a.get("fall_to_ground").and_then(|v| v.as_bool()).unwrap_or(false),
+        cables_fall: a.get("cables_fall").and_then(|v| v.as_bool()).unwrap_or(false),
         ..Default::default()
     }
 }
@@ -1191,15 +1194,22 @@ impl crate::editor::Editor {
         self.photoreal_in(set, &env::Surround::None)
     }
 
+    /// These parts as the picture has them: where the model falls to, and its cables.
+    pub fn fallen(&mut self, mut parts: Vec<Instance>, set: &Settings) -> Vec<Instance> {
+        if set.settle {
+            let ms = settle_each(&mut self.lib, &parts);
+            parts.iter_mut().zip(ms).for_each(|(p, m)| p.m = m * p.m);
+        }
+        if set.cables_fall {
+            self.let_cables_fall(&mut parts);
+        }
+        parts
+    }
+
     /// `photoreal` inside surroundings (the showroom, or an OBJ file).
     pub fn photoreal_in(&mut self, set: Settings, surround: &env::Surround) -> (image::RgbaImage, String) {
-        let mut insts = self.visible_instances();
-        if set.settle {
-            let ms = settle_each(&mut self.lib, &insts);
-            for (i, m) in insts.iter_mut().zip(ms) {
-                i.m = m * i.m;
-            }
-        }
+        let insts = self.visible_instances();
+        let insts = self.fallen(insts, &set);
         let cam = self.cam;
         let sf = |lo: Vec3, hi: Vec3| surround.build(lo, hi);
         let set = if *surround == env::Surround::None { set } else { Settings { floor: false, background: Background::Environment, ..set } };

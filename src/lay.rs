@@ -735,6 +735,26 @@ mod tests {
         assert!(way.iter().zip(flex::centre_line(&s)).all(|(p, q)| p.distance(q) < 0.01));
     }
 
+    /// In a picture the cables can fall while the model keeps its own.
+    #[test]
+    fn cables_fall_in_a_picture_only() {
+        let (mut ed, one, two) = model(&[]);
+        let (line, before, _) = run(&mut ed, one, two, false);
+        let parts = ed.visible_instances();
+        let k = parts.iter().position(|i| i.line == line).unwrap();
+        let mut shown = |cables_fall| {
+            let got = ed.fallen(parts.clone(), &crate::pathtrace::Settings { cables_fall, ..Default::default() });
+            assert!(got.iter().zip(&parts).enumerate().all(|(n, (a, b))| n == k || a.name == b.name && a.m == b.m), "only the cable is another one");
+            let (s, way) = ed.laid(&got[k]).unwrap();
+            assert!(s.a.distance(before.a) < 0.01 && s.b.distance(before.b) < 0.01, "still connected");
+            (s, way.iter().map(|p| p.y).fold(f32::MIN, f32::max))
+        };
+        let ((up, high), (down, low)) = (shown(false), shown(true));
+        assert!(!up.falls && high < -20.0, "it hung at {high} before");
+        assert!(down.falls && (low + down.kind.half_high()).abs() < 0.3, "its lowest point is at {low}");
+        assert!(ed.visible_instances().iter().zip(&parts).all(|(a, b)| a.name == b.name), "the model has its own cable still");
+    }
+
     /// A socket shut in on all sides: the cable still comes, and what it goes through is named.
     #[test]
     fn a_shut_in_socket_says_what_is_in_the_way() {
@@ -1020,8 +1040,9 @@ mod tests {
                     let (now, told) = (cut(&mut ed, line), ed.in_the_way(line).len());
                     let (s, way) = lies(&ed, line);
                     let others: Vec<_> = ed.instances.iter().filter(|i| i.line != line).cloned().collect();
+                    let ground = ed.ground_level();
                     let start = std::time::Instant::now();
-                    ed.lay(&s, &others);
+                    ed.lay(&s, &others, ground);
                     println!("  {name}: cut {} before, {} now ({told} told){}; {:.0} LDU, lowest {:.1}, tightest bend {:.0} at {:.0}; {} ms, again {} ms", was.len(), now.len(), if now.is_empty() { String::new() } else { format!(" {now:?}") }, flex::length(&way, false), way.iter().map(|p| p.y).fold(f32::MIN, f32::max), tightest(&way).0, tightest(&way).1, first.as_millis(), start.elapsed().as_millis());
                 }
                 let to = folder.join("laid").join(format!("{}-{}.io", file.file_stem().unwrap().to_string_lossy().replace(' ', "-"), if falls { "falls" } else { "clear" }));

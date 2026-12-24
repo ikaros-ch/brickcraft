@@ -573,6 +573,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Click the mark on the motor or receiver, then a port on a battery box, receiver, switch or another plug.", "Κάνε κλικ στο σημάδι του κινητήρα ή του δέκτη και μετά σε μια θύρα σε θήκη μπαταριών, δέκτη, διακόπτη ή άλλο βύσμα."),
     ("Slack", "Χαλαρότητα"),
     ("Falls to the ground", "Πέφτει στο έδαφος"),
+    ("Cables fall to the ground", "Τα καλώδια πέφτουν στο έδαφος"),
+    ("In the picture only: cables, hoses and strings hang down and lie on the ground, still connected", "Μόνο στην εικόνα: καλώδια, σωλήνες και κορδόνια κρέμονται και ακουμπούν στο έδαφος, χωρίς να αποσυνδεθούν"),
     ("It hangs down from its ends and lies on the ground, still connected", "Κρέμεται από τις άκρες του και ακουμπά στο έδαφος, χωρίς να αποσυνδεθεί"),
     ("Lay again", "Πέρασμα ξανά"),
     ("Lays the selected flexible parts again with this slack, round the other parts or down to the ground. All of them when none is selected", "Περνά ξανά τα επιλεγμένα εύκαμπτα κομμάτια με αυτή τη χαλαρότητα, γύρω από τα άλλα κομμάτια ή κάτω στο έδαφος. Αν δεν είναι επιλεγμένο κανένα, όλα"),

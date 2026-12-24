@@ -1436,7 +1436,8 @@ impl crate::editor::Editor {
     /// its way, or down to the ground.
     pub fn add_flexible(&mut self, spec: &crate::flex::FlexSpec, color: u32) -> usize {
         let others = self.instances.clone();
-        let (name, len, through) = self.lay(spec, &others);
+        let ground = self.ground_level();
+        let (name, len, through) = self.lay(spec, &others, ground);
         let line = self.add_part(&name, Mat4::from_translation(spec.a), color);
         self.status = format!("Added: {}, {:.1} studs ({:.0} cm) long", spec.kind.shown(), len, len * 0.8) + &self.no_clear_way(through.iter().map(|k| &others[*k]));
         line
@@ -1459,7 +1460,7 @@ impl crate::editor::Editor {
 
     /// Finds the way for a flexible part among `others` and makes its file: its name, how long it is in
     /// studs, and which of the others it goes through.
-    pub fn lay(&mut self, spec: &crate::flex::FlexSpec, others: &[Instance]) -> (String, f32, Vec<usize>) {
+    pub fn lay(&mut self, spec: &crate::flex::FlexSpec, others: &[Instance], ground: f32) -> (String, f32, Vec<usize>) {
         let mut plugs = Vec::new();
         for (name, text, m) in crate::flex::plug_parts(spec) {
             if let Some(text) = text.filter(|_| !self.lib.custom.contains_key(&name)) {
@@ -1467,7 +1468,6 @@ impl crate::editor::Editor {
             }
             plugs.push(crate::lay::Other { geom: self.lib.part(&name), m, flex: true });
         }
-        let ground = self.ground_level();
         let way = crate::lay::lay(spec, &self.among(others), &plugs, ground);
         let (name, bytes, len) = crate::flex::part_file_on(spec, way.line.as_deref(), ground);
         self.lib.custom.insert(name.clone(), bytes);
@@ -1476,16 +1476,25 @@ impl crate::editor::Editor {
 
     /// Lays flexible parts of `all` anew, one after the other, each round those that lie there already.
     /// `all` has them as they lie then; returns what each goes through.
-    fn lay_each(&mut self, all: &mut [Instance], specs: &[(usize, crate::flex::FlexSpec)]) -> Vec<Vec<usize>> {
+    fn lay_each(&mut self, all: &mut [Instance], specs: &[(usize, crate::flex::FlexSpec)], ground: f32) -> Vec<Vec<usize>> {
         let mut out = Vec::new();
         for (n, (k, s)) in specs.iter().enumerate() {
             let there: Vec<usize> = (0..all.len()).filter(|i| !specs[n..].iter().any(|s| s.0 == *i)).collect();
             let others: Vec<Instance> = there.iter().map(|i| all[*i].clone()).collect();
-            let (name, _, through) = self.lay(s, &others);
+            let (name, _, through) = self.lay(s, &others, ground);
             (all[*k].name, all[*k].m) = (name, Mat4::from_translation(s.a));
             out.push(through.into_iter().map(|i| there[i]).collect());
         }
         out
+    }
+
+    /// Lets every cable, hose and string among these parts fall to the ground the others stand on, still
+    /// connected: for a picture. The model keeps its own.
+    pub fn let_cables_fall(&mut self, parts: &mut [Instance]) {
+        let ground = build_box(&mut self.lib, &*parts).max.y;
+        let flexible: Vec<usize> = (0..parts.len()).filter(|k| crate::flex::is_flex(&parts[*k].name)).collect();
+        let specs: Vec<_> = flexible.into_iter().filter_map(|k| Some((k, crate::flex::FlexSpec { falls: true, ..self.laid(&parts[k])?.0 }))).collect();
+        self.lay_each(parts, &specs, ground);
     }
 
     /// What the flexible part `i` was asked to do, and the line it lies along.
@@ -1522,7 +1531,8 @@ impl crate::editor::Editor {
             self.status = crate::i18n::t("There is no flexible part here to lay again.").into();
             return Vec::new();
         }
-        let through = self.lay_each(&mut all, &specs);
+        let ground = self.ground_level();
+        let through = self.lay_each(&mut all, &specs, ground);
         // One that lies the same as before keeps its file.
         let same = |ed: &Self, i: &Instance, (s, way): &(crate::flex::FlexSpec, Vec<Vec3>)| {
             ed.laid(i).is_some_and(|(t, new)| (t.slack, t.falls, new.len()) == (s.slack, s.falls, way.len()) && new.iter().zip(way).all(|(p, q)| p.distance(*q) < 0.01))
@@ -1636,7 +1646,7 @@ impl crate::editor::Editor {
                 again.push((k, s));
             }
         }
-        let through = self.lay_each(&mut new, &again);
+        let through = self.lay_each(&mut new, &again, ground);
         for (k, _) in &again {
             if let Some(p) = self.doc.part_mut(new[*k].line) {
                 (p.name, p.m) = (new[*k].name.clone(), new[*k].m);

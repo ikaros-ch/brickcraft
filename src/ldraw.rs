@@ -1318,7 +1318,24 @@ impl Library {
                 }
             }
         }
+        if let Some(b) = self.ldraw_twin(&n) {
+            return Some(b);
+        }
         crate::builtin::part_text(&n).map(|s| s.into_bytes())
+    }
+
+    /// Stud.io's numbers for parts the LDraw library has under its own: a stand-in that draws
+    /// LDraw's part where Stud.io's would sit, for when neither has the file asked for.
+    fn ldraw_twin(&self, name: &str) -> Option<Vec<u8>> {
+        // Stud.io's number, LDraw's, and the turn and shift from one to the other (measured
+        // against Stud.io's own files).
+        const TWINS: [(&str, &str, &str, &str); 2] = [
+            ("19071c01.dat", "19071.dat", "0 0 0 1 0 0 0 1 0 0 0 1", "Electric Power Functions 2.0 Hub with Battery Box"),
+            ("57909b.dat", "57909.dat", "16.375 -24 0 -1 0 0 0 1 0 0 0 -1", "Brick 2 x 2 with Ball Joint and Axlehole"),
+        ];
+        let &(_, twin, at, what) = TWINS.iter().find(|t| t.0 == name)?;
+        self.read_file(twin)?;
+        Some(format!("0 {what}\n1 16 {at} {twin}\n").into_bytes())
     }
 
     fn commands(&mut self, name: &str) -> Option<Arc<Vec<weldr::Command>>> {
@@ -2957,6 +2974,19 @@ mod tests {
         for part in ["19071c01.dat", "57909b.dat"] {
             assert!(!lib.part(part).missing, "{part}");
         }
+    }
+
+    /// With only the LDraw library, Stud.io's numbers for the WeDo hub and ball-joint brick draw
+    /// LDraw's parts, where Stud.io's would sit.
+    #[test]
+    fn studio_numbers_stand_in_for_ldraw_parts() {
+        assert!(Library::new(None).part("57909b.dat").missing, "nothing to stand in");
+        let mut lib = Library::new(None);
+        lib.put_virtual("57909.dat", b"0 Face\n4 16 -20 0 -20 20 0 -20 20 0 20 -20 0 20\n".to_vec());
+        let g = lib.part("57909b.dat");
+        let b = g.bbox.expect("drawn");
+        assert!(!g.missing);
+        assert!((b.min.x + 3.625).abs() < 1e-3 && (b.max.x - 36.375).abs() < 1e-3 && (b.min.y + 24.0).abs() < 1e-3, "{b:?}");
     }
 
     /// Where cables go on LEGO's electric parts, by number. Needs Studio's library.

@@ -988,6 +988,25 @@ impl crate::editor::Editor {
         self.mesh_dirty = true;
     }
 
+    /// Esc: ends whatever is going on (placing, Replace, a half-made connection or cable, any tool)
+    /// and goes back to Select; with nothing going on it drops the selection.
+    pub fn escape(&mut self) {
+        let busy = self.tools.tool != Tool::Select || self.placing.is_some() || self.tools.replace_mode || self.tools.connect_first.is_some() || self.tools.flex_first.is_some();
+        // A measured line is drawn under every tool, and only the Measure tool can clear it.
+        self.features.measure.clear();
+        if busy {
+            if self.placing.is_some() {
+                self.status = "Stopped placing.".into();
+            }
+            self.tools.replace_mode = false;
+            self.tools.flex_first = None;
+            self.set_tool(Tool::Select);
+        } else {
+            self.selection.clear();
+            self.mesh_dirty = true;
+        }
+    }
+
     /// Horizontal and vertical step for moves (1 LDU each with the grid off).
     pub fn grid_steps(&self) -> (f32, f32) {
         if self.tools.grid_on { self.tools.grid.steps() } else { (1.0, 1.0) }
@@ -2076,6 +2095,41 @@ impl crate::editor::Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Esc left most tools on. It ends whatever is going on and goes back to Select; only the next one
+    /// drops the selection.
+    #[test]
+    fn esc_goes_back_to_select() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
+        let line = ed.add_part("knob.dat", Mat4::IDENTITY, 15);
+        for tool in [Tool::Connect, Tool::Flex, Tool::Measure, Tool::Hinge, Tool::Clone, Tool::Hide, Tool::Paint, Tool::Eyedrop, Tool::Move] {
+            ed.selection = vec![line];
+            ed.set_tool(tool);
+            if tool == Tool::Connect {
+                let at = ed.to_screen(Vec3::Y * -4.0).unwrap().0;
+                ed.connect_click(at);
+                assert!(ed.tools.connect_first.is_some(), "half way through connecting");
+            }
+            ed.escape();
+            assert!(ed.tools.tool == Tool::Select && ed.tools.connect_first.is_none(), "{tool:?}");
+            assert_eq!(ed.selection, [line], "{tool:?}: the selection stays");
+        }
+        ed.escape();
+        assert!(ed.selection.is_empty());
+        // A part on its way in from the palette is let go, and the tool with it.
+        ed.set_tool(Tool::Hinge);
+        ed.placing = Some("knob.dat".into());
+        ed.escape();
+        assert!(ed.placing.is_none() && ed.tools.tool == Tool::Select);
+        // Neither Replace nor a measured line outlives it, and the Brick Creator lets go of its tool too.
+        (ed.tools.replace_mode, ed.features.measure) = (true, vec![Vec3::ZERO]);
+        ed.escape();
+        assert!(!ed.tools.replace_mode && ed.features.measure.is_empty());
+        ed.cr_set_tool(crate::creator::Tool::Brick);
+        ed.cr_escape();
+        assert!(ed.creator.tool == crate::creator::Tool::Select);
+    }
 
     #[test]
     fn hinge_y_is_clockwise_from_above() {

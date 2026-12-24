@@ -1291,18 +1291,8 @@ impl App {
             self.delete_selection();
         }
         if fire(sc(Modifiers::NONE, Key::Escape)) {
-            if std::mem::take(&mut self.lamp_ui.picking) {
-            } else if self.tools.replace_mode || self.tools.connect_first.is_some() {
-                self.tools.replace_mode = false;
-                self.tools.connect_first = None;
-            } else if self.placing.is_some() {
-                self.placing = None;
-                self.ghost = None;
-                self.status = "Stopped placing.".into();
-            } else if matches!(self.tools.tool, tools::Tool::Paint | tools::Tool::Eyedrop) {
-                self.set_tool(tools::Tool::Select);
-            } else {
-                self.selection.clear();
+            if !std::mem::take(&mut self.lamp_ui.picking) {
+                self.escape();
             }
             self.mesh_dirty = true;
         }
@@ -1598,7 +1588,7 @@ impl eframe::App for App {
                     ("Ctrl+C / Ctrl+V", "copy / paste"),
                     ("Ctrl+Z / Ctrl+Y", "undo / redo"),
                     ("F", "fit the model in view"),
-                    ("Esc", "stop placing / clear selection"),
+                    ("Esc", "back to Select / clear selection"),
                 ] {
                     ui.horizontal(|ui| {
                         ui.strong(k);

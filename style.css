@@ -88,7 +88,7 @@ section[id], .split, .more { margin-top: var(--gap); }
 html:not(.js) .controls, html:not(.js) .count, html:not(.js) .callout, html:not(.js) #copy { display: none; }
 
 /* The slider's handle is a stud seen from above. */
-input[type="range"] { flex: 1; min-width: 0; height: 36px; margin: 0; background: transparent; appearance: none; cursor: pointer; }
+input[type="range"] { flex: 1; width: 0; min-width: 0; height: 36px; margin: 0; background: transparent; appearance: none; cursor: pointer; }
 input[type="range"]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: #333; }
 input[type="range"]::-webkit-slider-thumb {
   appearance: none; width: 30px; height: 30px; margin-top: -11px; border-radius: 50%; border: 0;
@@ -159,12 +159,16 @@ footer p { max-width: 60em; }
 .grid img { width: 100%; aspect-ratio: 1; background: #eef1f6; border-radius: 6px; margin-bottom: 8px; }
 .grid b { display: block; color: var(--white); }
 
-@media (max-width: 900px) {
+/* Seven tabs, in Greek too, need about 1040px for one row. */
+@media (max-width: 1080px) {
   /* No room for one row: the tabs get their own, which scrolls sideways. */
   html { scroll-padding-top: 116px; }
   .bar-in { flex-wrap: wrap; gap: 0 16px; }
   .brand { margin-right: auto; min-height: 60px; }
   .bar nav { order: 1; flex-basis: 100%; margin: 0; gap: 20px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none; }
+}
+
+@media (max-width: 900px) {
   .hero-text,.player, .split, .split-flip, .assistants-in { grid-template-columns: 1fr; }
   .hero-text { gap: 24px; }
   .split-flip .split-text { order: 0; }
@@ -189,6 +193,10 @@ footer p { max-width: 60em; }
 
 @media (max-width: 359px) {
   .brand img { display: none; }
+  .bar-in { column-gap: 8px; }
+  .brand { font-size: 1.1rem; }
+  .lang { font-size: .9rem; }
+  .bar .btn-small { font-size: .9rem; padding-inline: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

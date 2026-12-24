@@ -667,16 +667,16 @@ impl App {
                 // The work plane is the lowest point of the placed parts. The ghost being placed
                 // doesn't count: a part reaching below its anti-studs would lower the plane under
                 // itself every frame and sink away.
-                let placed: Vec<&Instance> = items.iter().filter(|(i, _)| i.line != usize::MAX).map(|(i, _)| i).collect();
-                let (mut low, mut under) = (None::<f32>, None::<f32>);
+                let placed = tools::standing(items.iter().filter(|(i, _)| i.line != usize::MAX).map(|(i, _)| i));
+                let around = tools::build_box(&mut self.lib, placed.iter().copied());
+                let mut under = None::<f32>;
                 for i in placed {
                     let bottom = self.lib.part(&i.name).body().transformed(&i.m).max.y;
-                    low = Some(low.map_or(bottom, |v| v.max(bottom)));
                     // A part's underside: its lowest downward anti-stud (or its lowest point).
                     let u = world_conns(&mut self.lib, i).iter().filter(|c| c.kind == ConnKind::AntiStud && c.axis.y > 0.9).map(|c| c.pos.y).reduce(f32::max).unwrap_or(bottom);
                     under = Some(under.map_or(u, |v| v.max(u)));
                 }
-                self.ground_y = low.unwrap_or(0.0);
+                self.ground_y = if around.is_empty() { 0.0 } else { around.max.y };
                 self.place_y = under.unwrap_or(0.0);
                 if self.view.ground {
                     render::add_ground_grid(&mut mesh, 24, self.ground_y, look::grid_rgba(self.dark));

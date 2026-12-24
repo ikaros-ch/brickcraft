@@ -971,6 +971,24 @@ impl App {
 }
 
 
+/// The parts that say where the workplane is: cables and other flexible parts hang where they like,
+/// so they only count when there is nothing else.
+pub fn standing<'a>(parts: impl IntoIterator<Item = &'a Instance>) -> Vec<&'a Instance> {
+    let (flex, rigid): (Vec<_>, Vec<_>) = parts.into_iter().partition(|i| crate::flex::is_flex(&i.name));
+    if rigid.is_empty() { flex } else { rigid }
+}
+
+/// The box round the bodies of the standing parts: the workplane is at its bottom (y points down).
+pub fn build_box<'a>(lib: &mut Library, parts: impl IntoIterator<Item = &'a Instance>) -> Aabb {
+    let mut all = Aabb::empty();
+    for i in standing(parts) {
+        let b = lib.part(&i.name).body().transformed(&i.m);
+        all.add(b.min);
+        all.add(b.max);
+    }
+    all
+}
+
 impl crate::editor::Editor {
     pub fn set_tool(&mut self, tool: Tool) {
         self.tools.tool = tool;
@@ -1005,6 +1023,25 @@ impl crate::editor::Editor {
             self.selection.clear();
             self.mesh_dirty = true;
         }
+    }
+
+    /// The selected parts fall as one piece, straight down, onto the workplane.
+    pub fn drop_selection(&mut self) {
+        let sel: HashSet<usize> = self.selection.iter().copied().collect();
+        if sel.is_empty() {
+            self.status = crate::i18n::t("Select the parts that should fall.").into();
+            return;
+        }
+        let shown = self.visible_instances();
+        let plane = build_box(&mut self.lib, &shown).max.y;
+        let own = build_box(&mut self.lib, self.instances.iter().filter(|i| sel.contains(&i.line)));
+        let fall = plane - own.max.y;
+        // Never upwards (a cable may hang below the plane), and no undo step for rounding.
+        if own.is_empty() || fall <= 0.01 {
+            self.status = crate::i18n::t("Already on the workplane.").into();
+            return;
+        }
+        self.transform_selection(Mat4::from_translation(Vec3::Y * fall));
     }
 
     /// Horizontal and vertical step for moves (1 LDU each with the grid off).
@@ -2095,6 +2132,41 @@ impl crate::editor::Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The selection falls as one piece onto the workplane, which is where the lowest part stands. What
+    /// stands there already stays, and one Undo brings it back up.
+    #[test]
+    fn a_selection_falls_to_the_workplane() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("box.dat", b"0 box\n4 16 -10 0 -10 10 0 -10 10 24 10 -10 24 10\n4 16 10 0 -10 -10 0 -10 -10 24 10 10 24 10\n".to_vec());
+        let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+        let (low, a, b) = (ed.add_part("box.dat", at(0.0, 40.0), 15), ed.add_part("box.dat", at(60.0, -100.0), 15), ed.add_part("box.dat", at(80.0, -130.0), 15));
+        let y = |ed: &crate::editor::Editor, l: usize| ed.doc.part(l).unwrap().m.w_axis.y;
+        ed.selection = vec![a, b];
+        ed.drop_selection();
+        assert_eq!((y(&ed, low), y(&ed, a), y(&ed, b)), (40.0, 40.0, 10.0));
+        ed.drop_selection();
+        ed.selection = vec![low];
+        ed.drop_selection();
+        assert_eq!((y(&ed, low), y(&ed, a), y(&ed, b)), (40.0, 40.0, 10.0), "they stand there already");
+        ed.undo();
+        assert_eq!((y(&ed, low), y(&ed, a), y(&ed, b)), (40.0, -100.0, -130.0));
+    }
+
+    /// A cable sags where it likes: it neither lowers the workplane nor is what a selection lands on.
+    #[test]
+    fn a_hanging_cable_does_not_lower_the_workplane() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let tri = b"0 box\n4 16 -10 0 -10 10 0 -10 10 24 10 -10 24 10\n";
+        ed.lib.put_virtual("box.dat", tri.to_vec());
+        ed.lib.put_virtual("bc-flex-hose.dat", tri.to_vec());
+        let at = |y: f32| Mat4::from_translation(Vec3::new(0.0, y, 0.0));
+        let (_, a) = (ed.add_part("box.dat", at(0.0), 15), ed.add_part("box.dat", at(-100.0), 15));
+        ed.add_part("bc-flex-hose.dat", at(200.0), 15);
+        ed.selection = vec![a];
+        ed.drop_selection();
+        assert_eq!(ed.doc.part(a).unwrap().m.w_axis.y, 0.0);
+    }
 
     /// Esc left most tools on. It ends whatever is going on and goes back to Select; only the next one
     /// drops the selection.

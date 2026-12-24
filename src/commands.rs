@@ -180,6 +180,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("Model", "Show Only Selected Bricks", "HandleShowOnlySelectedBricks", "", Done, ""),
     sep("Model"),
     c("Model", "Set as Origin", "HandleSetAsOrigin", "", Done, "Moves the model so the selection's centre is at the origin"),
+    c("Model", "Drop to Workplane", "bc:DropToWorkplane", "", Done, "The selected parts fall straight down, as one piece, onto the ground where the lowest part stands"),
     c("Model", "Add Reference Image…", "HandleAddReferenceImage", "", Done, "Placed, sized, faded, hidden or locked in Reference images (right panel); kept in the .io like Studio's"),
     c("Model", "Add Reference Image from File…", "HandleAddReferenceImageFromFile", "", Done, "Same as Add Reference Image"),
     c("Model/Palette", "Add Selected Bricks to Palette Folder", "HandleAddSelectedBricksToFolder", "", Done, "Folders show at the top of the parts palette; right-click one to delete it"),
@@ -1213,6 +1214,9 @@ impl App {
         if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Move"))).clicked() {
             self.set_tool(crate::tools::Tool::Move);
         }
+        if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Drop to Workplane"))).clicked() {
+            self.run_command(&ctx, "bc:DropToWorkplane");
+        }
         ui.separator();
         ui.menu_button(crate::i18n::t("Align"), |ui| {
             for (label, ax, max) in ALIGN {
@@ -1319,7 +1323,7 @@ impl crate::editor::Editor {
             "HandleRedo" => !self.redo.is_empty(),
             "HandleCut" | "HandleCopy" | "HandleDelete" | "HandleHideOrShow" | "HandleShowOnlySelectedBricks" | "HandleCreateIntoSubmodel"
             | "HandleSetAsOrigin" | "bc:StepBack" | "bc:StepForward" | "bc:PickColour" | "bc:ReplaceColour" | "bc:TrueMirror"
-            | "bc:ZoomSelection" => sel,
+            | "bc:ZoomSelection" | "bc:DropToWorkplane" => sel,
             "HandlePaste" => !self.clipboard.is_empty(),
             "bc:Combine" => self.selection.len() >= 2,
             "HandleEditSubmodel" | "HandleViewSubmodel" | "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReleaseSubmodel"
@@ -1575,6 +1579,7 @@ impl crate::editor::Editor {
             "HandleCopy" => self.copy(),
             "HandlePaste" => self.paste(),
             "HandleDelete" => self.delete_selection(),
+            "bc:DropToWorkplane" => self.drop_selection(),
             "bc:SelectAll" => {
                 self.selection = self.instances.iter().map(|i| i.line).collect::<HashSet<_>>().into_iter().collect();
                 self.mesh_dirty = true;

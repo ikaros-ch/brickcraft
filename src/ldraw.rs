@@ -635,8 +635,8 @@ pub fn studio_conns(b: &[u8]) -> Vec<Conn> {
 /// newer file in the custom parts folder). Checked with parts that Studio 2.2.8 and 2.24 both
 /// saved: the same numbers in the same order, only the header and the flags are wider.
 /// A file with anything else in it stays as it is: better unread by Studio than a connection lost.
-/// ponytail: pins, axles, their holes, studs and stud sockets; no file seen here shows how the
-/// newer layout has the other older records (clips, joints).
+/// ponytail: pins, axles, clips, bars, their holes, studs and stud sockets; no file seen here shows how
+/// the newer layout has the other older records (joints).
 pub fn studio_conns_for_io(b: &[u8]) -> Vec<u8> {
     let h = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]);
     let (mut out, mut i) = (Vec::new(), 0);
@@ -647,6 +647,8 @@ pub fn studio_conns_for_io(b: &[u8]) -> Vec<u8> {
             (0, 3) => (16, 256, 8),
             (0, 6) => (16, 4096, 8),
             (0, 7) => (16, 16384, 8),
+            (0, 12) => (16, 4194304, 8),
+            (0, 13) => (16, 16777216, 8),
             (2, 1) => (1024, 262144, grid),
             (3, 23) => (8192, 23, grid),
             _ => break,
@@ -657,6 +659,11 @@ pub fn studio_conns_for_io(b: &[u8]) -> Vec<u8> {
         out.extend(&b[i + 4..i + 52]);
         if kind == 16 {
             out.extend(data);
+            if sub == 4194304 {
+                // Studio marks every clip of a custom part as one that grips.
+                let n = out.len();
+                out[n - 2] = 1;
+            }
         } else {
             // A grid's cells hold the same two numbers, in 32 bits each instead of 16.
             out.extend(&data[..4]);
@@ -671,7 +678,7 @@ pub fn studio_conns_for_io(b: &[u8]) -> Vec<u8> {
 /// Studio's newer connectivity layout, read from the files it writes for custom parts (decoded
 /// from the person's own files): per record a 32-bit type and subtype, the
 /// same 3 x 4 transform, then the type's data. Type 16 is axial with 9 bytes (length a float at
-/// byte 2) and subtype flags 64 pin hole, 256 pin, 4096 axle hole, 16384 axle; types 8192 (stud)
+/// byte 2) and subtype flags 64 pin hole, 256 pin, 4096 axle hole, 16384 axle, 2^22 clip, 2^24 bar; types 8192 (stud)
 /// and 1024 (receptacle) are grids: 16-bit rows and columns, then 8 bytes per cell (value 10 at
 /// a stud's centre) and one more byte. Records of other types end the reading.
 fn studio_conns_v1(b: &[u8]) -> Vec<Conn> {
@@ -693,6 +700,8 @@ fn studio_conns_v1(b: &[u8]) -> Vec<Conn> {
                     256 => Some(ConnKind::Pin),
                     4096 => Some(ConnKind::AxleHole),
                     16384 => Some(ConnKind::Axle),
+                    4194304 => Some(ConnKind::Clip),
+                    16777216 => Some(ConnKind::Bar),
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -3606,18 +3615,22 @@ mod studio_files_tests {
         assert_eq!((c[0].kind, c[0].pos, c[0].axis), (ConnKind::Stud, Vec3::new(0.0, 0.0, 0.0), Vec3::NEG_Y));
         assert_eq!((c[1].kind, c[1].hi, c[1].axis), (ConnKind::PinHole, 20.0, Vec3::Z));
         // For an .io, in Studio's newer layout: a stud and a stud socket (133 bytes each for
-        // 3 x 3 cells), then four axial ones (65 each). Nothing may get lost on the way.
+        // 3 x 3 cells), then six axial ones (65 each). Nothing may get lost on the way.
         let grid = b[..92].to_vec();
         b.splice(92..92, [&[2u8, 0, 1, 0][..], &grid[4..]].concat());
-        for (sub, len) in [(3, 19.4f32), (6, 22.0), (7, 40.0)] {
+        for (sub, len) in [(3, 19.4f32), (6, 22.0), (7, 40.0), (13, 6.0), (12, 7.0)] {
             rec(&mut b, 0, sub, [1.0, 2.0, 3.0], [0.0, 1.0, 0.0]);
             b.extend([0u8, 0]);
             b.extend(len.to_le_bytes());
             b.extend([0u8, 0]);
         }
         let new = studio_conns_for_io(&b);
-        assert_eq!((new.len(), &new[266..274], &new[322..331]), (2 * 133 + 4 * 65, &[16u8, 0, 0, 0, 64, 0, 0, 0][..], &[0u8, 0, 0, 0, 0xa0, 0x41, 0, 0, 0][..]));
-        assert_eq!((studio_conns(&new).len(), format!("{:?}", studio_conns(&new))), (6, format!("{:?}", studio_conns(&b))));
+        assert_eq!((new.len(), &new[266..274], &new[322..331]), (2 * 133 + 6 * 65, &[16u8, 0, 0, 0, 64, 0, 0, 0][..], &[0u8, 0, 0, 0, 0xa0, 0x41, 0, 0, 0][..]));
+        assert_eq!((studio_conns(&new).len(), format!("{:?}", studio_conns(&new))), (8, format!("{:?}", studio_conns(&b))));
+        // A bar and a clip as Studio 2.26 itself wrote them for a part with these two.
+        let (bar, clip) = new[new.len() - 130..].split_at(65);
+        assert_eq!((&bar[..8], &bar[56..]), (&[16u8, 0, 0, 0, 0, 0, 0, 1][..], &[0u8, 0, 0, 0, 0xc0, 0x40, 0, 0, 0][..]));
+        assert_eq!((&clip[..8], &clip[56..]), (&[16u8, 0, 0, 0, 0, 0, 64, 0][..], &[0u8, 0, 0, 0, 0xe0, 0x40, 1, 0, 0][..]));
         // An empty file, one that has that layout already, one with a connection of another kind
         // (a joint) and a hinge as Studio writes it (its type's low half is 0) stay as they are.
         rec(&mut b, 4, 1, [0.0; 3], [0.0, 1.0, 0.0]);

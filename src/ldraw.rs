@@ -1117,9 +1117,16 @@ pub struct PartGeom {
     pub lamps: Vec<PartLamp>,
     /// Where it connects, as the Connect tool shows it (worked out when first asked for).
     pub spots: std::sync::OnceLock<Vec<crate::spots::Spot>>,
+    /// Points all over its faces, for the cables that go round it (worked out when first asked for).
+    pub skin: std::sync::OnceLock<Vec<Vec3>>,
 }
 
 impl PartGeom {
+    /// Points all over its faces (`lay::skin`).
+    pub fn skin(&self) -> &[Vec3] {
+        self.skin.get_or_init(|| crate::lay::skin(&self.tris))
+    }
+
     /// Whether a ray meets any of its faces.
     pub fn meets(&self, o: Vec3, d: Vec3) -> bool {
         let b = self.bbox();

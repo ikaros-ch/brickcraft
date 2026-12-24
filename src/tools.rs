@@ -168,9 +168,10 @@ pub struct Tools {
     pub clone_stack: bool,
     pub clone_offset: [f32; 3],
     pub connect_first: Option<(usize, Conn)>,
-    /// Flexible tool: the kind, its slack (0..1) and the first end picked.
+    /// Flexible tool: the kind, its slack (0..1), whether it falls to the ground, and the first end picked.
     pub flex_kind: crate::flex::FlexKind,
     pub flex_slack: f32,
+    pub flex_falls: bool,
     pub flex_first: Option<(usize, Conn)>,
     /// The Flexible tool shows every socket, with its name: the window of one's own sockets is open.
     pub all_sockets: bool,
@@ -220,6 +221,7 @@ impl Default for Tools {
             connect_first: None,
             flex_kind: crate::flex::FlexKind::Cable,
             flex_slack: 0.25,
+            flex_falls: false,
             flex_first: None,
             all_sockets: false,
             spots: None,
@@ -571,6 +573,12 @@ impl App {
                     });
                     if self.tools.flex_kind != crate::flex::FlexKind::Band {
                         ui.add(egui::Slider::new(&mut self.tools.flex_slack, 0.0..=1.0).text(crate::i18n::t("Slack")));
+                        ui.checkbox(&mut self.tools.flex_falls, crate::i18n::t("Falls to the ground")).on_hover_text(crate::i18n::t("It hangs down from its ends and lies on the ground, still connected"));
+                    }
+                    let lay = ui.button(crate::i18n::t("Lay again"));
+                    if lay.on_hover_text(crate::i18n::t("Lays the selected flexible parts again with this slack, round the other parts or down to the ground. All of them when none is selected")).clicked() {
+                        let (lines, slack, falls) = (self.selection.clone(), self.tools.flex_slack, self.tools.flex_falls);
+                        self.lay_again(&lines, Some(slack), Some(falls));
                     }
                     ui.label(match &self.tools.flex_first {
                         None => crate::i18n::t(self.tools.flex_kind.hint()).to_string(),
@@ -1337,7 +1345,7 @@ impl crate::editor::Editor {
             }
         };
         let col = self.flex_color(&spec);
-        Some(self.add_flexible(&spec, col))
+        Some(self.add_flexible(&crate::flex::FlexSpec { falls: self.tools.flex_falls, ..spec }, col))
     }
 
     /// What to bend between two parts' connectors, or why that can't be done.
@@ -1348,7 +1356,7 @@ impl crate::editor::Editor {
         let ((fl, a), (tl, b)) = (from, to);
         let (ra, rb) = (self.band_radius(fl, a), self.band_radius(tl, b));
         let (ua, ub) = (self.up_at(fl, &a), self.up_at(tl, &b));
-        Ok(crate::flex::FlexSpec { kind, a: a.pos, da: a.axis, b: b.pos, db: b.axis, slack, ra, rb, ua, ub })
+        Ok(crate::flex::FlexSpec { kind, a: a.pos, da: a.axis, b: b.pos, db: b.axis, slack, ra, rb, ua, ub, falls: false })
     }
 
     /// The part on `line` that has connector `c`: a submodel's parts share its line.
@@ -1393,73 +1401,219 @@ impl crate::editor::Editor {
         0
     }
 
-    /// Make a flexible part and place it in the current step (one undo step).
+    /// Make a flexible part and place it in the current step (one undo step). It goes round what is in
+    /// its way, or down to the ground.
     pub fn add_flexible(&mut self, spec: &crate::flex::FlexSpec, color: u32) -> usize {
-        let (name, bytes, len) = crate::flex::part_file(spec);
-        self.lib.custom.insert(name.clone(), bytes);
+        let others = self.instances.clone();
+        let (name, len, through) = self.lay(spec, &others);
         let line = self.add_part(&name, Mat4::from_translation(spec.a), color);
-        self.status = format!("Added: {}, {:.1} studs ({:.0} cm) long", spec.kind.shown(), len, len * 0.8);
+        self.status = format!("Added: {}, {:.1} studs ({:.0} cm) long", spec.kind.shown(), len, len * 0.8) + &self.no_clear_way(through.iter().map(|k| &others[*k]));
         line
     }
 
-    /// Bends cables with plugs again when an edit moved a part they are plugged into. `undo` holds
-    /// the model as it was before the edit, so undoing brings the old bend back with the part.
+    /// For the status line: that there is no clear way, and what a flexible part goes through.
+    fn no_clear_way<'a>(&mut self, through: impl IntoIterator<Item = &'a Instance>) -> String {
+        let names: BTreeSet<String> = through.into_iter().map(|i| self.lib.description(&i.name)).collect();
+        if names.is_empty() {
+            return String::new();
+        }
+        let more = if names.len() > 3 { "…" } else { "" };
+        format!("; {}: {} {}{more}", crate::i18n::t("no clear way"), crate::i18n::t("it goes through"), names.into_iter().take(3).collect::<Vec<_>>().join(", "))
+    }
+
+    /// These parts as something for a cable to be laid among.
+    fn among(&mut self, parts: &[Instance]) -> Vec<crate::lay::Other> {
+        parts.iter().map(|i| crate::lay::Other { geom: self.lib.part(&i.name), m: i.m, flex: crate::flex::is_flex(&i.name) }).collect()
+    }
+
+    /// Finds the way for a flexible part among `others` and makes its file: its name, how long it is in
+    /// studs, and which of the others it goes through.
+    pub fn lay(&mut self, spec: &crate::flex::FlexSpec, others: &[Instance]) -> (String, f32, Vec<usize>) {
+        let mut plugs = Vec::new();
+        for (name, text, m) in crate::flex::plug_parts(spec) {
+            if let Some(text) = text.filter(|_| !self.lib.custom.contains_key(&name)) {
+                self.lib.put_virtual(&name, text.as_bytes().to_vec());
+            }
+            plugs.push(crate::lay::Other { geom: self.lib.part(&name), m, flex: true });
+        }
+        let ground = self.ground_level();
+        let way = crate::lay::lay(spec, &self.among(others), &plugs, ground);
+        let (name, bytes, len) = crate::flex::part_file_on(spec, way.line.as_deref(), ground);
+        self.lib.custom.insert(name.clone(), bytes);
+        (name, len, way.through)
+    }
+
+    /// Lays flexible parts of `all` anew, one after the other, each round those that lie there already.
+    /// `all` has them as they lie then; returns what each goes through.
+    fn lay_each(&mut self, all: &mut [Instance], specs: &[(usize, crate::flex::FlexSpec)]) -> Vec<Vec<usize>> {
+        let mut out = Vec::new();
+        for (n, (k, s)) in specs.iter().enumerate() {
+            let there: Vec<usize> = (0..all.len()).filter(|i| !specs[n..].iter().any(|s| s.0 == *i)).collect();
+            let others: Vec<Instance> = there.iter().map(|i| all[*i].clone()).collect();
+            let (name, _, through) = self.lay(s, &others);
+            (all[*k].name, all[*k].m) = (name, Mat4::from_translation(s.a));
+            out.push(through.into_iter().map(|i| there[i]).collect());
+        }
+        out
+    }
+
+    /// What the flexible part `i` was asked to do, and the line it lies along.
+    pub fn laid(&self, i: &Instance) -> Option<(crate::flex::FlexSpec, Vec<Vec3>)> {
+        crate::flex::laid(&i.name, &String::from_utf8_lossy(&self.lib.read_file(&i.name)?), &i.m)
+    }
+
+    /// The lines of the parts that the flexible part on `line` goes through.
+    pub fn in_the_way(&mut self, line: usize) -> Vec<usize> {
+        let (mine, others): (Vec<Instance>, Vec<Instance>) = self.instances.iter().cloned().partition(|i| i.line == line);
+        let Some((s, way)) = mine.first().and_then(|i| self.laid(i)) else { return Vec::new() };
+        let hit: BTreeSet<usize> = crate::lay::through(&s, &way, &self.among(&others)).into_iter().map(|k| others[k].line).collect();
+        hit.into_iter().collect()
+    }
+
+    /// The flexible parts of `all` that have a line of their own here. One inside a submodel shares the
+    /// submodel's, and may stand among other parts in every copy: it is laid where the submodel is edited.
+    pub fn flexible(&self, all: &[Instance]) -> Vec<usize> {
+        (0..all.len()).filter(|k| crate::flex::is_flex(&all[*k].name) && self.doc.part(all[*k].line).is_some_and(|p| p.name == all[*k].name)).collect()
+    }
+
+    /// Lays the flexible parts on `lines` again, or all of them when none of those is one, round the other
+    /// parts or down to the ground (one undo step). Slack and falling stay as each has them unless given.
+    /// Returns their lines.
+    pub fn lay_again(&mut self, lines: &[usize], slack: Option<f32>, falls: Option<bool>) -> Vec<usize> {
+        let mut all = self.instances.clone();
+        let mut picked = self.flexible(&all);
+        if picked.iter().any(|k| lines.contains(&all[*k].line)) {
+            picked.retain(|k| lines.contains(&all[*k].line));
+        }
+        let was: Vec<_> = picked.into_iter().filter_map(|k| self.laid(&all[k]).map(|l| (k, l))).collect();
+        let specs: Vec<_> = was.iter().map(|(k, (s, _))| (*k, crate::flex::FlexSpec { slack: slack.unwrap_or(s.slack), falls: falls.unwrap_or(s.falls), ..*s })).collect();
+        if specs.is_empty() {
+            self.status = crate::i18n::t("There is no flexible part here to lay again.").into();
+            return Vec::new();
+        }
+        let through = self.lay_each(&mut all, &specs);
+        // One that lies the same as before keeps its file.
+        let same = |ed: &Self, i: &Instance, (s, way): &(crate::flex::FlexSpec, Vec<Vec3>)| {
+            ed.laid(i).is_some_and(|(t, new)| (t.slack, t.falls, new.len()) == (s.slack, s.falls, way.len()) && new.iter().zip(way).all(|(p, q)| p.distance(*q) < 0.01))
+        };
+        let other: Vec<usize> = was.iter().filter(|(k, l)| !same(self, &all[*k], l)).map(|w| w.0).collect();
+        if !other.is_empty() {
+            self.push_undo();
+            for k in other {
+                if let Some(p) = self.doc.part_mut(all[k].line) {
+                    (p.name, p.m) = (all[k].name.clone(), all[k].m);
+                }
+            }
+            self.changed();
+        }
+        let blocked = self.no_clear_way(through.iter().flatten().map(|k| &all[*k]));
+        self.status = format!("{}: {}{blocked}", crate::i18n::t("Flexible parts laid again"), specs.len());
+        specs.iter().map(|s| all[s.0].line).collect()
+    }
+
+    /// Lays flexible parts again when an edit moved what they are connected to, put something in their
+    /// way or changed the ground they lie on. The others stay exactly as they are. `undo` holds the model
+    /// as it was before the edit, so undoing brings the old bend back with the part.
     pub fn follow_cables(&mut self) {
-        let Some(prev) = self.undo.last() else { return };
-        // The same lines, moved: adding or removing parts moves nothing.
-        if prev.lines.len() != self.doc.lines.len() || !self.doc.lines.iter().any(|l| matches!(l, Line::Part(p) if crate::flex::cable_kind(&p.name).is_some())) {
+        use crate::flex::{is_flex, plug_up, FlexKind};
+        if !self.doc.lines.iter().any(|l| matches!(l, Line::Part(p) if is_flex(&p.name))) {
             return;
         }
         let sm = self.sm();
-        let (old, new) = (collect_instances(prev, &sm), collect_instances(&self.doc, &sm));
-        if old.len() != new.len() {
+        let Some((prev, then)) = self.undo.last().and_then(|d| Some((d, d.submodels().into_iter().nth(self.model)?))).filter(|p| p.1.name == sm.name) else { return };
+        let (old, mut new) = (collect_instances(prev, &then), collect_instances(&self.doc, &sm));
+        // The same lines, moved: adding or removing parts moves nothing.
+        let moves = prev.lines.len() == self.doc.lines.len() && old.len() == new.len();
+        // What is new or stands somewhere else, and what is gone from where it was.
+        let spot = |i: &Instance| (i.name.clone(), i.m.to_cols_array().map(|v| (v * 1000.0).round() as i64));
+        let mut count: HashMap<_, i32> = HashMap::new();
+        old.iter().for_each(|i| *count.entry(spot(i)).or_default() += 1);
+        let fresh: Vec<bool> = new.iter().map(|i| { let n = count.entry(spot(i)).or_default(); *n -= 1; *n < 0 }).collect();
+        let gone: Vec<Instance> = old.iter().filter(|i| count.get_mut(&spot(i)).is_some_and(|n| { *n -= 1; *n >= 0 })).filter(|i| !is_flex(&i.name)).cloned().collect();
+        if !fresh.contains(&true) && gone.is_empty() {
             return;
         }
-        let same = |a: &Conn, p: Vec3, d: Vec3| a.pos.distance(p) < 0.5 && a.axis.dot(d) > 0.99;
+        let cables: Vec<_> = self.flexible(&new).into_iter().filter_map(|k| self.laid(&new[k]).map(|(s, way)| (k, s, way))).collect();
+        if cables.is_empty() {
+            return;
+        }
+        // The connections with a cable's end in them, where they were and where they are.
+        let ends: Vec<Vec3> = cables.iter().flat_map(|c| [c.1.a, c.1.b]).collect();
+        let taken = |c: &Conn| ends.iter().any(|e| e.distance_squared(c.pos) < 0.25);
+        let same = |kind: FlexKind, c: &Conn, p: Vec3, d: Vec3| c.pos.distance(p) < 0.5 && if kind.plugged() { c.kind.mark().is_some() && c.axis.dot(d) > 0.99 } else { c.axis.dot(d).abs() > 0.99 };
         let (mut now, mut moved) = (Vec::new(), Vec::new());
-        for (o, n) in old.iter().zip(&new).filter(|(o, n)| o.name == n.name) {
-            let was = world_conns(&mut self.lib, o);
-            for (w, c) in was.into_iter().zip(world_conns(&mut self.lib, n)).filter(|(w, _)| w.kind.mark().is_some()) {
-                now.push(c);
-                if o.m != n.m {
-                    moved.push((w, c, crate::flex::plug_up(&n.m, &c)));
+        for (o, n) in old.iter().zip(&new).filter(|(o, n)| moves && o.name == n.name) {
+            for (w, c) in world_conns(&mut self.lib, o).into_iter().zip(world_conns(&mut self.lib, n)) {
+                if taken(&c) {
+                    now.push(c);
+                }
+                if o.m != n.m && taken(&w) {
+                    moved.push((w, c, plug_up(&n.m, &c)));
                 }
             }
         }
-        if moved.is_empty() {
-            return;
-        }
-        for n in new.iter().filter(|n| crate::flex::cable_kind(&n.name).is_some()) {
-            let text = self.lib.read_file(&n.name).unwrap_or_default();
-            let Some(mut s) = crate::flex::cable_spec(&n.name, &String::from_utf8_lossy(&text), &n.m) else { continue };
+        self.collect();
+        let ground = self.ground_level();
+        let news: Vec<Instance> = new.iter().zip(&fresh).filter(|(i, f)| **f && !is_flex(&i.name)).map(|(i, _)| i.clone()).collect();
+        let (news, away) = (self.among(&news), self.among(&gone));
+        let mut again = Vec::new();
+        for (k, mut s, way) in cables {
             let follow = |p: &mut Vec3, d: &mut Vec3, u: &mut Vec3| {
-                let Some((_, c, up)) = moved.iter().find(|(w, _, _)| same(w, *p, *d)) else { return false };
+                let Some((w, c, up)) = moved.iter().find(|(w, _, _)| same(s.kind, w, *p, *d)) else { return false };
                 // Still plugged in, unless its own part turned about the plug.
-                if now.iter().any(|c| same(c, *p, *d)) && !same(c, *p, *d) {
+                if now.iter().any(|c| same(s.kind, c, *p, *d)) && !same(s.kind, c, *p, *d) {
                     return false;
                 }
-                (*p, *d, *u) = (c.pos, c.axis, *up);
+                // A hose may leave its connection against the way that points.
+                (*p, *d, *u) = (c.pos, if w.axis.dot(*d) < 0.0 { -c.axis } else { c.axis }, *up);
                 true
             };
             let (a, b) = (follow(&mut s.a, &mut s.da, &mut s.ua), follow(&mut s.b, &mut s.db, &mut s.ub));
-            // A cable inside a submodel shares the submodel's line: only its own line is rewritten.
-            if (a || b) && self.doc.part(n.line).is_some_and(|p| p.name == n.name) {
-                let (name, bytes, _) = crate::flex::part_file(&s);
-                self.lib.custom.insert(name.clone(), bytes);
+            if a || b {
                 // Plugs stacked on this cable's own (Power Functions) go along; they come later in the model.
-                let is = Instance { name: name.clone(), m: Mat4::from_translation(s.a), ..n.clone() };
-                let ports = |v: Vec<Conn>| v.into_iter().filter(|c| c.kind.wire_end().is_some()).collect::<Vec<_>>();
-                let (was, new) = (ports(world_conns(&mut self.lib, n)), ports(world_conns(&mut self.lib, &is)));
-                for (w, c) in was.into_iter().zip(new) {
-                    now.retain(|k| !same(k, w.pos, w.axis));
-                    now.push(c);
-                    moved.push((w, c, crate::flex::plug_up(&is.m, &c)));
+                let ports = |ed: &mut Self, i: &Instance| world_conns(&mut ed.lib, i).into_iter().filter(|c| c.kind.wire_end().is_some()).collect::<Vec<_>>();
+                let was = ports(self, &new[k]);
+                if !was.is_empty() {
+                    let (name, bytes, _) = crate::flex::part_file(&s);
+                    self.lib.custom.insert(name.clone(), bytes);
+                    let is = Instance { name, m: Mat4::from_translation(s.a), ..new[k].clone() };
+                    for (w, c) in was.into_iter().zip(ports(self, &is)) {
+                        now.retain(|k| !same(s.kind, k, w.pos, w.axis));
+                        now.push(c);
+                        moved.push((w, c, plug_up(&is.m, &c)));
+                    }
                 }
-                if let Some(p) = self.doc.part_mut(n.line) {
-                    p.name = name;
-                    p.m = Mat4::from_translation(s.a);
-                }
+                again.push((k, s));
+                continue;
             }
+            // One that this edit itself put there or moved is as the person wants it.
+            if fresh[k] {
+                continue;
+            }
+            // What it lay on, or went round, may be gone, and the ground may be another one.
+            let text = String::from_utf8_lossy(&self.lib.read_file(&new[k].name).unwrap_or_default()).into_owned();
+            let loose = if s.falls {
+                crate::flex::fell_to(&text, &new[k].m).is_some_and(|g| (g - ground).abs() > 0.05) || away.iter().any(|o| {
+                    let b = o.geom.bbox().transformed(&o.m);
+                    let room = Vec3::splat(s.kind.half_wide() + 3.0);
+                    way.iter().any(|p| p.cmpge(b.min - room).all() && p.cmple(b.max + room).all())
+                })
+            } else {
+                text.contains("0 !BC_LAID") && !crate::lay::through(&s, &crate::flex::centre_line(&s), &away).is_empty()
+            };
+            if loose || !crate::lay::through(&s, &way, &news).is_empty() {
+                again.push((k, s));
+            }
+        }
+        let through = self.lay_each(&mut new, &again);
+        for (k, _) in &again {
+            if let Some(p) = self.doc.part_mut(new[*k].line) {
+                (p.name, p.m) = (new[*k].name.clone(), new[*k].m);
+            }
+        }
+        let blocked = self.no_clear_way(through.iter().flatten().map(|k| &new[*k]));
+        if !blocked.is_empty() {
+            self.status = format!("{}: {}{blocked}", crate::i18n::t("Flexible parts laid again"), again.len());
         }
     }
 

@@ -230,6 +230,21 @@ impl FlexKind {
         }
     }
 
+    /// Half as wide as the whole cable is between its plugs, and half as high as it lies.
+    pub fn half_wide(self) -> f32 {
+        let (r, d) = (self.radius(), self.radius() * std::f32::consts::FRAC_1_SQRT_2);
+        match self {
+            FlexKind::Ev3 => r + 5.0,
+            FlexKind::PoweredUp => r + 5.0 * d,
+            FlexKind::PowerFunctions => r + 3.0 * d,
+            _ => self.def().map_or(r, |k| r * (k.flat + k.wires.len() as f32 - 1.0)),
+        }
+    }
+
+    pub fn half_high(self) -> f32 {
+        if self.def().is_some_and(|d| d.twist > 0.0) { self.half_wide() } else { self.radius() }
+    }
+
     /// The connectors one of LEGO's cables runs between (`ConnKind::mark` names), its loose end's first.
     fn lego_ends(self) -> Option<(&'static str, &'static str)> {
         match self {
@@ -327,7 +342,7 @@ impl FlexKind {
     }
 
     /// How far from its socket the cable starts, and ends (LDU): where it comes out of its plug.
-    fn stands_out(self) -> (f32, f32) {
+    pub fn stands_out(self) -> (f32, f32) {
         match self {
             FlexKind::Ev3 => (5.0, 5.0),
             FlexKind::PoweredUp => (0.0, 14.0),
@@ -364,6 +379,7 @@ impl FlexKind {
 /// (0 = as straight as the ends allow, 1 = hangs well down). A band loops round `a` and `b`
 /// (centres of the axles or pulleys, `da` their axis) with radii `ra` and `rb`. A cable with
 /// plugs keeps which way is up at each end (`ua`, `ub`): the side an RJ11 plug's latch is on.
+/// One that `falls` hangs down from its ends and lies on the ground (`lay::lay` finds its way).
 #[derive(Clone, Copy, Debug)]
 pub struct FlexSpec {
     pub kind: FlexKind,
@@ -376,6 +392,7 @@ pub struct FlexSpec {
     pub rb: f32,
     pub ua: Vec3,
     pub ub: Vec3,
+    pub falls: bool,
 }
 
 /// Which way is up for a plug in the socket `c` on a part placed by `m`: the part's own top, or
@@ -489,8 +506,7 @@ pub fn length(points: &[Vec3], closed: bool) -> f32 {
 
 /// The tube round the centre line as triangles, with frames carried along the line so it
 /// doesn't twist. A hose gets ribs (a ring every 4 LDU); open ends are capped.
-pub fn tube(s: &FlexSpec) -> Vec<[Vec3; 3]> {
-    let pts = centre_line(s);
+pub fn tube(s: &FlexSpec, pts: &[Vec3]) -> Vec<[Vec3; 3]> {
     let closed = s.kind == FlexKind::Band;
     let sides = match s.kind {
         FlexKind::String | FlexKind::Band => 6,
@@ -557,9 +573,8 @@ fn wires(kind: FlexKind) -> &'static [u32] {
 }
 
 /// The lines each wire follows, and the cable's side direction along them. The side turns
-/// evenly from how the first end lies to how the last one does.
-fn wire_paths(s: &FlexSpec) -> (Vec<Vec<Vec3>>, Vec<Vec3>) {
-    let pts = centre_line(s);
+/// evenly from how the first end lies to how the last one does; a flat cable that falls lies flat.
+fn wire_paths(s: &FlexSpec, pts: &[Vec3]) -> (Vec<Vec<Vec3>>, Vec<Vec3>) {
     let m = pts.len();
     // Wires go straight into a plug, however sharply the cable bends behind it.
     let plugs = s.kind.plugged();
@@ -583,10 +598,32 @@ fn wire_paths(s: &FlexSpec) -> (Vec<Vec<Vec3>>, Vec<Vec3>) {
     }
     let twist = s.kind.def().map_or(0.0, |d| d.twist);
     if twist > 0.0 {
-        turn += std::f32::consts::TAU * (length(&pts, false) / twist).round();
+        turn += std::f32::consts::TAU * (length(pts, false) / twist).round();
     }
-    for (i, side) in sides.iter_mut().enumerate() {
-        *side = glam::Quat::from_axis_angle(tangent(i), turn * i as f32 / (m - 1) as f32) * *side;
+    if !s.falls || twist > 0.0 {
+        for (i, side) in sides.iter_mut().enumerate() {
+            *side = glam::Quat::from_axis_angle(tangent(i), turn * i as f32 / (m - 1) as f32) * *side;
+        }
+    } else {
+        // Where it lies its side is level; from one such point to the next it turns evenly.
+        let mut turned = vec![(0, 0.0)];
+        let low = pts.iter().map(|p| p.y).fold(f32::MIN, f32::max) - s.kind.half_wide() - 2.0;
+        for i in 0..m {
+            let (t, clear) = (tangent(i), pts[i].distance(pts[0]).min(pts[i].distance(pts[m - 1])) > 20.0);
+            if clear && (t.y.abs() < 0.35 || pts[i].y > low && t.y.abs() < 0.9) {
+                let (flat, last) = (t.cross(Vec3::Y).normalize_or(sides[i]), turned[turned.len() - 1].1);
+                let a = sides[i].cross(flat).dot(t).atan2(sides[i].dot(flat));
+                turned.push((i, a + ((last - a) / std::f32::consts::PI).round() * std::f32::consts::PI));
+            }
+        }
+        let (whole, last) = (if wires(s.kind).len() == 1 { std::f32::consts::PI } else { std::f32::consts::TAU }, turned[turned.len() - 1].1);
+        turned.push((m - 1, turn + ((last - turn) / whole).round() * whole));
+        for w in turned.windows(2) {
+            for i in w[0].0 + 1..=w[1].0 {
+                let part = (i - w[0].0) as f32 / (w[1].0 - w[0].0) as f32;
+                sides[i] = glam::Quat::from_axis_angle(tangent(i), w[0].1 + (w[1].1 - w[0].1) * part) * sides[i];
+            }
+        }
     }
     let count = wires(s.kind).len();
     let snug = 2.0 * s.kind.radius();
@@ -601,6 +638,17 @@ fn wire_paths(s: &FlexSpec) -> (Vec<Vec<Vec3>>, Vec<Vec3>) {
         }).collect()
     }).collect();
     (paths, sides)
+}
+
+/// The middles of the round strands that fill a cable along `line`: where it really is, however flat.
+pub fn strands(s: &FlexSpec, line: &[Vec3]) -> Vec<Vec<Vec3>> {
+    let (paths, sides) = wire_paths(s, line);
+    let r = s.kind.radius();
+    // From the middle of a wire to that of its outermost strand.
+    let far = s.kind.half_wide() - r * paths.len() as f32;
+    let n = (far / r).ceil() as i32;
+    let across = |k: i32| if n == 0 { 0.0 } else { far * k as f32 / n as f32 };
+    paths.iter().flat_map(|p| (-n..=n).map(|k| p.iter().zip(&sides).map(|(p, side)| *p + *side * across(k)).collect()).collect::<Vec<_>>()).collect()
 }
 
 /// The outline of a round wire, or of a cable `flat` times as wide as it is thick: across and up.
@@ -661,9 +709,9 @@ fn lego_plug(kind: FlexKind, p: Vec3, d: Vec3, up: Vec3) -> Option<(&'static [&'
 }
 
 /// Everything a cable with plugs is made of.
-fn cable(s: &FlexSpec) -> Shape {
-    let mut out = Shape::default();
-    let (paths, sides) = wire_paths(s);
+fn cable(s: &FlexSpec, pts: &[Vec3]) -> Shape {
+    let mut out = plugs(s);
+    let (paths, sides) = wire_paths(s, pts);
     let r = s.kind.radius();
     let outline = match s.kind {
         // Flat above and below, 16 wide.
@@ -675,6 +723,12 @@ fn cable(s: &FlexSpec) -> Shape {
     for (p, c) in paths.iter().zip(wires(s.kind)) {
         wire(&mut out, *c, p, &sides, &outline);
     }
+    out
+}
+
+/// A cable's plugs alone.
+fn plugs(s: &FlexSpec) -> Shape {
+    let mut out = Shape::default();
     for (plug, p, d, u) in [(s.kind.plugs().0, s.a, s.da, s.ua), (s.kind.plugs().1, s.b, s.db, s.ub)] {
         if let Some((files, colour, m)) = lego_plug(s.kind, p, d, u).filter(|_| plug) {
             out.parts.extend(files.iter().map(|f| (colour, m, *f)));
@@ -686,6 +740,13 @@ fn cable(s: &FlexSpec) -> Shape {
         }
     }
     out
+}
+
+/// The plugs of a cable, each with a part's name, its file when no library has it, and where it goes.
+pub fn plug_parts(s: &FlexSpec) -> Vec<(String, Option<&'static str>, Mat4)> {
+    let shape = plugs(s);
+    let own = shape.plugs.iter().map(|(m, text)| (format!("bc-plug-{:016x}.dat", hash(text.as_bytes())), Some(*text), *m));
+    shape.parts.iter().map(|(_, m, name)| (name.to_string(), None, *m)).chain(own).collect()
 }
 
 /// Where a plug's file goes in a socket at `p` that opens along `d`, with `up` on top.
@@ -725,8 +786,14 @@ pub fn hash(b: &[u8]) -> u64 {
 /// The part file for a flexible part placed at `s.a` (its points are relative to it): its
 /// name, its bytes and its length in studs.
 pub fn part_file(s: &FlexSpec) -> (String, Vec<u8>, f32) {
+    part_file_on(s, None, 0.0)
+}
+
+/// The same along another line than its own bend, with the ground at height `ground`.
+pub fn part_file_on(s: &FlexSpec, way: Option<&[Vec3]>, ground: f32) -> (String, Vec<u8>, f32) {
     let closed = s.kind == FlexKind::Band;
-    let len = length(&centre_line(s), closed) / 20.0;
+    let bent = way.map_or_else(|| centre_line(s), <[Vec3]>::to_vec);
+    let len = length(&bent, closed) / 20.0;
     let mut body = String::new();
     let mut add = |head: &str, p: &[Vec3]| {
         body.push_str(head);
@@ -737,10 +804,10 @@ pub fn part_file(s: &FlexSpec) -> (String, Vec<u8>, f32) {
         body.push('\n');
     };
     if s.kind.plugged() || s.kind.def().is_some() {
-        let shape = cable(s);
+        let shape = cable(s, &bent);
         if s.kind.def().is_some_and(|d| d.ribs) {
             let head = format!("3 {}", crate::ldraw::fmt_color(wires(s.kind)[0]));
-            tube(s).iter().for_each(|t| add(&head, t));
+            tube(s, &bent).iter().for_each(|t| add(&head, t));
         } else {
             for (c, q) in &shape.quads {
                 add(&format!("4 {}", crate::ldraw::fmt_color(*c)), q);
@@ -756,18 +823,32 @@ pub fn part_file(s: &FlexSpec) -> (String, Vec<u8>, f32) {
         }
         if s.kind.plugged() {
             // How it was bent, so it can be bent again when a module it plugs into moves.
-            let v: Vec<String> = [s.da, s.b - s.a, s.db, s.ua, s.ub].iter().map(|p| format!("{} {} {}", p.x, p.y, p.z)).collect();
-            body.push_str(&format!("0 !BC_CABLE {} {}\n", s.slack, v.join(" ")));
+            body.push_str(&format!("0 !BC_CABLE {}\n", asked(s)));
         }
     } else {
-        for t in tube(s) {
+        for t in tube(s, &bent) {
             add("3 16", &t);
+        }
+    }
+    // On lines of their own: BrickCraft 5.4.2 and older leave them alone and bend it by the one above.
+    if let Some(way) = way {
+        let fall = if s.falls { format!(" {}", ground - s.a.y) } else { String::new() };
+        body.push_str(&format!("0 !BC_LAID {}{fall}\n", asked(s)));
+        for p in way.chunks(8) {
+            let p: Vec<String> = p.iter().map(|q| *q - s.a).map(|q| format!("{:.3} {:.3} {:.3}", q.x, q.y, q.z)).collect();
+            body.push_str(&format!("0 !BC_WAY {}\n", p.join(" ")));
         }
     }
     let name = format!("{}{:016x}.dat", s.kind.prefix(), hash(body.as_bytes()));
     let desc = format!("Flexible {} {:.1} Studs", s.kind.label(), len);
     let text = format!("0 {desc}\n0 Name: {name}\n0 Author: BrickCraft\n0 !LDRAW_ORG Unofficial_Part\n0 BFC NOCERTIFY\n\n{body}");
     (name, text.into_bytes(), len)
+}
+
+/// What a flexible part was asked to do, as its file has it: its slack, then its ends from where it starts.
+fn asked(s: &FlexSpec) -> String {
+    let v: Vec<String> = [s.da, s.b - s.a, s.db, s.ua, s.ub].iter().map(|p| format!("{} {} {}", p.x, p.y, p.z)).collect();
+    format!("{} {}", s.slack, v.join(" "))
 }
 
 /// Whether a part file is a flexible part BrickCraft made.
@@ -789,14 +870,88 @@ pub fn cable_kind(name: &str) -> Option<FlexKind> {
 pub fn cable_spec(name: &str, text: &str, m: &Mat4) -> Option<FlexSpec> {
     let kind = cable_kind(name)?;
     // `!BC_RJ11` is the first form: no up directions.
-    let line = text.lines().find_map(|l| l.trim().strip_prefix("0 !BC_CABLE ").or(l.trim().strip_prefix("0 !BC_RJ11 ")))?;
-    let f: Vec<f32> = line.split_whitespace().map(|v| v.parse().ok()).collect::<Option<_>>()?;
-    if f.len() != 16 && f.len() != 10 {
-        return None;
-    }
+    let f = numbers(text, "0 !BC_CABLE ").or_else(|| numbers(text, "0 !BC_RJ11 "))?;
+    (f.len() == 16 || f.len() == 10).then(|| spec_of(kind, &f, m))
+}
+
+/// The numbers on the lines of a part's file that start with `mark`.
+fn numbers(text: &str, mark: &str) -> Option<Vec<f32>> {
+    let f: Vec<f32> = text.lines().filter_map(|l| l.trim().strip_prefix(mark)).flat_map(str::split_whitespace).map(|v| v.parse().ok()).collect::<Option<_>>()?;
+    (!f.is_empty()).then_some(f)
+}
+
+/// What `asked` wrote.
+fn spec_of(kind: FlexKind, f: &[f32], m: &Mat4) -> FlexSpec {
     let v = |i: usize| f.get(i..i + 3).map_or(-Vec3::Y, Vec3::from_slice);
     let dir = |i: usize| m.transform_vector3(v(i)).normalize_or_zero();
-    Some(FlexSpec { kind, a: m.transform_point3(Vec3::ZERO), da: dir(1), b: m.transform_point3(v(4)), db: dir(7), slack: f[0], ra: 0.0, rb: 0.0, ua: dir(10), ub: dir(13) })
+    FlexSpec { kind, a: m.transform_point3(Vec3::ZERO), da: dir(1), b: m.transform_point3(v(4)), db: dir(7), slack: f[0], ra: 0.0, rb: 0.0, ua: dir(10), ub: dir(13), falls: false }
+}
+
+/// How a flexible part placed by `m` was laid: what was asked for, and the line it lies along. Nothing for
+/// a rubber band, and for a kind that isn't there.
+pub fn laid(name: &str, text: &str, m: &Mat4) -> Option<(FlexSpec, Vec<Vec3>)> {
+    let kind = cable_kind(name).or_else(|| {
+        // The other kinds go by their description: "0 Flexible Hose 12.3 Studs".
+        let d = text.lines().find_map(|l| l.trim().strip_prefix("0 Flexible "))?;
+        let k = FlexKind::all().into_iter().filter(|k| d.starts_with(&format!("{} ", k.label()))).max_by_key(|k| k.label().len())?;
+        (is_flex(name) && k != FlexKind::Band).then_some(k)
+    })?;
+    if let (Some(f), Some(way)) = (numbers(text, "0 !BC_LAID ").filter(|f| f.len() == 16 || f.len() == 17), numbers(text, "0 !BC_WAY ").filter(|w| w.len() >= 6)) {
+        let way = way.chunks_exact(3).map(|p| m.transform_point3(Vec3::from_slice(p))).collect();
+        return Some((FlexSpec { falls: f.len() == 17, ..spec_of(kind, &f, m) }, way));
+    }
+    if kind.plugged() {
+        return cable_spec(name, text, m).map(|s| (s, centre_line(&s)));
+    }
+    bend_of(kind, text, m)
+}
+
+/// Where the ground was for a flexible part that fell to it.
+pub fn fell_to(text: &str, m: &Mat4) -> Option<f32> {
+    numbers(text, "0 !BC_LAID ").filter(|f| f.len() == 17).map(|f| m.w_axis.y + f[16])
+}
+
+/// The bend of a cable, hose or string without plugs, worked out from its faces: its file doesn't say.
+fn bend_of(kind: FlexKind, text: &str, m: &Mat4) -> Option<(FlexSpec, Vec<Vec3>)> {
+    // Rings of so many corners, one after the other, and a cap at each end.
+    let ribs = kind.def().is_some_and(|d| d.ribs);
+    let (sides, wires, quads) = match kind {
+        FlexKind::String => (6, 1, false),
+        FlexKind::Cable => (10, 1, false),
+        FlexKind::Hose => (12, 1, false),
+        _ if ribs => (12, 1, false),
+        _ => (10, wires(kind).len(), true),
+    };
+    let faces: Vec<Vec<Vec3>> = text.lines().filter_map(|l| {
+        let l = l.trim().strip_prefix(if quads { "4 " } else { "3 " })?;
+        let v: Vec<f32> = l.split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect();
+        Some(v.chunks_exact(3).map(Vec3::from_slice).collect())
+    }).collect();
+    let (ring, caps) = if quads { (sides, 8) } else { (2 * sides, 2 * sides) };
+    let n = (faces.len() / wires).checked_sub(caps)? / ring;
+    if n < 4 || faces.len() != wires * (n * ring + caps) || faces.iter().any(|f| f.len() < 3) {
+        return None;
+    }
+    let at = |i: usize| (0..wires).flat_map(|w| (0..sides).map(move |k| w * (n * ring + caps) + i * ring + k * (ring / sides))).map(|f| faces[f][0]).sum::<Vec3>() / (wires * sides) as f32;
+    // The last ring's corners come second in the faces of the last stretch.
+    let end = (0..wires).flat_map(|w| (0..sides).map(move |k| w * (n * ring + caps) + (n - 1) * ring + k * (ring / sides))).map(|f| faces[f][1]).sum::<Vec3>() / (wires * sides) as f32;
+    // A cubic curve goes through these four points, at these times: its two middle handles.
+    let (i, j) = (n / 3, n - n / 3);
+    let (t, u) = (i as f32 / n as f32, j as f32 / n as f32);
+    let part = |t: f32| (3.0 * (1.0 - t) * (1.0 - t) * t, 3.0 * (1.0 - t) * t * t, t * t * t);
+    let ((a1, b1, c1), (a2, b2, c2)) = (part(t), part(u));
+    let (p, q, det) = (at(i) - end * c1, at(j) - end * c2, a1 * b2 - a2 * b1);
+    let (h1, h2) = ((p * b2 - q * b1) / det, (q * a1 - p * a2) / det);
+    // Each handle is the end's way out, 0.4 of the distance long, and the sag: whatever is over.
+    let len = end.length().max(1.0);
+    let (v, w) = (h1 / (0.4 * len), (h2 - end) / (0.4 * len));
+    let sag = |v: Vec3| { let r = (1.0 - v.x * v.x - v.z * v.z).max(0.0).sqrt(); [v.y - r, v.y + r] };
+    let (_, z) = sag(v).into_iter().flat_map(|a| sag(w).map(|b| ((a - b).abs() + (-a).max(0.0), (a + b) * 0.5))).min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let dir = |v: Vec3| m.transform_vector3(v - Vec3::Y * z).normalize_or(-Vec3::Y);
+    let (da, db) = (dir(v), dir(w));
+    let up = |d: Vec3| if d.y.abs() > 0.9 { -Vec3::Z } else { -Vec3::Y };
+    let line = (0..n).map(at).chain([end]).map(|p| m.transform_point3(p)).collect();
+    Some((FlexSpec { kind, a: m.transform_point3(Vec3::ZERO), da, b: m.transform_point3(end), db, slack: (z / 1.25).clamp(0.0, 2.0), ra: 0.0, rb: 0.0, ua: up(da), ub: up(db), falls: false }, line))
 }
 
 #[cfg(test)]
@@ -812,7 +967,7 @@ mod tests {
     }
 
     fn spec(kind: FlexKind, slack: f32) -> FlexSpec {
-        FlexSpec { kind, a: Vec3::ZERO, da: Vec3::X, b: Vec3::new(200.0, 0.0, 0.0), db: -Vec3::X, slack, ra: 10.0, rb: 20.0, ua: -Vec3::Y, ub: -Vec3::Y }
+        FlexSpec { kind, a: Vec3::ZERO, da: Vec3::X, b: Vec3::new(200.0, 0.0, 0.0), db: -Vec3::X, slack, ra: 10.0, rb: 20.0, ua: -Vec3::Y, ub: -Vec3::Y, falls: false }
     }
 
     #[test]
@@ -854,7 +1009,7 @@ mod tests {
         };
         let c = socks(&mut ed);
         assert_eq!(c.len(), 2);
-        let s = FlexSpec { kind: own("rj11"), a: c[0].1.pos, da: c[0].1.axis, b: c[1].1.pos, db: c[1].1.axis, slack: 0.25, ra: 0.0, rb: 0.0, ua: -Vec3::Y, ub: -Vec3::Y };
+        let s = FlexSpec { kind: own("rj11"), a: c[0].1.pos, da: c[0].1.axis, b: c[1].1.pos, db: c[1].1.axis, slack: 0.25, ra: 0.0, rb: 0.0, ua: -Vec3::Y, ub: -Vec3::Y, falls: false };
         assert!(own("rj11").check_ends(&c[0].1, &c[1].1).is_ok() && own("rj11").check_ends(&c[0].1, &c[0].1).is_err());
         let cable = ed.add_flexible(&s, 0);
         let bend = |ed: &crate::editor::Editor| {
@@ -937,9 +1092,9 @@ mod tests {
                         let up = plug_up(&m, &crate::ldraw::Conn { axis, ..*c });
                         let last = FlexSpec { b: pos, db: axis, ub: up, ..spec(kind, 0.25) };
                         let first = FlexSpec { a: pos, da: axis, ua: up, ..spec(kind, 0.25) };
-                        let mut ends: Vec<Vec<Vec3>> = vec![wire_paths(&last).0.iter().map(|p| *p.last().unwrap()).collect()];
+                        let mut ends: Vec<Vec<Vec3>> = vec![wire_paths(&last, &centre_line(&last)).0.iter().map(|p| *p.last().unwrap()).collect()];
                         if kind.plugs().0 {
-                            ends.push(wire_paths(&first).0.iter().map(|p| p[0]).collect());
+                            ends.push(wire_paths(&first, &centre_line(&first)).0.iter().map(|p| p[0]).collect());
                         }
                         // The wires are listed from the G (or black) side to the signal (or red) one.
                         let n = wires(kind).len() as f32;
@@ -965,7 +1120,7 @@ mod tests {
             assert!(!text.contains("NaN") && !text.contains("inf"));
         };
         has(&s, &[308, 4, 191, 0]);
-        let (paths, _) = wire_paths(&s);
+        let (paths, _) = wire_paths(&s, &centre_line(&s));
         let (side, _, d) = end_frame(s.db, s.ub);
         for (i, p) in paths.iter().enumerate() {
             let want = s.b + d * s.kind.stands_out().1 + side * (i as f32 - 1.0) * PITCH;
@@ -1038,9 +1193,9 @@ mod tests {
                     let m = outer * inner;
                     let c = Conn { pos: outer.transform_point3(c.pos), axis: outer.transform_vector3(c.axis), ..c };
                     let s = FlexSpec { b: c.pos, db: c.axis, ub: plug_up(&outer, &c), ..spec(kind, 0.25) };
-                    let (_, got, _) = cable(&s).parts.into_iter().rev().find(|p| p.2 == file).unwrap();
+                    let (_, got, _) = cable(&s, &centre_line(&s)).parts.into_iter().rev().find(|p| p.2 == file).unwrap();
                     assert!(got.abs_diff_eq(m * seat.m, 0.01), "{piece} {i}: {got}, not {}", m * seat.m);
-                    let (line, sides) = (centre_line(&s), wire_paths(&s).1);
+                    let (line, sides) = (centre_line(&s), wire_paths(&s, &centre_line(&s)).1);
                     let n = line.len() - 1;
                     assert!(line[n].distance(m.transform_point3(start)) < 0.01, "{piece} {i}: starts at {}", line[n]);
                     assert!((line[n - 1] - line[n]).normalize().dot(m.transform_vector3(way)) > 0.95, "{piece} {i}");
@@ -1071,7 +1226,7 @@ mod tests {
         let (a, b) = (end(&mut ed, motor), end(&mut ed, hub));
         let s = ed.flex_spec(FlexKind::PoweredUp, b, a, 0.25).expect("clicked the other way round");
         assert!(s.a.distance(m.transform_point3(Vec3::Z * 64.0)) < 1e-3 && s.da.distance(Vec3::Z) < 1e-3);
-        assert!(wire_paths(&s).1[0].dot(m.transform_vector3(Vec3::X)).abs() > 0.999, "as flat as the motor's own wire");
+        assert!(wire_paths(&s, &centre_line(&s)).1[0].dot(m.transform_vector3(Vec3::X)).abs() > 0.999, "as flat as the motor's own wire");
         ed.cur_color = 4;
         assert_eq!(ed.flex_color(&s), 511);
         assert_eq!(ed.flex_color(&FlexSpec { kind: FlexKind::Ev3, ..s }), 0);
@@ -1142,6 +1297,25 @@ mod tests {
             let (_, rest) = text.split_once('\n').unwrap();
             std::fs::write(to.join(format!("{stem}.dat")), format!("0 {n}\n{rest}").replace('\n', "\r\n")).unwrap();
         }
+    }
+
+    /// A hose in an older model says nothing about how it was bent: its faces do.
+    #[test]
+    fn a_hoses_bend_is_read_from_its_faces() {
+        let m = Mat4::from_translation(Vec3::new(5.0, -7.0, 9.0));
+        for kind in [FlexKind::Cable, FlexKind::Hose, FlexKind::String] {
+            for (da, db, slack) in [(-Vec3::Y, -Vec3::Y, 0.25), (Vec3::X, Vec3::new(-0.6, -0.8, 0.0), 0.0), (Vec3::new(0.0, 0.6, 0.8), -Vec3::X, 0.7)] {
+                let s = FlexSpec { da, db, b: Vec3::new(180.0, 40.0, -30.0), ..spec(kind, slack) };
+                let (name, bytes, _) = part_file(&s);
+                let (t, line) = laid(&name, &String::from_utf8(bytes).unwrap(), &m).unwrap();
+                assert!(t.kind == kind && (t.slack - slack).abs() < 0.01 && !t.falls, "{kind:?} {slack}: {t:?}");
+                assert!(t.a.distance(Vec3::new(5.0, -7.0, 9.0)) < 0.01 && t.b.distance(Vec3::new(185.0, 33.0, -21.0)) < 0.01);
+                assert!(t.da.dot(da).abs() > 0.999 && t.db.dot(db).abs() > 0.999, "{kind:?} {slack}: {t:?}");
+                assert!(line.iter().zip(centre_line(&s)).all(|(p, q)| p.distance(m.transform_point3(q)) < 0.01));
+            }
+        }
+        let band = part_file(&FlexSpec { da: Vec3::Z, ..spec(FlexKind::Band, 0.0) });
+        assert!(laid(&band.0, &String::from_utf8(band.1).unwrap(), &m).is_none(), "a rubber band goes round its pulleys");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! way they are built, and a motor whose parts are locked stalls. The model itself is never changed.
 
 use crate::ldraw::{gear_teeth, norm_name, part_extras, placed, Conn, ConnKind, Instance, Library};
+use eframe::egui;
 use glam::{DMat4, DQuat, DVec3, IVec3, Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
@@ -12,8 +13,10 @@ use std::f64::consts::TAU;
 pub enum Kind {
     /// A gear that meets others side by side.
     Spur,
-    /// One that meets others side by side and at a right angle (double bevel, crown and knob wheels).
+    /// One that meets others side by side and at a right angle (double bevel gears, knob wheels).
     Double,
+    /// One that meets any ordinary gear side by side or at a right angle.
+    Crown,
     /// One that meets others at a right angle only.
     Bevel,
     Worm,
@@ -27,7 +30,7 @@ pub enum Kind {
 
 /// What of a part turns, in its own frame: a ring of teeth (its middle, axis and pitch radius), or the line
 /// a motor's output turns about.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Ring {
     pub kind: Kind,
     pub teeth: f32,
@@ -42,7 +45,8 @@ impl Ring {
         let mut t = text.split_whitespace();
         let kind = match t.next()? {
             "spur" => Kind::Spur,
-            "double" | "crown" | "knob" => Kind::Double,
+            "double" | "knob" => Kind::Double,
+            "crown" => Kind::Crown,
             "bevel" => Kind::Bevel,
             "worm" => Kind::Worm,
             "rack" => Kind::Rack,
@@ -78,12 +82,13 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     if let (Some(t), Some(h)) = (gear_teeth(&g.desc), holes.first()) {
         let mid = |c: &Conn| c.pos + c.axis * ((c.lo + c.hi) / 2.0);
         let at = holes.iter().filter(|c| c.axis.dot(h.axis).abs() > 0.99).map(mid).sum::<Vec3>() / holes.iter().filter(|c| c.axis.dot(h.axis).abs() > 0.99).count() as f32;
-        return vec![Ring { kind: if d.contains("double bevel") { Kind::Double } else { Kind::Spur }, teeth: t as f32, at, axis: h.axis, radius: 1.25 * t as f32 }];
+        return vec![Ring { kind: if d.contains("double bevel") { Kind::Double } else if d.contains("crown") { Kind::Crown } else { Kind::Spur }, teeth: t as f32, at, axis: h.axis, radius: 1.25 * t as f32 }];
     }
-    let kind = if d.contains("servo") { Kind::Servo } else { Kind::Motor };
-    if !(d.contains("motor") || kind == Kind::Servo) {
+    if !["motor", "servo"].iter().any(|w| d.contains(w)) {
         return vec![];
     }
+    // (a continuous servo goes round and round)
+    let kind = if d.contains("servo") && !d.contains("continuous") { Kind::Servo } else { Kind::Motor };
     let mut out: Vec<Ring> = Vec::new();
     for c in g.conns.iter().filter(|c| c.kind == ConnKind::AxleHole) {
         if !out.iter().any(|r| on_line(r.at, r.axis, c.pos, c.axis)) {
@@ -91,6 +96,13 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
         }
     }
     out
+}
+
+/// Whether a part turns with an axle (gears, wheels, the axle itself) and doesn't hold one.
+fn goes_round(desc: &str) -> bool {
+    let d = desc.trim_start_matches(['~', '=', '_', ' ']);
+    let d = d.strip_prefix("Technic ").unwrap_or(d);
+    d.starts_with("Wedge Belt") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Tyre", "Worm"].contains(&w))
 }
 
 /// Whether two lines (a point and a direction each) are the same one.
@@ -126,10 +138,11 @@ struct Mesh {
 }
 
 pub struct Motor {
-    /// The motor's part: its line in the model and its number among the parts.
-    pub line: usize,
+    /// The number of its part.
     pub part: usize,
     pub servo: bool,
+    /// No motor at all: the user turns that part.
+    pub by_hand: bool,
     /// What it is told: on or off, turns a minute (below 0: the other way round), and how far a servo
     /// turns to either side (degrees).
     pub on: bool,
@@ -277,17 +290,17 @@ fn meet(a: &Ring, b: &Ring) -> bool {
     match (a.kind, b.kind) {
         (Worm | Rack, Worm | Rack) | (Motor | Servo, _) | (_, Motor | Servo) => false,
         // The worm lies beside the gear's rim, across its axis.
-        (Worm, Spur | Double) => {
+        (Worm, Spur | Double | Crown) => {
             let (across, beside) = (off.dot(nb).abs(), (off - nb * off.dot(nb)).cross(na).length());
             dot < 0.05 && across < 8.0 && (beside - ra - rb).abs() < 3.0 && off.dot(na).abs() < 30.0
         }
-        (Spur | Double, Worm) => meet(b, a),
+        (Spur | Double | Crown, Worm) => meet(b, a),
         // A rack lies along the gear's rim.
-        (Rack, Spur | Double) => {
+        (Rack, Spur | Double | Crown) => {
             let flat = off - nb * off.dot(nb);
             dot < 0.05 && off.dot(nb).abs() < 10.0 && ((flat - na * flat.dot(na)).length() - rb).abs() < 4.0 && flat.dot(na).abs() < 150.0
         }
-        (Spur | Double, Rack) => meet(b, a),
+        (Spur | Double | Crown, Rack) => meet(b, a),
         (Rack | Worm, _) | (_, Rack | Worm) => false,
         _ if dot > 0.99 => {
             let along = off.dot(na);
@@ -296,14 +309,15 @@ fn meet(a: &Ring, b: &Ring) -> bool {
             let bevels = a.kind == Bevel || b.kind == Bevel || a.kind == Internal && b.kind == Internal;
             !bevels && apart > 1.0 && along.abs() <= 9.0 && (apart - want).abs() <= 2.0
         }
-        (Double | Bevel, Double | Bevel) if dot < 0.05 => crossing(ca, na, cb, nb).is_some_and(|o| ((ca - o).length() - rb).abs() < 7.0 && ((cb - o).length() - ra).abs() < 7.0),
+        (Double | Bevel, Double | Bevel) | (Crown, Spur | Double | Crown) | (Spur | Double, Crown) if dot < 0.05 => crossing(ca, na, cb, nb).is_some_and(|o| ((ca - o).length() - rb).abs() < 7.0 && ((cb - o).length() - ra).abs() < 7.0),
         _ => false,
     }
 }
 
 impl Mechanism {
-    /// How the parts in `inst` can move, or None when no motor turns anything.
-    pub fn new(lib: &mut Library, inst: &[Instance]) -> Option<Mechanism> {
+    /// How the parts in `inst` can move, or None when nothing turns anything. `hands`: the parts that the user
+    /// turns, as if each had a motor.
+    pub fn new(lib: &mut Library, inst: &[Instance], hands: &[usize]) -> Option<Mechanism> {
         // What turns, in the world.
         let mut teeth: Vec<(usize, Ring)> = Vec::new();
         let mut motors: Vec<Motor> = Vec::new();
@@ -314,13 +328,13 @@ impl Mechanism {
                 if r.drives() {
                     out.push((motors.len(), p, r));
                     let servo = r.kind == Kind::Servo;
-                    motors.push(Motor { line: i.line, part: p, servo, on: true, speed: if servo { 20.0 } else { 30.0 }, reach: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
+                    motors.push(Motor { part: p, servo, by_hand: false, on: true, speed: if servo { 20.0 } else { 30.0 }, reach: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
                 } else {
                     teeth.push((p, r));
                 }
             }
         }
-        let links = links(lib, inst, &out);
+        let mut links = links(lib, inst, &out);
         let mut of: Vec<usize> = (0..inst.len()).collect();
         for l in links.iter().filter(|l| l.how == How::Fast) {
             let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
@@ -361,7 +375,7 @@ impl Mechanism {
                 }
             }
             let n = size(&mut of);
-            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).map(|p| root(&mut of, p)).collect();
+            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(hands.iter().copied()).map(|p| root(&mut of, p)).collect();
             let two = lines.iter().filter(|x| x.1.len() > 1).map(|x| *x.0).min();
             let idle = about.iter().filter(|(k, x)| x.2 && !geared.contains(k)).map(|(k, x)| (n[*k], *k, *x.3.iter().max_by_key(|o| (n[**o], **o)).unwrap())).min();
             match two.or(idle.map(|x| (x.1, x.2))) {
@@ -369,40 +383,80 @@ impl Mechanism {
                 None => break,
             }
         }
-        // The biggest body stands still (of equal ones that with a motor in it, or more parts), and so does all
-        // that no motor reaches.
+        // Of all that hangs together the biggest body stands still, wheels and the like not counted (of equal ones
+        // that with a motor in it, or more parts).
         let mut weight: HashMap<usize, (f32, usize, usize)> = HashMap::new();
         for (k, i) in inst.iter().enumerate() {
             let b = lib.part(&i.name).body();
+            let size = if goes_round(&lib.description(&i.name)) { Vec3::ZERO } else { (b.max - b.min).max(Vec3::ZERO) };
             let w = weight.entry(root(&mut of, k)).or_default();
-            *w = (w.0 + (b.max - b.min).max(Vec3::ZERO).element_product(), w.1 + motors.iter().filter(|m| m.part == k).count(), w.2 + 1);
+            *w = (w.0 + size.element_product(), w.1 + motors.iter().filter(|m| m.part == k).count(), w.2 + 1);
         }
-        let frame = *weight.iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0).then((a.1.1, a.1.2).cmp(&(b.1.1, b.1.2))).then(b.0.cmp(a.0)))?.0;
         let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut todo: Vec<usize> = Vec::new();
-        for l in links.iter().filter(|l| l.how != How::Fast) {
-            let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
+        for [a, b] in links.iter().filter(|l| l.how != How::Fast).map(|l| l.parts).chain(meshes.iter().map(|&(a, b)| [teeth[a].0, teeth[b].0])) {
+            let (a, b) = (root(&mut of, a), root(&mut of, b));
             next.entry(a).or_default().push(b);
             next.entry(b).or_default().push(a);
-            if matches!(l.how, How::Driven(_)) && a != b {
-                todo.extend([a, b]);
+        }
+        // All that can be reached from `from` without passing one of `stop`, nearest first.
+        let reach = |from: usize, stop: &HashSet<usize>, seen: &mut Vec<usize>| {
+            let mut k = seen.len();
+            if !stop.contains(&from) && !seen.contains(&from) {
+                seen.push(from);
+            }
+            while k < seen.len() {
+                for n in next.get(&seen[k]).into_iter().flatten() {
+                    if !stop.contains(n) && !seen.contains(n) {
+                        seen.push(*n);
+                    }
+                }
+                k += 1;
+            }
+        };
+        let mut frames: HashSet<usize> = HashSet::new();
+        let mut seen: Vec<usize> = Vec::new();
+        for k in 0..inst.len() {
+            let from = seen.len();
+            reach(root(&mut of, k), &HashSet::new(), &mut seen);
+            let heavier = |a: &&usize, b: &&usize| {
+                let (x, y) = (weight[*a], weight[*b]);
+                x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))).then(b.cmp(a))
+            };
+            frames.extend(seen[from..].iter().max_by(heavier));
+        }
+        // What the user turns, turns in the biggest body it is joined to.
+        let n = size(&mut of);
+        for &p in hands {
+            let me = root(&mut of, p);
+            let held = (0..links.len()).filter(|k| !frames.contains(&me) && links[*k].how == How::Turns).filter_map(|k| {
+                let [a, b] = links[k].parts.map(|q| root(&mut of, q));
+                let other = if a == me { b } else { a };
+                (a != b && (a == me || b == me)).then_some((frames.contains(&other), n[other], k, a == me))
+            });
+            if let Some((_, _, k, first)) = held.max() {
+                let (m, l) = (motors.len(), &mut links[k]);
+                if first {
+                    l.parts.swap(0, 1);
+                }
+                l.how = How::Driven(m);
+                // The same way round on either half of a pin.
+                let axis = if l.axis.max_element() < -l.axis.min_element() { -l.axis } else { l.axis };
+                out.push((m, l.parts[0], Ring { kind: Kind::Motor, teeth: 0.0, at: l.at, axis, radius: 0.0 }));
+                motors.push(Motor { part: p, servo: false, by_hand: true, on: true, speed: 30.0, reach: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
             }
         }
-        for &(a, b) in &meshes {
-            let (a, b) = (root(&mut of, teeth[a].0), root(&mut of, teeth[b].0));
-            next.entry(a).or_default().push(b);
-            next.entry(b).or_default().push(a);
-        }
+        // What moves: all that a motor reaches. (What hangs together stands together: see `solve_in_place`.)
         let mut moving: Vec<usize> = Vec::new();
-        while let Some(k) = todo.pop() {
-            if k != frame && !moving.contains(&k) {
-                moving.push(k);
-                todo.extend(next.get(&k).into_iter().flatten());
+        for l in links.iter().filter(|l| matches!(l.how, How::Driven(_))) {
+            let [a, b] = l.parts.map(|p| root(&mut of, p));
+            if a != b {
+                reach(a, &frames, &mut moving);
+                reach(b, &frames, &mut moving);
             }
         }
-        moving.sort_unstable();
         let sliding: Vec<bool> = links.iter().map(|l| slides(&mut of, l)).collect();
-        let of: Vec<usize> = (0..inst.len()).map(|k| moving.binary_search(&root(&mut of, k)).map_or(0, |n| n + 1)).collect();
+        let nth: HashMap<usize, usize> = moving.iter().enumerate().map(|(n, b)| (*b, n + 1)).collect();
+        let of: Vec<usize> = (0..inst.len()).map(|k| nth.get(&root(&mut of, k)).copied().unwrap_or(0)).collect();
         let mut bodies: Vec<Body> = (0..=moving.len()).map(|_| Body { pos: DVec3::ZERO, rot: DQuat::IDENTITY, from: DVec3::ZERO }).collect();
         for (k, b) in bodies.iter_mut().enumerate().skip(1) {
             let own: Vec<DVec3> = inst.iter().zip(&of).filter(|x| *x.1 == k).map(|x| x.0.m.w_axis.truncate().as_dvec3()).collect();
@@ -448,6 +502,16 @@ impl Mechanism {
         self.joints.iter().any(|j| j.drive == Some(m))
     }
 
+    /// Whether parts `a` and `b` move as one.
+    pub fn together(&self, a: usize, b: usize) -> bool {
+        self.of.get(a).is_some() && self.of.get(a) == self.of.get(b)
+    }
+
+    /// Whether part `k` is in a body that can move.
+    pub fn moves(&self, k: usize) -> bool {
+        self.of.get(k).is_some_and(|b| *b > 0)
+    }
+
     /// How many bodies move.
     pub fn moving(&self) -> usize {
         self.bodies.len() - 1
@@ -462,6 +526,33 @@ impl Mechanism {
                 (DMat4::from_rotation_translation(b.rot, b.pos) * DMat4::from_translation(-b.from) * m.as_dmat4()).as_mat4()
             }
         }
+    }
+
+    /// The bodies that move and what joins them, in words (for tests and reports).
+    #[cfg(test)]
+    pub fn about(&self, lib: &mut Library, inst: &[Instance]) -> String {
+        let mut out = String::new();
+        for b in 0..self.bodies.len() {
+            let mut names: Vec<String> = inst.iter().enumerate().filter(|(k, _)| self.of[*k] == b).map(|(_, i)| lib.description(&i.name).chars().take(28).collect()).collect();
+            names.sort();
+            let n = names.len();
+            names.dedup();
+            out += &format!("\nSEE body {b}: {n} parts: {}", names.join(", ").chars().take(230).collect::<String>());
+        }
+        for j in &self.joints {
+            out += &format!("\nSEE joint {}-{}{}{}{}", j.a, j.b, if j.ball { " ball" } else { "" }, if j.slides { " slides" } else { "" }, j.drive.map_or(String::new(), |m| format!(" driven by motor {m}")));
+        }
+        for m in &self.meshes {
+            out += &format!("\nSEE gears {}-{}: {:?} {} and {:?} {}", m.body[0], m.body[1], m.ring[0].kind, m.ring[0].teeth, m.ring[1].kind, m.ring[1].teeth);
+        }
+        out
+    }
+
+    /// How far the worst joint is apart (LDU).
+    #[cfg(test)]
+    pub fn apart(&self) -> f64 {
+        let at = |b: usize, p: DVec3| self.bodies[b].pos + self.bodies[b].rot * p;
+        self.joints.iter().filter(|j| !j.slides).map(|j| at(j.a, j.at[0]).distance(at(j.b, j.at[1]))).fold(0.0, f64::max)
     }
 
     /// Back to how the model is built.
@@ -564,9 +655,10 @@ impl Mechanism {
             for e in [u, v] {
                 add([(j.a, DVec3::ZERO, e * ARM), (j.b, DVec3::ZERO, -e * ARM)], PULL * ARM * na.cross(nb).dot(e), 1.0);
             }
-            if let Some(m) = j.drive {
-                add([(j.b, DVec3::ZERO, na * ARM), (j.a, DVec3::ZERO, -na * ARM)], want[m] * ARM, 1e-4);
-            }
+            // What nothing turns sticks a little, as real pins do: a motor hung on one doesn't swing about it.
+            // A motor that is off gives way like one, and a hand is stronger than any motor.
+            let (speed, weight) = j.drive.filter(|m| self.motors[*m].on).map_or((0.0, 1e-9), |m| (want[m] * ARM, if self.motors[m].by_hand { 1e-2 } else { 1e-4 }));
+            add([(j.b, DVec3::ZERO, na * ARM), (j.a, DVec3::ZERO, -na * ARM)], speed, weight);
         }
         for m in &self.meshes {
             let r = [0, 1].map(|k| {
@@ -604,7 +696,7 @@ impl Mechanism {
         }
         // What nothing holds stays where it is.
         for k in 0..n {
-            a[k * n + k] += 1e-8;
+            a[k * n + k] += 1e-10;
         }
         solve_in_place(&mut a, &mut y, n);
         let at = |k: usize| DVec3::from_slice(&y[k..]);
@@ -629,22 +721,174 @@ impl Motor {
     }
 }
 
-/// Solves `a` x = `y` for a symmetric positive `a` (n x n, row by row) by Cholesky's method; x replaces `y`.
-fn solve_in_place(a: &mut [f64], y: &mut [f64], n: usize) {
-    for j in 0..n {
-        let d = (a[j * n + j] - (0..j).map(|k| a[j * n + k] * a[j * n + k]).sum::<f64>()).max(1e-12).sqrt();
-        a[j * n + j] = d;
-        for i in j + 1..n {
-            let (head, tail) = a.split_at_mut(i * n);
-            let (rj, ri) = (&head[j * n..j * n + j], &mut tail[..=j]);
-            ri[j] = (ri[j] - rj.iter().zip(ri.iter()).map(|(x, z)| x * z).sum::<f64>()) / d;
+/// The Movement tool: how the model as it is now moves (`mech` None: nothing turns anything).
+pub struct Motion {
+    key: String,
+    /// The parts the user turns.
+    hands: Vec<usize>,
+    pub mech: Option<Mechanism>,
+    pub playing: bool,
+    /// Whether the moving parts are drawn where they are now.
+    drawn: bool,
+}
+
+impl crate::editor::Editor {
+    /// How the model moves, worked out again after an edit.
+    pub fn motion(&mut self) -> &mut Motion {
+        let key = self.model_key();
+        if self.tools.motion.as_ref().is_none_or(|m| m.key != key) {
+            self.tools.motion = Some(Motion { key, hands: vec![], mech: None, playing: false, drawn: false });
+            self.find_motion();
+        }
+        self.tools.motion.as_mut().unwrap()
+    }
+
+    /// Works out how the model moves, from the start; the motors keep what they were told.
+    fn find_motion(&mut self) {
+        let Some(m) = &mut self.tools.motion else { return };
+        let before = m.mech.take();
+        m.mech = Mechanism::new(&mut self.lib, &self.instances, &m.hands);
+        for x in m.mech.iter_mut().flat_map(|m| &mut m.motors) {
+            if let Some(o) = before.iter().flat_map(|b| &b.motors).find(|o| (o.part, o.by_hand) == (x.part, x.by_hand)) {
+                (x.on, x.servo, x.speed, x.reach) = (o.on, o.servo, o.speed, o.reach);
+            }
+        }
+        m.drawn = false;
+        self.mesh_dirty = true;
+    }
+
+    /// Whether part `k` moves in the Movement tool.
+    pub fn in_motion(&self, k: usize) -> bool {
+        self.tools.tool == crate::tools::Tool::Motion && self.tools.motion.as_ref().and_then(|m| m.mech.as_ref()).is_some_and(|m| m.moves(k))
+    }
+
+    /// Lets the model move on by `dt` seconds if it is playing. Returns its moving parts where they are now
+    /// when they have to be drawn again.
+    pub fn run_motion(&mut self, dt: f32) -> Option<Vec<Instance>> {
+        let dirty = self.mesh_dirty;
+        let m = self.motion();
+        if m.playing && let Some(mech) = &mut m.mech {
+            mech.step(dt as f64);
+            m.drawn = false;
+        }
+        if std::mem::replace(&mut m.drawn, true) && !dirty {
+            return None;
+        }
+        let mech = self.tools.motion.as_ref()?.mech.as_ref();
+        let at = |(k, i): (usize, &Instance)| mech.filter(|m| m.moves(k) && self.visible(i)).map(|m| Instance { m: m.placed(k, &i.m), ..i.clone() });
+        Some(self.instances.iter().enumerate().filter_map(at).collect())
+    }
+
+    /// A click with the Movement tool: turns that part as if by hand, or lets go of it.
+    pub fn motion_click(&mut self, p: egui::Pos2) {
+        let (o, d) = self.ray_at(p);
+        self.motion();
+        // The parts are where they have moved to.
+        let still = self.instances.clone();
+        if let Some(m) = self.tools.motion.as_ref().and_then(|m| m.mech.as_ref()) {
+            for (k, i) in self.instances.iter_mut().enumerate() {
+                i.m = m.placed(k, &i.m);
+            }
+        }
+        let hit = self.pick_instance(o, d);
+        self.instances = still;
+        if let Some((k, _)) = hit {
+            self.turn_by_hand(k);
         }
     }
+
+    /// Turns part `k` as if by hand, or lets go of it.
+    pub fn turn_by_hand(&mut self, k: usize) {
+        let m = self.motion();
+        let had = m.hands.len();
+        let mech = m.mech.take();
+        m.hands.retain(|h| *h != k && !mech.as_ref().is_some_and(|x| x.moves(k) && x.together(*h, k)));
+        let let_go = m.hands.len() < had;
+        if !let_go {
+            m.hands.push(k);
+        }
+        m.mech = mech;
+        self.find_motion();
+        let m = self.tools.motion.as_mut().unwrap();
+        if let_go || m.mech.iter().flat_map(|x| &x.motors).any(|x| x.by_hand && x.part == k) {
+            m.playing |= !let_go;
+            return;
+        }
+        m.hands.pop();
+        self.find_motion();
+        self.status = crate::i18n::t("That part is held fast: click one that can turn, such as a gear, a wheel or an axle.").into();
+    }
+
+    /// The Movement tool's bar: play, back to the start, and every motor's switch and speed.
+    pub fn motion_controls(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::t;
+        self.motion();
+        let parts: Vec<(usize, bool)> = self.tools.motion.iter().flat_map(|m| &m.mech).flat_map(|m| &m.motors).map(|m| (m.part, m.by_hand)).collect();
+        let names: Vec<String> = parts
+            .into_iter()
+            .map(|(p, by_hand)| {
+                let file = &self.instances[p].name;
+                let name = crate::ldraw::shown_name(file, &self.lib.description(file));
+                if by_hand { format!("{name} ({})", t("by hand")) } else { name }
+            })
+            .collect();
+        let m = self.tools.motion.as_mut().unwrap();
+        ui.horizontal_wrapped(|ui| {
+            let Some(mech) = &mut m.mech else {
+                ui.label(t("Click a gear, a wheel or an axle to turn it. A motor turns by itself what sits on its axle."));
+                return;
+            };
+            if ui.button(if m.playing { t("Pause") } else { t("Play") }).clicked() {
+                m.playing = !m.playing;
+            }
+            if ui.button(t("Back to start")).clicked() {
+                mech.reset();
+                (m.playing, m.drawn) = (false, false);
+            }
+            for k in (0..names.len()).filter(|k| mech.turns(*k) || mech.motors[*k].stalled).collect::<Vec<_>>() {
+                // Of several alike each gets its number.
+                let alike = names.iter().filter(|n| **n == names[k]).count();
+                let nth = names[..=k].iter().filter(|n| **n == names[k]).count();
+                let x = &mut mech.motors[k];
+                ui.separator();
+                ui.checkbox(&mut x.on, if alike > 1 { format!("{} {nth}", names[k]) } else { names[k].clone() });
+                ui.add_enabled_ui(x.on, |ui| {
+                    ui.add(egui::DragValue::new(&mut x.speed).suffix(t(" turns/min")).range(-400.0..=400.0).speed(1.0).max_decimals(0)).on_hover_text(t("Below zero it turns the other way round"));
+                    ui.toggle_value(&mut x.servo, t("To and fro")).on_hover_text(t("Turn to and fro instead of round and round"));
+                    if x.servo {
+                        ui.add(egui::DragValue::new(&mut x.reach).prefix("±").suffix("°").range(5.0..=180.0).speed(1.0).max_decimals(0)).on_hover_text(t("How far it turns to either side"));
+                    }
+                });
+                if x.stalled {
+                    ui.colored_label(egui::Color32::from_rgb(240, 90, 70), t("blocked")).on_hover_text(t("The parts on it hold it fast"));
+                }
+            }
+            ui.separator();
+            ui.weak(t("Click a gear, a wheel or an axle to turn it by hand."));
+        });
+    }
+}
+
+/// Solves `a` x = `y` for a symmetric positive `a` (n x n, row by row) by Cholesky's method; x replaces `y`.
+fn solve_in_place(a: &mut [f64], y: &mut [f64], n: usize) {
+    // Where each row begins. Nothing fills up before that, and in a big model most rows are short.
+    let first: Vec<usize> = (0..n).map(|i| a[i * n..i * n + i].iter().position(|x| *x != 0.0).unwrap_or(i)).collect();
+    let dot = |x: &[f64], z: &[f64]| x.iter().zip(z).map(|(x, z)| x * z).sum::<f64>();
     for i in 0..n {
-        y[i] = (y[i] - (0..i).map(|k| a[i * n + k] * y[k]).sum::<f64>()) / a[i * n + i];
+        let (head, row) = a.split_at_mut(i * n);
+        for j in first[i]..i {
+            let (k, above) = (first[i].max(first[j]).min(j), &head[j * n..=j * n + j]);
+            row[j] = (row[j] - dot(&row[k..j], &above[k..j])) / above[j];
+        }
+        row[i] = (row[i] - dot(&row[first[i]..i], &row[first[i]..i])).max(1e-12).sqrt();
+        y[i] = (y[i] - dot(&row[first[i]..i], &y[first[i]..i])) / row[i];
     }
     for i in (0..n).rev() {
-        y[i] = (y[i] - (i + 1..n).map(|k| a[k * n + i] * y[k]).sum::<f64>()) / a[i * n + i];
+        let row = &a[i * n..=i * n + i];
+        y[i] /= row[i];
+        for k in first[i]..i {
+            y[k] -= row[k] * y[i];
+        }
     }
 }
 
@@ -664,7 +908,7 @@ mod tests {
     /// that holds it to the frame.
     fn kit() -> Library {
         let hole = |x: i32| format!("0 !BC_CONN PinHole {x} 0 -10 0 0 1 0 20\n");
-        let frame = format!("Frame\n0 !BC_CONN AntiStud 0 0 10 0 0 1\n{}", [0, 20, 40, 80, 100].map(hole).concat());
+        let frame = format!("Frame\n3 16 0 0 -10 100 0 -10 0 40 10\n0 !BC_CONN AntiStud 0 0 10 0 0 1\n{}", [0, 20, 40, 80, 100].map(hole).concat());
         let rod = |l: i32| format!("Rod\n{}{}", hole(0), hole(l));
         let crank = format!("Crank\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n{}", hole(20));
         lib(&[
@@ -701,7 +945,7 @@ mod tests {
     fn gears_pass_the_turn_on_by_their_teeth() {
         let mut l = kit();
         let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("g8", 0.0, 0.0, -20.0, 0.0), at("axle", 40.0, 0.0, -10.0, 0.0), at("g24", 40.0, 0.0, -20.0, 0.0)];
-        let mut m = Mechanism::new(&mut l, &i).unwrap();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
         assert_eq!((m.moving(), m.motors.len(), m.turns(0)), (2, 1, true));
         m.motors[0].speed = 60.0;
         run(&mut m, 0.75);
@@ -737,7 +981,7 @@ mod tests {
     fn a_crank_drives_its_rod_and_rocker() {
         let mut l = kit();
         let i = four_bar();
-        let mut m = Mechanism::new(&mut l, &i).unwrap();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
         assert_eq!(m.moving(), 3, "crank, rod and rocker");
         m.motors[0].speed = 30.0;
         let end = |m: &Mechanism| m.placed(5, &i[5].m).transform_point3(Vec3::X * 80.0);
@@ -762,7 +1006,7 @@ mod tests {
             ("a crank pinned to the frame", vec![at("pin", 20.0, 0.0, -10.0, 0.0)]),
         ] {
             let i: Vec<Instance> = start.iter().cloned().chain(more).collect();
-            let mut m = Mechanism::new(&mut l, &i).unwrap();
+            let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
             run(&mut m, 1.0);
             assert!(m.motors[0].stalled, "{what}: turned {}", m.motors[0].angle);
             assert!((0..i.len()).all(|k| m.placed(k, &i[k].m).w_axis.distance(i[k].m.w_axis) < 0.5), "{what}: nothing comes apart");
@@ -784,7 +1028,7 @@ mod tests {
         let up = |name: &str| Instance { m: Mat4::from_translation(Vec3::new(40.0, 0.0, -30.0)) * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2), ..at(name, 0.0, 0.0, 0.0, 0.0) };
         let start = [at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0)];
         let i: Vec<Instance> = start.iter().cloned().chain([at("4716", 0.0, 0.0, -30.0, 0.0), at("block", 0.0, 0.0, 0.0, 0.0), up("axle"), up("g24")]).collect();
-        let mut m = Mechanism::new(&mut l, &i).unwrap();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
         assert_eq!(m.moving(), 2);
         m.motors[0].speed = 60.0;
         run(&mut m, 2.0);
@@ -794,7 +1038,7 @@ mod tests {
         assert!(d.transform_vector3(Vec3::NEG_X).z < 0.0, "{d}");
 
         let i: Vec<Instance> = start.iter().cloned().chain([at("g24", 0.0, 0.0, -20.0, 0.0), at("rail", 0.0, 0.0, 0.0, 0.0), at("3743", 0.0, 34.0, -20.0, 0.0)]).collect();
-        let mut m = Mechanism::new(&mut l, &i).unwrap();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
         m.motors[0].speed = 60.0;
         run(&mut m, 0.25);
         let by = m.placed(5, &i[5].m).w_axis.truncate() - Vec3::new(0.0, 34.0, -20.0);
@@ -809,7 +1053,7 @@ mod tests {
         l.put_virtual("block.dat", b"0 Block\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN PinHole 40 0 -45 1 0 0 0 20\n0 !BC_CONN Stud 0 0 10 0 0 -1\n".to_vec());
         let side = |name: &str, x: f32| Instance { m: Mat4::from_translation(Vec3::new(x, 0.0, -45.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), ..at(name, 0.0, 0.0, 0.0, 0.0) };
         let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("servo", 0.0, 0.0, 0.0, 0.0), at("block", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, 10.0, 0.0), at("b12", 0.0, 0.0, -30.0, 0.0), side("axle", 45.0), side("b12", 15.0)];
-        let mut m = Mechanism::new(&mut l, &i).unwrap();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
         (m.motors[0].speed, m.motors[0].reach) = (60.0, 40.0);
         let (mut most, mut least) = (0f32, 0f32);
         for _ in 0..240 {
@@ -823,8 +1067,71 @@ mod tests {
         assert!(most.to_degrees() > 36.0 && most.to_degrees() < 43.0 && least.to_degrees() < -36.0 && least.to_degrees() > -43.0, "{most} {least}");
     }
 
+    /// The way the crown gear is used: its teeth stand up against those of an ordinary gear.
+    #[test]
+    fn a_crown_gear_turns_an_ordinary_one_at_a_right_angle() {
+        let mut l = kit();
+        l.put_virtual("3650c.dat", b"0 Technic Gear 24 Tooth Crown\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n".to_vec());
+        l.put_virtual("block.dat", b"0 Block\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN PinHole 45 0 -31 1 0 0 0 20\n0 !BC_CONN Stud 0 0 10 0 0 -1\n".to_vec());
+        let side = |name: &str, x: f32| Instance { m: Mat4::from_translation(Vec3::new(x, 0.0, -31.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), ..at(name, 0.0, 0.0, 0.0, 0.0) };
+        let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("block", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, 10.0, 0.0), at("3650c", 0.0, 0.0, -20.0, 0.0), side("axle", 60.0), side("g8", 30.0)];
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        run(&mut m, 0.25);
+        let d = m.placed(6, &i[6].m) * i[6].m.inverse();
+        let small = d.y_axis.z.atan2(d.y_axis.y).to_degrees();
+        assert!((turned(&m, &i, 4).to_degrees() - 45.0).abs() < 0.5 && (small.abs() - 135.0).abs() < 1.0, "8 teeth turn three times as far as 24: {small}");
+    }
+
+    /// What turns with an axle isn't the frame, however big it is: a car doesn't turn about its wheels.
+    #[test]
+    fn a_big_wheel_is_not_the_frame() {
+        let mut l = kit();
+        assert!(!goes_round("Technic Gearbox 2 x 4 x  3.333") && !goes_round("Wedge  2 x  4") && goes_round("Technic Wedge Belt Wheel"));
+        for (n, t) in [("wheel", "Wheel Rim 56 x 34"), ("gear", "Technic Gear 40 Tooth")] {
+            l.put_virtual(&format!("{n}.dat"), format!("0 {t}\n3 16 -70 -70 -10 70 70 -10 70 -70 10\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n").into_bytes());
+            let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at(n, 0.0, 0.0, -20.0, 0.0)];
+            let m = Mechanism::new(&mut l, &i, &[]).unwrap();
+            assert_eq!([0, 1, 2, 3].map(|k| m.moves(k)), [false, false, true, true], "{t}");
+        }
+    }
+
+    /// Two machines and a baseplate that nothing is on: each machine stands on its own frame.
+    #[test]
+    fn every_machine_has_its_own_frame() {
+        let mut l = kit();
+        l.put_virtual("base.dat", b"0 Baseplate 48 x 48\n3 16 -480 0 -480 480 0 480 480 4 -480\n".to_vec());
+        let machine = |x: f32| [at("frame", x, 0.0, 0.0, 0.0), at("motor", x, 0.0, 0.0, 0.0), at("axle", x, 0.0, -10.0, 0.0), at("g8", x, 0.0, -20.0, 0.0)];
+        let i: Vec<Instance> = [at("base", 0.0, 200.0, 0.0, 0.0)].into_iter().chain(machine(0.0)).chain(machine(500.0)).collect();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        assert_eq!((0..9).map(|k| m.moves(k)).collect::<Vec<_>>(), [false, false, false, true, true, false, false, true, true]);
+        run(&mut m, 0.5);
+        assert!([4, 8].iter().all(|k| (turned(&m, &i, *k).to_degrees() - 90.0).abs() < 0.5));
+    }
+
+    #[test]
+    fn a_gear_turns_by_hand_without_a_motor() {
+        let mut l = kit();
+        l.put_virtual("idler.dat", b"0 Technic Gear 24 Tooth\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20\n".to_vec());
+        let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("g8", 0.0, 0.0, -20.0, 0.0), at("pin", 40.0, 0.0, -10.0, 0.0), at("idler", 40.0, 0.0, -20.0, 0.0)];
+        assert!(Mechanism::new(&mut l, &i, &[]).is_none(), "nothing turns by itself");
+        for (hand, other, far) in [(2, 4, -30.0), (4, 2, -270.0 + 360.0)] {
+            let mut m = Mechanism::new(&mut l, &i, &[hand]).expect("a gear turns by hand");
+            assert_eq!((m.motors.len(), m.motors[0].by_hand, m.motors[0].part), (1, true, hand));
+            run(&mut m, 0.5);
+            let (a, b) = (turned(&m, &i, hand).to_degrees(), turned(&m, &i, other).to_degrees());
+            assert!((a - 90.0).abs() < 0.5 && (b - far).abs() < 1.5, "{hand}: {a} {b}");
+            let (pin, idler) = (turned(&m, &i, 3), turned(&m, &i, 4));
+            assert!(pin.abs() < 0.01 || (pin - idler).abs() < 0.01, "the pin stays in its hole or goes along with the gear: {pin} {idler}");
+        }
+        assert!(Mechanism::new(&mut l, &i, &[0]).is_none(), "the frame can't be turned");
+    }
+
     #[test]
     fn lines_about_what_turns_are_read() {
+        // Without a line the name tells: a continuous servo goes round and round.
+        let hole = "0 !BC_CONN AxleHole 0 0 0 0 0 1 0 20";
+        let mut l = lib(&[("a", &format!("Some Continuous Servo\n{hole}")), ("b", &format!("Some Servo\n{hole}"))]);
+        assert_eq!([rings(&mut l, "a.dat")[0].kind, rings(&mut l, "b.dat")[0].kind], [Kind::Motor, Kind::Servo]);
         let g = Ring::read("spur 24  0 0 1  0 0 2  30").unwrap();
         assert_eq!((g.kind, g.teeth, g.at, g.axis, g.radius), (Kind::Spur, 24.0, Vec3::Z, Vec3::Z, 30.0));
         assert_eq!(Ring::read("servo 1 2 3  1 0 0").map(|r| (r.kind, r.at)), Some((Kind::Servo, Vec3::new(1.0, 2.0, 3.0))));

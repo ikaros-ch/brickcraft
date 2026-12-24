@@ -29,6 +29,8 @@ pub enum Tool {
     Eyedrop,
     /// Flexible part: click two connectors to run a cable, hose, string or band between them.
     Flex,
+    /// Movement: the motors turn what is connected to them.
+    Motion,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -187,6 +189,8 @@ pub struct Tools {
     pub tipping: Option<Vec<crate::clutch::Tipping>>,
     /// Gear Ratios is on: gears coloured by train with their ratios drawn over the view.
     pub gears_on: bool,
+    /// The Movement tool's mechanism (`Editor::motion`).
+    pub motion: Option<crate::motion::Motion>,
     /// The gear report and the model state it was made for.
     pub gear_cache: Option<(String, crate::ldraw::GearReport)>,
     pub mosaic_img: Option<image::RgbaImage>,
@@ -229,6 +233,7 @@ impl Default for Tools {
             clutch: None,
             tipping: None,
             gears_on: false,
+            motion: None,
             gear_cache: None,
             mosaic_img: None,
             mosaic_name: String::new(),
@@ -288,6 +293,7 @@ pub(crate) enum Icon {
     Stability,
     Mosaic,
     Measure,
+    Motion,
     Save,
     Undo,
     Redo,
@@ -387,6 +393,15 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.rect_stroke(Rect::from_min_max(at(-0.55, -0.15), at(0.55, 0.5)), 1.0, st, egui::StrokeKind::Middle);
             p.rect_stroke(Rect::from_min_max(at(-0.3, -0.8), at(0.3, -0.15)), 1.0, st, egui::StrokeKind::Middle);
             p.line_segment([at(-0.9, 0.75), at(0.9, 0.75)], Stroke::new(2.0, col));
+        }
+        Icon::Motion => {
+            p.add(egui::Shape::convex_polygon(vec![at(-0.3, -0.45), at(0.5, 0.0), at(-0.3, 0.45)], col, Stroke::NONE));
+            for from in [-0.4f32, 2.74] {
+                let pts: Vec<Pos2> = (0..=10).map(|k| from + 2.2 * k as f32 / 10.0).map(|a| at(a.cos() * 0.92, a.sin() * 0.92)).collect();
+                let (tip, back) = (pts[10], pts[9]);
+                p.add(egui::Shape::line(pts, st));
+                arrow_head(p, tip, tip - back, 5.0, col);
+            }
         }
         Icon::Measure => {
             p.rect_stroke(Rect::from_min_max(at(-0.95, -0.35), at(0.95, 0.35)), 1.0, st, egui::StrokeKind::Middle);
@@ -600,6 +615,7 @@ impl App {
                 // Every render setting is in the render window.
                 ui.horizontal_wrapped(|ui| self.photo_controls(ui));
             }
+            Tool::Motion => self.motion_controls(ui),
             Tool::Stability => {
                 ui.horizontal(|ui| {
                     if ui.button(crate::i18n::t("Detached sections")).on_hover_text("Mark parts not attached to the main build").clicked() {
@@ -761,6 +777,13 @@ impl App {
             return;
         }
         let tool = self.tools.tool;
+        // While it moves the model can only be looked at, and turned.
+        if tool == Tool::Motion {
+            if let Some(p) = press.filter(|_| resp.clicked()) {
+                self.motion_click(p);
+            }
+            return;
+        }
         if resp.secondary_clicked() {
             self.lamp_ui.picking = false;
         }
@@ -984,6 +1007,11 @@ impl crate::editor::Editor {
         }
         if tool == Tool::Stability {
             self.run_stability();
+        }
+        if tool == Tool::Motion {
+            // From the start, and with nothing to edit by a slip.
+            self.tools.motion = None;
+            self.selection.clear();
         }
         self.mesh_dirty = true;
     }
@@ -1757,9 +1785,14 @@ impl crate::editor::Editor {
         None
     }
 
+    /// What tells the model apart from how it was before an edit.
+    pub fn model_key(&self) -> String {
+        format!("{}/{}/{}/{}", self.undo.len(), self.redo.len(), self.doc.lines.len(), self.instances.len())
+    }
+
     /// The gear report for the model as it is now (made again after edits).
     pub fn gear_report_now(&mut self) -> &crate::ldraw::GearReport {
-        let key = format!("{}/{}/{}/{}", self.undo.len(), self.redo.len(), self.doc.lines.len(), self.instances.len());
+        let key = self.model_key();
         if self.tools.gear_cache.as_ref().is_none_or(|c| c.0 != key) {
             let r = crate::ldraw::gear_report(&mut self.lib, &self.instances);
             self.tools.gear_cache = Some((key, r));

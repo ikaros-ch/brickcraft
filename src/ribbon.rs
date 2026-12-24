@@ -86,7 +86,7 @@ pub const BUILD: &[Tab] = &[
             Group { name: "Edit", items: &[Cmd("HandleCut", ""), Cmd("HandleCopy", ""), Cmd("HandlePaste", ""), Cmd("HandleDelete", ""), Cmd("bc:SelectAll", ""), Cmd("InvertSelection", "")] },
             Group {
                 name: "Analyze",
-                items: &[Tool(tid::STABILITY, Icon::Stability, "Stability", "Stability: mark parts that aren't attached to the main build"), Tool(tid::MEASURE, Icon::Measure, "Measure", "Measure: click two points (studs, holes or surfaces) to see the distance"), Flag(FlagId::Gears, Icon::Gear, "Gear Ratios", "Gear Ratios: colour each gear train, show the ratio between meshing gears and which way and how fast every gear turns")],
+                items: &[Tool(tid::STABILITY, Icon::Stability, "Stability", "Stability: mark parts that aren't attached to the main build"), Tool(tid::MEASURE, Icon::Measure, "Measure", "Measure: click two points (studs, holes or surfaces) to see the distance"), Tool(tid::MOTION, Icon::Motion, "Movement", "Movement: let the motors turn and watch everything they drive move"), Flag(FlagId::Gears, Icon::Gear, "Gear Ratios", "Gear Ratios: colour each gear train, show the ratio between meshing gears and which way and how fast every gear turns")],
             },
             Group { name: "Make", items: &[Tool(tid::FLEX, Icon::Flex, "Flexible", "Flexible: click two connectors to run a cable, hose, string or rubber band between them"), Tool(tid::MOSAIC, Icon::Mosaic, "Mosaic", "Mosaic: turn a picture into a flat plate mosaic"), Render] },
         ],
@@ -190,6 +190,7 @@ pub mod tid {
     pub const FLEX: ToolId = ToolId::Flex;
     pub const STABILITY: ToolId = ToolId::Stability;
     pub const MEASURE: ToolId = ToolId::Measure;
+    pub const MOTION: ToolId = ToolId::Motion;
     pub const MOSAIC: ToolId = ToolId::Mosaic;
 }
 

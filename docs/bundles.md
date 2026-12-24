@@ -93,6 +93,8 @@ conn <part> = <socket> x y z  ax ay az  [turn] [dot]
 conn <part> = <connection> x y z  ax ay az  [from to]
 color <part> = <LDraw colour>  x y z  x y z
 lamp <part> = <faces>  [x y z  x y z]  <red> <green> <blue> <strength> [on] <Name>
+turn <part> = <gear> teeth  x y z  ax ay az  radius
+turn <part> = motor | servo  x y z  ax ay az
 plug <name> = <socket>
 ```
 
@@ -115,6 +117,12 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   own file can say the same: `0 !BC_LAMP <faces> …`.
   A part with more than 8 lights, such as a display, is shown as a picture to draw on. Write its lines row by row, from
   the top left dot to the bottom right one, with names such as `x0 y0`.
+- **`turn`**: what turns in a part, for the *Movement* tool. `motor` and `servo` turn the axle that is pushed into them:
+  `x y z` is a point on that axle's line and `ax ay az` its direction. A `servo` goes to and fro, a `motor` round and
+  round. `<gear>` is `spur`, `double` (double bevel), `bevel`, `crown`, `knob`, `worm`, `rack` or `internal`, then come
+  the number of teeth, the middle of its teeth, its axis and the radius at which it meets others (1.25 for each tooth
+  of a usual LEGO gear). A part needs no line when its name says it: one with an axle hole and `motor`, `servo` or
+  `gear … tooth` in its name.
 - **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
   snaps into the part with the second.
 

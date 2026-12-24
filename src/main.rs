@@ -173,6 +173,9 @@ pub struct App {
     buckets_open: bool,
     last_mesh: Option<Arc<render::Mesh>>,
     mesh_gen: u64,
+    /// The same for what moves (the Movement tool).
+    last_moving: Arc<render::Mesh>,
+    moving_gen: u64,
     /// `--mcp --window`: tool calls arriving from stdin, answered in the frame loop.
     mcp: Option<mpsc::Receiver<mcp::Request>>,
     /// Help > Connect AI Assistants: the in-window Streamable-HTTP MCP server and client setup.
@@ -483,6 +486,8 @@ impl App {
             buckets_open: true,
             last_mesh: None,
             mesh_gen: 0,
+            last_moving: Default::default(),
+            moving_gen: 0,
             mcp: mcp.then(|| mcp::listen(cc.egui_ctx.clone())),
             show_mcp: false,
             chat: chat::Chat::default(),
@@ -660,6 +665,17 @@ impl App {
             resp.context_menu(|ui| self.viewport_menu(ui));
         }
 
+        // Movement: what moves is drawn anew for every picture, the rest stays as it is.
+        let motion = self.tools.tool == tools::Tool::Motion;
+        let moving = match motion {
+            true => self.run_motion(ui.ctx().input(|i| i.stable_dt).min(0.05)),
+            // Nothing more after that tool.
+            false => self.last_moving.bbox.is_some().then(Vec::new),
+        };
+        if motion && self.motion().playing {
+            ui.ctx().request_repaint();
+        }
+
         // Render
         let items = if self.mesh_dirty { Some(self.view_items()) } else { None };
         if let Some(rs) = frame.wgpu_render_state() {
@@ -677,8 +693,11 @@ impl App {
                     let u = world_conns(&mut self.lib, i).iter().filter(|c| c.kind == ConnKind::AntiStud && c.axis.y > 0.9).map(|c| c.pos.y).reduce(f32::max).unwrap_or(bottom);
                     under = Some(under.map_or(u, |v| v.max(u)));
                 }
-                self.ground_y = low.unwrap_or(0.0);
-                self.place_y = under.unwrap_or(0.0);
+                // (wheels that turn are not among them)
+                if !motion {
+                    self.ground_y = low.unwrap_or(0.0);
+                    self.place_y = under.unwrap_or(0.0);
+                }
                 if self.view.ground {
                     render::add_ground_grid(&mut mesh, 24, self.ground_y, look::grid_rgba(self.dark));
                 }
@@ -688,6 +707,11 @@ impl App {
                     self.last_mesh = Some(Arc::new(mesh));
                     self.mesh_gen += 1;
                 }
+            }
+            if let Some(parts) = moving {
+                self.last_moving = Arc::new(render::build_mesh(&mut self.lib, &parts.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true));
+                self.moving_gen += 1;
+                self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload_moving(&rs.device, &self.last_moving);
             }
             let ppp = ui.ctx().pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
@@ -1709,6 +1733,7 @@ pub struct ExtraView {
     pub name: &'static str,
     gpu: Option<Gpu>,
     uploaded: u64,
+    moved: u64,
 }
 
 impl App {
@@ -1722,7 +1747,7 @@ impl App {
         let (preset, name) = [(ViewPreset::Top, "Top"), (ViewPreset::Front, "Front"), (ViewPreset::Right, "Right")][k];
         let (yaw, pitch) = preset.angles();
         let cam = render::Camera { yaw, pitch, ..self.cam };
-        self.views.push(ExtraView { cam, name, gpu: None, uploaded: 0 });
+        self.views.push(ExtraView { cam, name, gpu: None, uploaded: 0, moved: 0 });
         self.mesh_dirty = true;
         true
     }
@@ -1749,7 +1774,7 @@ impl App {
             }
         }
         let aspect = rect.width() / rect.height().max(1.0);
-        if resp.clicked() {
+        if resp.clicked() && self.tools.tool != tools::Tool::Motion {
             if let Some(p) = resp.interact_pointer_pos() {
                 let ndc = Vec2::new((p.x - rect.min.x) / rect.width() * 2.0 - 1.0, 1.0 - (p.y - rect.min.y) / rect.height() * 2.0);
                 let (o, d) = cam.ray(ndc, aspect);
@@ -1777,6 +1802,10 @@ impl App {
                     gpu.upload(rs, &m);
                 }
                 v.uploaded = now;
+            }
+            if v.moved != self.moving_gen {
+                gpu.upload_moving(&rs.device, &self.last_moving);
+                v.moved = self.moving_gen;
             }
             let ppp = ui.ctx().pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
@@ -2393,8 +2422,15 @@ impl crate::editor::Editor {
     /// line's part, which for a submodel is the submodel's). The nearest surface; where the ray meets
     /// none (through a hole, just beside a thin part) the nearest box.
     pub fn pick(&mut self, o: Vec3, d: Vec3) -> Option<(usize, f32, Vec3)> {
+        let (k, t) = self.pick_instance(o, d)?;
+        let line = self.instances[k].line;
+        Some((line, t, self.doc.part(line)?.m.inverse().transform_point3(o + d * t)))
+    }
+
+    /// The part a ray meets first, by its number among the parts, and how far along.
+    pub fn pick_instance(&mut self, o: Vec3, d: Vec3) -> Option<(usize, f32)> {
         let (mut seen, mut boxed): (Option<(usize, f32)>, Option<(usize, f32)>) = (None, None);
-        for i in self.instances.clone() {
+        for (n, i) in self.instances.clone().into_iter().enumerate() {
             if !self.visible(&i) {
                 continue;
             }
@@ -2419,18 +2455,18 @@ impl crate::editor::Editor {
                 continue;
             }
             if boxed.is_none_or(|b| t0 < b.1) {
-                boxed = Some((i.line, t0));
+                boxed = Some((n, t0));
             }
             // Only a box that starts before the surface found so far can hold a nearer one.
             let limit = seen.map_or(f32::MAX, |s| s.1);
             if t0 < limit {
                 let near = g.tris.iter().filter_map(|(t, _)| meshsimplify::ray_tri(lo, ld, t)).fold(limit, f32::min);
                 if near < limit {
-                    seen = Some((i.line, near));
+                    seen = Some((n, near));
                 }
             }
         }
-        seen.or(boxed).and_then(|(line, t)| Some((line, t, self.doc.part(line)?.m.inverse().transform_point3(o + d * t))))
+        seen.or(boxed)
     }
 
     /// What a line called `name` moves, each placed in its own frame: a part is just itself; a
@@ -2634,7 +2670,8 @@ impl crate::editor::Editor {
 
     fn view_items(&mut self) -> Vec<(Instance, Look)> {
         let sel: HashSet<usize> = self.selection.iter().copied().collect();
-        let colliding = self.colliding_lines();
+        let motion = self.tools.tool == tools::Tool::Motion;
+        let colliding = if motion { HashSet::new() } else { self.colliding_lines() };
         // Gear Ratios: gears in their train's colour, everything else faded behind them.
         let gear_paint: Option<HashMap<usize, u32>> = self.tools.gears_on.then(|| {
             let r = self.gear_report_now();
@@ -2644,7 +2681,7 @@ impl crate::editor::Editor {
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, i)| self.visible(i))
+            .filter(|(k, i)| self.visible(i) && !self.in_motion(*k))
             .map(|(k, i)| {
                 let look = match self.look_at(k, &sel, &colliding) {
                     Look::Normal => Look::Lit,

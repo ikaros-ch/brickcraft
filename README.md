@@ -50,6 +50,13 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 6.0.0
+
+- **Movement** (Build > Analyze): press *Play* and the motors turn everything they are connected to: axles, gears,
+  worms, racks, wheels, cranks, rods and claws. Every motor has its own switch, speed and direction, and can turn round
+  and round or to and fro. No motor? Click a gear, a wheel or an axle to turn it by hand. A motor whose parts are locked
+  says so. The model itself doesn't change.
+
 ## What's new in 5.4.2
 
 - **Submodels and balls connect:** a group of parts (a submodel) now snaps by the pins and holes of its parts when you drag it. Before, it never did. A ball goes into its socket however it is turned.

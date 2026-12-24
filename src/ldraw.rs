@@ -967,7 +967,8 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
             }
             Some(("turn", desc, v)) => {
                 let r = crate::motion::Ring::read(v);
-                m.entry(desc.to_string()).or_default().turns.extend(r);
+                let x = m.entry(desc.to_string()).or_default();
+                x.turns.extend(r.filter(|r| !x.turns.contains(r)));
                 r.is_some()
             }
             Some(("color", desc, v)) => {

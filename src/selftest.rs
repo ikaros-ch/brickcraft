@@ -785,6 +785,44 @@ pub fn run_tools(app: &mut App, st: &mut SelfTest) {
     );
     app.tools.tool = Tool::Select;
 
+    // --- Movement: a gear turned by hand turns the one it meets a third as far; a brick is held fast; the
+    //     model itself stays as it is
+    fresh(app);
+    for (name, lines) in [
+        ("st-beam", "Self-test Beam\n0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20\n0 !BC_CONN PinHole 40 0 -10 0 0 1 0 20"),
+        ("st-axle", "Technic Axle\n0 !BC_CONN Axle 0 0 -10 0 0 1 0 40"),
+        ("st-gear8", "Technic Gear  8 Tooth\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20"),
+        ("st-gear24", "Technic Gear 24 Tooth\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20"),
+    ] {
+        app.lib.put_virtual(&format!("{name}.dat"), format!("0 {lines}\n4 16 -30 -30 0 30 -30 0 30 30 9 -30 30 9\n").into_bytes());
+    }
+    let brick = app.add_part("st-beam.dat", t(0.0, 0.0, 0.0), 4);
+    for x in [0.0, 40.0] {
+        app.add_part("st-axle.dat", t(x, 0.0, 0.0), 0);
+    }
+    let small_line = app.add_part("st-gear8.dat", t(0.0, 0.0, 20.0), 7);
+    let big = app.add_part("st-gear24.dat", t(40.0, 0.0, 20.0), 7);
+    app.set_tool(Tool::Motion);
+    let [brick, small] = [brick, small_line].map(|l| app.instances.iter().position(|i| i.line == l).unwrap_or(usize::MAX));
+    app.turn_by_hand(brick);
+    let held = app.motion().mech.is_none();
+    app.turn_by_hand(small);
+    let still = app.view_items().len();
+    let moved = app.run_motion(0.25).unwrap_or_default();
+    let turned = |line: usize| {
+        let of = |v: &[crate::ldraw::Instance]| v.iter().find(|i| i.line == line).map_or(Mat4::ZERO, |i| i.m);
+        let d = of(&moved) * of(&app.instances).inverse();
+        d.x_axis.y.atan2(d.x_axis.x).to_degrees()
+    };
+    let (a, b) = (turned(small_line), turned(big));
+    app.set_tool(Tool::Select);
+    let after = app.view_items().len();
+    st.add(
+        "tool_movement",
+        held && still == 1 && moved.len() == 4 && (a.abs() - 45.0).abs() < 0.5 && (a + 3.0 * b).abs() < 0.5 && after == 5,
+        format!("the brick is held fast {held}; {} parts move, {still} stands still; the 8-tooth gear turned {a:.1} degrees and the 24-tooth one {b:.1}; {after} parts as built afterwards", moved.len()),
+    );
+
     // --- Clutch power: a tower held by one stud is marked, the brick on top is clear; a
     //     brick seated on four studs holds
     fresh(app);

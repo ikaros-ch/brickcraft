@@ -994,6 +994,24 @@ impl App {
 }
 
 
+/// The parts that say where the workplane is: cables and other flexible parts hang where they like,
+/// so they only count when there is nothing else.
+pub fn standing<'a>(parts: impl IntoIterator<Item = &'a Instance>) -> Vec<&'a Instance> {
+    let (flex, rigid): (Vec<_>, Vec<_>) = parts.into_iter().partition(|i| crate::flex::is_flex(&i.name));
+    if rigid.is_empty() { flex } else { rigid }
+}
+
+/// The box round the bodies of the standing parts: the workplane is at its bottom (y points down).
+pub fn build_box<'a>(lib: &mut Library, parts: impl IntoIterator<Item = &'a Instance>) -> Aabb {
+    let mut all = Aabb::empty();
+    for i in standing(parts) {
+        let b = lib.part(&i.name).body().transformed(&i.m);
+        all.add(b.min);
+        all.add(b.max);
+    }
+    all
+}
+
 impl crate::editor::Editor {
     pub fn set_tool(&mut self, tool: Tool) {
         self.tools.tool = tool;
@@ -1014,6 +1032,44 @@ impl crate::editor::Editor {
             self.selection.clear();
         }
         self.mesh_dirty = true;
+    }
+
+    /// Esc: ends whatever is going on (placing, Replace, a half-made connection or cable, any tool)
+    /// and goes back to Select; with nothing going on it drops the selection.
+    pub fn escape(&mut self) {
+        let busy = self.tools.tool != Tool::Select || self.placing.is_some() || self.tools.replace_mode || self.tools.connect_first.is_some() || self.tools.flex_first.is_some();
+        // A measured line is drawn under every tool, and only the Measure tool can clear it.
+        self.features.measure.clear();
+        if busy {
+            if self.placing.is_some() {
+                self.status = "Stopped placing.".into();
+            }
+            self.tools.replace_mode = false;
+            self.tools.flex_first = None;
+            self.set_tool(Tool::Select);
+        } else {
+            self.selection.clear();
+            self.mesh_dirty = true;
+        }
+    }
+
+    /// The selected parts fall as one piece, straight down, onto the workplane.
+    pub fn drop_selection(&mut self) {
+        let sel: HashSet<usize> = self.selection.iter().copied().collect();
+        if sel.is_empty() {
+            self.status = crate::i18n::t("Select the parts that should fall.").into();
+            return;
+        }
+        let plane = self.ground_level();
+        let own = build_box(&mut self.lib, self.instances.iter().filter(|i| sel.contains(&i.line)));
+        let fall = plane - own.max.y;
+        // Never upwards (a cable may hang below the plane), and no undo step for rounding.
+        if own.is_empty() || fall <= 0.01 {
+            self.status = crate::i18n::t("Already on the workplane.").into();
+            return;
+        }
+        self.transform_selection(Mat4::from_translation(Vec3::Y * fall));
+        self.status = crate::i18n::t("Dropped to the workplane.").into();
     }
 
     /// Horizontal and vertical step for moves (1 LDU each with the grid off).
@@ -2109,6 +2165,81 @@ impl crate::editor::Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The selection falls as one piece onto the workplane, which is where the lowest part stands. What
+    /// stands there already stays, and one Undo brings it back up.
+    #[test]
+    fn a_selection_falls_to_the_workplane() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("box.dat", b"0 box\n4 16 -10 0 -10 10 0 -10 10 24 10 -10 24 10\n4 16 10 0 -10 -10 0 -10 -10 24 10 10 24 10\n".to_vec());
+        let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+        let (low, a, b) = (ed.add_part("box.dat", at(0.0, 40.0), 15), ed.add_part("box.dat", at(60.0, -100.0), 15), ed.add_part("box.dat", at(80.0, -130.0), 15));
+        let y = |ed: &crate::editor::Editor, l: usize| ed.doc.part(l).unwrap().m.w_axis.y;
+        // A drop after one that found nothing to do must not still say so.
+        ed.selection = vec![low];
+        ed.drop_selection();
+        let idle = ed.status.clone();
+        ed.selection = vec![a, b];
+        ed.drop_selection();
+        assert_eq!((y(&ed, low), y(&ed, a), y(&ed, b)), (40.0, 40.0, 10.0));
+        assert_ne!(ed.status, idle);
+        ed.drop_selection();
+        ed.selection = vec![low];
+        ed.drop_selection();
+        assert_eq!((y(&ed, low), y(&ed, a), y(&ed, b)), (40.0, 40.0, 10.0), "they stand there already");
+        ed.undo();
+        assert_eq!((y(&ed, low), y(&ed, a), y(&ed, b)), (40.0, -100.0, -130.0));
+    }
+
+    /// A cable sags where it likes: it neither lowers the workplane nor is what a selection lands on.
+    #[test]
+    fn a_hanging_cable_does_not_lower_the_workplane() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let tri = b"0 box\n4 16 -10 0 -10 10 0 -10 10 24 10 -10 24 10\n";
+        ed.lib.put_virtual("box.dat", tri.to_vec());
+        ed.lib.put_virtual("bc-flex-hose.dat", tri.to_vec());
+        let at = |y: f32| Mat4::from_translation(Vec3::new(0.0, y, 0.0));
+        let (_, a) = (ed.add_part("box.dat", at(0.0), 15), ed.add_part("box.dat", at(-100.0), 15));
+        ed.add_part("bc-flex-hose.dat", at(200.0), 15);
+        ed.selection = vec![a];
+        ed.drop_selection();
+        assert_eq!(ed.doc.part(a).unwrap().m.w_axis.y, 0.0);
+    }
+
+    /// Esc left most tools on. It ends whatever is going on and goes back to Select; only the next one
+    /// drops the selection.
+    #[test]
+    fn esc_goes_back_to_select() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
+        let line = ed.add_part("knob.dat", Mat4::IDENTITY, 15);
+        for tool in [Tool::Connect, Tool::Flex, Tool::Measure, Tool::Hinge, Tool::Clone, Tool::Hide, Tool::Paint, Tool::Eyedrop, Tool::Move] {
+            ed.selection = vec![line];
+            ed.set_tool(tool);
+            if tool == Tool::Connect {
+                let at = ed.to_screen(Vec3::Y * -4.0).unwrap().0;
+                ed.connect_click(at);
+                assert!(ed.tools.connect_first.is_some(), "half way through connecting");
+            }
+            ed.escape();
+            assert!(ed.tools.tool == Tool::Select && ed.tools.connect_first.is_none(), "{tool:?}");
+            assert_eq!(ed.selection, [line], "{tool:?}: the selection stays");
+        }
+        ed.escape();
+        assert!(ed.selection.is_empty());
+        // A part on its way in from the palette is let go, and the tool with it.
+        ed.set_tool(Tool::Hinge);
+        ed.placing = Some("knob.dat".into());
+        ed.escape();
+        assert!(ed.placing.is_none() && ed.tools.tool == Tool::Select);
+        // Neither Replace nor a measured line outlives it, and the Brick Creator lets go of its tool too.
+        (ed.tools.replace_mode, ed.features.measure) = (true, vec![Vec3::ZERO]);
+        ed.escape();
+        assert!(!ed.tools.replace_mode && ed.features.measure.is_empty());
+        ed.cr_set_tool(crate::creator::Tool::Brick);
+        ed.cr_escape();
+        assert!(ed.creator.tool == crate::creator::Tool::Select);
+    }
 
     #[test]
     fn hinge_y_is_clockwise_from_above() {

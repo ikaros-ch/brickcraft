@@ -201,15 +201,37 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
     mesh
 }
 
-/// Light grey stud grid on the ground, at height `y` (LDraw y points down; 0 = ground).
-pub fn add_ground_grid(mesh: &mut Mesh, half: i32, y: f32, col: [f32; 4]) {
-    let h = (half * 20) as f32;
-    for i in -half..=half {
-        let t = (i * 20) as f32;
-        for (a, b) in [([t, y, -h], [t, y, h]), ([-h, y, t], [h, y, t])] {
-            mesh.lines.push(Vertex { pos: a, nrm: [0.0; 3], col });
-            mesh.lines.push(Vertex { pos: b, nrm: [0.0; 3], col });
+/// How far the workplane reaches under a build, in studs: [from x, to x, from z, to z]. The build
+/// with 8 studs of room, in whole blocks of 8, at least 32 wide and never beyond 2000 from the origin.
+pub fn ground_area(build: &Aabb) -> [i32; 4] {
+    if build.is_empty() {
+        return [-16, 16, -16, 16];
+    }
+    let side = |min: f32, max: f32| {
+        // The hair off: a turned plate that ends on a block edge must not add a block.
+        let block = |v: f32| (v.clamp(-2000.0, 2000.0) / 8.0) as i32 * 8;
+        let mut lo = block(((min / 20.0 - 8.0) / 8.0 + 0.001).floor() * 8.0).min(2000 - 32);
+        let mut hi = block(((max / 20.0 + 8.0) / 8.0 - 0.001).ceil() * 8.0).max(-2000 + 32);
+        if hi - lo < 32 {
+            lo = (lo - 8).max(-2000);
         }
+        hi = hi.max(lo + 32);
+        (lo, hi)
+    };
+    let ((x0, x1), (z0, z1)) = (side(build.min.x, build.max.x), side(build.min.z, build.max.z));
+    [x0, x1, z0, z1]
+}
+
+/// Light grey stud grid on the ground over `area` (studs, as `ground_area` gives it), at height `y`
+/// (LDraw y points down; 0 = ground).
+pub fn add_ground_grid(mesh: &mut Mesh, area: [i32; 4], y: f32, col: [f32; 4]) {
+    let [x0, x1, z0, z1] = area;
+    let at = |i: i32| (i * 20) as f32;
+    let along_z = (x0..=x1).map(|i| ([at(i), y, at(z0)], [at(i), y, at(z1)]));
+    let along_x = (z0..=z1).map(|i| ([at(x0), y, at(i)], [at(x1), y, at(i)]));
+    for (a, b) in along_z.chain(along_x) {
+        mesh.lines.push(Vertex { pos: a, nrm: [0.0; 3], col });
+        mesh.lines.push(Vertex { pos: b, nrm: [0.0; 3], col });
     }
 }
 
@@ -594,5 +616,32 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
             return v;
         }
         std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod workplane_tests {
+    use super::*;
+
+    /// The workplane was always 48 x 48 studs. It grows and shrinks with the build, eight studs at a time,
+    /// with room left to build on, and is never smaller than a 32 x 32 plate.
+    #[test]
+    fn the_workplane_is_as_large_as_the_build_needs() {
+        let build = |x0: f32, x1: f32, z0: f32, z1: f32| Aabb { min: Vec3::new(x0, -24.0, z0) * 20.0, max: Vec3::new(x1, 0.0, z1) * 20.0 };
+        assert_eq!(ground_area(&Aabb::empty()), [-16, 16, -16, 16]);
+        assert_eq!(ground_area(&build(-2.0, 2.0, -1.0, 1.0)), [-16, 16, -16, 16]);
+        assert_eq!(ground_area(&build(-2.0, 9.0, -1.0, 1.0)), [-16, 24, -16, 16]);
+        assert_eq!(ground_area(&build(-40.0, 50.0, -1.0, 12.0)), [-48, 64, -16, 24]);
+        assert_eq!(ground_area(&build(100.0, 102.0, -1.0, 1.0)), [80, 112, -16, 16]);
+        // A part dragged towards the horizon, and a build wholly beyond the limit.
+        assert_eq!(ground_area(&build(-1.0, 1e7, -1.0, 1.0)), [-16, 2000, -16, 16]);
+        assert_eq!(ground_area(&build(5000.0, 5002.0, -1.0, 1.0)), [1968, 2000, -16, 16]);
+        // A 16 stud plate turned about ends a hair over the block edge.
+        assert_eq!(ground_area(&build(-8.0, 8.00001, -8.00001, 8.0)), [-16, 16, -16, 16]);
+        let mut m = Mesh::default();
+        add_ground_grid(&mut m, [-16, 24, -16, 16], 8.0, [1.0; 4]);
+        assert_eq!(m.lines.len(), 2 * (41 + 33));
+        let (lo, hi) = m.lines.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), v| (a.min(v.pos.into()), b.max(v.pos.into())));
+        assert_eq!((lo, hi), (Vec3::new(-320.0, 8.0, -320.0), Vec3::new(480.0, 8.0, 320.0)));
     }
 }

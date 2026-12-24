@@ -105,7 +105,7 @@ pub const BUILD: &[Tab] = &[
     Tab {
         name: "Model",
         groups: &[
-            Group { name: "Model", items: &[Cmd("HandleSetAsOrigin", ""), Cmd("HandleAddReferenceImage", ""), Cmd("HandleModelInfo", ""), Cmd("HandleStabilityTest", "")] },
+            Group { name: "Model", items: &[Cmd("HandleSetAsOrigin", ""), Cmd("bc:DropToWorkplane", ""), Cmd("HandleAddReferenceImage", ""), Cmd("HandleModelInfo", ""), Cmd("HandleStabilityTest", "")] },
             Group { name: "Colour", items: &[Cmd("bc:PickColour", ""), Cmd("bc:ReplaceColour", "")] },
             Group {
                 name: "Palette",

@@ -1917,7 +1917,7 @@ impl App {
                 let lib = cr.lib.as_mut().unwrap();
                 let mut mesh = render::build_mesh(lib, &items, true);
                 if cr.show_ground {
-                    render::add_ground_grid(&mut mesh, 16, 0.0, crate::look::grid_rgba(dark));
+                    render::add_ground_grid(&mut mesh, [-16, 16, -16, 16], 0.0, crate::look::grid_rgba(dark));
                 }
                 gpu.upload(rs, &mesh);
             }
@@ -2397,14 +2397,7 @@ impl App {
             self.creator.delete_selection();
         }
         if fire(sc(Modifiers::NONE, Key::Escape)) {
-            if self.creator.drag.is_some() || self.creator.more_pick.is_some() {
-                self.creator.drag = None;
-                self.creator.ghost = None;
-                self.creator.more_pick = None;
-            } else {
-                self.creator.sel.clear();
-            }
-            self.creator.mesh_dirty = true;
+            self.cr_escape();
         }
         if fire(sc(Modifiers::NONE, Key::F)) {
             self.cr_fit();
@@ -3431,6 +3424,18 @@ impl crate::editor::Editor {
             c.more_pick = None;
         }
         c.mesh_dirty = true;
+    }
+
+    /// Esc: ends a drag or a tool and goes back to Select; with neither it drops the selection.
+    pub fn cr_escape(&mut self) {
+        let c = &mut self.creator;
+        if c.drag.is_some() || c.more_pick.is_some() || c.tool != Tool::Select {
+            c.more_pick = None;
+            self.cr_set_tool(Tool::Select);
+        } else {
+            c.sel.clear();
+            c.mesh_dirty = true;
+        }
     }
 
     pub fn cr_set_mode(&mut self, m: PdMode) {

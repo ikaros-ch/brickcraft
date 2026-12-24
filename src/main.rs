@@ -684,22 +684,24 @@ impl App {
                 // The work plane is the lowest point of the placed parts. The ghost being placed
                 // doesn't count: a part reaching below its anti-studs would lower the plane under
                 // itself every frame and sink away.
-                let placed: Vec<&Instance> = items.iter().filter(|(i, _)| i.line != usize::MAX).map(|(i, _)| i).collect();
-                let (mut low, mut under) = (None::<f32>, None::<f32>);
+                let placed = tools::standing(items.iter().filter(|(i, _)| i.line != usize::MAX).map(|(i, _)| i));
+                // Also round the parts that the Movement tool draws apart.
+                let shown = self.visible_instances();
+                let around = tools::build_box(&mut self.lib, &shown);
+                let mut under = None::<f32>;
                 for i in placed {
                     let bottom = self.lib.part(&i.name).body().transformed(&i.m).max.y;
-                    low = Some(low.map_or(bottom, |v| v.max(bottom)));
                     // A part's underside: its lowest downward anti-stud (or its lowest point).
                     let u = world_conns(&mut self.lib, i).iter().filter(|c| c.kind == ConnKind::AntiStud && c.axis.y > 0.9).map(|c| c.pos.y).reduce(f32::max).unwrap_or(bottom);
                     under = Some(under.map_or(u, |v| v.max(u)));
                 }
                 // (wheels that turn are not among them)
                 if !motion {
-                    self.ground_y = low.unwrap_or(0.0);
+                    self.ground_y = if around.is_empty() { 0.0 } else { around.max.y };
                     self.place_y = under.unwrap_or(0.0);
                 }
                 if self.view.ground {
-                    render::add_ground_grid(&mut mesh, 24, self.ground_y, look::grid_rgba(self.dark));
+                    render::add_ground_grid(&mut mesh, render::ground_area(&around), self.ground_y, look::grid_rgba(self.dark));
                 }
                 self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload(rs, &mesh);
                 self.mesh_dirty = false;
@@ -1316,18 +1318,8 @@ impl App {
             self.delete_selection();
         }
         if fire(sc(Modifiers::NONE, Key::Escape)) {
-            if std::mem::take(&mut self.lamp_ui.picking) {
-            } else if self.tools.replace_mode || self.tools.connect_first.is_some() {
-                self.tools.replace_mode = false;
-                self.tools.connect_first = None;
-            } else if self.placing.is_some() {
-                self.placing = None;
-                self.ghost = None;
-                self.status = "Stopped placing.".into();
-            } else if matches!(self.tools.tool, tools::Tool::Paint | tools::Tool::Eyedrop) {
-                self.set_tool(tools::Tool::Select);
-            } else {
-                self.selection.clear();
+            if !std::mem::take(&mut self.lamp_ui.picking) {
+                self.escape();
             }
             self.mesh_dirty = true;
         }
@@ -1623,7 +1615,7 @@ impl eframe::App for App {
                     ("Ctrl+C / Ctrl+V", "copy / paste"),
                     ("Ctrl+Z / Ctrl+Y", "undo / redo"),
                     ("F", "fit the model in view"),
-                    ("Esc", "stop placing / clear selection"),
+                    ("Esc", "back to Select / clear selection"),
                 ] {
                     ui.horizontal(|ui| {
                         ui.strong(k);
@@ -2269,6 +2261,14 @@ impl crate::editor::Editor {
         }
         self.selection.clear();
         self.changed();
+    }
+
+    /// The height of the ground, the workplane (y points down): the lowest point of the shown parts'
+    /// bodies, cables aside (`tools::standing`); 0 with nothing shown.
+    pub fn ground_level(&mut self) -> f32 {
+        let shown = self.visible_instances();
+        let around = tools::build_box(&mut self.lib, &shown);
+        if around.is_empty() { 0.0 } else { around.max.y }
     }
 
     /// Apply a world transform to every selected part (one undo step).

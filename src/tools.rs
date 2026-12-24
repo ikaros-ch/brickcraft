@@ -884,7 +884,9 @@ impl App {
             self.selection = vec![line];
         }
         let start = self.selection.iter().filter_map(|s| self.doc.part(*s).map(|p| (*s, p.m))).collect();
-        self.drag = Some(crate::Drag { line, start_doc: self.doc.clone(), start, grab_local, moved: false });
+        let lines = self.selection.clone();
+        let pieces = self.drag_pieces(line, &lines);
+        self.drag = Some(crate::Drag { line, start_doc: self.doc.clone(), start, grab_local, moved: false, pieces });
         self.mesh_dirty = true;
     }
 
@@ -896,9 +898,9 @@ impl App {
         let Some(start_m) = drag.start.iter().find(|s| s.0 == line).map(|s| s.1) else { return };
         let exclude: Vec<usize> = drag.start.iter().map(|s| s.0).collect();
         let new_m = if self.tools.snap_on {
-            let name = self.doc.part(line).unwrap().name.clone();
+            let pieces = drag.pieces.clone();
             let rot = Mat4::from_cols(start_m.x_axis, start_m.y_axis, start_m.z_axis, glam::Vec4::W);
-            self.snap(&name, rot, p, Some(grab), &exclude)
+            self.snap_pieces(&pieces, rot, p, Some(grab), &exclude)
         } else {
             let g = start_m.transform_point3(grab);
             let (o, d) = self.ray_at(p);
@@ -1383,7 +1385,7 @@ impl crate::editor::Editor {
     /// The part on `line` that has connector `c`: a submodel's parts share its line.
     fn part_with(&mut self, line: usize, c: &Conn) -> Option<Instance> {
         let of: Vec<Instance> = self.instances.iter().filter(|i| i.line == line).cloned().collect();
-        of.into_iter().find(|i| world_conns(&mut self.lib, i).iter().any(|k| k.kind == c.kind && (k.pos.distance(c.pos) < 0.5 || k.kind.axial() && k.covers(c.pos, c.axis))))
+        of.into_iter().find(|i| crate::spots::with_mouths(&mut self.lib, i).iter().any(|k| k.kind == c.kind && (k.pos.distance(c.pos) < 0.5 || k.kind.axial() && k.covers(c.pos, c.axis))))
     }
 
     /// Which way is up for a plug at connector `c` of the part on `line` (`flex::plug_up`).
@@ -1523,13 +1525,16 @@ impl crate::editor::Editor {
         let (Some(i), Some(on)) = (self.part_with(line, &a), self.part_with(onto, &b)) else { return false };
         // A pin's tip and a hole's mouth are listed as studs too: those two mean the pin and the hole,
         // and a stud that goes into a hole takes the mouth's.
-        let mut meant = |i: &Instance, c: Conn| world_conns(&mut self.lib, i).into_iter().filter(|k| k.holds(&c) || c.holds(k) && k.pos.distance(c.pos) < 3.0).chain([c]).collect::<Vec<_>>();
+        let mut meant = |i: &Instance, c: Conn| crate::spots::with_mouths(&mut self.lib, i).into_iter().filter(|k| k.holds(&c) || c.holds(k) && k.pos.distance(c.pos) < 3.0).chain([c]).collect::<Vec<_>>();
         let (xs, ys) = (meant(&i, a), meant(&on, b));
         let Some((x, y)) = xs.iter().find_map(|x| ys.iter().find(|y| x.kind.mates(y.kind)).map(|y| (*x, *y))) else { return false };
         let t = if x.kind.axial() {
-            let ways: Vec<Mat4> = [false, true].into_iter().filter_map(|over| put_on(&mut self.lib, &i, &x, &on, &y, over)).collect();
-            // A pin goes in at the end of the hole that was picked: from there towards the hole's middle.
-            let pin = x.kind == ConnKind::Pin || y.kind == ConnKind::Pin;
+            let screw = self.lib.part(&i.name).screw() || self.lib.part(&on.name).screw();
+            let all = self.instances.clone();
+            let (moving, staying) = if screw { (world_conns(&mut self.lib, &i), self.on_line(&y, &all, &[line])) } else { Default::default() };
+            let ways: Vec<Mat4> = [false, true].into_iter().filter_map(|over| put_on(&mut self.lib, (&i, &x, &moving), (&on, &y, &staying), over)).collect();
+            // A pin or screw goes in at the end of the hole that was picked: from there towards the hole's middle.
+            let pin = screw || x.kind == ConnKind::Pin || y.kind == ConnKind::Pin;
             let way = |c: &Conn, picked: &Conn| if c.kind == ConnKind::PinHole { c.pos + c.axis * ((c.lo + c.hi) / 2.0) - picked.pos } else { c.axis };
             match ways.iter().find(|t| !pin || t.transform_vector3(way(&x, &a)).dot(way(&y, &b)) > -0.1).or(ways.first()) {
                 Some(t) => *t,
@@ -2552,6 +2557,125 @@ mod tests {
         assert_eq!(ed.snap("cap.dat", Mat4::IDENTITY, at, None, &[]).unwrap().w_axis.truncate().round(), Vec3::Y * -8.0);
     }
 
+    /// A part with pin holes (a sensor) went past a brick's studs unless its file lists places for studs at
+    /// the holes. A stud goes into every open end of a pin hole, whichever of the two is moved. On the
+    /// ground the part still stands on its lowest point.
+    #[test]
+    fn studs_go_into_pin_holes() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // A hole along y between faces at -16 and 0, and a foot that reaches lower.
+        let sensor = "4 16 -9 -16 -9 -9 0 -9 -9 0 9 -9 -16 9\n4 16 9 -16 -9 9 0 -9 9 0 9 9 -16 9\n4 16 29 0 -9 29 8 -9 29 8 9 29 0 9\n0 !BC_CONN PinHole 0 -16 0 0 1 0 0 16\n";
+        ed.lib.put_virtual("sensor.dat", format!("0 sensor\n{sensor}").into_bytes());
+        ed.lib.put_virtual("shut.dat", format!("0 shut\n{sensor}4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n").into_bytes());
+        ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n4 16 -9 0 -9 9 0 -9 9 24 -9 -9 24 -9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
+        ed.lib.put_virtual("peg.dat", b"0 peg\n4 16 -6 -20 0 6 -20 0 6 20 0 -6 20 0\n0 !BC_CONN Pin 0 0 0 0 1 0 0 20\n0 !BC_CONN Pin 0 0 0 0 -1 0 0 20\n0 !BC_CONN Stud 0 16 0 0 1 0\n0 !BC_CONN Stud 0 -16 0 0 -1 0\n".to_vec());
+        let spot = Vec3::Y * -60.0;
+        // What is there, what is moved, seen from above?, whether it goes there.
+        for (there, part, above, joins) in [
+            (vec!["knob.dat"], "sensor.dat", true, true),
+            (vec!["knob.dat"], "shut.dat", true, false),
+            (vec!["sensor.dat"], "knob.dat", false, true),
+            (vec!["shut.dat"], "knob.dat", false, false),
+            // The stud, or the hole, is taken.
+            (vec!["knob.dat", "sensor.dat"], "sensor.dat", true, false),
+            (vec!["sensor.dat", "peg.dat"], "knob.dat", false, false),
+        ] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            for p in &there {
+                ed.add_part(p, Mat4::from_translation(spot), 15);
+            }
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (spot, 0.4, if above { 0.6 } else { -0.6 });
+            let at = ed.to_screen(spot).unwrap().0;
+            let got = ed.snap(part, Mat4::IDENTITY, at, None, &[]).is_some_and(|m| m.w_axis.truncate().distance(spot) < 0.1);
+            assert_eq!(got, joins, "{part} to {there:?}");
+        }
+        // Side by side on the ground, half a stud apart, as before.
+        ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+        (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::ZERO, 0.4, 0.6);
+        let at = ed.to_screen(Vec3::new(31.0, 0.0, 0.0)).unwrap().0;
+        assert_eq!(ed.snap("sensor.dat", Mat4::IDENTITY, at, Some(Vec3::ZERO), &[]).unwrap().w_axis.truncate(), Vec3::new(30.0, -8.0, 0.0));
+    }
+
+    /// A screw goes in head last from the side you see, up to its head and however it is held. What it holds
+    /// stacks up on the shaft: board, washer, beam. A board with its screw in it goes on a beam by the
+    /// screw, dragged by either. A minifig's tool still goes into the hand where you point.
+    #[test]
+    fn screws_go_in_to_the_head_and_what_they_hold_stacks_up() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // Boxes round the holes and shafts: half width, from y to y.
+        let tube = |r: f32, a: f32, b: f32| format!("4 16 -{r} {a} -{r} -{r} {b} -{r} -{r} {b} {r} -{r} {a} {r}\n4 16 {r} {a} -{r} {r} {b} -{r} {r} {b} {r} {r} {a} {r}\n");
+        // The screw lies along z, its head at the front.
+        let shaft = "4 16 -3 0 -25 3 0 -25 3 0 0 -3 0 0\n4 16 -7 -7 0 7 -7 0 7 7 0 -7 7 0\n4 16 -7 -7 4 7 -7 4 7 7 4 -7 7 4\n0 !BC_CONN Bar 0 0 0 0 0 -1 0 25\n";
+        ed.lib.put_virtual("screw.dat", format!("0 Test Screw\n{shaft}").into_bytes());
+        ed.lib.put_virtual("tool.dat", format!("0 Test Tool\n{shaft}").into_bytes());
+        ed.lib.put_virtual("hand.dat", format!("0 hand\n{}0 !BC_CONN Clip 0 0 0 0 1 0 0 6\n", tube(9.0, 0.0, 6.0)).into_bytes());
+        ed.lib.put_virtual("board.dat", format!("0 board\n{}0 !BC_CONN Clip 0 0 0 0 1 0 0 4\n0 !BC_CONN Clip 40 0 0 0 1 0 0 4\n", tube(20.0, 0.0, 4.0)).into_bytes());
+        ed.lib.put_virtual("washer.dat", format!("0 washer\n{}0 !BC_CONN Clip 0 0 0 0 1 0 0 1.25\n", tube(9.0, 0.0, 1.25)).into_bytes());
+        ed.lib.put_virtual("beam.dat", format!("0 beam\n{}0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n", tube(10.0, 0.0, 20.0)).into_bytes());
+        let at = |y: f32| Mat4::from_translation(Vec3::Y * y);
+        let look = |ed: &mut crate::editor::Editor, p: Vec3, pitch: f32| {
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (p, 0.4, pitch);
+            ed.to_screen(p).unwrap().0
+        };
+        let fresh = |ed: &mut crate::editor::Editor| ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+        let down = Mat4::from_rotation_x(FRAC_PI_2);
+        assert!(down.transform_vector3(Vec3::NEG_Z).distance(Vec3::Y) < 1e-5, "the tip points down");
+        // Into a board's or a beam's hole, from above and from below, held any way.
+        for (part, thick) in [("board.dat", 4.0), ("beam.dat", 20.0), ("washer.dat", 1.25)] {
+            for (pitch, mouth, tip) in [(0.6, -100.0, 1.0), (-0.6, -100.0 + thick, -1.0)] {
+                for rot in [Mat4::IDENTITY, down, down.inverse(), Mat4::from_rotation_y(1.0)] {
+                    fresh(&mut ed);
+                    ed.add_part(part, at(-100.0), 15);
+                    let p = look(&mut ed, Vec3::Y * mouth, pitch);
+                    let m = ed.snap("screw.dat", rot, p, None, &[]).unwrap();
+                    let (head, dir) = (m.w_axis.truncate(), m.transform_vector3(Vec3::NEG_Z));
+                    assert!(head.distance(Vec3::Y * mouth) < 0.01 && dir.y * tip > 0.999, "{part} from pitch {pitch}: head at {head}, tip to {dir}");
+                }
+            }
+        }
+        // Stacked on a screw that stands with its tip down, wherever along the shaft you point.
+        fresh(&mut ed);
+        ed.add_part("screw.dat", at(-100.0) * down, 15);
+        for (part, top) in [("board.dat", -100.0), ("washer.dat", -96.0), ("beam.dat", -94.75)] {
+            for along in [6.0, 14.0, 22.0] {
+                let p = look(&mut ed, Vec3::Y * (-100.0 + along), -0.3);
+                let m = ed.snap(part, Mat4::IDENTITY, p, None, &[]).unwrap();
+                assert!(m.w_axis.truncate().distance(Vec3::Y * top) < 0.01, "{part}, pointing at {along}: at {}, not {top}", m.w_axis);
+            }
+            ed.add_part(part, at(top), 15);
+        }
+        // The shaft is full: nothing more goes on, and it is all one thing without a collision.
+        let p = look(&mut ed, Vec3::Y * -80.0, -0.3);
+        assert!(ed.snap("washer.dat", Mat4::IDENTITY, p, None, &[]).is_none_or(|m| m.w_axis.truncate().distance(Vec3::Y * m.w_axis.y) > 1.0));
+        assert!(ed.warnings.is_empty(), "{:?}", ed.warnings);
+        // Board, screw and washer dragged together to a beam, by the board and by the screw.
+        for held in ["board.dat", "screw.dat"] {
+            fresh(&mut ed);
+            let beam = ed.add_part("beam.dat", at(-100.0), 15);
+            let away = Mat4::from_translation(Vec3::new(200.0, -300.0, 40.0));
+            for (part, m) in [("board.dat", Mat4::IDENTITY), ("washer.dat", at(4.0)), ("screw.dat", down)] {
+                ed.add_part(part, away * m, 15);
+            }
+            let lines: Vec<usize> = ed.instances.iter().map(|i| i.line).filter(|l| *l != beam).collect();
+            let line = ed.instances.iter().find(|i| i.name == held).unwrap().line;
+            let start = ed.doc.part(line).unwrap().m;
+            let pieces = ed.drag_pieces(line, &lines);
+            let p = look(&mut ed, Vec3::Y * -100.0, 0.6);
+            let m = ed.snap_pieces(&pieces, Mat4::from_cols(start.x_axis, start.y_axis, start.z_axis, glam::Vec4::W), p, Some(Vec3::ZERO), &lines).unwrap();
+            let tops: Vec<(String, Vec3)> = ed.instances.iter().filter(|i| i.line != beam).map(|i| (i.name.clone(), (m * start.inverse() * i.m).w_axis.truncate())).collect();
+            for (name, want) in [("board.dat", -105.25), ("washer.dat", -101.25), ("screw.dat", -105.25)] {
+                let got = tops.iter().find(|t| t.0 == name).unwrap().1;
+                assert!(got.distance(Vec3::Y * want) < 0.01, "held by the {held}: the {name} is at {got}, not {want}");
+            }
+        }
+        // The hand holds the tool where it is pointed at, not up to its wide end.
+        fresh(&mut ed);
+        ed.add_part("hand.dat", at(-100.0), 15);
+        let p = look(&mut ed, Vec3::Y * -100.0, 0.6);
+        let m = ed.snap("tool.dat", down, p, None, &[]).unwrap();
+        println!("tool in hand: {}", m.w_axis);
+    }
+
     /// A ball turns any way in its socket, so it snaps however it is held. A hinge's two sides
     /// still have to face each other.
     #[test]
@@ -2608,11 +2732,13 @@ mod tests {
         let side = "4 16 -9 -9 0 -9 9 0 -9 9 20 -9 -9 20\n4 16 9 -9 0 9 9 0 9 9 20 9 -9 20\n";
         let mouths = "0 !BC_CONN PinHole 0 0 0 0 0 1 0 20\n0 !BC_CONN AntiStud 0 0 0 0 0 -1\n0 !BC_CONN AntiStud 0 0 20 0 0 1\n";
         ed.lib.put_virtual("holed.dat", format!("0 holed\n{side}{mouths}").into_bytes());
+        // Most parts' files list the hole alone.
+        ed.lib.put_virtual("bare.dat", format!("0 bare\n{side}{}", mouths.lines().next().unwrap()).into_bytes());
         ed.lib.put_virtual("peg.dat", b"0 peg\n4 16 -2 -2 0 2 -2 0 2 2 0 -2 2 0\n0 !BC_CONN Pin 0 0 0 0 0 1 0 20\n0 !BC_CONN Pin 0 0 0 0 0 -1 0 20\n".to_vec());
         ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
-        for (part, kind, end) in [("peg.dat", ConnKind::Pin, 0.0), ("peg.dat", ConnKind::Pin, 20.0), ("knob.dat", ConnKind::Stud, 0.0), ("knob.dat", ConnKind::Stud, 20.0)] {
+        for (part, kind, end, holed) in ["holed.dat", "bare.dat"].iter().flat_map(|h| [("peg.dat", ConnKind::Pin, 0.0, *h), ("peg.dat", ConnKind::Pin, 20.0, *h), ("knob.dat", ConnKind::Stud, 0.0, *h), ("knob.dat", ConnKind::Stud, 20.0, *h)]) {
             ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
-            let hole = ed.add_part("holed.dat", Mat4::IDENTITY, 15);
+            let hole = ed.add_part(holed, Mat4::IDENTITY, 15);
             let line = ed.add_part(part, Mat4::from_translation(Vec3::X * 90.0), 15);
             ed.tools.tool = Tool::Connect;
             // Seen from the side the hole's end is on.

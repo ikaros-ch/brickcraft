@@ -91,6 +91,8 @@ pub struct Drag {
     start: Vec<(usize, Mat4)>,
     grab_local: Vec3,
     moved: bool,
+    /// What snaps (`Editor::drag_pieces`).
+    pieces: Vec<Instance>,
 }
 
 #[derive(Default)]
@@ -2482,48 +2484,116 @@ impl crate::editor::Editor {
     /// Whether something sits at point `t` of part `on` already, other than the lines being moved: a pin's
     /// half that is in a hole takes no more, nor does a hole with a pin in it or a stud with a brick on it.
     fn taken(&mut self, t: &Conn, on: &Instance, all: &[Instance], moving: &[usize]) -> bool {
-        if !matches!(t.kind, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::Stud | ConnKind::AntiStud) {
+        // A screw has room until what it holds reaches its tip.
+        if t.kind == ConnKind::Bar && self.lib.part(&on.name).screw() {
+            let (head, tip) = t.span_along(t.axis);
+            return ldraw::stacked(&self.on_line(t, all, moving), t, head, t.axis) > tip - 0.5;
+        }
+        if !matches!(t.kind, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::Stud | ConnKind::AntiStud | ConnKind::Clip) {
             return false;
         }
         // A pin or hole where it is pointed at, a little way from its ends.
-        let at = if t.kind.axial() && t.hi - t.lo > 6.0 { t.pos + t.axis * 0.0f32.clamp(t.lo + 3.0, t.hi - 3.0) } else { t.pos };
+        let at = match t.kind {
+            ConnKind::Clip => t.pos + t.axis * ((t.lo + t.hi) / 2.0),
+            k if k.axial() && t.hi - t.lo > 6.0 => t.pos + t.axis * 0.0f32.clamp(t.lo + 3.0, t.hi - 3.0),
+            _ => t.pos,
+        };
+        // Where a pin hole opens a stud finds no room if there is a pin in it.
+        let mouth = t.kind == ConnKind::AntiStud && world_conns(&mut self.lib, on).iter().any(|k| k.kind == ConnKind::PinHole && k.holds(t));
         for i in all {
             if std::ptr::eq(i, on) || moving.contains(&i.line) || !self.visible(i) {
                 continue;
             }
             let (b, p) = (self.lib.part(&i.name).bbox(), i.m.inverse().transform_point3(at));
             let near = p.cmpge(b.min - 3.0).all() && p.cmple(b.max + 3.0).all();
-            if near && world_conns(&mut self.lib, i).iter().any(|c| t.kind.mates(c.kind) && if t.kind.axial() { c.covers(at, t.axis) } else { c.pos.distance(at) < 1.5 }) {
+            let filled = |c: &Conn| mouth && c.kind.male() && c.covers(at - t.axis * 4.0, t.axis);
+            if near && spots::with_mouths(&mut self.lib, i).iter().any(|c| filled(c) || t.kind.mates(c.kind) && if t.kind.axial() { c.covers(at, t.axis) } else { c.pos.distance(at) < 1.5 }) {
                 return true;
             }
         }
         false
     }
 
+    /// The connections of the shown parts that `shaft` may run through, other than the lines being moved.
+    pub fn on_line(&mut self, shaft: &Conn, all: &[Instance], moving: &[usize]) -> Vec<Conn> {
+        let mut out = Vec::new();
+        for i in all {
+            if moving.contains(&i.line) || !self.visible(i) {
+                continue;
+            }
+            let b = self.lib.part(&i.name).bbox().transformed(&i.m);
+            let off = b.center() - shaft.pos;
+            if (off - shaft.axis * off.dot(shaft.axis)).length() < (b.max - b.min).length() / 2.0 + 3.0 {
+                out.extend(ldraw::deep_conns(&mut self.lib, i));
+            }
+        }
+        out
+    }
+
+    /// What snaps when the parts in `lines` are dragged by `line`, placed in that one's frame: the part
+    /// itself, and of the others those that are screwed to it. A board goes where its screws go.
+    pub fn drag_pieces(&mut self, line: usize, lines: &[usize]) -> Vec<Instance> {
+        let Some(held) = self.doc.part(line).cloned() else { return Vec::new() };
+        let lines: HashSet<usize> = lines.iter().copied().collect();
+        let parts: Vec<Instance> = self.instances.iter().filter(|i| lines.contains(&i.line)).cloned().collect();
+        let screws: Vec<bool> = parts.iter().map(|i| self.lib.part(&i.name).screw()).collect();
+        let mut with = vec![line];
+        if screws.contains(&true) {
+            let conns: Vec<Vec<Conn>> = parts.iter().map(|i| world_conns(&mut self.lib, i)).collect();
+            let mut next: Vec<usize> = (0..parts.len()).filter(|k| parts[*k].line == line).collect();
+            while let Some(a) = next.pop() {
+                for b in 0..parts.len() {
+                    if (screws[a] || screws[b]) && !with.contains(&parts[b].line) && conns[a].iter().any(|x| conns[b].iter().any(|y| x.joins_axially(y))) {
+                        with.push(parts[b].line);
+                        next.extend((0..parts.len()).filter(|k| parts[*k].line == parts[b].line));
+                    }
+                }
+            }
+        }
+        let back = held.m.inverse();
+        let mut out = Vec::new();
+        for l in with {
+            let Some(p) = self.doc.part(l).cloned() else { continue };
+            out.extend(self.pieces(&p.name).into_iter().map(|i| Instance { m: back * p.m * i.m, ..i }));
+        }
+        out
+    }
+
     /// Where a part with rotation `rot` lands for the mouse at `mouse`: the nearest matching
     /// connection point (stud/anti-stud, pin/hole, axle/hole) on screen, else the ground grid.
     pub fn snap(&mut self, name: &str, rot: Mat4, mouse: Pos2, grab_local: Option<Vec3>, exclude: &[usize]) -> Option<Mat4> {
         let pieces = self.pieces(name);
+        self.snap_pieces(&pieces, rot, mouse, grab_local, exclude)
+    }
+
+    /// `snap` for the pieces of a submodel, or for a part and what is screwed to it.
+    pub fn snap_pieces(&mut self, pieces: &[Instance], rot: Mat4, mouse: Pos2, grab_local: Option<Vec3>, exclude: &[usize]) -> Option<Mat4> {
         let mut body = Aabb::empty();
         // The moving connectors, each with the piece it belongs to.
         let mut own: Vec<(Conn, usize)> = Vec::new();
+        // Where its pin holes take a stud: it doesn't stand on the ground with those.
+        let mut mouths: Vec<Vec3> = Vec::new();
+        let screws: Vec<bool> = pieces.iter().map(|p| self.lib.part(&p.name).screw()).collect();
         for (k, p) in pieces.iter().enumerate() {
             let placed = Instance { m: rot * p.m, ..p.clone() };
             let b = self.lib.part(&p.name).body().transformed(&placed.m);
             body.add(b.min);
             body.add(b.max);
-            own.extend(world_conns(&mut self.lib, &placed).into_iter().map(|c| (c, k)));
+            let conns = spots::with_mouths(&mut self.lib, &placed);
+            mouths.extend(conns[self.lib.part(&p.name).conns.len()..].iter().map(|c| c.pos));
+            own.extend(conns.into_iter().map(|c| (c, k)));
         }
         let grab = grab_local.map_or_else(|| body.center(), |g| rot.transform_point3(g));
         // The one nearest to where the part is held first: a submodel has many to go through.
         own.sort_by(|a, b| a.0.pos.distance(grab).total_cmp(&b.0.pos.distance(grab)));
-        // A submodel's connectors already joined inside it (a pin in its own hole) are not free.
-        // Looked up when first asked for.
+        // A submodel's connectors already joined inside it (a pin in its own hole) are not free. A screw
+        // goes on through what it holds. Looked up when first asked for.
         let mut known: Vec<Option<bool>> = vec![None; own.len()];
         let mut free = |n: usize| {
             *known[n].get_or_insert_with(|| {
                 let (a, k) = &own[n];
-                pieces.len() == 1 || !own.iter().any(|(b, j)| j != k && a.kind.mates(b.kind) && if a.kind.axial() { a.joins_axially(b) } else { a.pos.distance(b.pos) < 1.0 })
+                let filled = |b: &Conn| a.kind == ConnKind::AntiStud && b.kind.male() && b.covers(a.pos - a.axis * 4.0, a.axis);
+                pieces.len() == 1 || a.kind == ConnKind::Bar && screws[*k] || !own.iter().any(|(b, j)| j != k && (filled(b) || a.kind.mates(b.kind) && if a.kind.axial() { a.joins_axially(b) } else { a.pos.distance(b.pos) < 1.0 }))
             })
         };
         // Its connector (and piece) and the spot to snap to, which way is up for a plug there, and the
@@ -2541,17 +2611,22 @@ impl crate::editor::Editor {
             o.kind.mates(t.kind)
                 && (o.kind.keyed() || o.kind.ball() || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
         };
+        // A screw turns to go in however it is held, and so does a washer or nut that goes on one.
+        let (screw, ring) = (pieces.len() == 1 && screws[0], pieces.len() == 1 && own.len() == 1);
+        let turns = |o: &Conn, t: &Conn, on_screw: bool| screw && o.kind == ConnKind::Bar && o.kind.mates(t.kind) || ring && on_screw && t.kind == ConnKind::Bar && o.kind.mates(t.kind);
         // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.
         let tips: Vec<bool> = own.iter().map(|(o, k)| own.iter().any(|(p, j)| j == k && p.kind == ConnKind::Pin && p.holds(o))).collect();
         for i in &candidates {
             if exclude.contains(&i.line) || !self.visible(i) {
                 continue;
             }
-            let conns = world_conns(&mut self.lib, i);
+            let conns = spots::with_mouths(&mut self.lib, i);
+            let g = self.lib.part(&i.name);
+            let (listed, on_screw) = (g.conns.len(), ring && g.screw());
             // Pins and pin holes this part can go on or in: not on the studs that stand for them.
             // Worked out for the first point near the mouse, as a submodel has many to try.
             let mut pins: Option<Vec<Conn>> = None;
-            for &t in &conns {
+            for (n, &t) in conns.iter().enumerate() {
                 // Most points are nowhere near the mouse. Without this, a big plate lags behind it.
                 if !t.kind.axial() && self.to_screen(t.pos).is_none_or(|(p, _)| p.distance(mouse) >= SNAP_RADIUS_PX) {
                     continue;
@@ -2568,7 +2643,11 @@ impl crate::editor::Editor {
                 }
                 // The one nearest to where the part is held.
                 let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
-                let Some((_, &(o, k))) = own.iter().enumerate().find(|(n, w)| fits(&w.0, &t) && !(hidden && tips[*n]) && free(*n)) else { continue };
+                // A brick doesn't jump in below a beam that lies on the ground.
+                if hidden && n >= listed {
+                    continue;
+                }
+                let Some((_, &(o, k))) = own.iter().enumerate().find(|(n, w)| (fits(&w.0, &t) || turns(&w.0, &t, on_screw)) && !(hidden && tips[*n]) && free(*n)) else { continue };
                 let pins = pins.get_or_insert_with(|| {
                     let takes = |k: &&Conn| own.iter().any(|(o, _)| matches!((o.kind, k.kind), (ConnKind::Pin, ConnKind::PinHole) | (ConnKind::PinHole, ConnKind::Pin)) && fits(o, k));
                     conns.iter().filter(|k| matches!(k.kind, ConnKind::Pin | ConnKind::PinHole)).filter(takes).copied().collect()
@@ -2576,16 +2655,17 @@ impl crate::editor::Editor {
                 if pins.iter().any(|k| k.holds(&t)) {
                     continue;
                 }
-                // A pin goes in up to its collar wherever along the hole you point; an axle's depth
-                // follows the hole's own point.
-                let t = if t.kind != ConnKind::PinHole || o.kind == ConnKind::Pin { slide_along_shaft(t, ro, rd) } else { t };
+                // A pin goes in up to its collar wherever along the hole you point (a screw to its head); an
+                // axle's depth follows the hole's own point.
+                let to_stop = o.kind == ConnKind::Pin || screws[k] && o.kind == ConnKind::Bar;
+                let t = if t.kind != ConnKind::PinHole || to_stop { slide_along_shaft(t, ro, rd) } else { t };
                 if let Some((sp, depth)) = self.to_screen(t.pos) {
                     let px = sp.distance(mouse);
                     if px >= SNAP_RADIUS_PX {
                         continue;
                     }
                     // Of two holes the one whose opening you point at: behind it may lie the inside of the other.
-                    let off = if (o.kind, t.kind) == (ConnKind::Pin, ConnKind::PinHole) {
+                    let off = if to_stop && t.kind == ConnKind::PinHole {
                         let w = whole(&conns, &t);
                         let ends = [(w.axis, w.hi), (-w.axis, -w.lo)].into_iter().filter(|(out, _)| out.dot(rd) < 0.2);
                         ends.filter_map(|(out, end)| self.to_screen(w.pos + out * end)).map(|(p, _)| p.distance(mouse)).fold(f32::MAX, f32::min)
@@ -2611,13 +2691,16 @@ impl crate::editor::Editor {
                 // Of a pin's halves first the one that goes in away from you: you point at the end of
                 // the hole that you see.
                 let toward = |o: &Conn| o.kind == ConnKind::Pin && o.axis.dot(t.axis) * t.axis.dot(rd) < 0.0;
-                let mut ways: Vec<&(Conn, usize)> = own.iter().enumerate().filter(|(n, w)| w.0.kind == o.kind && fits(&w.0, &t) && free(*n)).map(|w| w.1).collect();
+                let on_screw = self.lib.part(&on.name).screw();
+                let mut ways: Vec<&(Conn, usize)> = own.iter().enumerate().filter(|(n, w)| w.0.kind == o.kind && (fits(&w.0, &t) || turns(&w.0, &t, on_screw)) && free(*n)).map(|w| w.1).collect();
                 // Already nearest first.
                 ways.sort_by_key(|w| toward(&w.0));
+                let (moving, staying): (Vec<Conn>, Vec<Conn>) = if on_screw || screws.contains(&true) { (own.iter().map(|w| w.0).collect(), self.on_line(&t, &candidates, exclude)) } else { Default::default() };
                 // Turned onto the other's axis by the smaller turn (either end first), or right over
-                // when that is the only way in.
-                for over in [false, true] {
-                    if let Some(m) = ways.iter().find_map(|(o, k)| put_on(&mut self.lib, &held(*k), o, &on, &t, over)) {
+                // when that is the only way in. A screw goes in from the side you see.
+                let first = screw && (o.axis.dot(t.axis) >= 0.0) != (t.axis.dot(rd) >= 0.0);
+                for over in [first, !first] {
+                    if let Some(m) = ways.iter().find_map(|(o, k)| put_on(&mut self.lib, (&held(*k), o, &moving), (&on, &t, &staying), over)) {
                         return Some(m * rot);
                     }
                 }
@@ -2637,7 +2720,7 @@ impl crate::editor::Editor {
             return None;
         }
         let p = ro + rd * t;
-        let anti = own.iter().enumerate().find(|(n, o)| o.0.kind == ConnKind::AntiStud && o.0.axis.y > 0.9 && free(*n)).map(|o| o.1 .0);
+        let anti = own.iter().enumerate().find(|(n, o)| o.0.kind == ConnKind::AntiStud && o.0.axis.y > 0.9 && !mouths.contains(&o.0.pos) && free(*n)).map(|o| o.1 .0);
         let tr = match anti {
             Some(a) => {
                 let want = p + (a.pos - grab) * Vec3::new(1.0, 0.0, 1.0);

@@ -1032,8 +1032,7 @@ impl crate::editor::Editor {
             self.status = crate::i18n::t("Select the parts that should fall.").into();
             return;
         }
-        let shown = self.visible_instances();
-        let plane = build_box(&mut self.lib, &shown).max.y;
+        let plane = self.ground_level();
         let own = build_box(&mut self.lib, self.instances.iter().filter(|i| sel.contains(&i.line)));
         let fall = plane - own.max.y;
         // Never upwards (a cable may hang below the plane), and no undo step for rounding.

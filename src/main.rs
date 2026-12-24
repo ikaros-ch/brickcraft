@@ -2231,6 +2231,14 @@ impl crate::editor::Editor {
         self.changed();
     }
 
+    /// The height of the ground, the workplane (y points down): the lowest point of the shown parts'
+    /// bodies, cables aside (`tools::standing`); 0 with nothing shown.
+    pub fn ground_level(&mut self) -> f32 {
+        let shown = self.visible_instances();
+        let around = tools::build_box(&mut self.lib, &shown);
+        if around.is_empty() { 0.0 } else { around.max.y }
+    }
+
     /// Apply a world transform to every selected part (one undo step).
     pub fn transform_selection(&mut self, t: Mat4) {
         let sel = self.selected_parts();

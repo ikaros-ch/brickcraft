@@ -1127,6 +1127,8 @@ pub struct PartGeom {
     pub spots: std::sync::OnceLock<Vec<crate::spots::Spot>>,
     /// See `spots::mouths`.
     pub mouths: std::sync::OnceLock<Vec<Conn>>,
+    /// Points all over its faces, for the cables that go round it (worked out when first asked for).
+    pub skin: std::sync::OnceLock<Vec<Vec3>>,
 }
 
 impl PartGeom {
@@ -1134,6 +1136,11 @@ impl PartGeom {
     /// lies against the head. By its name, as a minifig's tools have heads too.
     pub fn screw(&self) -> bool {
         self.desc.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("screw")) && self.conns.iter().any(|c| c.kind == ConnKind::Bar)
+    }
+
+    /// Points all over its faces (`lay::skin`).
+    pub fn skin(&self) -> &[Vec3] {
+        self.skin.get_or_init(|| crate::lay::skin(&self.tris))
     }
 
     /// Whether a ray meets any of its faces.

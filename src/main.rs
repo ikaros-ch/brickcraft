@@ -33,6 +33,7 @@ mod palette;
 mod partpic;
 mod pathtrace;
 mod lamp;
+mod lay;
 mod ldraw;
 mod refimg;
 mod render;
@@ -2107,12 +2108,17 @@ impl crate::editor::Editor {
     }
 
     pub fn changed(&mut self) {
+        self.follow_cables();
+        self.settled();
+    }
+
+    /// The model is another one, with nothing left to follow: Undo and Redo bring the cables back as they were.
+    fn settled(&mut self) {
         self.dirty = true;
         // Stability marks describe the model as it was; run the check again after edits.
         self.tools.unstable = None;
         self.tools.clutch = None;
         self.tools.tipping = None;
-        self.follow_cables();
         self.refresh();
     }
 
@@ -2128,7 +2134,7 @@ impl crate::editor::Editor {
         if let Some(d) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.doc, d));
             self.selection.clear();
-            self.changed();
+            self.settled();
         }
     }
 
@@ -2136,7 +2142,7 @@ impl crate::editor::Editor {
         if let Some(d) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.doc, d));
             self.selection.clear();
-            self.changed();
+            self.settled();
         }
     }
 

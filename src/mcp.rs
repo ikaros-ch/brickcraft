@@ -116,7 +116,8 @@ pub fn tool_list() -> Vec<Value> {
         tool("remove_reference_image", "Remove a reference image (1-based index).", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (world LDU, where the part now stands, LDraw axes: y points down), axis, and length: how far a pin, axle or hole runs along its axis from the position ([from, to] in LDU; a gear can go anywhere along an axle). Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole, a screw through a hole up to its head, a micro:bit's Edge in a board's EdgeSlot, a module's I2cPins in an I2cPort).", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
-        tool("add_flexible", "Model > Flexible part: a cable, hose, string or rubber band bent between two connectors (indices from list_parts, connector numbers from list_connectors). A cable/hose/string leaves each end along its connector and sags with slack (0..1). A band loops round the two axles or pulleys (its size from the parts there). LEGO's cables: ev3 between two Ev3 sockets (EV3 and NXT bricks, motors, sensors); powered up for WeDo 2.0 and SPIKE, from a motor's or sensor's PoweredUpWire to a PoweredUpPort on a hub; power functions from a PowerFunctionsWire to a PowerFunctionsPort (battery box, receiver, switch, or the plug of another such cable). These take the colour of the wire they start at (EV3: black) unless color is given. Other kinds come with bundles (the bundles tool; the robotic-bricks bundle has the ELECFREAKS ones: rj11, servo, motor, 3pin, 4pin) or are made with the flexible_kind tool, which also lists every kind there is and the sockets each goes to. All cables with plugs bend again when a part they plug into moves. Returns the new part's index, its file name and its length in studs. Flexible parts are left out of the connection and collision checks.", json!({ "kind": { "type": "string", "description": "cable, hose, string, band, ev3, powered up, power functions, or a kind of a bundle or your own" }, "from_index": { "type": "integer" }, "from_connector": { "type": "integer" }, "to_index": { "type": "integer" }, "to_connector": { "type": "integer" }, "slack": { "type": "number" }, "color": { "type": ["string", "integer"] } }), &["kind", "from_index", "from_connector", "to_index", "to_connector"]),
+        tool("add_flexible", "Model > Flexible part: a cable, hose, string or rubber band bent between two connectors (indices from list_parts, connector numbers from list_connectors). A cable/hose/string leaves each end along its connector and sags with slack (0..1). It goes round the parts in its way; falls: true lets it hang down from both ends and lie on the ground (the lowest point of the other parts), still connected. A band loops round the two axles or pulleys (its size from the parts there). LEGO's cables: ev3 between two Ev3 sockets (EV3 and NXT bricks, motors, sensors); powered up for WeDo 2.0 and SPIKE, from a motor's or sensor's PoweredUpWire to a PoweredUpPort on a hub; power functions from a PowerFunctionsWire to a PowerFunctionsPort (battery box, receiver, switch, or the plug of another such cable). These take the colour of the wire they start at (EV3: black) unless color is given. Other kinds come with bundles (the bundles tool; the robotic-bricks bundle has the ELECFREAKS ones: rj11, servo, motor, 3pin, 4pin) or are made with the flexible_kind tool, which also lists every kind there is and the sockets each goes to. They are laid again when a part they are connected to moves or another one gets in their way. Returns the new part's index, its file name, its length in studs, whether its way is clear, and the parts it goes through when there is no clear way. Flexible parts are left out of the connection and collision checks.", json!({ "kind": { "type": "string", "description": "cable, hose, string, band, ev3, powered up, power functions, or a kind of a bundle or your own" }, "from_index": { "type": "integer" }, "from_connector": { "type": "integer" }, "to_index": { "type": "integer" }, "to_connector": { "type": "integer" }, "slack": { "type": "number" }, "falls": { "type": "boolean" }, "color": { "type": ["string", "integer"] } }), &["kind", "from_index", "from_connector", "to_index", "to_connector"]),
+        tool("lay_flexible", "Lays flexible parts of the model again (one undo step): round the other parts, or with falls: true down onto the ground. For cables that run through parts, and to switch between the two. Without slack or falls each keeps its own. Rubber bands stay as they are, and so do cables inside a submodel (edit that one to lay them). Returns for each the same as add_flexible.", json!({ "indices": indices("The flexible parts (default: all of them)"), "slack": { "type": "number" }, "falls": { "type": "boolean" } }), &[]),
         tool("flexible_kind", "Your own kinds of cable or hose for add_flexible. action list: every kind there is, with the sockets each end goes to. save: makes one, or changes the one with the same id (made from its name when not given). remove: takes one of your own away (id); cables already in models stay. start and end: { sockets: names of the sockets that end fits (see cable_socket; the start and end may differ, and without end both are alike), plug: a part's file name, or LDraw lines (x right, y down, z out of the socket, its place at 0 0 0; 16 is the cable's colour), or nothing for loose wires, and for a part: cable_side: the side the cable leaves it from (x, -x, y, -y, z, -z), depth: LDU of it inside the socket, turn: quarter turns about the cable, color; sticks_out: how far out of the socket the cable starts (worked out for a part) }. Without start it goes between any two connectors and hangs with slack. wires: LDraw colours from left to right (16: the colour it is placed in; \"0x2RRGGBB\" for any other). Sizes in LDU (1 mm is 2.5): thickness of a wire, pitch from wire to wire at a plug, twist: the length they go once round each other in; flat: times as wide as thick; ribs: ribbed like a hose.", json!({ "action": { "type": "string", "enum": ["list", "save", "remove"] }, "id": { "type": "string" }, "name": { "type": "string" }, "hint": { "type": "string", "description": "What the Flexible tool asks for first" }, "start": { "type": "object" }, "end": { "type": "object" }, "wires": { "type": "array", "items": { "type": ["integer", "string"] } }, "thickness": { "type": "number" }, "flat": { "type": "number" }, "pitch": { "type": "number" }, "twist": { "type": "number" }, "ribs": { "type": "boolean" } }), &["action"]),
         tool("cable_socket", "Your own sockets on a part (its file name, any part of the library or your own): where a cable plugs in. Every copy of the part has them, also in other models. action list: all its sockets, and which are your own. add: name (letters, digits, - and _; your cable's start and end ask for it), the place x y z and the way it opens ax ay az in the part's own LDraw coordinates (LDU, y down), turn: quarter turns that bring the plug's top up. remove: your own with that name, or only the one at x y z.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove"] }, "part": { "type": "string" }, "name": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "ax": { "type": "number" }, "ay": { "type": "number" }, "az": { "type": "number" }, "turn": { "type": "number" } }), &["action", "part"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, the gears sharing an axle, and each train's driver and overall ratio.", json!({}), &[]),
@@ -677,12 +678,26 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let (fi, fc, ti, tc) = (n("from_index")?, n("from_connector")?, n("to_index")?, n("to_connector")?);
             let ca = *part_conns(ed, fi)?.get(fc).ok_or("no such connector on the first part (see list_connectors)")?;
             let cb = *part_conns(ed, ti)?.get(tc).ok_or("no such connector on the second part")?;
-            let spec = ed.flex_spec(kind, (fi, ca), (ti, cb), num(a, "slack").unwrap_or(0.25))?;
+            let spec = crate::flex::FlexSpec { falls: flag(a, "falls").unwrap_or(false), ..ed.flex_spec(kind, (fi, ca), (ti, cb), num(a, "slack").unwrap_or(0.25))? };
             let c = colour(ed, a.get("color"))?.unwrap_or_else(|| ed.flex_color(&spec));
             let line = ed.add_flexible(&spec, c);
-            let name = ed.doc.part(line).map(|p| p.name.clone()).unwrap_or_default();
-            let len = crate::flex::length(&crate::flex::centre_line(&spec), kind == crate::flex::FlexKind::Band) / 20.0;
-            ok(json!({ "index": line, "part": name, "length_studs": (len * 10.0).round() / 10.0 }))
+            ok(flex_row(ed, line, &spec))
+        }
+        "lay_flexible" => {
+            let lines = list(a, "indices").unwrap_or_default();
+            if let Some(l) = lines.iter().find(|l| !ed.instances.iter().any(|i| i.line == **l && crate::flex::is_flex(&i.name))) {
+                return Err(format!("part {l} is no flexible part"));
+            }
+            let laid = ed.lay_again(&lines, num(a, "slack"), flag(a, "falls"));
+            if laid.is_empty() {
+                return Err(ed.status.clone());
+            }
+            let rows: Vec<Value> = laid.into_iter().filter_map(|l| {
+                let i = ed.instances.iter().find(|i| i.line == l).cloned()?;
+                let (s, _) = ed.laid(&i)?;
+                Some(flex_row(ed, l, &s))
+            }).collect();
+            ok(json!({ "laid": rows }))
         }
         "flexible_kind" => match need(a, "action")? {
             "list" => ok(json!({ "kinds": crate::flex::FlexKind::all().iter().map(|k| k.json()).collect::<Vec<_>>() })),
@@ -1505,6 +1520,19 @@ fn near_miss(ed: &mut Editor, line: usize) -> Value {
             })
         }
     }
+}
+
+/// What the assistant hears of a flexible part: its length along the way it takes, and what it goes through.
+fn flex_row(ed: &mut Editor, line: usize, s: &crate::flex::FlexSpec) -> Value {
+    let i = ed.instances.iter().find(|i| i.line == line).cloned();
+    let way = i.as_ref().and_then(|i| ed.laid(i)).map_or_else(|| crate::flex::centre_line(s), |l| l.1);
+    let len = crate::flex::length(&way, s.kind == crate::flex::FlexKind::Band) / 20.0;
+    let through = ed.in_the_way(line);
+    let names: Vec<Value> = through.iter().map(|l| {
+        let name = ed.instances.iter().find(|i| i.line == *l).map(|i| i.name.clone()).unwrap_or_default();
+        json!({ "index": l, "description": ed.lib.description(&name) })
+    }).collect();
+    json!({ "index": line, "part": i.map(|i| i.name), "length_studs": (len * 10.0).round() / 10.0, "falls": s.falls, "clear": names.is_empty(), "through": names })
 }
 
 fn part_conns(ed: &mut Editor, line: usize) -> Result<Vec<Conn>, String> {

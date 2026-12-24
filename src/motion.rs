@@ -483,13 +483,35 @@ impl Mechanism {
                 joints.push(Joint { a, b, at, axis: [axis; 2], ball: l.how == How::Ball, slides, drive });
             }
         }
-        let meshes = meshes
+        let meshes: Vec<Mesh> = meshes
             .iter()
             .map(|&(a, b)| (teeth[a], teeth[b]))
             .map(|(x, y)| ([of[x.0], of[y.0]], [x.1, y.1]))
             .filter(|(body, _)| body[0] != body[1])
             .map(|(body, ring)| Mesh { body, ring: [0, 1].map(|k| Ring { at: own(body[k], ring[k].at).as_vec3(), ..ring[k] }) })
             .collect();
+        // A servo whose axle or gears lead to a wheel is one that goes round and round.
+        let mut wheel = |i: &Instance| {
+            let d = lib.description(&i.name).to_lowercase();
+            d.contains("wheel") || d.contains("tyre")
+        };
+        let wheels: HashSet<usize> = inst.iter().zip(&of).filter(|x| *x.1 > 0 && wheel(x.0)).map(|x| *x.1).collect();
+        for (k, m) in motors.iter_mut().enumerate().filter(|x| x.1.servo) {
+            let mut train: Vec<usize> = joints.iter().filter(|j| j.drive == Some(k)).map(|j| j.b).collect();
+            let mut n = 0;
+            while n < train.len() {
+                let b = train[n];
+                for other in meshes.iter().filter(|x| x.body.contains(&b)).map(|x| x.body[0] + x.body[1] - b) {
+                    if other > 0 && !train.contains(&other) {
+                        train.push(other);
+                    }
+                }
+                n += 1;
+            }
+            if train.iter().any(|b| wheels.contains(b)) {
+                (m.servo, m.speed) = (false, 30.0);
+            }
+        }
         // Motors with nothing on them are of no use here.
         for (k, m) in motors.iter_mut().enumerate() {
             m.on = m.stalled || joints.iter().any(|j| j.drive == Some(k));
@@ -1092,6 +1114,21 @@ mod tests {
             let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at(n, 0.0, 0.0, -20.0, 0.0)];
             let m = Mechanism::new(&mut l, &i, &[]).unwrap();
             assert_eq!([0, 1, 2, 3].map(|k| m.moves(k)), [false, false, true, true], "{t}");
+        }
+    }
+
+    /// A servo that drives wheels, on its own axle or through gears, is one that goes round and round.
+    #[test]
+    fn a_servo_with_wheels_goes_round_and_round() {
+        let mut l = kit();
+        for (n, t) in [("servo", "Test Servo\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20"), ("wheel", "Wheel Rim 20 x 30\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20")] {
+            l.put_virtual(&format!("{n}.dat"), format!("0 {t}\n3 16 0 0 0 1 0 0 0 1 0\n").into_bytes());
+        }
+        let geared = [at("g8", 0.0, 0.0, -20.0, 0.0), at("axle", 40.0, 0.0, -10.0, 0.0), at("g24", 40.0, 0.0, -20.0, 0.0)];
+        for (more, servo) in [(vec![at("wheel", 0.0, 0.0, -20.0, 0.0)], false), (geared.to_vec(), true), ([&geared[..], &[at("wheel", 40.0, 0.0, -40.0, 0.0)]].concat(), false)] {
+            let i: Vec<Instance> = [at("frame", 0.0, 0.0, 0.0, 0.0), at("servo", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0)].into_iter().chain(more).collect();
+            let m = Mechanism::new(&mut l, &i, &[]).unwrap();
+            assert_eq!(m.motors[0].servo, servo, "{:?}", i.iter().map(|i| &i.name).collect::<Vec<_>>());
         }
     }
 

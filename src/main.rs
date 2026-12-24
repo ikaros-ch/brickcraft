@@ -679,7 +679,7 @@ impl App {
                 self.ground_y = if around.is_empty() { 0.0 } else { around.max.y };
                 self.place_y = under.unwrap_or(0.0);
                 if self.view.ground {
-                    render::add_ground_grid(&mut mesh, 24, self.ground_y, look::grid_rgba(self.dark));
+                    render::add_ground_grid(&mut mesh, render::ground_area(&around), self.ground_y, look::grid_rgba(self.dark));
                 }
                 self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload(rs, &mesh);
                 self.mesh_dirty = false;

@@ -207,7 +207,7 @@ conn TPBOT = ThreePin -150.3 -128.5 2.95  -1 0 0  3 11
 conn TPBOT = ThreePin -150.3 -128.5 -3.5  -1 0 0  3 11
 conn TPBOT = ThreePin -150.3 -128.5 -9.85  -1 0 0  3 11
 # Its own connection file is empty. 8 studs on top, and on each side an L of 5 pin holes
-# (a row of 3, two more below the end one), 17.5 deep, measured from the part's mesh.
+# (a row of 3, two more below the end one), 17 deep, measured from the part's shape.
 conn TPBOT = Stud -104.8 -222.6 -30.3  0 -1 0
 conn TPBOT = Stud -104.8 -222.6 -10.3  0 -1 0
 conn TPBOT = Stud -104.8 -222.6 9.7  0 -1 0
@@ -216,16 +216,16 @@ conn TPBOT = Stud -84.8 -222.6 -30.3  0 -1 0
 conn TPBOT = Stud -84.8 -222.6 -10.3  0 -1 0
 conn TPBOT = Stud -84.8 -222.6 9.7  0 -1 0
 conn TPBOT = Stud -84.8 -222.6 29.7  0 -1 0
-conn TPBOT = PinHole 20 -180 -110.3  0 0 -1  -17.5 0
-conn TPBOT = PinHole 40 -180 -110.3  0 0 -1  -17.5 0
-conn TPBOT = PinHole 60 -180 -110.3  0 0 -1  -17.5 0
-conn TPBOT = PinHole 60 -160 -110.3  0 0 -1  -17.5 0
-conn TPBOT = PinHole 60 -140 -110.3  0 0 -1  -17.5 0
-conn TPBOT = PinHole 20 -180 110.3  0 0 1  -17.5 0
-conn TPBOT = PinHole 40 -180 110.3  0 0 1  -17.5 0
-conn TPBOT = PinHole 60 -180 110.3  0 0 1  -17.5 0
-conn TPBOT = PinHole 60 -160 110.3  0 0 1  -17.5 0
-conn TPBOT = PinHole 60 -140 110.3  0 0 1  -17.5 0
+conn TPBOT = PinHole 15 -177 -110.2  0 0 -1  -17.3 0
+conn TPBOT = PinHole 35 -177 -110.2  0 0 -1  -17.3 0
+conn TPBOT = PinHole 55 -177 -110.2  0 0 -1  -17.3 0
+conn TPBOT = PinHole 55 -157 -110.2  0 0 -1  -17.3 0
+conn TPBOT = PinHole 55 -137 -110.2  0 0 -1  -17.3 0
+conn TPBOT = PinHole 15 -177 109.6  0 0 1  -16.7 0
+conn TPBOT = PinHole 35 -177 109.6  0 0 1  -16.7 0
+conn TPBOT = PinHole 55 -177 109.6  0 0 1  -16.7 0
+conn TPBOT = PinHole 55 -157 109.6  0 0 1  -16.7 0
+conn TPBOT = PinHole 55 -137 109.6  0 0 1  -16.7 0
 
 # Lights: spots that can be switched on. Off until then.
 # Nezha V1: the power light beside the button

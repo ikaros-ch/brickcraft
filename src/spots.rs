@@ -130,6 +130,27 @@ fn mouth(g: &PartGeom, s: &Spot) -> Option<(Vec3, Vec3)> {
     Some((s.at + s.out * if rim > 0.3 { rim } else { 0.0 }, s.out))
 }
 
+/// Pins and axles, and the holes for them.
+pub fn on_shaft(k: ConnKind) -> bool {
+    matches!(k, ConnKind::Pin | ConnKind::Axle | ConnKind::PinHole | ConnKind::AxleHole)
+}
+
+/// Whether a part is built on studs, so that it doesn't turn by itself to go on a pin: it has studs on it
+/// and places for them below, or many of one kind. A pin's tip and the ends of its holes don't count, and
+/// one or two places more are found in the middle of many a gear, bush and wheel and in a beam's slot.
+pub fn stays_upright(conns: &[Conn]) -> bool {
+    let shafts: Vec<&Conn> = conns.iter().filter(|c| on_shaft(c.kind)).collect();
+    let on = |c: &Conn, pin: bool| {
+        shafts.iter().any(|s| {
+            let off = c.pos - s.pos;
+            (s.kind == ConnKind::Pin) == pin && s.axis.dot(c.axis).abs() > 0.99 && (off - s.axis * off.dot(s.axis)).length() < 2.5
+        })
+    };
+    let studs = conns.iter().filter(|c| c.kind == ConnKind::Stud && !on(c, true)).count();
+    let below = conns.iter().filter(|c| c.kind == ConnKind::AntiStud && !on(c, false)).count();
+    studs > 0 && below > 0 || studs > 4 || below > 2 && below * 4 > shafts.len()
+}
+
 /// A placed part's connections and, after those, its mouths.
 pub fn with_mouths(lib: &mut Library, i: &Instance) -> Vec<Conn> {
     let g = lib.part(&i.name);

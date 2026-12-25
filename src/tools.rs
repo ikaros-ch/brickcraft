@@ -2882,7 +2882,7 @@ mod tests {
         ed.lib.put_virtual("pin.dat", b"0 pin\n3 16 -20 -2 0 20 -2 0 20 2 0\n0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n0 !BC_CONN Pin 0 0 0 -1 0 0 0 20\n".to_vec());
         ed.lib.put_virtual("axlepin.dat", b"0 axle pin\n3 16 -20 -2 0 20 -2 0 20 2 0\n0 !BC_CONN Axle 0 0 0 -1 0 0 0 20\n0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n".to_vec());
         ed.lib.put_virtual("axle.dat", b"0 axle\n3 16 -30 -2 0 30 -2 0 30 2 0\n0 !BC_CONN Axle 0 0 0 1 0 0 -30 30\n".to_vec());
-        ed.lib.put_virtual("beam.dat", format!("0 beam\n{}0 !BC_CONN PinHole -20 0 0 0 1 0 0 20\n0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n0 !BC_CONN AxleHole 20 0 0 0 1 0 0 20\n", slab(30, [0, 20], 10)).into_bytes());
+        ed.lib.put_virtual("beam.dat", format!("0 beam\n{}0 !BC_CONN PinHole -20 0 0 0 1 0 0 20\n0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n0 !BC_CONN AxleHole 20 0 0 0 1 0 0 20\n0 !BC_CONN AntiStud 0 20 0 0 1 0\n0 !BC_CONN AntiStud 10 18 0 0 1 0\n", slab(30, [0, 20], 10)).into_bytes());
         ed.lib.put_virtual("gear.dat", format!("0 gear\n{}0 !BC_CONN AxleHole 0 0 0 0 1 0 0 20\n", slab(20, [0, 20], 20)).into_bytes());
         ed.lib.put_virtual("brick.dat", format!("0 brick\n{}0 !BC_CONN Stud 0 0 0 0 -1 0\n0 !BC_CONN AntiStud 0 24 0 0 1 0\n0 !BC_CONN PinHole 0 10 -10 0 0 1 0 20\n", slab(20, [0, 24], 10)).into_bytes());
         let views = [(0.4, 0.5), (0.4 + PI, 0.5), (1.2, 0.3), (0.4, -0.5)];

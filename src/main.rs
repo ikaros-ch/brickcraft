@@ -237,6 +237,10 @@ pub fn search_rank(part: &str, desc: &str, q: &str) -> u8 {
         Some(rest) if rest.starts_with(' ') => Some(4),
         _ => None,
     };
+    // The same part with stickers on it comes last, unless they are asked for.
+    if desc.contains("sticker") && !q.contains("sticker") {
+        return 8;
+    }
     let family = || ["technic ", "minifig "].iter().find_map(|f| desc.strip_prefix(f)).and_then(begins).map(|r| r + 1);
     begins(&desc).or_else(family).unwrap_or(if desc.contains(&q) { 6 } else { 7 })
 }
@@ -308,14 +312,53 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 fn load_settings() -> serde_json::Value {
-    settings_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::json!({}))
+    settings_path().map_or(serde_json::json!({}), |p| read_settings(&p))
 }
 
 fn save_settings(v: &serde_json::Value) {
     if let Some(p) = settings_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, serde_json::to_vec_pretty(v).unwrap_or_default());
+        write_settings(&p, v);
     }
+}
+
+/// The settings file, or no settings when there is none. Another BrickCraft (an AI assistant's, a second
+/// window) may be replacing it at this moment, so what can't be read is tried again for a while: taking it
+/// for empty would lose everything in it with the next save.
+fn read_settings(p: &Path) -> serde_json::Value {
+    for _ in 0..40 {
+        match std::fs::read(p) {
+            Ok(b) => {
+                if let Ok(v) = serde_json::from_slice(&b) {
+                    return v;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Damaged: what is left of it is kept beside the new one.
+    if p.is_file() {
+        let _ = std::fs::copy(p, p.with_extension("damaged.json"));
+    }
+    serde_json::json!({})
+}
+
+/// Writes the settings beside the file and then puts them in its place, so that nobody ever reads half of them.
+fn write_settings(p: &Path, v: &serde_json::Value) {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let Some(dir) = p.parent() else { return };
+    let _ = std::fs::create_dir_all(dir);
+    let new = dir.join(format!("settings-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    if std::fs::write(&new, serde_json::to_vec_pretty(v).unwrap_or_default()).is_ok() {
+        for _ in 0..40 {
+            if std::fs::rename(&new, p).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let _ = std::fs::remove_file(&new);
 }
 
 /// Part list of an LDraw-style folder (parts/ and UnOfficial/parts/): (file name, description).
@@ -2652,13 +2695,9 @@ impl crate::editor::Editor {
         let tool = pieces.len() == 1 && !screws[0] && own.iter().any(|w| w.0.kind == ConnKind::Bar);
         // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.
         let tips: Vec<bool> = own.iter().map(|(o, k)| own.iter().any(|(p, j)| j == k && p.kind == ConnKind::Pin && p.holds(o))).collect();
-        // So does a pin, an axle and what goes on one: a beam, a gear, a wheel. What has studs, or holes for them
-        // besides its pin holes' mouths, stays upright.
-        let shaft = |k: ConnKind| matches!(k, ConnKind::Pin | ConnKind::Axle | ConnKind::PinHole | ConnKind::AxleHole);
-        let in_hole = |o: &Conn| mouths.contains(&o.pos) || own.iter().any(|(h, _)| matches!(h.kind, ConnKind::PinHole | ConnKind::AxleHole) && h.holds(o));
-        let upright = own.iter().zip(&tips).any(|((o, _), tip)| matches!(o.kind, ConnKind::Stud | ConnKind::AntiStud) && !tip && !in_hole(o));
-        let technic = pieces.len() == 1 && exclude.len() <= 1 && !screws[0] && !upright;
-        let swings = |o: &Conn, t: &Conn| technic && shaft(o.kind) && shaft(t.kind) && o.kind.mates(t.kind);
+        // So does a pin, an axle and what goes on one: a beam, a gear, a wheel.
+        let technic = pieces.len() == 1 && exclude.len() <= 1 && !screws[0] && !spots::stays_upright(&self.lib.part(&pieces[0].name).conns);
+        let swings = |o: &Conn, t: &Conn| technic && spots::on_shaft(o.kind) && spots::on_shaft(t.kind) && o.kind.mates(t.kind);
         let turns = |(o, k): &(Conn, usize), t: &Conn, on_screw: bool, hand: bool| {
             let by_screw = screws[*k] && o.kind == ConnKind::Bar || on_screw && t.kind == ConnKind::Bar && (ring || matches!(o.kind, ConnKind::Clip | ConnKind::PinHole));
             (loose && by_screw || hand && t.kind == ConnKind::Clip) && o.kind.mates(t.kind) || swings(o, t)
@@ -2907,6 +2946,33 @@ mod splash_tests {
     }
 
     #[test]
+    fn programs_that_save_at_once_never_empty_the_settings() {
+        let dir = std::env::temp_dir().join(format!("brickcraft-settings-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let full = "C:/parts ".repeat(2000);
+        write_settings(&file, &serde_json::json!({ "ldraw": full }));
+        std::thread::scope(|s| {
+            for who in 0..4 {
+                let (file, full) = (&file, &full);
+                s.spawn(move || {
+                    for k in 0..60 {
+                        let mut v = read_settings(file);
+                        assert_eq!(v["ldraw"].as_str(), Some(full.as_str()), "program {who} read the settings as empty at its save {k}");
+                        v[format!("own{who}")] = k.into();
+                        write_settings(file, &v);
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing is left beside the settings");
+        // A damaged file is kept, and the next save makes a good one.
+        std::fs::write(&file, b"{ \"ldraw\": ").unwrap();
+        assert_eq!(read_settings(&file), serde_json::json!({}));
+        assert!(dir.join("settings.damaged.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn search_puts_the_exact_number_and_the_whole_phrase_first() {
         assert_eq!(search_rank("3027.dat", "Plate  6 x 16", "3027"), 0);
         assert_eq!(search_rank("30272.dat", "Arch 4 x 12 x 6", "3027"), 7);
@@ -2921,6 +2987,7 @@ mod splash_tests {
         // People leave out the family in front of the name.
         assert_eq!(search_rank("4519.dat", "Technic Axle  3", "axle 3"), 3);
         assert_eq!(search_rank("2780.dat", "Technic Pin with Friction and Slots", "pin with friction"), 5);
+        assert_eq!(search_rank("32009d03.dat", "Technic Beam 3 x 3.8 x 7 Bent with Sticker", "beam bent"), 8);
         assert_eq!(search_rank("76116.dat", "Arm Piece with Pin with Friction", "pin with friction"), 6);
     }
 

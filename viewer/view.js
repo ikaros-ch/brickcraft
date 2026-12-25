@@ -454,8 +454,9 @@ P.draw = function (now) {
   else if (busy) this.settle = setTimeout(function () { if (!self.dragging) { self.wasBusy = false; self.redraw(); } }, 90);
 };
 
+/* The side that faces you goes where the mouse or the finger goes, as in BrickCraft. */
 P.turn = function (dx, dy) {
-  this.yaw -= dx;
+  this.yaw += dx;
   this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dy));
   this.turned = true;
   if (!this.anim) { var a = this.aim(); this.dist = a.dist; this.lift = a.lift; }

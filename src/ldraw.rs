@@ -1119,6 +1119,8 @@ pub struct PartGeom {
     pub conns: Vec<Conn>,
     /// Clips, bars and joints the shape shows (`shapes`), until it is known whether Studio lists them.
     pub drawn: Vec<Conn>,
+    /// Where walls of a bar's radius go part of the way round, for `shapes::clips`; empty once that is done.
+    pub walls: Vec<Conn>,
     /// Holes as long as Studio has them where `conns` has the drawing's, which may lack a rim: for `put_on`.
     pub holes: Vec<Conn>,
     pub bbox: Option<Aabb>,
@@ -1480,11 +1482,25 @@ impl Library {
         });
         // What the shape alone tells counts where Studio has no file for one of the library's parts.
         let side = self.side_file(&n, "connectivity", "conn");
-        let drawn: Vec<Conn> = std::mem::take(&mut g.drawn).into_iter().chain(crate::shapes::of_part(&n)).collect();
+        // (a part kept under a second number is all another one, or that one's second number)
+        let mut known: Vec<Conn> = crate::shapes::of_part(&n, Mat4::IDENTITY).collect();
+        let (mut as_part, mut turned) = (n.clone(), Mat4::IDENTITY);
+        for _ in 0..4 {
+            let Some((of, m)) = self.commands(&as_part).filter(|_| known.is_empty()).and_then(|c| only_piece(&c)) else { break };
+            (as_part, turned) = (of, turned * m);
+            known.extend(crate::shapes::of_part(&as_part, turned));
+        }
+        let drawn: Vec<Conn> = std::mem::take(&mut g.drawn).into_iter().chain(known).collect();
+        let walls = std::mem::take(&mut g.walls);
         let unlisted = side.is_none() && !g.missing && self.own_file(&n).is_none();
         derive_antistuds(&mut g, &tubes, unlisted);
         if unlisted {
             g.conns.extend(drawn);
+            for c in crate::shapes::clips(&g, &walls) {
+                if !g.conns.iter().any(|k| k.kind == ConnKind::Clip && k.joins_axially(&Conn { kind: ConnKind::Bar, ..c })) {
+                    g.conns.push(c);
+                }
+            }
         }
         derive_gear_bore(&mut g);
         // A cable's plug keeps its studs and the port on top of it. Its underside is in a socket, and
@@ -1639,6 +1655,9 @@ impl Library {
                     if !in_conn && !named {
                         let rod = norm_name(&name).rsplit('/').next() == Some("4-4cyli.dat") && inside == Some(false);
                         g.drawn.extend(crate::shapes::of_piece(&norm_name(&name), &cm).or_else(|| if rod { crate::shapes::rod(&cm) } else { None }));
+                        if inside == Some(true) && !in_stud {
+                            g.walls.extend(crate::shapes::round_wall(&norm_name(&name), &cm));
+                        }
                     }
                     let first_tri = g.tris.len();
                     if let Some(sub) = sub {
@@ -1787,6 +1806,19 @@ fn walls_round_stud(g: &PartGeom, p: Vec3) -> bool {
     let inside = p - Vec3::Y * 2.0;
     let sides = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].map(|d| free(inside, d));
     free(p + Vec3::Y, Vec3::NEG_Y) > 4.5 && sides.iter().all(|s| *s > 5.0) && sides.iter().filter(|s| **s < 7.0).count() >= 3
+}
+
+/// The one piece a file consists of, and how it lies in it; `None` when there is more to it.
+fn only_piece(cmds: &[weldr::Command]) -> Option<(String, Mat4)> {
+    use weldr::Command::{Line, OptLine, Quad, SubFileRef, Triangle};
+    let mut drawn = cmds.iter().filter(|c| matches!(c, SubFileRef(_) | Line(_) | Triangle(_) | Quad(_) | OptLine(_)));
+    match (drawn.next(), drawn.next()) {
+        (Some(weldr::Command::SubFileRef(r)), None) => match &r.file {
+            weldr::SubFileRef::UnresolvedRef(s) => Some((norm_name(&s.replace(UNDERSCORE, "_")), mat_from_weldr(r))),
+            weldr::SubFileRef::ResolvedRef(_) => None,
+        },
+        _ => None,
+    }
 }
 
 /// A part file's description: its first comment. A file that sits inside a model (an .io's

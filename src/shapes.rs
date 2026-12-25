@@ -3,7 +3,8 @@
 //! its own (`clip6.dat`, `clh4.dat`...), whose notes and shapes say where the bar lies and what turns.
 //! Positions are LDraw units in the piece's or part's own frame.
 
-use crate::ldraw::{Conn, ConnKind};
+use crate::ldraw::{Conn, ConnKind, PartGeom};
+use crate::meshsimplify::ray_tri;
 use glam::{Mat4, Vec3};
 
 /// The radius of a bar, and the least length of a round rod that counts as one: as long as a clip is wide.
@@ -33,6 +34,8 @@ fn piece(name: &str) -> Option<At> {
         "clip2" | "clip9" | "clip10" | "clip14" => clip([0.0, 0.0, -10.0], Y),
         "clip3" | "clip6" => clip([0.0, 2.0, 0.0], X),
         "clip8" | "clip11" => clip([0.0, -6.0, 0.0], Z),
+        // Straight jaws, 8 apart (road signs).
+        "clip4" => clip([0.0; 3], Y),
         // Click hinges turn 10 units off the side they stand on, or 7 over a plate's top.
         "clh1" | "clh3" | "clh6" | "clh6d" | "clh6u" | "clh15" => joint(FINGER, [0.0, 0.0, -10.0]),
         "clh2" | "clh9" | "clh12" | "clh13" => joint(FINGER, [0.0, -7.0, 0.0]),
@@ -48,7 +51,8 @@ fn piece(name: &str) -> Option<At> {
 }
 
 /// The joints of parts drawn without a piece that tells: hinge plates, the 2 x 2 turntable, a minifig's
-/// hand, and the large ball of a castor. Both halves of a pair point at each other.
+/// hand, and the large ball of a castor. Both halves of a pair point at each other. And the clips that
+/// `clips` can't tell, measured on them: those drawn with flat faces only, and rings that are closed.
 fn whole_part(name: &str) -> &'static [At] {
     const UP: [f32; 3] = [0.0, -1.0, 0.0];
     match name {
@@ -61,6 +65,13 @@ fn whole_part(name: &str) -> &'static [At] {
         // LDraw's assembled 39370c01 has the ball there.
         "39370" => &[(ConnKind::Joint(1, 22), [0.0, 46.0, 0.0], Y, 0.0)],
         "52629" => &[(ConnKind::Joint(1, 23), [0.0; 3], UP, 0.0)],
+        "48729a" | "48729b" => &[(ConnKind::Clip, [0.0; 3], Z, 4.0)],
+        "59230" => &[(ConnKind::Clip, [0.0; 3], X, 4.0), (ConnKind::Clip, [0.0, 40.0, 0.0], Z, 4.0)],
+        "48457" => &[(ConnKind::Clip, [-10.0, -46.2, 0.0], X, 4.0), (ConnKind::Clip, [10.0, -46.2, 0.0], X, 4.0)],
+        "30529" => &[(ConnKind::Clip, [0.0; 3], X, 4.0)],
+        "4081a" => &[(ConnKind::Clip, [0.0, 2.0, -20.0], X, 6.0)],
+        "4081b" => &[(ConnKind::Clip, [0.0, 2.0, -20.0], X, 8.0)],
+        "93222" => &[(ConnKind::Clip, [0.0, -24.0, -16.0], X, 8.0)],
         _ => &[],
     }
 }
@@ -78,9 +89,79 @@ pub fn of_piece(file: &str, m: &Mat4) -> Option<Conn> {
     piece(base(file)).map(|p| placed(p, m))
 }
 
-/// The connections of the part `file` that none of its pieces tell of.
-pub fn of_part(file: &str) -> impl Iterator<Item = Conn> {
-    whole_part(file.trim_end_matches(".dat")).iter().map(|p| placed(*p, &Mat4::IDENTITY))
+/// The connections of the part `file`, placed by `m`, that none of its pieces tell of.
+pub fn of_part(file: &str, m: Mat4) -> impl Iterator<Item = Conn> {
+    whole_part(file.trim_end_matches(".dat")).iter().map(move |p| placed(*p, &m))
+}
+
+/// A wall of a bar's radius that goes only part of the way round, seen from inside, as the library piece
+/// `file` placed by `m` draws one: where a clip may be.
+pub fn round_wall(file: &str, m: &Mat4) -> Option<Conn> {
+    let (part, of) = base(file).split_once("cyl").filter(|n| ["i", "o", "c"].contains(&n.1))?.0.split_once('-')?;
+    let along = m.y_axis.truncate();
+    let round = [m.x_axis, m.z_axis].iter().all(|a| (a.truncate().length() - BAR.0).abs() < 0.1);
+    (part != of && round && along.length() > 0.1).then(|| Conn { kind: ConnKind::Clip, pos: m.w_axis.truncate(), axis: along.normalize(), lo: 0.0, hi: along.length() })
+}
+
+/// The clips that the round walls of `g` make: where a bar finds room, is held over more than half of its
+/// way round and has an opening to go in by.
+pub fn clips(g: &PartGeom, walls: &[Conn]) -> Vec<Conn> {
+    // Clips are 8 to 10 wide and a minifig's hand 11. The sockets of hinges, chain links and rails are
+    // narrower, grooves are longer.
+    const WIDE: std::ops::Range<f32> = 7.5..11.5;
+    // The walls that lie round one line, as stretches along it.
+    let mut lines: Vec<(Conn, Vec<(f32, f32)>)> = Vec::new();
+    for w in walls {
+        let on = |l: &Conn| l.axis.dot(w.axis).abs() > 0.999 && (w.pos - l.pos).cross(l.axis).length() < 0.2;
+        let n = lines.iter().position(|(l, _)| on(l)).unwrap_or_else(|| {
+            lines.push((*w, Vec::new()));
+            lines.len() - 1
+        });
+        let l = lines[n].0;
+        let [a, b] = [w.lo, w.hi].map(|t| (w.pos + w.axis * t - l.pos).dot(l.axis));
+        lines[n].1.push((a.min(b), a.max(b)));
+    }
+    let mut out = Vec::new();
+    for (l, mut spans) in lines {
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut joined: Vec<(f32, f32)> = Vec::new();
+        for s in spans {
+            match joined.last_mut().filter(|j| s.0 < j.1 + 0.5) {
+                Some(j) => j.1 = j.1.max(s.1),
+                None => joined.push(s),
+            }
+        }
+        for (a, b) in joined.into_iter().filter(|j| WIDE.contains(&(j.1 - j.0))) {
+            let (pos, half) = (l.pos + l.axis * ((a + b) / 2.0), (b - a) / 2.0);
+            let holds = [-0.7, 0.0, 0.7].iter().filter(|t| grips(g, pos + l.axis * (half * **t), l.axis)).count();
+            if holds >= 2 {
+                out.push(Conn { pos, lo: -half, hi: half, ..l });
+            }
+        }
+    }
+    out
+}
+
+/// Whether a bar through `p` along `axis` is held there.
+fn grips(g: &PartGeom, p: Vec3, axis: Vec3) -> bool {
+    const RAYS: usize = 48;
+    // As far as an opening must lead out.
+    const OUT: f32 = 8.0;
+    let (u, v) = axis.any_orthonormal_pair();
+    let reach = |t: &[Vec3; 3]| [(axis, 0.0), (u, OUT), (v, OUT)].iter().all(|(d, far)| t.iter().any(|q| (*q - p).dot(*d) >= -far) && t.iter().any(|q| (*q - p).dot(*d) <= *far));
+    let near: Vec<&[Vec3; 3]> = g.tris.iter().map(|t| &t.0).filter(|t| reach(t)).collect();
+    let free: Vec<f32> = (0..RAYS)
+        .map(|k| {
+            let (s, c) = ((k as f32 + 0.3) * std::f32::consts::TAU / RAYS as f32).sin_cos();
+            near.iter().filter_map(|t| ray_tri(p, u * c + v * s, t)).filter(|d| *d > 0.0).fold(f32::MAX, f32::min)
+        })
+        .collect();
+    let wall = |k: usize| free[k % RAYS] < BAR.0 + 0.5;
+    if free.iter().any(|d| *d < BAR.0 - 0.5) || (0..RAYS).filter(|k| wall(*k)).count() <= RAYS / 2 {
+        return false;
+    }
+    // An eighth of the way round leads out.
+    (0..RAYS).any(|k| (k..k + RAYS / 8).all(|n| free[n % RAYS] > OUT))
 }
 
 /// A round rod drawn by a full cylinder placed by `m`, when it is one that clips hold.
@@ -93,7 +174,8 @@ pub fn rod(m: &Mat4) -> Option<Conn> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ldraw::{bodies_cross, Library, PartGeom};
+    use crate::ldraw::{bodies_cross, Library};
+    use glam::Vec2;
     use std::sync::Arc;
 
     /// The part `body` draws, from a parts library of its own: nothing Studio knows, on any computer.
@@ -105,12 +187,23 @@ mod tests {
         let file = format!("zz-{name}.dat");
         std::fs::write(dir.join("parts").join(&file), format!("0 Test {name}\n{body}")).unwrap();
         for p in pieces {
-            std::fs::write(dir.join("p").join(format!("{p}.dat")), "0 Piece\n4 16 -1 0 -1 1 0 -1 1 0 1 -1 0 1\n").unwrap();
+            let drawn = arc(p).unwrap_or("0 Piece\n4 16 -1 0 -1 1 0 -1 1 0 1 -1 0 1\n".into());
+            let at = if p.starts_with("48729") { "parts" } else { "p" };
+            std::fs::write(dir.join(at).join(format!("{p}.dat")), drawn).unwrap();
         }
         let g = Library::new(Some(dir.clone())).part(&file);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!g.missing);
         g
+    }
+
+    /// LDraw's round walls, `5-8cyli` being five eighths of one: radius 1, from y 0 to 1, drawn from +x to +z.
+    fn arc(name: &str) -> Option<String> {
+        let (n, of) = name.strip_suffix("cyli")?.split_once('-')?;
+        let share = n.parse::<f32>().ok()? / of.parse::<f32>().ok()?;
+        let at = |k: f32| Vec2::from_angle(k * std::f32::consts::TAU / 16.0);
+        let steps = (0..(share * 16.0) as i32).map(|k| (at(k as f32), at(k as f32 + 1.0)));
+        Some("0 Arc\n0 BFC CERTIFY CCW\n".to_string() + &steps.map(|(p, q)| format!("4 16 {} 1 {} {} 1 {} {} 0 {} {} 0 {}\n", q.x, q.y, p.x, p.y, p.x, p.y, q.x, q.y)).collect::<String>())
     }
 
     /// The six sides of a box.
@@ -175,7 +268,7 @@ mod tests {
     #[test]
     fn pairs_point_at_each_other() {
         for (a, b) in [("2429", "2430"), ("3680", "3679"), ("39370", "52629")] {
-            let (a, b) = (of_part(a).next().unwrap(), of_part(b).next().unwrap());
+            let [a, b] = [a, b].map(|p| of_part(p, Mat4::IDENTITY).next().unwrap());
             assert!(a.kind.mates(b.kind) && a.axis.dot(b.axis) < -0.99, "{a:?} {b:?}");
         }
     }
@@ -217,5 +310,64 @@ mod tests {
         let beam = part("beam", &block([-160.0, 0.0, -10.0], [160.0, 24.0, 10.0]), &[]);
         assert!(!bodies_cross(&beam, &Mat4::IDENTITY, &hub, &Mat4::IDENTITY, all.0, all.1));
         assert!(!bodies_cross(&hub, &Mat4::IDENTITY, &beam, &Mat4::IDENTITY, all.0, all.1));
+    }
+
+    /// A clip drawn with no piece of its own: a round wall that holds a bar over more than half of it and
+    /// leaves a way in.
+    #[test]
+    fn a_round_wall_with_an_opening_is_a_clip() {
+        // `turned` about the bar, from y -4 to 4 round it.
+        let wall = |inward: bool, piece: &str, radius: f32, turned: f32| {
+            let (c, s) = ((turned.to_radians()).cos() * radius, (turned.to_radians()).sin() * radius);
+            format!("{}1 16 20 -4 0 {c} 0 {} 0 8 0 {s} 0 {c} {piece}.dat\n", if inward { "0 BFC INVERTNEXT\n" } else { "" }, -s)
+        };
+        let made = |name: &str, body: String| {
+            let g = part(name, &format!("0 BFC CERTIFY CCW\n{}{body}", block([-10.0, 0.0, -10.0], [10.0, 8.0, 10.0])), &["1-4cyli", "5-8cyli", "5-16cyli", "2-4cyli", "clip5"]);
+            g.conns.iter().filter(|c| c.kind == ConnKind::Clip).copied().collect::<Vec<_>>()
+        };
+        let piece = "1 16 20 0 0 1 0 0 0 1 0 0 0 1 clip5.dat\n".to_string();
+        for (name, body) in [("whole", wall(true, "5-8cyli", 4.0, 0.0)), ("known already", piece + &wall(true, "5-8cyli", 4.0, 0.0)), ("halves", wall(true, "5-16cyli", 4.0, 0.0) + &wall(true, "5-16cyli", 4.0, 112.5))] {
+            let c = made(name, body);
+            assert_eq!(c.len(), 1, "{name}: {c:?}");
+            assert!(c[0].pos.distance(Vec3::new(20.0, 0.0, 0.0)) < 0.01 && c[0].axis.y.abs() > 0.99, "{name}: {c:?}");
+            assert_eq!((c[0].lo, c[0].hi), (-4.0, 4.0), "{name}");
+        }
+        for (name, body) in [
+            ("the outside of a rod", wall(false, "5-8cyli", 4.0, 0.0)),
+            ("a rounded corner", wall(true, "1-4cyli", 4.0, 0.0)),
+            ("half round, which holds nothing", wall(true, "2-4cyli", 4.0, 0.0)),
+            ("a bore", wall(true, "2-4cyli", 4.0, 0.0) + &wall(true, "2-4cyli", 4.0, 180.0)),
+            ("too wide for a bar", wall(true, "5-8cyli", 6.0, 0.0)),
+            ("short like a hinge's socket", wall(true, "5-8cyli", 4.0, 0.0).replace(" 0 8 0 ", " 0 4 0 ")),
+            ("long like a groove", wall(true, "5-8cyli", 4.0, 0.0).replace(" 0 8 0 ", " 0 14 0 ")),
+            ("no way in", wall(true, "5-8cyli", 4.0, 0.0) + &block([25.0, -4.0, -8.0], [26.0, 4.0, 0.0]) + &block([18.0, -4.0, -8.0], [26.0, 4.0, -5.0])),
+            ("something in it", wall(true, "5-8cyli", 4.0, 0.0) + &block([19.0, -4.0, -1.0], [21.0, 4.0, 1.0])),
+        ] {
+            let c = made(&name.replace([' ', ','], ""), body);
+            assert!(c.is_empty(), "{name}: {c:?}");
+        }
+    }
+
+    /// Parts LDraw keeps under a second number (55529 is 48729a, 4289538 is 48729, which is 48729a) connect
+    /// as the one they stand for.
+    #[test]
+    fn another_name_for_a_part_connects_alike() {
+        let g = part("alias", "1 16 0 0 0 1 0 0 0 1 0 0 0 1 48729a.dat\n", &["48729a"]);
+        assert_eq!(at(&g, ConnKind::Clip), [Vec3::ZERO]);
+        let dir = std::env::temp_dir().join(format!("brickcraft-alias2-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        for (name, of) in [("second", "0 !CATEGORY Obsolete\n0 !KEYWORDS old\n1 0 0 5 0 1 0 0 0 1 0 0 0 1 first.dat"), ("first", "1 16 0 0 7 1 0 0 0 1 0 0 0 1 48729a.dat"), ("48729a", "4 16 -1 0 -1 1 0 -1 1 0 1 -1 0 1"), ("52629", "1 16 0 0 0 24 0 0 0 24 0 0 0 24 48729a.dat")] {
+            std::fs::write(dir.join("parts").join(format!("{name}.dat")), format!("0 {name}\n{of}\n")).unwrap();
+        }
+        let g = Library::new(Some(dir.clone())).part("second.dat");
+        assert_eq!(at(&g, ConnKind::Clip), [Vec3::new(0.0, 5.0, 7.0)]);
+        // A part known by its own number is that, even if it is drawn as one piece (a ball).
+        let g = Library::new(Some(dir.clone())).part("52629.dat");
+        assert_eq!(at(&g, ConnKind::Joint(1, 23)), [Vec3::ZERO]);
+        assert!(at(&g, ConnKind::Clip).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+        // Only where it is all there is: elsewhere the pieces may be joined already.
+        let g = part("made-of", &("1 16 0 0 0 1 0 0 0 1 0 0 0 1 48729a.dat\n".to_string() + &block([-10.0, 30.0, -10.0], [10.0, 38.0, 10.0])), &["48729a"]);
+        assert!(at(&g, ConnKind::Clip).is_empty());
     }
 }

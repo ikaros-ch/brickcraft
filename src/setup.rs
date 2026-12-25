@@ -324,7 +324,7 @@ pub fn from_args(args: &[String]) -> Option<i32> {
     let named_setup = std::env::current_exe().ok().and_then(|e| e.file_stem().map(|s| s.to_string_lossy().to_lowercase())).is_some_and(|s| s.contains("setup"));
     if has("--setup") || named_setup {
         let opts = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([620.0, 640.0]).with_resizable(true).with_title("BrickCraft Setup").with_icon(Arc::new(crate::icon_data())),
+            viewport: egui::ViewportBuilder::default().with_inner_size([620.0, LOW]).with_resizable(true).with_title("BrickCraft Setup").with_icon(Arc::new(crate::icon_data())),
             ..Default::default()
         };
         let _ = eframe::run_native("BrickCraft Setup", opts, Box::new(|_| Ok(Box::new(SetupApp::new()))));
@@ -359,7 +359,13 @@ struct SetupApp {
     shortcuts: bool,
     desktop: bool,
     work: Option<Arc<Mutex<Progress>>>,
+    /// Whether the folders are open and the window tall for them, and whether an error has opened them.
+    tall: bool,
+    shown: bool,
 }
+
+/// How tall the window is while the folders are closed.
+const LOW: f32 = 300.0;
 
 impl SetupApp {
     fn new() -> Self {
@@ -377,6 +383,8 @@ impl SetupApp {
             shortcuts: true,
             desktop: true,
             work: None,
+            tall: false,
+            shown: false,
         }
     }
 
@@ -413,6 +421,12 @@ fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, enabled: bool)
 
 impl eframe::App for SetupApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+impl SetupApp {
+    fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(format!("Install BrickCraft {}", crate::update::shown()));
@@ -420,32 +434,48 @@ impl eframe::App for SetupApp {
             let busy = self.work.as_ref().is_some_and(|w| w.lock().unwrap().result.is_none());
             let done = self.work.as_ref().and_then(|w| w.lock().unwrap().result.clone());
             ui.add_enabled_ui(!busy && !matches!(done, Some(Ok(_))), |ui| {
-                ui.strong(crate::i18n::t("Install folder"));
-                folder_row(ui, "", &mut self.dir, true);
-                ui.add_space(10.0);
-                ui.strong(crate::i18n::t("Parts library"));
-                ui.radio_value(&mut self.choice, LibChoice::Download, format!("Download the official LDraw library (about {LDRAW_MB:.0} MB, from library.ldraw.org)"));
-                folder_row(ui, "    into", &mut self.download_to, self.choice == LibChoice::Download);
-                ui.radio_value(&mut self.choice, LibChoice::Existing, "Use an LDraw library already on this computer");
-                folder_row(ui, "    folder", &mut self.existing, self.choice == LibChoice::Existing);
-                let studio = crate::ldraw::is_studio(Path::new(self.studio.trim()));
-                ui.add_enabled_ui(studio, |ui| {
-                    ui.radio_value(&mut self.choice, LibChoice::Studio, "Use BrickLink Studio's library");
+                ui.label(match self.choice {
+                    LibChoice::Download => crate::i18n::t("BrickCraft and all its parts. The parts (about 137 MB) are downloaded from library.ldraw.org. You need no other program.").to_string(),
+                    _ => crate::i18n::t("BrickCraft, with the parts already on this computer.").to_string(),
                 });
-                ui.add_space(10.0);
-                ui.strong(crate::i18n::t("BrickLink Studio"));
-                folder_row(ui, "", &mut self.studio, true);
-                if studio {
-                    ui.small("Found. BrickCraft reads Studio's connection and collision data from here, whichever parts library you use.");
-                } else {
-                    ui.small("Not found. If Studio is installed somewhere else, choose its folder (the one with ldraw inside); otherwise leave this empty.");
-                }
-                ui.add_space(10.0);
-                ui.strong(crate::i18n::t("Your own custom parts (optional)"));
-                folder_row(ui, "", &mut self.custom, true);
                 ui.add_space(10.0);
                 ui.checkbox(&mut self.shortcuts, crate::i18n::t("Start menu shortcut and an entry in Windows' installed apps (to uninstall)"));
                 ui.add_enabled(self.shortcuts, egui::Checkbox::new(&mut self.desktop, "Desktop shortcut"));
+                ui.add_space(10.0);
+                // Closed at first: nobody has to choose anything here. A folder that is wrong opens it.
+                let wrong = matches!(&done, Some(Err(_))) && !self.shown;
+                self.shown |= wrong;
+                let more = egui::CollapsingHeader::new(crate::i18n::t("Choose the folders and the parts library")).open(wrong.then_some(true)).show(ui, |ui| {
+                    ui.strong(crate::i18n::t("Install folder"));
+                    folder_row(ui, "", &mut self.dir, true);
+                    ui.add_space(10.0);
+                    ui.strong(crate::i18n::t("Parts library"));
+                    ui.radio_value(&mut self.choice, LibChoice::Download, format!("Download the official LDraw library (about {LDRAW_MB:.0} MB, from library.ldraw.org)"));
+                    folder_row(ui, "    into", &mut self.download_to, self.choice == LibChoice::Download);
+                    ui.radio_value(&mut self.choice, LibChoice::Existing, "Use an LDraw library already on this computer");
+                    folder_row(ui, "    folder", &mut self.existing, self.choice == LibChoice::Existing);
+                    let studio = crate::ldraw::is_studio(Path::new(self.studio.trim()));
+                    ui.add_enabled_ui(studio, |ui| {
+                        ui.radio_value(&mut self.choice, LibChoice::Studio, "Use BrickLink Studio's library");
+                    });
+                    ui.add_space(10.0);
+                    ui.strong(crate::i18n::t("BrickLink Studio"));
+                    folder_row(ui, "", &mut self.studio, true);
+                    if studio {
+                        ui.small("Found. BrickCraft reads Studio's connection and collision data from here, whichever parts library you use.");
+                    } else {
+                        ui.small("Not found. If Studio is installed somewhere else, choose its folder (the one with ldraw inside); otherwise leave this empty.");
+                    }
+                    ui.add_space(10.0);
+                    ui.strong(crate::i18n::t("Your own custom parts (optional)"));
+                    folder_row(ui, "", &mut self.custom, true);
+                    ui.add_space(6.0);
+                    ui.small("The LDraw library is free (CC BY 4.0). Studio's connection and collision data only comes with Studio; without it BrickCraft works out connections from the parts' own shapes.");
+                });
+                if self.tall != more.fully_open() && (more.fully_open() || more.fully_closed()) {
+                    self.tall = more.fully_open();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(620.0, if self.tall { 680.0 } else { LOW })));
+                }
             });
             ui.add_space(12.0);
             if let Some(w) = &self.work {
@@ -504,8 +534,6 @@ impl eframe::App for SetupApp {
                     }
                 }
             });
-            ui.add_space(6.0);
-            ui.small("The LDraw library is free (CC BY 4.0). Studio's connection and collision data only comes with Studio; without it BrickCraft works out connections from the parts' own shapes.");
         });
     }
 }
@@ -513,6 +541,41 @@ impl eframe::App for SetupApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folders are closed at first and open with a click or when one is wrong; the window grows for them.
+    #[test]
+    fn the_folders_open_with_a_click_or_when_one_is_wrong() {
+        let app = || SetupApp { dir: "C:/x".into(), choice: LibChoice::Download, download_to: "C:/x/ldraw".into(), existing: String::new(), custom: String::new(), studio: String::new(), shortcuts: true, desktop: true, work: None, tall: false, shown: false };
+        // Frames of a third of a second; at each of `clicks` the word that holds this text is clicked.
+        let run = |app: &mut SetupApp, clicks: &[&str]| {
+            let ctx = egui::Context::default();
+            let (mut texts, mut heights, mut time) = (Vec::<(String, egui::Rect)>::new(), Vec::new(), 0.0);
+            for step in [None].into_iter().chain(clicks.iter().map(Some)) {
+                let at = step.map(|w| texts.iter().find(|t| t.0.contains(*w)).unwrap_or_else(|| panic!("no {w} in {texts:?}")).1.center());
+                for k in 0..6 {
+                    time += 0.3;
+                    let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(620.0, 700.0))), time: Some(time), ..Default::default() };
+                    if let (Some(pos), true) = (at, k < 2) {
+                        input.events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: k == 0, modifiers: Default::default() }];
+                    }
+                    let out = ctx.run_ui(input, |ui| app.show(ui));
+                    heights.extend(out.viewport_output.values().flat_map(|v| &v.commands).filter_map(|c| if let egui::ViewportCommand::InnerSize(s) = c { Some(s.y) } else { None }));
+                    texts = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+                }
+            }
+            (texts.into_iter().map(|t| t.0).collect::<Vec<_>>().join("|"), heights)
+        };
+        let (closed, heights) = run(&mut app(), &[]);
+        assert!(closed.contains("137 MB") && closed.contains("Install") && !closed.contains("Install folder") && heights.is_empty(), "{closed} {heights:?}");
+        let (open, heights) = run(&mut app(), &["Choose the folders"]);
+        assert!(open.contains("Install folder") && open.contains("BrickLink Studio") && open.contains("CC BY 4.0") && heights == [680.0], "{open} {heights:?}");
+        let (shut, heights) = run(&mut app(), &["Choose the folders", "Choose the folders"]);
+        assert!(!shut.contains("Install folder") && heights == [680.0, LOW], "{shut} {heights:?}");
+        let mut wrong = SetupApp { choice: LibChoice::Existing, existing: "C:/nothing here".into(), ..app() };
+        wrong.work = Some(Arc::new(Mutex::new(Progress { result: Some(Err(wrong.plan().err().expect("no such library"))), ..Default::default() })));
+        let (said, heights) = run(&mut wrong, &[]);
+        assert!(said.contains("Install folder") && said.contains("holds no LDraw library") && heights == [680.0], "{said} {heights:?}");
+    }
 
     /// complete.zip keeps its files under `ldraw/`: they are unpacked straight into the folder.
     #[test]

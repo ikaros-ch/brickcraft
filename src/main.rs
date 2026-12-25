@@ -2576,6 +2576,74 @@ impl crate::editor::Editor {
         out
     }
 
+    /// `m`, moved along the shaft or hole `t` of part `on` to where `piece` goes beside what is on that line
+    /// already. An axle goes on through a beam into the gear or motor behind it, up to its stop; a gear or a
+    /// beam goes on an axle up against its neighbour, not into it.
+    fn along_axle(&mut self, piece: &Instance, m: Mat4, (on, t, rd): (&Instance, &Conn, Vec3), all: &[Instance], moving: &[usize]) -> Mat4 {
+        let me = Instance { m: m * piece.m, ..piece.clone() };
+        let line = |c: &Conn| {
+            let off = c.pos - t.pos;
+            c.axis.dot(t.axis).abs() > 0.995 && (off - t.axis * off.dot(t.axis)).length() < ldraw::AXIAL_SIDE_TOLERANCE
+        };
+        let hole = |c: &Conn| matches!(c.kind, ConnKind::PinHole | ConnKind::AxleHole);
+        let own: Vec<Conn> = ldraw::deep_conns(&mut self.lib, &me).into_iter().filter(|c| spots::on_shaft(c.kind) && line(c)).collect();
+        // Away from you: what you point at is the end that is nearest to you.
+        let into = if t.axis.dot(rd) >= 0.0 { t.axis } else { -t.axis };
+        // The other parts' holes on this line, each whole.
+        let mut holes: Vec<(f32, f32, Conn, Instance)> = Vec::new();
+        for i in all.iter().filter(|i| !moving.contains(&i.line)) {
+            let b = self.lib.part(&i.name).bbox().transformed(&i.m);
+            let off = b.center() - t.pos;
+            if !self.visible(i) || (off - t.axis * off.dot(t.axis)).length() > (b.max - b.min).length() / 2.0 + 3.0 {
+                continue;
+            }
+            let conns = ldraw::deep_conns(&mut self.lib, i);
+            for c in conns.iter().filter(|c| hole(c) && line(c)) {
+                let w = whole(&conns, c);
+                let (a, b) = w.span_along(into);
+                if !holes.iter().any(|h| h.0 == a && h.1 == b && h.3.line == i.line) {
+                    holes.push((a, b, w, i.clone()));
+                }
+            }
+        }
+        holes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let by = if hole(t) && !own.is_empty() && own.iter().all(|c| c.kind == ConnKind::Axle) {
+            let ((s0, s1), (h0, h1)) = (whole(&own, &own[0]).span_along(into), whole(&ldraw::deep_conns(&mut self.lib, on), t).span_along(into));
+            let mut end = s1;
+            for (a, b, w, i) in &holes {
+                if w.kind != ConnKind::AxleHole || *a < h1 - 1.0 || *a > h0 + s1 - s0 - 5.0 {
+                    continue;
+                }
+                match ldraw::way_in(&mut self.lib, i, w) {
+                    Some((way, _)) if way.dot(into) < 0.0 => break,
+                    Some((_, deep)) => {
+                        end = a + deep;
+                        break;
+                    }
+                    None => end = end.max(*b),
+                }
+            }
+            // Its other end stays outside.
+            (end.min(h0 + s1 - s0) - s1).max(0.0)
+        } else if t.kind == ConnKind::Axle {
+            let (s0, s1) = whole(&ldraw::deep_conns(&mut self.lib, on), t).span_along(into);
+            let on_it = |c: &&Conn| hole(c) && { let (a, b) = c.span_along(into); b.min(s1) - a.max(s0) > 0.5 };
+            let Some((a0, a1)) = own.iter().find(on_it).map(|c| whole(&own, c).span_along(into)) else { return m };
+            let clear = |by: f32| holes.iter().all(|h| (a1 + by).min(h.1) - (a0 + by).max(h.0) < 0.5);
+            let holds = |by: f32| (a1 + by).min(s1) - (a0 + by).max(s0) >= ((a1 - a0) / 2.0).min(10.0) - 0.5;
+            let ways = holes.iter().flat_map(|h| [h.1 - a0, h.0 - a1]).filter(|by| clear(*by) && holds(*by));
+            if clear(0.0) { 0.0 } else { ways.min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0) }
+        } else {
+            0.0
+        };
+        if by == 0.0 {
+            return m;
+        }
+        let there = Mat4::from_translation(into * by) * m;
+        let mut bumps = |m: Mat4| self.bumps(std::slice::from_ref(piece), m, all, moving);
+        if !bumps(there) || bumps(m) { there } else { m }
+    }
+
     /// Whether `pieces`, placed by `m`, run into a shown part other than the lines being moved.
     fn bumps(&mut self, pieces: &[Instance], m: Mat4, all: &[Instance], moving: &[usize]) -> bool {
         let mut near: Vec<Instance> = pieces.iter().map(|p| Instance { line: usize::MAX, m: m * p.m, ..p.clone() }).collect();
@@ -2820,15 +2888,20 @@ impl crate::editor::Editor {
                 let m = way(&mut self.lib, first);
                 let turned = !screw && (!ring || hand || swung) && !fits(&o, &t);
                 let other = if turned || m.is_none() { way(&mut self.lib, !first) } else { None };
+                // How deep an axle, or a part on one, goes beside what is on that line already.
+                let deep = |app: &mut Self, m: Mat4| if technic && !on_screw { app.along_axle(&pieces[0], m, (&on, &t, rd), &candidates, exclude) } else { m };
                 if turned {
                     let round = |m: Option<Mat4>, side: f32| m.map(|m| Mat4::from_translation(t.pos) * Mat4::from_quat(glam::Quat::from_axis_angle(t.axis, side * std::f32::consts::FRAC_PI_2)) * Mat4::from_translation(-t.pos) * m);
                     let ways = [m, other, round(m, 1.0), round(m, -1.0), round(other, 1.0), round(other, -1.0)];
-                    if let Some(m) = ways.into_iter().flatten().find(|m| !self.bumps(pieces, *m, &candidates, exclude)) {
-                        return Some(m);
+                    for m in ways.into_iter().flatten() {
+                        let m = deep(self, m);
+                        if !self.bumps(pieces, m, &candidates, exclude) {
+                            return Some(m);
+                        }
                     }
                 }
                 if let Some(m) = m.or(other) {
-                    return Some(m);
+                    return Some(deep(self, m));
                 }
             }
             // A plug turns to go into its socket whichever way the part is held.

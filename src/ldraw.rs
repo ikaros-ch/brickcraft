@@ -2251,6 +2251,16 @@ pub fn put_on(lib: &mut Library, (i, a, moving): (&Instance, &Conn, &[Conn]), (o
     Some(Mat4::from_translation(into * if shaft_moves { by } else { -by }) * t)
 }
 
+/// Whether the part with hole `y` is pushed over pin `x` past where the pin starts, into the part it
+/// stands on. A pin that is a part of its own has only a collar there.
+fn past_base(lib: &mut Library, (on, x): (&Instance, &Conn), (holed, y): (&Instance, &Conn)) -> bool {
+    if x.kind != ConnKind::Pin || y.span_along(x.axis).0 > x.span_along(x.axis).0 - 4.0 {
+        return false;
+    }
+    let far = |c: Vec3| { let off = on.m.transform_point3(c) - x.pos; (off - x.axis * off.dot(x.axis)).length() };
+    lib.part(&on.name).body().corners().into_iter().map(far).fold(0.0, f32::max) > 16.0 && !lib.part(&holed.name).missing
+}
+
 /// How far apart (LDU) a stud and its anti-stud (or two hinge halves) may be and still join.
 const POINT_TOLERANCE: f32 = 2.0;
 
@@ -2451,7 +2461,9 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             for (pb, y) in holes.get(&cell).into_iter().flatten() {
                 if pa != pb && x.joins_axially(y) {
                     join(&mut parent, *pa, *pb);
-                    pinned.insert((*pa.min(pb), *pa.max(pb)));
+                    if !past_base(lib, (&inst[*pa], x), (&inst[*pb], y)) {
+                        pinned.insert((*pa.min(pb), *pa.max(pb)));
+                    }
                     links.entry((*pa.min(pb), *pa.max(pb))).or_default().push(clutch_weight(x, y));
                     threaded.push(*pb);
                     through.entry(*pb).or_default().push((*pa, *x));
@@ -2844,7 +2856,7 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
             let ov = (x.max.min(y.max) - x.min.max(y.min)) - Vec3::splat(2.0 * tol);
             // Parts on one axle may sit a little inside each other along it (a bush in a rim's hub).
             let nests = overlaps.nested.get(&(a, b)).is_some_and(|(axis, on_line, hub)| {
-                // (extent along the axle, farthest corner from it)
+                // (extent along the axle, farthest corner from it, round it: a wheel, a gear, a bush)
                 let measure = |k: usize| {
                     let (mut lo, mut hi, mut reach) = (f32::MAX, f32::MIN, 0.0f32);
                     for c in geoms[k].body().corners() {
@@ -2854,13 +2866,14 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                         hi = hi.max(t);
                         reach = reach.max((p - *axis * t).length());
                     }
-                    (lo, hi, reach)
+                    let mid = inst[k].m.transform_point3(geoms[k].body().center()) - *on_line;
+                    (lo, hi, reach, (mid - *axis * mid.dot(*axis)).length() < 3.0)
                 };
                 let (ma, mb) = (measure(a), measure(b));
                 let depth = ma.1.min(mb.1) - ma.0.max(mb.0);
                 // A part much narrower than the other sits in its hub: any depth. Similar parts
-                // on one axle may only touch, or nest a little, and so do those that a screw holds.
-                depth <= NEST_DEPTH || *hub && ma.2.min(mb.2) * NEST_RADII <= ma.2.max(mb.2)
+                // on one axle may only touch, or nest a little, and so do those that a screw holds, and beams.
+                depth <= NEST_DEPTH || *hub && ma.3 && mb.3 && ma.2.min(mb.2) * NEST_RADII <= ma.2.max(mb.2)
             });
             // The boxes are tested in each part's own frame: a part turned 30° has a larger
             // world box than it fills.

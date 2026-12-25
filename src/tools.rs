@@ -2972,6 +2972,65 @@ mod tests {
     }
 
     #[test]
+    fn an_axle_goes_on_into_the_motor_behind_and_what_goes_on_it_up_to_its_neighbour() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let slab = |x: i32, y: [i32; 2], z: i32| format!("4 16 -{x} {0} -{z} {x} {0} -{z} {x} {0} {z} -{x} {0} {z}\n4 16 -{x} {1} -{z} {x} {1} -{z} {x} {1} {z} -{x} {1} {z}\n", y[0], y[1]);
+        ed.lib.put_virtual("axle.dat", b"0 axle\n3 16 -30 -2 0 30 -2 0 30 2 0\n0 !BC_CONN Axle 0 0 0 1 0 0 -30 30\n".to_vec());
+        ed.lib.put_virtual("beam.dat", format!("0 beam\n{}0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n0 !BC_CONN PinHole 20 0 0 0 1 0 0 20\n", slab(30, [0, 20], 10)).into_bytes());
+        ed.lib.put_virtual("gear.dat", format!("0 gear\n{}0 !BC_CONN AxleHole 0 0 0 0 1 0 0 20\n", slab(20, [0, 20], 20)).into_bytes());
+        // A hole 22 deep, closed by a wall.
+        ed.lib.put_virtual("motor.dat", format!("0 motor\n{}0 !BC_CONN AxleHole 0 0 0 0 -1 0 0 22\n", slab(20, [-22, -40], 20)).into_bytes());
+        // Everything stands with its holes from front (+z) to back: the motor, the beam in front of it.
+        let wall = Mat4::from_translation(Vec3::Y * -100.0) * Mat4::from_rotation_x(FRAC_PI_2);
+        let span = |m: Mat4, a: Vec3, b: Vec3| { let (a, b) = (m.transform_point3(a).z, m.transform_point3(b).z); (a.min(b), a.max(b)) };
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1;
+        for (yaw, pitch) in [(0.4, 0.5), (-0.5, 0.3), (0.2, -0.4)] {
+            ed.set_doc(crate::ldraw::Document::new_empty("t"), None, None, "t".into());
+            ed.add_part("motor.dat", wall, 7);
+            ed.add_part("beam.dat", wall, 14);
+            let at = Vec3::new(0.0, -100.0, 20.0);
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (at, yaw, pitch);
+            let mouse = ed.to_screen(at).unwrap().0;
+            let m = ed.snap("axle.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+            let got = span(m, Vec3::X * -30.0, Vec3::X * 30.0);
+            assert!(near(got, (-22.0, 38.0)), "the axle reaches from {got:?} at {yaw}, {pitch}");
+            ed.add_part("axle.dat", m, 71);
+            assert!(ed.warnings.is_empty(), "{:?}", ed.warnings);
+            // A gear on what sticks out: against the beam, however near the tip or the beam you point.
+            for z in [24.0, 30.0, 37.0] {
+                let mouse = ed.to_screen(Vec3::new(0.0, -100.0, z)).unwrap().0;
+                let m = ed.snap("gear.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+                let got = span(m, Vec3::ZERO, Vec3::Y * 20.0);
+                assert!(got.0 > 19.4 && got.0 < 31.0, "pointing at {z} the gear is at {got:?} at {yaw}, {pitch}");
+            }
+        }
+        // A beam held by its end is not in the hub of the shorter one behind it: that is an overlap.
+        let solid = |x0: i32, x1: i32| {
+            let (a, b) = ([(x0, -10), (x1, -10), (x1, 10), (x0, 10)], [0, 20]);
+            let ends: String = b.iter().map(|y| format!("4 16 {}\n", a.map(|(x, z)| format!("{x} {y} {z}")).join(" "))).collect();
+            let sides: String = (0..4).map(|k| { let (p, q) = (a[k], a[(k + 1) % 4]); format!("4 16 {} 0 {} {} 0 {} {} 20 {} {} 20 {}\n", p.0, p.1, q.0, q.1, q.0, q.1, p.0, p.1) }).collect();
+            format!("0 beam\n{ends}{sides}0 !BC_CONN AxleHole 0 0 0 0 1 0 0 20\n").into_bytes()
+        };
+        ed.lib.put_virtual("short.dat", solid(-10, 40));
+        ed.lib.put_virtual("long.dat", solid(-14, 150));
+        ed.set_doc(crate::ldraw::Document::new_empty("t"), None, None, "t".into());
+        ed.add_part("short.dat", wall, 14);
+        ed.add_part("axle.dat", Mat4::from_translation(Vec3::new(0.0, -100.0, 10.0)) * Mat4::from_rotation_y(FRAC_PI_2), 71);
+        let long = ed.add_part("long.dat", Mat4::from_translation(Vec3::Z * 20.0) * wall, 14);
+        assert!(ed.warnings.is_empty(), "{:?}", ed.warnings);
+        ed.selection = [long].into_iter().collect();
+        ed.transform_selection(Mat4::from_translation(Vec3::Z * -12.0));
+        assert!(ed.warnings.iter().any(|w| w.kind == "Collision"), "12 deep in the beam behind it: {:?}", ed.warnings);
+        // Without a motor behind it an axle goes where it always went.
+        ed.set_doc(crate::ldraw::Document::new_empty("t"), None, None, "t".into());
+        ed.add_part("beam.dat", wall, 14);
+        let mouse = ed.to_screen(Vec3::new(0.0, -100.0, 20.0)).unwrap().0;
+        let m = ed.snap("axle.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+        ed.add_part("axle.dat", m, 71);
+        assert!(ed.warnings.is_empty(), "{:?}", ed.warnings);
+    }
+
+    #[test]
     fn a_beam_on_a_pin_turns_on_it_and_turns_over_on_it() {
         let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
         let slab = |x: i32, y: [i32; 2], z: i32| format!("4 16 -{x} {0} -{z} {x} {0} -{z} {x} {0} {z} -{x} {0} {z}\n4 16 -{x} {1} -{z} {x} {1} -{z} {x} {1} {z} -{x} {1} {z}\n", y[0], y[1]);

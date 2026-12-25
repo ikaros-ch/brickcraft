@@ -11,6 +11,7 @@ mod bundle;
 mod chat;
 mod clutch;
 mod colorcheck;
+mod colours;
 mod commands;
 mod creator;
 mod exchange;
@@ -55,6 +56,7 @@ mod look;
 mod ribbon;
 mod sets;
 mod setup;
+mod sidebar;
 mod figures;
 mod rounds;
 mod shapes;
@@ -163,6 +165,8 @@ pub struct App {
     pub dark: bool,
     /// The Step List's folded-open steps, search and picked steps.
     pub steplist: steplist::StepListState,
+    /// The sections of the right-hand bar.
+    pub bar: sidebar::SideBar,
     /// The Instruction Maker's page designer (selected page and box, the page picture).
     pub pd: pagedesign::PageDesign,
     /// The welcome screen (at start and Help > Welcome to BrickCraft).
@@ -451,6 +455,7 @@ impl App {
         // (the self-test points it at a temporary one).
         let designer_root = if allow_pc { designer::default_designer_dir() } else { None };
         lib.designer_root = designer_root.clone();
+        let bar = if shot.is_some() || selftest.is_some() { sidebar::SideBar::default() } else { sidebar::SideBar::load() };
         let mut app = App {
             ed: editor::Editor::new(lib, designer_root.clone(), creator::Creator::new(allow_pc.then(creator::find_pd_root).flatten(), find_custom_parts_dir(None, allow_pc))),
             gpu: None,
@@ -488,6 +493,7 @@ impl App {
             palette_colors: false,
             dark,
             steplist: Default::default(),
+            bar,
             pd: Default::default(),
             welcome: welcome::Welcome::start(welcome_now),
             ui_saved: None,
@@ -902,6 +908,7 @@ impl App {
                         continue;
                     }
                     self.placing = Some(name.clone());
+                    self.make_room(name);
                     self.mode = Mode::Build;
                     self.selection.clear();
                     self.mesh_dirty = true;
@@ -1044,8 +1051,13 @@ impl App {
         });
         let shown: Vec<&studiopal::Group> = groups.iter().filter(|g| self.pal.cat.as_ref().is_none_or(|c| c.0 == g.name)).collect();
         self.hud.palette_items = shown.iter().map(|g| g.items.len()).sum();
+        // The first start reads thousands of files; until then only the starter parts are listed.
+        let reading = !self.scans.is_empty();
+        if reading {
+            ui.horizontal(|ui| (ui.add(egui::Spinner::new().size(14.0)), ui.weak(i18n::t("Reading the parts library…"))));
+        }
         if groups.is_empty() {
-            ui.label(if q.is_empty() { "This palette is empty." } else { "No parts found." });
+            ui.label(i18n::t(if reading { "The parts are not all here yet." } else if q.is_empty() { "This palette is empty." } else { "No parts found." }));
         }
         egui::ScrollArea::vertical().id_salt("palette").auto_shrink([false, false]).show(ui, |ui| {
             let force = self.buckets.take();
@@ -1155,105 +1167,9 @@ impl App {
     fn colour_grid(&mut self, ui: &mut egui::Ui) {
         let cname = self.lib.colours.name(self.cur_color);
         ui.label(format!("Current: {cname} ({})", self.cur_color));
-        egui::ScrollArea::vertical().id_salt("colours").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = EVec2::splat(3.0);
-                for code in self.lib.colours.palette() {
-                    let col = self.lib.colours.get(code);
-                    let (r, resp) = ui.allocate_exact_size(EVec2::splat(22.0), Sense::click());
-                    ui.painter().rect_filled(r, 3.0, rgba(col));
-                    if code == self.cur_color {
-                        ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(2.5, Color32::from_rgb(255, 140, 25)), egui::StrokeKind::Outside);
-                    }
-                    let name = self.lib.colours.name(code);
-                    if resp.on_hover_text(format!("{name} ({code})")).clicked() {
-                        self.set_selection_color(code);
-                    }
-                }
-            });
-        });
-    }
-
-    fn side(&mut self, ui: &mut egui::Ui) {
-        // Long names are cut with "…" rather than pushing the panel wider than the window
-        // has room for (in a smaller window it would slide under the 3D view).
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        // Everything scrolls together, so the parts list and warnings stay reachable in any
-        // window height.
-        egui::ScrollArea::vertical().id_salt("side-scroll").auto_shrink([false, false]).show(ui, |ui| self.side_body(ui));
-    }
-
-    fn side_body(&mut self, ui: &mut egui::Ui) {
-        self.colour_panel(ui);
-        ui.separator();
-        // Selection
-        let sel = self.selected_parts();
-        if let Some(&l) = sel.first() {
-            let p = self.doc.part(l).unwrap().clone();
-            let d = self.lib.description(&p.name);
-            ui.group(|ui| {
-                ui.strong(if sel.len() > 1 { format!("{} parts selected", sel.len()) } else { d });
-                ui.label(format!("{}  ·  {}", p.name, self.lib.colours.name(p.color)));
-                let t = p.m.w_axis;
-                // Three decimals: float noise (-15.999998) reads as -16.
-                let show = |v: f32| fmt_num(((v as f64 * 1000.0).round() / 1000.0) as f32);
-                ui.label(format!("Position  x {}  y {}  z {}", show(t.x), show(t.y), show(t.z)));
-                self.light_list(ui, &sel);
-            });
-        } else {
-            self.leave_lamp("");
-        }
-        ui.separator();
-        self.step_list(ui);
-        ui.separator();
-        self.reference_panel(ui);
-        egui::CollapsingHeader::new(egui::RichText::new(format!("{} ({})", crate::i18n::t("Parts list"), self.instances.len())).strong()).default_open(true).show(ui, |ui| {
-            let mut bom: BTreeMap<(String, u32), usize> = BTreeMap::new();
-            for i in &self.instances {
-                *bom.entry((i.name.to_lowercase(), i.color)).or_default() += 1;
-            }
-            self.hud.parts_rows = bom.len();
-            let ctx = ui.ctx().clone();
-            egui::ScrollArea::vertical().id_salt("bom").max_height(240.0).show(ui, |ui| {
-                for ((name, color), n) in bom {
-                    ui.horizontal(|ui| {
-                        if let Some(t) = self.thumb(&ctx, &name, color) {
-                            ui.add(egui::Image::new(&t).fit_to_exact_size(EVec2::splat(34.0)));
-                        }
-                        ui.strong(format!("{n}x"));
-                        let d = self.lib.description(&name);
-                        ui.vertical(|ui| {
-                            ui.label(d);
-                            ui.label(format!("{} · {}", name.trim_end_matches(".dat"), self.lib.colours.name(color)));
-                        });
-                    });
-                }
-            });
-        });
-        // Collision off: those warnings are left out of the list (and not drawn red).
-        let shown: Vec<Warning> = self.warnings.iter().filter(|w| self.tools.collisions_on || w.kind != "Collision").cloned().collect();
-        let nw = shown.len();
-        let title = if nw == 0 { "Warnings".to_string() } else { format!("Warnings ({nw})") };
-        egui::CollapsingHeader::new(egui::RichText::new(title).strong()).default_open(true).show(ui, |ui| {
-            self.hud.warnings_panel = true;
-            if shown.is_empty() {
-                ui.label(if self.tools.collisions_on { "OK: every part is connected; nothing overlaps." } else { "OK: every part is connected (collision checks are off)." });
-            }
-            let mut pick = None;
-            egui::ScrollArea::vertical().id_salt("warn").max_height(200.0).show(ui, |ui| {
-                if shown.len() > 300 {
-                    ui.label(format!("Showing the first 300 of {} warnings", shown.len()));
-                }
-                for w in shown.iter().take(300) {
-                    let col = if w.kind == "Collision" { Color32::from_rgb(200, 60, 30) } else { Color32::from_rgb(190, 130, 0) };
-                    if ui.add(egui::Button::new(egui::RichText::new(format!("! {}: {}", w.kind, w.text)).color(col)).frame(false)).on_hover_text("Click to select").clicked() {
-                        pick = Some(w.lines.clone());
-                    }
-                }
-            });
-            if let Some(l) = pick {
-                self.selection = l;
-                self.mesh_dirty = true;
+        egui::ScrollArea::vertical().id_salt("colours").auto_shrink([false, false]).show(ui, |ui| {
+            if let Some(c) = self.colour_chooser(ui) {
+                self.set_selection_color(c);
             }
         });
     }
@@ -1715,8 +1631,11 @@ impl App {
             egui::Panel::left(if self.view.palette_wide { "palette-wide" } else { "palette" }).default_size(if self.view.palette_wide { w * 0.5 } else { 300.0 }).frame(Self::float_frame(ctx)).size_range(range).show(ui, |ui| Self::card(ui, |ui| fixed_area(ui, |ui| self.palette(ui))));
         }
         if self.view.side {
-            egui::Panel::right("side").frame(Self::float_frame(ctx)).default_size(300.0).size_range(200.0..=(w * 0.3).max(240.0)).show(ui, |ui| Self::card(ui, |ui| fixed_area(ui, |ui| self.side(ui))));
+            let bar = egui::Panel::right("side").frame(Self::float_frame(ctx)).default_size(self.bar.width).size_range(200.0..=(w * 0.45).max(240.0)).show(ui, |ui| Self::card(ui, |ui| fixed_area(ui, |ui| self.side(ui))));
+            self.bar.width = bar.response.rect.width();
         }
+        self.section_windows(ctx, frame);
+        self.remember_bar(ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             if self.views.is_empty() {
                 self.viewport(ui, frame);
@@ -2177,6 +2096,27 @@ impl crate::editor::Editor {
     pub fn fit_view(&mut self) {
         self.cam = self.fitted(self.aspect());
         self.mesh_dirty = true;
+    }
+
+    /// Steps the view back when the part about to be placed is too big for it: in an empty model
+    /// so far that it fits well, in a model that has parts only when it wouldn't fit at all.
+    pub fn make_room(&mut self, name: &str) {
+        let b = self.lib.part(name).bbox();
+        if b.is_empty() {
+            return;
+        }
+        let (aspect, size, empty) = (self.aspect(), b.max - b.min, self.instances.is_empty());
+        let half = Vec3::new(size.x, 0.0, size.z) * if empty { 0.8 } else { 0.5 };
+        let mut cam = self.cam;
+        // It will stand on the ground (up is minus y).
+        cam.fit(Aabb { min: -half - Vec3::Y * size.y, max: half }, aspect);
+        if cam.dist > self.cam.dist {
+            if empty {
+                self.cam.target = cam.target;
+            }
+            self.cam.dist = cam.dist;
+            self.mesh_dirty = true;
+        }
     }
 
     /// The build view's camera for a picture `aspect` times as wide as high. A model that was fitted to

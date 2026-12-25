@@ -589,7 +589,7 @@ pub struct LampUi {
     pub picking: bool,
     /// The light of the person's own that is being changed: its part, the name it is saved with, and
     /// it as it will be.
-    open: Option<(String, String, Lamp)>,
+    pub open: Option<(String, String, Lamp)>,
     unsaved: bool,
     msg: String,
     /// The names of the person's own lights on the part, and which part and state of the bundles that is.

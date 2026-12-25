@@ -14,12 +14,15 @@ pub struct SelfTest {
     steps: Vec<(String, bool, String)>,
     ran: bool,
     creator_seen: bool,
+    /// The build window was looked at; then its step list as a window of its own (and whether that was right).
+    hud_seen: bool,
+    detached: Option<bool>,
     done: bool,
 }
 
 impl SelfTest {
     pub fn new(path: PathBuf) -> SelfTest {
-        SelfTest { path, steps: Vec::new(), ran: false, creator_seen: false, done: false }
+        SelfTest { path, steps: Vec::new(), ran: false, creator_seen: false, hud_seen: false, detached: None, done: false }
     }
     fn add(&mut self, step: &str, ok: bool, detail: impl Into<String>) {
         self.steps.push((step.to_string(), ok, detail.into()));
@@ -54,8 +57,8 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         app.mode = crate::Mode::Build;
         app.hud = HudSeen::default();
     }
-    if app.frames >= 24 && st.creator_seen && !st.done {
-        st.done = true;
+    if app.frames >= 24 && st.creator_seen && !st.hud_seen {
+        st.hud_seen = true;
         let h = &app.hud;
         let tb = app.tools.buttons_drawn;
         let ok = h.steps_panel && h.parts_rows > 0 && h.warnings_panel && h.status_bar && h.viewport && h.palette_items > 0 && tb >= 13;
@@ -67,6 +70,18 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
                 h.viewport, tb, h.palette_items, h.steps_panel, h.parts_rows, h.warnings_panel, h.status_bar
             ),
         );
+        app.bar.at(crate::sidebar::Sec::Steps).detached = true;
+        app.hud = HudSeen::default();
+    }
+    if app.frames >= 30 && st.hud_seen && st.detached.is_none() {
+        st.detached = Some(app.hud.steps_panel && app.hud.parts_rows > 0 && app.bar.has_window(crate::sidebar::Sec::Steps));
+        app.bar.at(crate::sidebar::Sec::Steps).detached = false;
+        app.hud = HudSeen::default();
+    }
+    if app.frames >= 36 && st.detached.is_some() && !st.done {
+        st.done = true;
+        let (out, back) = (st.detached == Some(true), app.hud.steps_panel && !app.bar.has_window(crate::sidebar::Sec::Steps));
+        st.add("side_bar", out && back, format!("the step list detached into a window of its own: {out}; reattached to the bar: {back}"));
         let steps: Vec<_> = st
             .steps
             .iter()

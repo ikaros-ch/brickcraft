@@ -233,6 +233,8 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         s.spacing.window_margin = Margin::same(12);
         s.spacing.indent = 16.0;
         s.spacing.combo_height = 320.0;
+        // Pop-ups may be this high before they scroll (the colour chooser shows every colour).
+        s.spacing.default_area_size.y = 660.0;
         s.text_styles.insert(TextStyle::Body, FontId::proportional(13.0));
         s.text_styles.insert(TextStyle::Button, FontId::proportional(13.0));
         s.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));

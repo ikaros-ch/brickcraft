@@ -2875,6 +2875,33 @@ mod tests {
     /// stacks up on the shaft: board, washer, beam. A board with its screw in it goes on a beam by the
     /// screw, dragged by either. A minifig's tool still goes into the hand where you point.
     #[test]
+    fn the_view_steps_back_for_a_part_that_is_too_big_for_it() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let bx = |r: f32, h: f32| format!("0 box\n4 16 -{r} -{h} -{r} {r} -{h} -{r} {r} -{h} {r} -{r} -{h} {r}\n4 16 -{r} 0 -{r} {r} 0 -{r} {r} 0 {r} -{r} 0 {r}\n").into_bytes();
+        ed.lib.put_virtual("robot.dat", bx(150.0, 220.0));
+        ed.lib.put_virtual("small.dat", bx(10.0, 8.0));
+        ed.fit_view();
+        let start = ed.cam;
+        ed.make_room("small.dat");
+        assert_eq!((ed.cam.dist, ed.cam.target), (start.dist, start.target), "a small part leaves the view as it is");
+        ed.make_room("robot.dat");
+        let (vp, aspect) = (ed.cam.view_proj(ed.aspect()), ed.aspect());
+        for k in 0..8 {
+            let c = Vec3::new(if k & 1 == 0 { -150.0 } else { 150.0 }, if k & 2 == 0 { -220.0 } else { 0.0 }, if k & 4 == 0 { -150.0 } else { 150.0 });
+            let p = vp.project_point3(c);
+            assert!(p.x.abs() < 1.0 && p.y.abs() < 1.0 && (0.0..1.0).contains(&p.z), "corner {c} is outside the view ({p}) at aspect {aspect}");
+        }
+        // With parts there the view keeps looking at the same spot.
+        let mut doc = Document::new_empty("t");
+        doc.lines.push(Line::Part(crate::ldraw::PartLine { color: 4, m: Mat4::IDENTITY, name: "small.dat".into(), orig: None, hidden: false, glow: None, glue: None }));
+        ed.set_doc(doc, None, None, "t".into());
+        ed.fit_view();
+        let near = ed.cam;
+        ed.make_room("robot.dat");
+        assert!(ed.cam.dist > near.dist && ed.cam.target == near.target);
+    }
+
+    #[test]
     fn screws_go_in_to_the_head_and_what_they_hold_stacks_up() {
         let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
         // Boxes round the holes and shafts: half width, from y to y.

@@ -70,7 +70,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("model_info", "Title, file, part and step counts, submodels, size, selection, warnings and the parts library in use.", json!({}), &[]),
         tool("list_parts", &format!("The parts of the current submodel: index (the part's line in the model file, so the first part is not 0; use it with select and other tools; indices shift after adding or removing parts), part file, description, colour, step, position, hidden, selected. {UNITS}"), json!({ "units": { "type": "string", "enum": ["studs", "ldu"] }, "offset": { "type": "integer" }, "limit": { "type": "integer" } }), &[]),
         tool("search_palette", "Find parts in the parts palette by keyword, part number or size (\"2x4\", \"technic beam\", \"3001\"). Every word must match.", json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]),
-        tool("list_colors", "Every colour: LDraw code, name, hex and whether it is transparent.", json!({ "query": { "type": "string", "description": "Only colours whose name contains this" } }), &[]),
+        tool("list_colors", "Every colour: LDraw code, name, hex, whether it is transparent, and its group: the basic colour it looks like (Red, Blue, Brown and tan, ...) or its kind (Transparent, Metallic and pearl, Rubber, ...).", json!({ "query": { "type": "string", "description": "Only colours whose name or group contains this" } }), &[]),
         tool("place_part", &format!("Add a part to the current step. x/z place the part's own LDraw origin (bricks and plates: the middle of their top; axles, gears and wheels: their centre); y is the height of its bottom above the ground (0 = on the ground). With units=\"ldu\", x/y/z are the origin itself in LDraw units (y down). rot turns it about the vertical axis in degrees: an axle lies along x at rot 0 and along z at rot 90 (rot 270 is the same line, its ends swapped). Returns the new part's index and `connected` (whether it joins another part; null for the only part in the model); when not connected, `why` names the nearest connector that would fit and how far to move. {UNITS}"), xyz(json!({ "part": { "type": ["string", "integer"], "description": "Part file or number, e.g. 3001 or 3001.dat (a Brick Creator export works at once)" }, "color": { "type": ["string", "integer"], "description": "LDraw colour code or name (default: the current colour)" }, "rot": { "type": "number" }, "rot_x": { "type": "number" }, "rot_z": { "type": "number" } })), &["part"]),
         tool("select", "Select parts: by indices, or mode all / none / same_part / same_colour / same_part_colour / connected (the last four start from index).", json!({ "indices": indices("Part indices"), "mode": { "type": "string", "enum": ["indices", "all", "none", "same_part", "same_colour", "same_part_colour", "connected"] }, "index": { "type": "integer" }, "add": { "type": "boolean", "description": "Add to the selection instead of replacing it" } }), &[]),
         tool("move_selection", &format!("Move the selected parts by dx, dy, dz. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
@@ -402,10 +402,13 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 .colours
                 .palette()
                 .into_iter()
-                .filter(|c| ed.lib.colours.name(*c).to_lowercase().contains(&q))
+                .filter(|c| {
+                    let n = ed.lib.colours.name(*c);
+                    n.to_lowercase().contains(&q) || crate::colours::family(&n, ed.lib.colours.get(*c).rgba).name().to_lowercase().contains(&q)
+                })
                 .map(|c| {
                     let k = ed.lib.colours.get(c);
-                    json!({ "code": c, "name": ed.lib.colours.name(c), "hex": format!("#{:02X}{:02X}{:02X}", k.rgba[0], k.rgba[1], k.rgba[2]), "transparent": k.rgba[3] < 255 })
+                    json!({ "code": c, "name": ed.lib.colours.name(c), "hex": format!("#{:02X}{:02X}{:02X}", k.rgba[0], k.rgba[1], k.rgba[2]), "transparent": k.rgba[3] < 255, "group": crate::colours::family(&ed.lib.colours.name(c), k.rgba).name() })
                 })
                 .collect();
             ok(json!({ "colors": rows }))

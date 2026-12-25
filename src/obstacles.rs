@@ -9,9 +9,19 @@ use std::sync::Arc;
 /// something else never comes to that.
 const DEPTH: f32 = 2.0;
 
+/// Two parts that run into each other.
+pub struct Meeting {
+    pub parts: (usize, usize),
+    pub body: [usize; 2],
+    pub at: Vec3,
+}
+
 pub struct Obstacles {
+    /// All that can be in the way: the parts, those that move inside as their first piece, then their other pieces
+    /// (`part`: which part each is of).
     geoms: Vec<Arc<PartGeom>>,
-    /// The body each part is in, and where it stands in the model.
+    part: Vec<usize>,
+    /// The body each is in, and where it stands in the model.
     of: Vec<usize>,
     built: Vec<Mat4>,
     boxes: Vec<Aabb>,
@@ -26,14 +36,29 @@ pub struct Obstacles {
 }
 
 impl Obstacles {
-    /// For the parts `inst`, each in the body `of` says (0: it stands still), which turn about `middle`.
-    pub fn new(lib: &mut Library, inst: &[Instance], of: &[usize], middle: &[DVec3]) -> Obstacles {
-        let geoms: Vec<Arc<PartGeom>> = inst.iter().map(|i| lib.part(&i.name)).collect();
-        let built: Vec<Mat4> = inst.iter().map(|i| i.m).collect();
+    /// For the parts `inst`, each in the body `of` says (0: it stands still), which turn about `middle`. `inside`:
+    /// the pieces of those that move inside, each with its part, its body and its place in the part.
+    pub fn new(lib: &mut Library, inst: &[Instance], inside: &[(usize, usize, String, Mat4)], of: &[usize], middle: &[DVec3]) -> Obstacles {
+        let mut geoms: Vec<Arc<PartGeom>> = inst.iter().map(|i| lib.part(&i.name)).collect();
+        let mut built: Vec<Mat4> = inst.iter().map(|i| i.m).collect();
+        let (mut of, mut part) = (of[..inst.len()].to_vec(), (0..inst.len()).collect::<Vec<_>>());
+        let mut begun: HashSet<usize> = HashSet::new();
+        for (p, body, name, m) in inside {
+            let (g, at) = (lib.part(name), inst[*p].m * *m);
+            if begun.insert(*p) {
+                (geoms[*p], built[*p], of[*p]) = (g, at, *body);
+            } else {
+                geoms.push(g);
+                built.push(at);
+                of.push(*body);
+                part.push(*p);
+            }
+        }
+        let of = &of;
         let boxes: Vec<Aabb> = geoms.iter().zip(&built).map(|(g, m)| g.body().transformed(m)).collect();
         // Cables and hoses bend out of the way.
-        let solid = |k: &usize| !crate::flex::is_flex(&inst[*k].name) && !geoms[*k].missing && !geoms[*k].tris.is_empty();
-        let (moving, mut still): (Vec<usize>, Vec<usize>) = (0..inst.len()).filter(solid).partition(|k| of[*k] > 0);
+        let solid = |k: &usize| !crate::flex::is_flex(&inst[part[*k]].name) && !geoms[*k].missing && !geoms[*k].tris.is_empty();
+        let (moving, mut still): (Vec<usize>, Vec<usize>) = (0..geoms.len()).filter(solid).partition(|k| of[*k] > 0);
         still.sort_by(|a, b| boxes[*a].min.x.total_cmp(&boxes[*b].min.x));
         let widest = still.iter().map(|k| boxes[*k].max.x - boxes[*k].min.x).fold(0.0, f32::max);
         let mut reach = vec![0.0f64; middle.len()];
@@ -42,19 +67,27 @@ impl Obstacles {
             reach[of[k]] = far.into_iter().fold(reach[of[k]], f64::max);
         }
         let joined = connectivity(lib, inst).1;
-        let mut free = joined.pinned;
-        for (&(a, b), line) in &joined.nested {
-            // Side by side on one axle they stay so, however they turn on it.
-            if nests(line, [(&geoms[a], &built[a]), (&geoms[b], &built[b])]) {
-                free.insert((a, b));
-            }
-        }
-        let mut o = Obstacles { geoms, of: of.to_vec(), built, boxes, moving, still, widest, free, reach };
+        let whole: Vec<Arc<PartGeom>> = inst.iter().map(|i| lib.part(&i.name)).collect();
+        // Side by side on one axle they stay so, however they turn on it.
+        let side = joined.nested.iter().filter(|(k, line)| nests(line, [(&whole[k.0], &inst[k.0].m), (&whole[k.1], &inst[k.1].m)])).map(|x| *x.0);
+        // What belongs in a part belongs in each of its pieces.
+        let mut pieces: Vec<Vec<usize>> = vec![vec![]; inst.len()];
+        part.iter().enumerate().for_each(|(k, p)| pieces[*p].push(k));
+        let pairs = joined.pinned.iter().copied().chain(side).flat_map(|(a, b)| pieces[a].iter().flat_map(|x| pieces[b].iter().map(|y| (*x.min(y), *x.max(y)))).collect::<Vec<_>>());
+        let free: HashSet<(usize, usize)> = pairs.collect();
+        let mut o = Obstacles { geoms, part, of: of.to_vec(), built, boxes, moving, still, widest, free, reach };
         // Teeth reach into each other's.
-        let mut toothed = |k: &usize| lib.description(&inst[*k].name).to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["gear", "tooth", "worm", "turntable", "knob"].contains(&w));
+        let toothed = |k: &usize| lib.description(&inst[*k].name).to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["gear", "tooth", "worm", "turntable", "knob"].contains(&w));
         let teeth: Vec<usize> = (0..inst.len()).filter(toothed).collect();
         for (n, &a) in teeth.iter().enumerate() {
             o.free.extend(teeth[n + 1..].iter().map(|&b| (a, b)));
+        }
+        // What gives way turns a little beside the parts that it sits against.
+        for a in (0..o.part.len()).filter(|k| begun.contains(&o.part[*k])) {
+            let near = Aabb { min: o.boxes[a].min - Vec3::splat(2.0), max: o.boxes[a].max + Vec3::splat(2.0) };
+            let beside = (0..o.part.len()).filter(|b| o.boxes[*b].min.cmple(near.max).all() && o.boxes[*b].max.cmpge(near.min).all());
+            let beside: Vec<(usize, usize)> = beside.map(|b| (a.min(b), a.max(b))).collect();
+            o.free.extend(beside);
         }
         let already = o.pairs(&vec![Mat4::IDENTITY; middle.len()], usize::MAX);
         o.free.extend(already.into_iter().map(|(a, b)| (a.min(b), a.max(b))));
@@ -68,7 +101,15 @@ impl Obstacles {
 
     /// A moving part and the one it runs into, when each body has moved by `by`.
     pub fn hit(&self, by: &[Mat4]) -> Option<(usize, usize)> {
-        self.pairs(by, 1).pop()
+        self.pairs(by, 1).pop().map(|(a, b)| (self.part[a], self.part[b]))
+    }
+
+    /// The same with the body of each and about where they meet.
+    pub fn meeting(&self, by: &[Mat4]) -> Option<Meeting> {
+        let (a, b) = self.pairs(by, 1).pop()?;
+        let now = |k: usize| self.geoms[k].body().transformed(&(by[self.of[k]] * self.built[k]));
+        let (x, y) = (now(a), now(b));
+        Some(Meeting { parts: (self.part[a], self.part[b]), body: [self.of[a], self.of[b]], at: (x.min.max(y.min) + x.max.min(y.max)) / 2.0 })
     }
 
     /// Up to `most` such pairs.
@@ -84,7 +125,7 @@ impl Obstacles {
             .collect();
         let meet = |a: &Aabb, b: &Aabb| (a.max.min(b.max) - a.min.max(b.min)).cmpgt(Vec3::splat(DEPTH)).all();
         let hits = |a: usize, ma: &Mat4, b: usize, mb: &Mat4| {
-            !self.free.contains(&(a.min(b), a.max(b))) && !excused(&self.geoms[a], &self.geoms[b]) && moved_into(&self.geoms[a], ma, &self.geoms[b], mb, DEPTH)
+            self.part[a] != self.part[b] && !self.free.contains(&(a.min(b), a.max(b))) && !excused(&self.geoms[a], &self.geoms[b]) && moved_into(&self.geoms[a], ma, &self.geoms[b], mb, DEPTH)
         };
         for (n, (a, ma, ba)) in now.iter().enumerate() {
             let from = self.still.partition_point(|k| self.boxes[*k].min.x < ba.min.x - self.widest);

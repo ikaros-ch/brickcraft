@@ -122,7 +122,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("flexible_kind", "Your own kinds of cable or hose for add_flexible. action list: every kind there is, with the sockets each end goes to. save: makes one, or changes the one with the same id (made from its name when not given). remove: takes one of your own away (id); cables already in models stay. start and end: { sockets: names of the sockets that end fits (see cable_socket; the start and end may differ, and without end both are alike), plug: a part's file name, or LDraw lines (x right, y down, z out of the socket, its place at 0 0 0; 16 is the cable's colour), or nothing for loose wires, and for a part: cable_side: the side the cable leaves it from (x, -x, y, -y, z, -z), depth: LDU of it inside the socket, turn: quarter turns about the cable, color; sticks_out: how far out of the socket the cable starts (worked out for a part) }. Without start it goes between any two connectors and hangs with slack. wires: LDraw colours from left to right (16: the colour it is placed in; \"0x2RRGGBB\" for any other). Sizes in LDU (1 mm is 2.5): thickness of a wire, pitch from wire to wire at a plug, twist: the length they go once round each other in; flat: times as wide as thick; ribs: ribbed like a hose.", json!({ "action": { "type": "string", "enum": ["list", "save", "remove"] }, "id": { "type": "string" }, "name": { "type": "string" }, "hint": { "type": "string", "description": "What the Flexible tool asks for first" }, "start": { "type": "object" }, "end": { "type": "object" }, "wires": { "type": "array", "items": { "type": ["integer", "string"] } }, "thickness": { "type": "number" }, "flat": { "type": "number" }, "pitch": { "type": "number" }, "twist": { "type": "number" }, "ribs": { "type": "boolean" } }), &["action"]),
         tool("cable_socket", "Your own sockets on a part (its file name, any part of the library or your own): where a cable plugs in. Every copy of the part has them, also in other models. action list: all its sockets, and which are your own. add: name (letters, digits, - and _; your cable's start and end ask for it), the place x y z and the way it opens ax ay az in the part's own LDraw coordinates (LDU, y down), turn: quarter turns that bring the plug's top up. remove: your own with that name, or only the one at x y z.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove"] }, "part": { "type": "string" }, "name": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "ax": { "type": "number" }, "ay": { "type": "number" }, "az": { "type": "number" }, "turn": { "type": "number" } }), &["action", "part"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, the gears sharing an axle, and each train's driver and overall ratio.", json!({}), &[]),
-        tool("movement", "Movement tool as data: every motor and servo that turns something. For a servo the angles it knows (from, to) and the one it stands at as the model is built; `clear` is how far each can turn before another part is in its way, and `stops` those parts. Use it to choose a servo's angles for a program.", json!({}), &[]),
+        tool("movement", "Movement tool as data: every motor and servo that turns something. For a servo the angles it knows (from, to) and the one it stands at as the model is built; `clear` is how far each can turn before another part is in its way, and `stops` those parts. Use it to choose a servo's angles for a program. `springs` are the shock absorbers that can move, with how far each can be squeezed (mm); with weight (grams on all wheels together) also how far each is squeezed then.", json!({ "weight": { "type": "number" } }), &[]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
         tool("import_3d_model", "File > Import > 3D model (Studio's sculpture): turn an OBJ or STL file into bricks, one cell per 1x1 brick, beside the model in a new step. size = studs across the wider flat side; wall = brick thickness of the walls (0 = shell only); base = solid layers at the bottom; up = the file's up axis (default +Z for STL, +Y for OBJ). Colours come from the OBJ's texture or material colours, else white.", json!({ "path": { "type": "string" }, "size": { "type": "integer" }, "wall": { "type": "integer" }, "base": { "type": "integer" }, "up": { "type": "string", "enum": ["+X", "+Y", "+Z", "-X", "-Y", "-Z"] }, "merge": { "type": "boolean", "description": "Merge into bigger bricks (default true)" }, "bricks": { "type": "array", "items": { "type": "string" }, "description": "Bricks merging may use, e.g. [\"1x2\", \"2x4\"] (default all; 1x1 always)" }, "layer_colours": { "type": "boolean" }, "steps": { "type": "boolean", "description": "A step per layer (default true)" }, "submodel": { "type": "boolean" } }), &["path"]),
@@ -823,7 +823,22 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                     v
                 })
                 .collect();
-            ok(json!({ "motors": motors, "moving_parts": moving }))
+            let grams = a.get("weight").and_then(|v| v.as_f64()).map(|g| g.clamp(0.0, 5000.0));
+            let springs = ed.motion().mech.as_mut().map_or(vec![], |m| m.squeezed_under(grams.unwrap_or(0.0)));
+            let mut out = json!({ "motors": motors, "moving_parts": moving });
+            if !springs.is_empty() {
+                let mm = |ldu: f64| (ldu / 2.5 * 10.0).round() / 10.0;
+                let one = |s: &crate::motion::Squeeze| {
+                    let i = &ed.instances[s.part];
+                    let mut v = json!({ "index": i.line, "name": crate::ldraw::shown_name(&i.name, &ed.lib.description(&i.name)), "travel_mm": mm(s.most) });
+                    if grams.is_some() {
+                        v["squeezed_mm"] = json!(mm(s.now));
+                    }
+                    v
+                };
+                out["springs"] = springs.iter().map(one).collect();
+            }
+            ok(out)
         }
         "gear_ratios" => {
             let r = ed.gear_report_now().clone();
@@ -2286,6 +2301,26 @@ mod tests {
     }
 
     /// How far a servo can turn, and what stops it, with the parts' own numbers.
+    /// Two models of one part each are as long as each other, but not the same.
+    #[test]
+    fn movement_is_that_of_the_model_that_is_open() {
+        let mut ed = Editor::headless();
+        for (n, l) in [("4255", "~Cylinder\n3 16 0 -10 0 10 0 0 0 58 0"), ("4254", "~Rod\n3 16 0 10 0 10 0 0 0 -80 0"), ("73129", "Shock\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 4255.dat\n1 16 0 110 0 1 0 0 0 1 0 0 0 1 4254.dat"), ("3005", "Brick\n3 16 0 0 0 10 0 0 0 24 0")] {
+            ed.lib.put_virtual(&format!("{n}.dat"), format!("0 {l}\n").into_bytes());
+        }
+        let mut springs = |part: &str| {
+            for (name, a) in [("new_model", json!({})), ("place_part", json!({ "part": part }))] {
+                handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": a } })).unwrap();
+            }
+            let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "movement", "arguments": {} } })).unwrap();
+            let r: serde_json::Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            r["springs"].clone()
+        };
+        assert_eq!(springs("73129.dat")[0]["travel_mm"], 8.0);
+        assert!(springs("3005.dat").is_null());
+        assert_eq!(springs("73129.dat")[0]["travel_mm"], 8.0);
+    }
+
     #[test]
     fn movement_tells_how_far_a_servo_can_turn() {
         let (lib, parts) = crate::motion::tests::arm_between_posts();

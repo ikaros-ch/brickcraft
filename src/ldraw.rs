@@ -1505,6 +1505,33 @@ impl Library {
         d
     }
 
+    /// The file a part is in now: LDraw leaves "~Moved to 32198a" under an old number.
+    pub fn now_called(&mut self, name: &str) -> String {
+        let mut n = norm_name(name);
+        for _ in 0..4 {
+            let d = self.part(&n).desc.clone();
+            match d.strip_prefix("~Moved to ").map(str::trim).filter(|to| !to.is_empty()) {
+                Some(to) => n = norm_name(&format!("{}.dat", to.trim_end_matches(".dat"))),
+                None => break,
+            }
+        }
+        n
+    }
+
+    /// The files that part `name` is put together from.
+    pub fn pieces(&mut self, name: &str) -> Vec<crate::jointed::Piece> {
+        let Some(cmds) = self.commands(name) else { return vec![] };
+        cmds.iter()
+            .filter_map(|c| match c {
+                weldr::Command::SubFileRef(r) => match &r.file {
+                    weldr::SubFileRef::UnresolvedRef(s) => Some(crate::jointed::Piece { name: s.replace(UNDERSCORE, "_"), color: r.color, m: mat_from_weldr(r) }),
+                    weldr::SubFileRef::ResolvedRef(_) => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn part(&mut self, name: &str) -> Arc<PartGeom> {
         let n = norm_name(name);
         if let Some(p) = self.parts.get(&n) {

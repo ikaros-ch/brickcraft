@@ -26,6 +26,7 @@ mod ins;
 mod insextra;
 mod lxf;
 mod meshsimplify;
+mod jointed;
 mod motion;
 mod obstacles;
 mod mcp;
@@ -743,7 +744,7 @@ impl App {
             // Nothing more after that tool.
             false => self.last_moving.bbox.is_some().then(Vec::new),
         };
-        if motion && self.motion().playing {
+        if motion && self.motion().stirs() {
             ui.ctx().request_repaint();
         }
 
@@ -2047,6 +2048,7 @@ impl crate::editor::Editor {
         };
         self.refimgs = io.as_ref().map(refimg::RefImages::from_io).unwrap_or_default();
         self.doc = doc;
+        self.edits += 1;
         self.ground_y = 0.0;
         self.place_y = 0.0;
         self.path = path;
@@ -2097,6 +2099,7 @@ impl crate::editor::Editor {
     /// The model is another one, with nothing left to follow: Undo and Redo bring the cables back as they were.
     fn settled(&mut self) {
         self.dirty = true;
+        self.edits += 1;
         // Stability marks describe the model as it was; run the check again after edits.
         self.tools.unstable = None;
         self.tools.clutch = None;

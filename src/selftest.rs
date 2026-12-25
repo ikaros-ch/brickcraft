@@ -870,6 +870,42 @@ pub fn run_tools(app: &mut App, st: &mut SelfTest) {
         held && still == 1 && moved.len() == 4 && (a.abs() - 45.0).abs() < 0.5 && (a + 3.0 * b).abs() < 0.5 && after == 5,
         format!("the brick is held fast {held}; {} parts move, {still} stands still; the 8-tooth gear turned {a:.1} degrees and the 24-tooth one {b:.1}; {after} parts as built afterwards", moved.len()),
     );
+    // A shock absorber on a frame, with an arm on its lower eye that is pulled with the mouse.
+    fresh(app);
+    for (name, lines) in [
+        ("4255", "~Cylinder\n4 16 -8 -8 0 8 -8 0 8 58 0 -8 58 0"),
+        ("4254", "~Rod\n4 16 -4 -80 0 4 -80 0 4 8 0 -4 8 0"),
+        ("70038", "~Spring\n4 16 -8 0 0 8 0 0 8 44 0 -8 44 0"),
+        ("73129", "Technic Shock Absorber\n1 16 0 56 0 1 0 0 0 1 0 0 0 1 70038.dat\n1 16 0 110 0 1 0 0 0 1 0 0 0 1 4254.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 4255.dat\n0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20\n0 !BC_CONN PinHole 0 110 -10 0 0 1 0 20"),
+        ("st-tower", "Self-test Tower\n4 16 -60 -40 -20 60 -40 -20 60 40 -20 -60 40 -20\n4 16 -60 -40 -60 60 -40 -60 60 40 -60 -60 40 -60\n0 !BC_CONN PinHole 0 0 -30 0 0 1 0 20"),
+        ("st-pin", "Self-test Pin\n0 !BC_CONN Pin 0 0 -40 0 0 1 0 80"),
+        ("st-wheel", "Wheel\n4 16 -40 -40 30 40 -40 30 40 40 30 -40 40 30\n0 !BC_CONN PinHole 0 0 10 0 0 1 0 20"),
+    ] {
+        app.lib.put_virtual(&format!("{name}.dat"), format!("0 {lines}\n").into_bytes());
+    }
+    let shock = app.add_part("73129.dat", t(0.0, 0.0, 0.0), 0);
+    app.add_part("st-tower.dat", t(0.0, 0.0, 0.0), 4);
+    app.add_part("st-pin.dat", t(0.0, 0.0, 0.0), 0);
+    app.add_part("st-pin.dat", t(0.0, 110.0, 0.0), 0);
+    app.add_part("st-wheel.dat", t(0.0, 110.0, 0.0), 0);
+    app.set_tool(Tool::Motion);
+    app.motion();
+    let from = app.to_screen(Vec3::new(0.0, 110.0, 30.0));
+    let up = app.to_screen(Vec3::new(0.0, 60.0, 30.0));
+    let now = |app: &mut App| app.motion().mech.as_ref().and_then(|m| m.squeezes().first().map(|s| s.now)).unwrap_or(-1.0);
+    let (mut pulled, mut back) = (-1.0, -1.0);
+    if let (Some((from, _)), Some((up, _))) = (from, up) {
+        app.motion_grab(from);
+        app.motion_pull(up);
+        (0..60).for_each(|_| drop(app.run_motion(1.0 / 60.0)));
+        pulled = now(app);
+        app.motion_let_go();
+        (0..120).for_each(|_| drop(app.run_motion(1.0 / 60.0)));
+        back = now(app);
+    }
+    let drawn = app.view_items().len();
+    app.set_tool(Tool::Select);
+    st.add("tool_movement_spring", pulled > 19.0 && back.abs() < 0.5 && shock > 0, format!("pulled up with the mouse the spring gave way by {pulled:.1} of 20 and went back to {back:.1}; {drawn} parts stand still"));
 
     // --- Clutch power: a tower held by one stud is marked, the brick on top is clear; a
     //     brick seated on four studs holds

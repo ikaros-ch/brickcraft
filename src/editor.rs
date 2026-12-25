@@ -26,6 +26,8 @@ pub struct Editor {
     pub instances: Vec<Instance>,
     /// Goes up whenever the model may look different, for pictures that are kept.
     pub changes: u64,
+    /// Goes up with each edit and with each model opened.
+    pub edits: u64,
     pub warnings: Vec<Warning>,
     pub placing: Option<String>,
     pub ghost: Option<Mat4>,
@@ -106,6 +108,7 @@ impl Editor {
             mesh_dirty: true,
             instances: Vec::new(),
             changes: 0,
+            edits: 0,
             warnings: Vec::new(),
             placing: None,
             ghost: None,

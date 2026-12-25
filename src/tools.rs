@@ -804,8 +804,18 @@ impl App {
             return;
         }
         let tool = self.tools.tool;
-        // While it moves the model can only be looked at, and turned.
+        // While it moves the model can only be looked at, turned and pulled.
         if tool == Tool::Motion {
+            use egui::PointerButton::Primary;
+            if let Some(p) = resp.ctx.input(|i| i.pointer.press_origin()).filter(|_| resp.drag_started_by(Primary)) {
+                self.motion_grab(p);
+            }
+            if let Some(p) = press.filter(|_| resp.dragged_by(Primary)) {
+                self.motion_pull(p);
+            }
+            if resp.drag_stopped_by(Primary) {
+                self.motion_let_go();
+            }
             if let Some(p) = press.filter(|_| resp.clicked()) {
                 self.motion_click(p);
             }
@@ -2171,7 +2181,7 @@ impl crate::editor::Editor {
 
     /// What tells the model apart from how it was before an edit.
     pub fn model_key(&self) -> String {
-        format!("{}/{}/{}/{}", self.undo.len(), self.redo.len(), self.doc.lines.len(), self.instances.len())
+        format!("{}/{}/{}/{}/{}/{}", self.edits, self.model, self.undo.len(), self.redo.len(), self.doc.lines.len(), self.instances.len())
     }
 
     /// The gear report for the model as it is now (made again after edits).

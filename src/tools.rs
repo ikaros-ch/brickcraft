@@ -1770,7 +1770,11 @@ impl crate::editor::Editor {
             // A pin or screw goes in at the end of the hole that was picked: from there towards the hole's middle.
             let pin = screw || x.kind == ConnKind::Pin || y.kind == ConnKind::Pin;
             let way = |c: &Conn, picked: &Conn| if c.kind == ConnKind::PinHole { c.pos + c.axis * ((c.lo + c.hi) / 2.0) - picked.pos } else { c.axis };
-            match ways.iter().find(|t| !pin || t.transform_vector3(way(&x, &a)).dot(way(&y, &b)) > -0.1).or(ways.first()) {
+            // A stick goes into a hand or a clip on the side where there is room.
+            let stick = !screw && (x.kind == ConnKind::Bar || y.kind == ConnKind::Bar);
+            let pieces: Vec<Instance> = if stick { all.iter().filter(|p| lines.contains(&p.line)).cloned().collect() } else { Vec::new() };
+            let goes = |t: &&Mat4| if stick { !self.bumps(&pieces, **t, &all, &lines) } else { !pin || t.transform_vector3(way(&x, &a)).dot(way(&y, &b)) > -0.1 };
+            match ways.iter().find(goes).or(ways.first()) {
                 Some(t) => *t,
                 None => return false,
             }
@@ -2988,6 +2992,69 @@ mod tests {
                 let (a, b) = (m.w_axis.y, m.transform_point3(Vec3::Y * 80.0).y);
                 assert!((a - at.y).abs().min((b - at.y).abs()) < 0.1 || a.min(b) > -300.1 && a.max(b) < -179.9, "at the end {end}: the bar runs from {a} to {b}");
             }
+        }
+    }
+
+    /// A hand holds a stick over its whole width: not by the very tip, half of it empty. With the mouse it
+    /// holds it where you do, with Connect by the end that was clicked, on the side where there is room.
+    #[test]
+    fn a_hand_holds_a_stick_over_its_whole_width() {
+        use crate::ldraw::world_conns;
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("hand.dat", b"0 hand\n4 16 -6 -5 6 6 -5 6 6 5 6 -6 5 6\n0 !BC_CONN Clip 0 0 0 0 1 0 -5.5 5.5\n".to_vec());
+        let stick = |len: i32| format!("0 stick\n{}0 !BC_CONN Bar 0 0 0 0 1 0 0 {len}\n", crate::shapes::tests::block([-4.0, 0.0, -4.0], [4.0, len as f32, 4.0])).into_bytes();
+        ed.lib.put_virtual("broom.dat", stick(70));
+        ed.lib.put_virtual("hilt.dat", stick(8));
+        ed.lib.put_virtual("wall.dat", format!("0 wall\n0 !BC_CONN Stud 20 -270 20 0 -1 0\n{}", crate::shapes::tests::block([-30.0, -270.0, -25.0], [30.0, -262.0, 35.0])).into_bytes());
+        let hand = Mat4::from_translation(Vec3::Y * -300.0);
+        // How far the hand (at -300) reaches over the stick, and the stick over the hand.
+        let held = |ed: &mut crate::editor::Editor, name: &str, m: Mat4| {
+            let bar = world_conns(&mut ed.lib, &Instance { name: name.into(), m, line: 0, step: 0, color: 0, glow: None, glue: None })[0];
+            let (lo, hi) = bar.span_along(Vec3::Y);
+            assert!((bar.pos - Vec3::Y * bar.pos.y).length() < 0.01, "{name} beside the hand: {bar:?}");
+            (lo + 300.0, hi + 300.0)
+        };
+        let spot = |ed: &mut crate::editor::Editor, line: usize, n: usize| {
+            let all = ed.instances.clone();
+            crate::spots::of_model(&mut ed.lib, &all).iter().filter(|s| s.line == line).nth(n).unwrap().conn
+        };
+        let whole = |(lo, hi): (f32, f32)| if hi - lo > 11.0 { lo < -5.4 && hi > 5.4 } else { lo > -5.6 && hi < 5.6 };
+        for (part, len) in [("broom.dat", 70.0), ("hilt.dat", 8.0)] {
+            for turned in [Mat4::IDENTITY, Mat4::from_rotation_x(std::f32::consts::PI)] {
+                for grab in [0.0f32, 30.0, len] {
+                    let grab = Vec3::Y * grab.min(len);
+                    ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+                    ed.add_part("hand.dat", hand, 14);
+                    (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::Y * -300.0, 0.4, 0.3);
+                    let mouse = ed.to_screen(Vec3::Y * -300.0).unwrap().0;
+                    let m = ed.snap(part, turned, mouse, Some(grab), &[]).unwrap();
+                    let at = held(&mut ed, part, m);
+                    assert!(whole(at), "{part} held at {grab}: {at:?} along the hand");
+                    assert!((m.transform_point3(grab).y + 300.0).abs() < 11.0, "{part} held at {grab} is at {}", m.transform_point3(grab));
+                }
+                // Connect, by either end of the stick.
+                for end in [0, 1] {
+                    ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+                    let onto = ed.add_part("hand.dat", hand, 14);
+                    let line = ed.add_part(part, Mat4::from_translation(Vec3::X * 90.0) * turned, 6);
+                    let (a, b) = (spot(&mut ed, line, end), spot(&mut ed, onto, 0));
+                    assert!(ed.join_connectors((line, a), (onto, b)));
+                    let m = ed.doc.part(line).unwrap().m;
+                    assert!(whole(held(&mut ed, part, m)), "{part} by its end {end}: {:?}", held(&mut ed, part, m));
+                }
+            }
+        }
+        // Something in the way below the hand: the stick points up, whichever way up it was.
+        for turned in [Mat4::IDENTITY, Mat4::from_rotation_x(std::f32::consts::PI)] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            let onto = ed.add_part("hand.dat", hand, 14);
+            ed.add_part("wall.dat", Mat4::IDENTITY, 15);
+            let line = ed.add_part("broom.dat", Mat4::from_translation(Vec3::X * 90.0) * turned, 6);
+            let (a, b) = (spot(&mut ed, line, 0), spot(&mut ed, onto, 0));
+            assert!(ed.join_connectors((line, a), (onto, b)));
+            let m = ed.doc.part(line).unwrap().m;
+            let at = held(&mut ed, "broom.dat", m);
+            assert!(whole(at) && at.1 < 6.0, "into the wall: {at:?}");
         }
     }
 

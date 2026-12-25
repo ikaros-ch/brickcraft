@@ -86,6 +86,10 @@ pub fn joints(g: &PartGeom) -> Vec<Conn> {
     } else if is("Minifig Leg ") && near(b.min.y, -8.8, 1.0) {
         let side = b.center().x.signum();
         add(HIPS_LEG[1], v(4.0 * side, 0.0, 0.0), Vec3::X * side);
+        // A foot as long as a stud is wide stands on one.
+        if near(b.max.y, 28.0, 0.5) && near(b.max.z - b.min.z, 20.0, 1.0) {
+            add(ConnKind::AntiStud, v(10.0 * side, b.max.y, b.center().z), Vec3::Y);
+        }
     } else if is("Minifig Arm ") && near(b.max.x.min(-b.min.x), 7.0, 0.6) {
         // The shoulder's end is 7 from the origin, the hand further out on the other side.
         let side = if b.max.x > -b.min.x { -1.0 } else { 1.0 };
@@ -159,6 +163,11 @@ mod tests {
         let arm = part("Minifig Arm Right", &block([-10.1, -6.5, -13.4], [7.0, 22.4, 6.5]), &[]);
         assert_eq!(put(&torso, &hips, TORSO_HIPS, 1.0), Vec3::new(0.0, 32.0, 0.0));
         assert_eq!(put(&hips, &leg, HIPS_LEG, -1.0), Vec3::new(0.0, 12.0, 0.0));
+        // It stands on a stud, in the middle of its foot. A pointed one doesn't.
+        let foot = |g: &PartGeom| g.conns.iter().filter(|c| c.kind == ConnKind::AntiStud && c.axis.y > 0.9).map(|c| c.pos).collect::<Vec<_>>();
+        assert!(matches!(foot(&leg)[..], [p] if p.distance(Vec3::new(-10.0, 28.0, -1.2)) < 0.01), "{:?}", foot(&leg));
+        let peg = part("Minifig Leg Wooden", &block([1.2, -8.8, -6.0], [15.0, 28.0, 6.0]), &[]);
+        assert!(foot(&peg).is_empty());
         // The arm's joint lies 1 from its origin, along the joint.
         let shoulder = |g: &PartGeom, kind: ConnKind| *g.conns.iter().find(|c| c.kind == kind && c.axis.x > 0.0).unwrap();
         let (on, of) = (shoulder(&torso, TORSO_ARM[0]), shoulder(&arm, TORSO_ARM[1]));

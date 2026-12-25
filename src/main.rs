@@ -2806,7 +2806,16 @@ impl crate::editor::Editor {
                 // after a quarter turn.
                 let away = |c: &Conn| c.axis.dot(rd) >= 0.0;
                 let first = (screw || !fits(&o, &t)) && (o.axis.dot(t.axis) >= 0.0) != ((screw || away(&o)) == away(&t));
-                let way = |lib: &mut Library, over: bool| ways.iter().find_map(|(o, k)| put_on(lib, (&held(*k), o, &moving), (&on, &t, &staying), over)).map(|m| m * rot);
+                // A hand or a clip holds a stick where you hold it, in half-stud steps from its end.
+                let open = t.kind == ConnKind::Clip && !on_screw && !screws.contains(&true) && ldraw::way_in(&mut self.lib, &on, &t).is_none();
+                let gripped = |o: &Conn| {
+                    if !open || o.hi - o.lo <= t.hi - t.lo {
+                        return *o;
+                    }
+                    let s = (o.lo + (((grab - o.pos).dot(o.axis) - o.lo) / 10.0).round() * 10.0).clamp(o.lo, o.hi);
+                    Conn { pos: o.pos + o.axis * s, lo: o.lo - s, hi: o.hi - s, ..*o }
+                };
+                let way = |lib: &mut Library, over: bool| ways.iter().find_map(|(o, k)| put_on(lib, (&held(*k), &gripped(o), &moving), (&on, &t, &staying), over)).map(|m| m * rot);
                 let m = way(&mut self.lib, first);
                 let turned = !screw && !ring && !fits(&o, &t);
                 let other = if turned || m.is_none() { way(&mut self.lib, !first) } else { None };

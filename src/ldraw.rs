@@ -1762,7 +1762,10 @@ impl Library {
                         };
                         // How far the pin / axle / hole runs along its axis, from its own geometry.
                         let (mut lo, mut hi) = (0.0f32, 0.0f32);
-                        if k.axial() {
+                        // (and an underside tube, drawn 4 long)
+                        if k == ConnKind::AntiStud {
+                            hi = cm.transform_vector3(Vec3::Y * 4.0).length();
+                        } else if k.axial() {
                             for (v, _) in &g.tris[first_tri..] {
                                 for p in v {
                                     let t = (*p - pos).dot(axis);
@@ -1858,10 +1861,13 @@ fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn], unlisted: bool) {
     let (w, d) = (b.max.x - b.min.x, b.max.z - b.min.z);
     if !whole(w) || !whole(d) {
         // Narrower than one stud (4592's 16 LDU round base is stud4a turned upside down): each
-        // upright tube is a receptacle at the body's bottom, under the tube.
+        // upright tube is a receptacle at the body's bottom, under the tube. In hair or a hat, which hang
+        // down round it, it is one where the tube ends.
         if w < 20.0 && d < 20.0 {
             for t in tubes.iter().filter(|t| t.axis.y.abs() > 0.99) {
-                g.conns.push(Conn { kind: ConnKind::AntiStud, pos: Vec3::new(t.pos.x, b.max.y, t.pos.z), axis: Vec3::Y, lo: 0.0, hi: 0.0 });
+                let end = t.pos.y + (t.axis.y * t.hi).max(0.0);
+                let y = if b.max.y - end > TUBE_SHORT { end } else { b.max.y };
+                g.conns.push(Conn { kind: ConnKind::AntiStud, pos: Vec3::new(t.pos.x, y, t.pos.z), axis: Vec3::Y, lo: 0.0, hi: 0.0 });
             }
         }
         return;
@@ -1870,15 +1876,22 @@ fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn], unlisted: bool) {
     if nx * nz > 400 {
         return;
     }
+    // Round the middle: a figure's legs are a little narrower than the two studs they stand on. What is only
+    // that much off the half-stud grid of the library's parts (a sticker, a rounded end) is on it.
+    let on_grid = |v: f32| if (v - (v / 10.0).round() * 10.0).abs() < 0.6 { (v / 10.0).round() * 10.0 } else { v };
+    let (x0, z0) = (on_grid(b.center().x - 10.0 * (nx - 1) as f32), on_grid(b.center().z - 10.0 * (nz - 1) as f32));
     for i in 0..nx {
         for k in 0..nz {
-            let pos = Vec3::new(b.min.x + 10.0 + 20.0 * i as f32, b.max.y, b.min.z + 10.0 + 20.0 * k as f32);
+            let pos = Vec3::new(x0 + 20.0 * i as f32, b.max.y, z0 + 20.0 * k as f32);
             if !bare || walls_round_stud(g, pos) {
                 g.conns.push(Conn { kind: ConnKind::AntiStud, pos, axis: Vec3::Y, lo: 0.0, hi: 0.0 });
             }
         }
     }
 }
+
+/// A tube may end this much above the bottom of the part and still stand on the stud's brick.
+const TUBE_SHORT: f32 = 4.5;
 
 /// A groove round a tile's bottom edge takes this much off its width, both sides together.
 const GROOVE: f32 = 2.5;
@@ -2126,7 +2139,7 @@ pub fn stacked(conns: &[Conn], s: &Conn, from: f32, d: Vec3) -> f32 {
 
 /// The way into hole `h` of part `i` and how deep it is, when it has only one: towards the end that a
 /// wall of the part closes (in the library's parts within 3 LDU of the hole's end, or not for 4).
-fn way_in(lib: &mut Library, i: &Instance, h: &Conn) -> Option<(Vec3, f32)> {
+pub fn way_in(lib: &mut Library, i: &Instance, h: &Conn) -> Option<(Vec3, f32)> {
     let back = i.m.inverse();
     let own = Conn { pos: back.transform_point3(h.pos), axis: back.transform_vector3(h.axis).normalize_or_zero(), ..*h };
     closed_end(&lib.part(&i.name), &own).map(|(into, deep)| (i.m.transform_vector3(into).normalize_or_zero(), deep))
@@ -2169,18 +2182,29 @@ pub fn closed_end(g: &PartGeom, h: &Conn) -> Option<(Vec3, f32)> {
 /// its collar, and neither pin nor axle through a hole's closed end; where the parts show no such
 /// stop `insertion_slide` says. `None` when it only goes in the other way round.
 /// A screw goes in up to its head, or to what it holds already: for that `moving` and `staying` are all
-/// connections of what moves (as it is held) and of what doesn't.
+/// connections of what moves (as it is held) and of what doesn't. A clip or a hand holds a bar over its
+/// whole width, as far as the bar is long enough.
 pub fn put_on(lib: &mut Library, (i, a, moving): (&Instance, &Conn, &[Conn]), (on, b, staying): (&Instance, &Conn, &[Conn]), over: bool) -> Option<Mat4> {
     let want = if (a.axis.dot(b.axis) >= 0.0) != over { b.axis } else { -b.axis };
     let turn = Mat4::from_quat(Quat::from_rotation_arc(a.axis.normalize(), want.normalize()));
     let t = Mat4::from_translation(b.pos) * turn * Mat4::from_translation(-a.pos);
     let (i, a) = (&Instance { m: t * i.m, ..i.clone() }, &Conn { pos: b.pos, axis: want, ..*a });
-    let as_is = Some(Mat4::from_translation(insertion_slide(&world_conns(lib, i), a, b)) * t);
+    let slide = insertion_slide(&world_conns(lib, i), a, b);
+    let as_is = Some(Mat4::from_translation(slide) * t);
     let shaft_moves = a.kind.male();
     let (mine, other) = (whole(&deep_conns(lib, i), a), whole(&deep_conns(lib, on), b));
     let (s, h, shafted, holed) = if shaft_moves { (mine, other, i, on) } else { (other, mine, on, i) };
     let pin = s.kind == ConnKind::Pin;
     let screw = s.kind == ConnKind::Bar && lib.part(&shafted.name).screw();
+    if s.kind == ConnKind::Bar && !screw {
+        let side = if shaft_moves { 1.0 } else { -1.0 };
+        let by = slide.dot(s.axis) * side;
+        let ((s0, s1), (h0, h1)) = (s.span_along(s.axis), h.span_along(s.axis));
+        // How far each end of the bar is out over the hole's.
+        let (lo, hi) = (h0 - s0 - by, s1 + by - h1);
+        let (short, long) = if s1 - s0 < h1 - h0 { (lo.max(0.0), hi.max(0.0)) } else { ((-hi).max(0.0), (-lo).max(0.0)) };
+        return Some(Mat4::from_translation(slide + s.axis * (short - long) * side) * t);
+    }
     if !pin && !screw && s.kind != ConnKind::Axle {
         return as_is;
     }
@@ -2276,6 +2300,8 @@ pub struct Overlaps {
     pub links: HashMap<(usize, usize), Vec<f32>>,
     /// Pairs that only glue holds together (`glue::pairs`).
     pub glued: Vec<(usize, usize)>,
+    /// Doors in their frames: a point of the hinge and its axis.
+    pub hinged: HashMap<(usize, usize), (Vec3, Vec3)>,
 }
 
 /// How much one connection holds, on the scale of Studio's clutch-power test:
@@ -2339,6 +2365,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     // Joints (hinges, minifig arms, ball joints...) often sit at half units (12.5, 9.5), where two
     // copies of one spot can round different ways: they meet by distance instead of by cell.
     let mut joint_pairs: std::collections::HashSet<(usize, usize)> = Default::default();
+    let mut hinged: HashMap<(usize, usize), (Vec3, Vec3)> = HashMap::new();
     let (joints, points): (Vec<(usize, Conn)>, Vec<(usize, Conn)>) = points.into_iter().partition(|c| matches!(c.1.kind, ConnKind::Joint(..)));
     for a in 0..joints.len() {
         for b in a + 1..joints.len() {
@@ -2348,6 +2375,9 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
                 let pair = (pa.min(pb), pa.max(pb));
                 pinned.insert(pair);
                 joint_pairs.insert(pair);
+                if matches!(ca.kind, ConnKind::Joint(6, 96 | 97)) {
+                    hinged.entry(pair).or_insert((ca.pos, ca.axis));
+                }
                 links.entry(pair).or_default().push(clutch_weight(&ca, &cb));
             }
         }
@@ -2506,7 +2536,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     let glued = crate::glue::pairs(inst);
     glued.iter().for_each(|&(a, b)| join(&mut parent, a, b));
     let roots = (0..n).map(|i| find(&mut parent, i)).collect();
-    (roots, Overlaps { pinned, nested, links, glued })
+    (roots, Overlaps { pinned, nested, links, glued, hinged })
 }
 
 /// A part's body box in the world, kept as turned (centre, half sizes, three unit axes).
@@ -2730,6 +2760,25 @@ pub fn compare_verdicts(lib: &mut Library, inst: &[Instance]) -> Vec<Verdict> {
     out
 }
 
+fn overlap(lib: &mut Library, a: &Instance, b: &Instance) -> Warning {
+    Warning { kind: "Collision", text: format!("{} and {} overlap", lib.description(&a.name), lib.description(&b.name)), lines: vec![a.line, b.line] }
+}
+
+/// Whether door `b` is turned into the edge of its frame `a` on the hinge that joins them (a point and its
+/// axis): they cut through each other as they are, but not at every turn.
+fn turned_into(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, (at, axis): (Vec3, Vec3)) -> bool {
+    let cross = |mb: &Mat4| {
+        let (x, y) = (ga.body().transformed(ma), gb.body().transformed(mb));
+        let (lo, hi) = (x.min.max(y.min), x.max.min(y.max));
+        lo.cmplt(hi).all() && bodies_cross(ga, ma, gb, mb, lo, hi)
+    };
+    let turned = |eighths: i32| {
+        let turn = Quat::from_axis_angle(axis.normalize(), eighths as f32 * std::f32::consts::FRAC_PI_4);
+        Mat4::from_translation(at) * Mat4::from_quat(turn) * Mat4::from_translation(-at) * *mb
+    };
+    cross(mb) && (1..8).any(|k| !cross(&turned(k)))
+}
+
 /// Connectivity, collision and missing-part warnings for the given instances.
 pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
     // Flexible parts (cables, hoses, bands) bend round and into other parts on purpose and
@@ -2778,7 +2827,14 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                 break;
             }
             let (a, b) = (p.min(q), p.max(q));
-            if inst[a].line == inst[b].line && inst[a].m == inst[b].m || overlaps.pinned.contains(&(a, b)) {
+            if inst[a].line == inst[b].line && inst[a].m == inst[b].m {
+                continue;
+            }
+            if overlaps.pinned.contains(&(a, b)) {
+                let turned = overlaps.hinged.get(&(a, b)).filter(|_| inst[a].line != inst[b].line && !geoms[a].no_collision && !geoms[b].no_collision);
+                if turned.is_some_and(|hinge| turned_into(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, *hinge)) {
+                    w.push(overlap(lib, &inst[a], &inst[b]));
+                }
                 continue;
             }
             if male(a) && unknown(b) || male(b) && unknown(a) || geoms[a].no_collision || geoms[b].no_collision {
@@ -2828,11 +2884,7 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                 pa.iter().any(|x| pb.iter().any(|y| x.overlaps(y))) || !linked && !(gear(a) && gear(b)) && surfaces_cross(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, x.min.max(y.min), x.max.min(y.max))
             };
             if ov.x > 0.0 && ov.y > 0.0 && ov.z > 0.0 && inst[a].line != inst[b].line && !nests && Obb::new(&geoms[a], &inst[a].m, tol).overlaps(&Obb::new(&geoms[b], &inst[b].m, tol)) && walls_meet() {
-                w.push(Warning {
-                    kind: "Collision",
-                    text: format!("{} and {} overlap", lib.description(&inst[a].name), lib.description(&inst[b].name)),
-                    lines: vec![inst[a].line, inst[b].line],
-                });
+                w.push(overlap(lib, &inst[a], &inst[b]));
             }
         }
     }
@@ -3058,6 +3110,57 @@ mod extras_tests {
             let m = Mat4::from_translation(Vec3::new(0.0, -24.0, z)) * Mat4::from_rotation_y(turn);
             let i: Vec<Instance> = [("stepped.dat", Mat4::IDENTITY), ("brick.dat", m)].iter().enumerate().map(|(k, (n, m))| Instance { line: k, step: 0, m: *m, color: 0, name: n.to_string(), glow: None, glue: None }).collect();
             assert_eq!(analyse(&mut lib, &i).iter().any(|w| w.kind == "Collision"), crash, "at {z}, turned {turn}");
+        }
+    }
+
+    /// Hair takes the head's stud where its tube ends, under the crown, not down at the tips of the hair. A
+    /// small round foot takes one at its bottom, where its tube ends too.
+    #[test]
+    fn hair_takes_the_stud_where_its_tube_ends() {
+        use crate::shapes::tests::{block, part};
+        let tube = |y: f32| format!("1 16 0 {y} 0 1 0 0 0 -1 0 0 0 1 stud4.dat\n");
+        let hair = block([-14.0, -9.0, -14.0], [14.0, -6.0, 14.0]) + &block([-7.0, -6.0, 8.0], [7.0, 17.0, 12.0]);
+        for (name, body, at) in [("Hair test", hair + &tube(-4.0), 0.0), ("Foot test", block([-8.0, 0.0, -8.0], [8.0, 8.0, 8.0]) + &tube(4.0), 8.0)] {
+            let g = part(name, &body, &["stud4"]);
+            let anti: Vec<Vec3> = g.conns.iter().filter(|c| c.kind == ConnKind::AntiStud).map(|c| c.pos).collect();
+            assert!(matches!(anti[..], [p] if p.distance(Vec3::Y * at) < 0.01), "{name}: {anti:?}");
+        }
+    }
+
+    /// A door that is turned on its hinge into the frame's edge is an overlap, though the two are joined. One
+    /// that is shut or opens to the side where there is room isn't. Other parts on a hinge sink into each other
+    /// when they are as they should be: a shoulder at any turn, a leg when it stands, a visor when it is shut.
+    #[test]
+    fn a_door_turned_through_its_frame_collides() {
+        use crate::shapes::tests::block;
+        let mut lib = Library::new(None);
+        let joint = |sub: i16| {
+            let mut b = [6i16, sub].map(i16::to_le_bytes).concat();
+            for v in [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0f32] {
+                b.extend(v.to_le_bytes());
+            }
+            b
+        };
+        // The hinge stands at the origin, the edge that stops the door in front of it, over and under it.
+        let edge = |y: f32| block([-8.0, y, -15.0], [72.0, y + 8.0, -3.5]);
+        let frame = [edge(-4.0), edge(136.0), block([-8.0, -4.0, -15.0], [-4.0, 144.0, 5.0]), block([68.0, -4.0, -15.0], [72.0, 144.0, 5.0])].concat();
+        for (name, body, sub) in [
+            ("frame", frame, 97),
+            ("door", block([-3.0, 0.0, -3.0], [66.0, 140.0, 3.0]), 96),
+            ("torso", block([-20.0, -20.0, -20.0], [20.0, 20.0, 20.0]), 11),
+            ("arm", block([-9.0, -9.0, -9.0], [60.0, 9.0, 9.0]), 10),
+            ("hips", block([35.0, -12.0, -14.0], [52.0, 5.0, -1.0]), 7),
+            ("leg", block([-9.0, -4.0, -9.0], [60.0, 28.0, 9.0]), 6),
+        ] {
+            lib.put_virtual(&format!("{name}.dat"), format!("0 {name}\n{body}").into_bytes());
+            lib.put_virtual(&format!("connectivity/{name}.conn"), joint(sub));
+        }
+        for (on, part, open, crash) in [("frame", "door", 0.0f32, false), ("frame", "door", -80.0, false), ("frame", "door", 30.0, true), ("frame", "door", 80.0, true), ("torso", "arm", 0.0, false), ("torso", "arm", 70.0, false), ("hips", "leg", 0.0, false), ("hips", "leg", 90.0, false)] {
+            let of = |line: usize, name: &str, m: Mat4| Instance { line, step: 0, m, color: 0, name: format!("{name}.dat"), glow: None, glue: None };
+            let two = [of(1, on, Mat4::IDENTITY), of(2, part, Mat4::from_rotation_y(open.to_radians()))];
+            let w = analyse(&mut lib, &two);
+            assert_eq!(w.iter().any(|w| w.kind == "Collision"), crash, "{part} at {open}: {w:?}");
+            assert!(w.iter().all(|w| w.kind == "Collision"), "{part} at {open}: {w:?}");
         }
     }
 

@@ -2636,15 +2636,19 @@ pub fn bodies_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3
     // Tight fits (a post in a hollow stud, a motor in a frame) lie on each other elsewhere.
     let in_planes = |p: Vec3| (0..3).all(|k| aside[k] == 0.0 || low[k] < ASIDE && (p[k] - a.min[k]).abs() < 0.5 || high[k] < ASIDE && (p[k] - a.max[k]).abs() < 0.5);
     let border = |p: Vec3, b: &Aabb| (0..3).filter(|k| (p[*k] - b.min[*k]).abs().min((p[*k] - b.max[*k]).abs()) < 0.5).count() >= 2;
-    let sides = |g: &PartGeom, m: &Mat4, b: &Aabb| -> Vec<[Vec3; 3]> {
+    // Each with its box, and only where the two parts' boxes meet: nothing is pierced anywhere else.
+    type Side = ([Vec3; 3], Vec3, Vec3);
+    let (from, to) = (a.min.max(b.min) - 1.0, a.max.min(b.max) + 1.0);
+    let sides = |g: &PartGeom, m: &Mat4, b: &Aabb| -> Vec<Side> {
         let on_side = |t: &[Vec3; 3]| (0..3).any(|k| [b.min[k], b.max[k]].iter().any(|s| t.iter().all(|p| (p[k] - s).abs() < 0.1)));
-        g.tris.iter().map(|(t, _)| t.map(|p| m.transform_point3(p))).filter(on_side).collect()
+        let boxed = |t: [Vec3; 3]| (t, t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+        g.tris.iter().map(|(t, _)| t.map(|p| m.transform_point3(p))).filter(on_side).map(boxed).filter(|t| t.1.cmple(to).all() && t.2.cmpge(from).all()).collect()
     };
     let (ta, tb) = (sides(ga, &Mat4::IDENTITY, &a), sides(gb, &back, &b));
-    let through = |edges: &[[Vec3; 3]], faces: &[[Vec3; 3]], by: Vec3| {
-        edges.iter().any(|e| {
-            let e = e.map(|p| p + by);
-            faces.iter().any(|t| pierced(&e, t, OWN_DEPTH).is_some_and(|x| in_planes(x) && border(x, &a) && border(x, &b)))
+    let through = |edges: &[Side], faces: &[Side], by: Vec3| {
+        edges.iter().any(|(e, e0, e1)| {
+            let (e, e0, e1) = (e.map(|p| p + by), *e0 + by - 0.01, *e1 + by + 0.01);
+            faces.iter().any(|(t, t0, t1)| e0.cmple(*t1).all() && t0.cmple(e1).all() && pierced(&e, t, OWN_DEPTH).is_some_and(|x| in_planes(x) && border(x, &a) && border(x, &b)))
         })
     };
     through(&tb, &ta, aside) || through(&ta, &tb, -aside)

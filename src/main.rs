@@ -2646,15 +2646,16 @@ impl crate::editor::Editor {
 
     /// Whether `pieces`, placed by `m`, run into a shown part other than the lines being moved.
     fn bumps(&mut self, pieces: &[Instance], m: Mat4, all: &[Instance], moving: &[usize]) -> bool {
-        let mut near: Vec<Instance> = pieces.iter().map(|p| Instance { line: usize::MAX, m: m * p.m, ..p.clone() }).collect();
-        let boxes: Vec<Aabb> = near.iter().map(|i| self.lib.part(&i.name).body().transformed(&i.m)).collect();
+        let own: Vec<Instance> = pieces.iter().map(|p| Instance { line: usize::MAX, m: m * p.m, ..p.clone() }).collect();
+        let mut near: Vec<Instance> = Vec::new();
+        let boxes: Vec<Aabb> = own.iter().map(|i| self.lib.part(&i.name).body().transformed(&i.m)).collect();
         for i in all {
             let b = self.lib.part(&i.name).body().transformed(&i.m);
             if !moving.contains(&i.line) && self.visible(i) && boxes.iter().any(|a| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all()) {
                 near.push(i.clone());
             }
         }
-        ldraw::analyse(&mut self.lib, &near).iter().any(|w| w.kind == "Collision" && w.lines.contains(&usize::MAX))
+        ldraw::runs_into(&mut self.lib, &own, &near)
     }
 
     /// What snaps when the parts in `lines` are dragged by `line`, placed in that one's frame: the part

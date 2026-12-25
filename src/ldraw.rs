@@ -2683,7 +2683,11 @@ fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec
             })
             .collect()
     };
-    let (ta, tb) = (near(ga, ma), near(gb, mb));
+    let (ta, mut tb) = (near(ga, ma), near(gb, mb));
+    // From left to right, so that each of the one's triangles meets only those of the other beside it.
+    tb.sort_by(|p, q| p.1.x.total_cmp(&q.1.x));
+    let widest = tb.iter().map(|t| t.2.x - t.1.x).fold(0.0, f32::max);
+    let beside = |a: &([Vec3; 3], Vec3, Vec3)| &tb[tb.partition_point(|b| b.1.x < a.1.x - widest)..tb.partition_point(|b| b.1.x <= a.2.x)];
     // Beside its own sides a part may be this far in the other: a brick that ends at a step in the part
     // below only touches it, although the step's edge comes up through the brick's rim.
     const BESIDE: f32 = 1.5;
@@ -2712,7 +2716,7 @@ fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec
                 by.length() < 1e-3 || faces.iter().any(|f| passes(&e.map(|p| p + by), &f.0, of).is_some())
             })
     };
-    ta.iter().any(|a| tb.iter().any(|b| through(a, b, &sa, &tb, &sb) || through(b, a, &sb, &ta, &sa)))
+    ta.iter().any(|a| beside(a).iter().any(|b| through(a, b, &sa, &tb, &sb) || through(b, a, &sb, &ta, &sa)))
 }
 
 /// One judged placement for `--compare-collisions`: the two parts, Studio's collider boxes'
@@ -2822,8 +2826,28 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
             }
         }
     }
-    // Collisions: shrunken body boxes that still overlap. Sweep along X so only boxes whose
-    // X ranges meet are compared.
+    w.extend(collisions(lib, inst, &overlaps, None));
+    w.extend(gear_gaps(lib, inst));
+    w.extend(stud_pokes(lib, inst, &overlaps.pinned, None));
+    w
+}
+
+/// Whether `moving` run into any of `others` where they are now: `analyse`'s verdict on those pairs alone,
+/// quick enough to ask at every move of the mouse.
+pub fn runs_into(lib: &mut Library, moving: &[Instance], others: &[Instance]) -> bool {
+    let kept = |v: &[Instance]| v.iter().filter(|i| !crate::flex::is_flex(&i.name)).cloned().collect::<Vec<_>>();
+    let moving = kept(moving);
+    let inst = [&moving[..], &kept(others)[..]].concat();
+    let overlaps = connectivity(lib, &inst).1;
+    let moved = Some(moving.len());
+    !collisions(lib, &inst, &overlaps, moved).is_empty() || !stud_pokes(lib, &inst, &overlaps.pinned, moved).is_empty()
+}
+
+/// The parts that overlap; with `moved` only until one of the first so many overlaps one of the rest.
+fn collisions(lib: &mut Library, inst: &[Instance], overlaps: &Overlaps, moved: Option<usize>) -> Vec<Warning> {
+    let mut w = Vec::new();
+    let n = inst.len();
+    // Shrunken body boxes that still overlap. Sweep along X so only boxes whose X ranges meet are compared.
     let boxes: Vec<Aabb> = inst.iter().map(|i| lib.part(&i.name).body().transformed(&i.m)).collect();
     // A part that states no connections at all (a custom part: its holes are unknown) is not
     // reported against a pin or axle, which may well be threaded through it. Nor is a tyre.
@@ -2839,6 +2863,12 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                 break;
             }
             let (a, b) = (p.min(q), p.max(q));
+            if moved.is_some_and(|k| a >= k || b < k) {
+                continue;
+            }
+            if moved.is_some() && !w.is_empty() {
+                return w;
+            }
             if inst[a].line == inst[b].line && inst[a].m == inst[b].m {
                 continue;
             }
@@ -2901,16 +2931,14 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
             }
         }
     }
-    w.extend(gear_gaps(lib, inst));
-    w.extend(stud_pokes(lib, inst, &overlaps.pinned));
     w
 }
 
 /// Studs standing out sideways (from a SNOT brick or a Brick Creator side face) whose middle is
 /// inside another part's body with nothing there to take them (no anti-stud or hole at the
 /// stud): they would push into that part. Upright studs are left to the shape test. So are parts on one
-/// hinge (`pinned`): a door's handle, drawn as a stud, stands in the frame's opening.
-fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::HashSet<(usize, usize)>) -> Vec<Warning> {
+/// hinge (`pinned`): a door's handle, drawn as a stud, stands in the frame's opening. `moved` as in `collisions`.
+fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::HashSet<(usize, usize)>, moved: Option<usize>) -> Vec<Warning> {
     let conns: Vec<Vec<Conn>> = inst.iter().map(|i| world_conns(lib, i)).collect();
     let bodies: Vec<(Mat4, Aabb)> = inst.iter().map(|i| (i.m.inverse(), lib.part(&i.name).body())).collect();
     let mut w = Vec::new();
@@ -2919,7 +2947,7 @@ fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::H
         for s in ca.iter().filter(|c| c.kind == ConnKind::Stud && c.axis.y.abs() < 0.5) {
             let q = s.pos + s.axis * 2.0;
             for (b, (inv, body)) in bodies.iter().enumerate() {
-                if a == b || inst[a].line == inst[b].line || pinned.contains(&(a.min(b), a.max(b))) {
+                if a == b || moved.is_some_and(|k| (a < k) == (b < k)) || inst[a].line == inst[b].line || pinned.contains(&(a.min(b), a.max(b))) {
                     continue;
                 }
                 let lq = inv.transform_point3(q);

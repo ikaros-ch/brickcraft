@@ -8,9 +8,9 @@ use glam::{Quat, Vec2, Vec3};
 /// A part is looked at every so many units along its axis, and in so many directions round it.
 const STEP: f32 = 0.5;
 const ROUND: usize = 24;
-/// Seats fit when their edges are this much alike (6 %: a tyre is drawn a little tighter than its rim) and
+/// Seats fit when their edges are this much alike (7 %: a tyre is drawn a little tighter than its rim) and
 /// their widths this near: a tyre for a 14 mm wide rim doesn't go on one of 20 mm.
-const ALIKE: f32 = 0.06;
+const ALIKE: f32 = 0.07;
 const WIDTH: f32 = 6.0;
 /// What is narrower than this is an insert for a wheel.
 const NARROWEST: f32 = 7.9;
@@ -42,6 +42,15 @@ pub fn turn(x: &Conn, y: &Conn) -> Quat {
         None => false,
     };
     Quat::from_rotation_arc(a, if alike { b } else { -b })
+}
+
+/// Studio lists some tyres and their rims by an axis across the wheel's: those joints get the wheel's own.
+pub fn along(conns: &mut [Conn], seat: &Conn) {
+    for c in conns.iter_mut().filter(|c| matches!(c.kind, ConnKind::Joint(4, _)) && c.pos.distance(seat.pos) < 5.0) {
+        if c.axis.normalize().dot(seat.axis).abs() < 0.1 {
+            c.axis = seat.axis;
+        }
+    }
 }
 
 /// The seat of a tyre, or of a wheel without its tyre, by the part's name and shape.
@@ -78,6 +87,8 @@ fn known(name: &str) -> Option<Seat> {
     let (mid, width, edge) = match name {
         // A tyre stretched over a larger rim.
         "2346" => (4.5, 18.0, [21.9, 21.9]),
+        // Older libraries, Studio's too, draw this one wider than its rim.
+        "32076" => (0.0, 35.0, [74.0, 74.0]),
         // Its rim is wider at one end, without a groove between.
         "2696" => (0.0, 32.0, [38.0, 32.0]),
         // Rims with a wider lip in front of the edge, and one whose edge goes on up.
@@ -217,12 +228,13 @@ fn hollow(r: &[f32]) -> Option<(usize, usize)> {
 /// A rim's seat, by how far it reaches all round: from its first edge on one side to that on the other.
 fn outside(r: &[f32]) -> Option<Seat> {
     let most = r.iter().copied().fold(0.0, f32::max);
-    // From the end inward to where it falls off again (a larger edge may come behind the groove there).
+    // From the end inward to where it falls off again (a larger edge may come behind the groove there; a
+    // hub's lip falls off less before the rim comes).
     let side = |v: Vec<f32>| {
         let from = v.iter().position(|x| *x >= 0.55 * most)?;
         let mut edge = v[from];
         for x in &v[from..] {
-            if *x < 0.98 * edge {
+            if *x < 0.95 * edge {
                 break;
             }
             edge = edge.max(*x);
@@ -267,11 +279,13 @@ mod tests {
         let offset = [(-22.5, 40.0), (-22.5, 27.0), (-11.5, 21.0), (2.0, 21.0), (2.0, 19.0), (9.0, 19.0), (9.0, 21.0), (22.5, 21.0), (22.5, 40.0), (-22.5, 40.0)];
         let stepped = [(-29.0, 0.0), (-29.0, 27.0), (-25.0, 27.0), (-25.0, 23.0), (-21.0, 23.0), (-21.0, 38.0), (-19.0, 38.0), (-19.0, 23.0), (17.0, 23.0), (19.0, 38.0), (21.0, 38.0), (21.0, 32.0), (25.0, 32.0), (25.0, 36.0), (29.0, 36.0), (29.0, 0.0)];
         let one_way = [(-33.0, 50.0), (-33.0, 31.0), (-29.0, 27.0), (-25.0, 27.0), (-25.0, 23.0), (-23.0, 23.0), (-23.0, 45.0), (23.0, 45.0), (23.0, 32.0), (25.0, 32.0), (25.0, 36.0), (29.0, 36.0), (33.0, 38.0), (33.0, 50.0), (-33.0, 50.0)];
+        let hubbed = [(-17.0, 0.0), (-17.0, 21.0), (-5.0, 21.0), (-5.0, 12.0), (5.0, 12.0), (5.0, 21.0), (17.0, 21.0), (17.0, 14.2), (17.7, 14.2), (17.7, 14.7), (18.2, 14.7), (18.2, 14.0), (20.0, 10.0), (20.0, 0.0)];
         let narrow = [(-3.0, 0.0), (-3.0, 21.0), (3.0, 21.0), (3.0, 0.0)];
         for (n, d, o) in [
             ("rim", "Wheel Rim 20 x 30", &rim[..]),
             ("tyre", "Tyre 22/ 30 x 30", &tyre),
             ("small", "Wheel Rim 14 x 18 with Axlehole", &small),
+            ("hubbed", "Wheel Rim 14 x 18 with Holes on Both Sides", &hubbed),
             ("solid", "Wheel 14 x 21 Solid Rubber with Axlehole", &small),
             ("offset", "Tyre 18/ 56 x 17 Off-Road with Offset Centre", &offset),
             ("stepped", "Wheel Rim 23 x 22 Offroad", &stepped),
@@ -311,6 +325,34 @@ mod tests {
         for n in ["ready", "cover", "insert", "solid"] {
             assert!(seat_of(&mut l, n).is_none(), "{n}");
         }
+    }
+
+    /// A hub that stands out beside the rim, with a lip of its own, isn't the rim's edge.
+    #[test]
+    fn a_hub_is_no_edge() {
+        let mut l = library();
+        let mut at = |n: &str| seat_of(&mut l, n).unwrap_or_else(|| panic!("{n} has no seat"));
+        let (small, hubbed, offset) = (at("small"), at("hubbed"), at("offset"));
+        assert_eq!(hubbed.kind, small.kind);
+        assert!(hubbed.pos.length() < 0.8 && hubbed.kind.mates(offset.kind), "{hubbed:?}");
+    }
+
+    /// The tyres for 18 mm wheels are drawn 6.5 % tighter than some of their rims; the next size is 9 % off.
+    #[test]
+    fn a_tyre_is_drawn_tighter_than_its_rim() {
+        assert_eq!(ways(([206, 206], 190), ([220, 220], 200)), Some([true, true]));
+        assert_eq!(ways(([200, 200], 190), ([220, 220], 200)), None);
+    }
+
+    /// Studio lists some tyres and rims by an axis across the wheel's own. By that they would go together
+    /// askew.
+    #[test]
+    fn studios_own_joint_lies_along_the_axle() {
+        let at = |kind, pos, axis| Conn { kind, pos, axis, lo: 0.0, hi: 0.0 };
+        let rim = at(ConnKind::Rim([780, 780], 1040), Vec3::ZERO, Vec3::Z);
+        let mut c = [at(ConnKind::Joint(4, 222), Vec3::ZERO, -Vec3::Y), at(ConnKind::Joint(4, 9), Vec3::X * 40.0, Vec3::Y), at(ConnKind::Joint(4, 100), Vec3::ZERO, -Vec3::Z), at(ConnKind::Stud, Vec3::ZERO, -Vec3::Y)];
+        along(&mut c, &rim);
+        assert_eq!(c.map(|c| c.axis), [Vec3::Z, Vec3::Y, -Vec3::Z, -Vec3::Y]);
     }
 
     /// Dragged near its rim or joined with Connect a tyre goes on however it is held, by the smaller turn;

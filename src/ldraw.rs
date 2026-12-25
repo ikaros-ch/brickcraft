@@ -1584,8 +1584,10 @@ impl Library {
             }
         }
         if !g.missing {
-            let seat = crate::tyres::seat(n.trim_end_matches(".dat"), &g);
-            g.conns.extend(seat);
+            if let Some(seat) = crate::tyres::seat(n.trim_end_matches(".dat"), &g) {
+                crate::tyres::along(&mut g.conns, &seat);
+                g.conns.push(seat);
+            }
         }
         g.desc = shown_name(&n, &g.desc);
         for p in &pictures {

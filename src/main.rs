@@ -2706,9 +2706,11 @@ impl crate::editor::Editor {
         let hangs = |k: usize| own.iter().any(|(c, j)| *j == k && c.kind == ConnKind::Clip && own.iter().any(|(b, s)| screws[*s] && b.joins_axially(c)));
         let loose = screw || ring || exclude.len() <= pieces.len() && (pieces.len() == 1 || (0..pieces.len()).all(|k| screws[k] || hangs(k)));
         let holed = loose && (ring || own.iter().any(|w| matches!(w.0.kind, ConnKind::Clip | ConnKind::PinHole)));
-        let turns = |(o, k): &(Conn, usize), t: &Conn, on_screw: bool| {
+        // So does a tool that goes into a figure's hand, which is tilted as its arm is.
+        let tool = pieces.len() == 1 && !screws[0] && own.iter().any(|w| w.0.kind == ConnKind::Bar);
+        let turns = |(o, k): &(Conn, usize), t: &Conn, on_screw: bool, hand: bool| {
             let by_screw = screws[*k] && o.kind == ConnKind::Bar || on_screw && t.kind == ConnKind::Bar && (ring || matches!(o.kind, ConnKind::Clip | ConnKind::PinHole));
-            loose && by_screw && o.kind.mates(t.kind)
+            (loose && by_screw || hand && t.kind == ConnKind::Clip) && o.kind.mates(t.kind)
         };
         // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.
         let tips: Vec<bool> = own.iter().map(|(o, k)| own.iter().any(|(p, j)| j == k && p.kind == ConnKind::Pin && p.holds(o))).collect();
@@ -2718,7 +2720,7 @@ impl crate::editor::Editor {
             }
             let conns = spots::with_mouths(&mut self.lib, i);
             let g = self.lib.part(&i.name);
-            let (listed, on_screw) = (g.conns.len(), holed && g.screw());
+            let (listed, on_screw, hand) = (g.conns.len(), holed && g.screw(), tool && figures::is_one(&g.desc));
             // Pins and pin holes this part can go on or in: not on the studs that stand for them.
             // Worked out for the first point near the mouse, as a submodel has many to try.
             let mut pins: Option<Vec<Conn>> = None;
@@ -2749,7 +2751,7 @@ impl crate::editor::Editor {
                 }
                 let mut nearest = |goes: &dyn Fn(&(Conn, usize)) -> bool| own.iter().enumerate().find(|(n, w)| goes(w) && !(hidden && tips[*n]) && free(*n)).map(|w| *w.1);
                 let as_held = nearest(&|w| fits(&w.0, &t));
-                let Some((o, k)) = as_held.or_else(|| nearest(&|w| turns(w, &t, on_screw))) else { continue };
+                let Some((o, k)) = as_held.or_else(|| nearest(&|w| turns(w, &t, on_screw, hand))) else { continue };
                 let pins = pins.get_or_insert_with(|| {
                     let takes = |k: &&Conn| own.iter().any(|(o, _)| matches!((o.kind, k.kind), (ConnKind::Pin, ConnKind::PinHole) | (ConnKind::PinHole, ConnKind::Pin)) && fits(o, k));
                     conns.iter().filter(|k| matches!(k.kind, ConnKind::Pin | ConnKind::PinHole)).filter(takes).copied().collect()
@@ -2796,16 +2798,17 @@ impl crate::editor::Editor {
                 // the hole that you see.
                 let toward = |o: &Conn| o.kind == ConnKind::Pin && o.axis.dot(t.axis) * t.axis.dot(rd) < 0.0;
                 let on_screw = self.lib.part(&on.name).screw();
-                let mut ways: Vec<&(Conn, usize)> = own.iter().enumerate().filter(|(n, w)| w.0.kind == o.kind && (fits(&w.0, &t) || turns(w, &t, on_screw)) && free(*n)).map(|w| w.1).collect();
+                let hand = tool && figures::is_one(&self.lib.part(&on.name).desc);
+                let mut ways: Vec<&(Conn, usize)> = own.iter().enumerate().filter(|(n, w)| w.0.kind == o.kind && (fits(&w.0, &t) || turns(w, &t, on_screw, hand)) && free(*n)).map(|w| w.1).collect();
                 // Already nearest first.
                 ways.sort_by_key(|w| (toward(&w.0), !fits(&w.0, &t)));
                 let (moving, staying): (Vec<Conn>, Vec<Conn>) = if on_screw || screws.contains(&true) { (own.iter().map(|w| w.0).collect(), self.on_line(&t, &candidates, exclude)) } else { Default::default() };
                 // Turned onto the other's axis by the smaller turn (either end first), or right over
                 // when that is the only way in. A screw goes in from the side you see. Of a board that turns to
                 // fit you go on seeing the same side, unless there is only room for it the other way round or
-                // after a quarter turn.
+                // after a quarter turn. A tool turns the smaller way, if there is room.
                 let away = |c: &Conn| c.axis.dot(rd) >= 0.0;
-                let first = (screw || !fits(&o, &t)) && (o.axis.dot(t.axis) >= 0.0) != ((screw || away(&o)) == away(&t));
+                let first = (screw || !fits(&o, &t) && !hand) && (o.axis.dot(t.axis) >= 0.0) != ((screw || away(&o)) == away(&t));
                 // A hand or a clip holds a stick where you hold it, in half-stud steps from its end.
                 let open = t.kind == ConnKind::Clip && !on_screw && !screws.contains(&true) && ldraw::way_in(&mut self.lib, &on, &t).is_none();
                 let gripped = |o: &Conn| {
@@ -2817,7 +2820,7 @@ impl crate::editor::Editor {
                 };
                 let way = |lib: &mut Library, over: bool| ways.iter().find_map(|(o, k)| put_on(lib, (&held(*k), &gripped(o), &moving), (&on, &t, &staying), over)).map(|m| m * rot);
                 let m = way(&mut self.lib, first);
-                let turned = !screw && !ring && !fits(&o, &t);
+                let turned = !screw && (!ring || hand) && !fits(&o, &t);
                 let other = if turned || m.is_none() { way(&mut self.lib, !first) } else { None };
                 if turned {
                     let round = |m: Option<Mat4>, side: f32| m.map(|m| Mat4::from_translation(t.pos) * Mat4::from_quat(glam::Quat::from_axis_angle(t.axis, side * std::f32::consts::FRAC_PI_2)) * Mat4::from_translation(-t.pos) * m);

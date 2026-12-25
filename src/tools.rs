@@ -3044,6 +3044,27 @@ mod tests {
                 }
             }
         }
+        // A figure's hand is tilted as its arm is. A stick turns to go into it however it is held, by the smaller
+        // turn; into another clip only when it is held about that way.
+        ed.lib.put_virtual("fig.dat", b"0 Minifig Hand\n4 16 -6 -5 6 6 -5 6 6 5 6 -6 5 6\n0 !BC_CONN Clip 0 0 0 0 1 0 -5.5 5.5\n".to_vec());
+        for (onto, tilt, goes) in [("hand.dat", 30.0f32, true), ("hand.dat", 59.0, false), ("fig.dat", 30.0, true), ("fig.dat", 59.0, true), ("fig.dat", -59.0, true), ("fig.dat", 90.0, true)] {
+            for wall in [false, true] {
+                ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+                let m = hand * Mat4::from_rotation_x(tilt.to_radians());
+                ed.add_part(onto, m, 14);
+                if wall && onto == "fig.dat" && tilt.abs() == 59.0 {
+                    ed.add_part("wall.dat", Mat4::from_translation(Vec3::Y * -16.0), 15);
+                }
+                (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::Y * -300.0, 0.4, 0.3);
+                let mouse = ed.to_screen(Vec3::Y * -300.0).unwrap().0;
+                let got = ed.snap("broom.dat", Mat4::IDENTITY, mouse, Some(Vec3::Y * 20.0), &[]).unwrap();
+                let (along, way) = (m.y_axis.truncate(), got.y_axis.truncate());
+                let held = (got.transform_point3(Vec3::Y * 20.0) - m.w_axis.truncate()).length() < 0.01 && way.dot(along).abs() > 0.999;
+                assert_eq!(held, goes, "{onto} tilted {tilt}: {got}");
+                // Down, but for a wall under it.
+                assert!(!held || tilt == 90.0 || (way.y > 0.0) != (wall && tilt.abs() == 59.0 && onto == "fig.dat"), "{onto} tilted {tilt}, wall {wall}: {way}");
+            }
+        }
         // Something in the way below the hand: the stick points up, whichever way up it was.
         for turned in [Mat4::IDENTITY, Mat4::from_rotation_x(std::f32::consts::PI)] {
             ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());

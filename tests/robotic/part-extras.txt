@@ -150,6 +150,9 @@ color 哪吒扩展板V1 = 0  -36 -64.7 -72.2  35.9 -61.5 -22.8
 # The one Geekservo model stands for the servos and the DC motor alike.
 conn 单个舵机模型 = ServoWire 0 -56 11  0 -0.6 0.8
 conn 单个舵机模型 = MotorWire 0 -56 11  0 -0.6 0.8
+# The grey one counts its angles from 0 to 360; as the model is built it stands in the middle.
+turn 单个舵机模型 = servo -19.9 -29.85 0  0 0 1  0 360
+turn nezha-servo = servo -19.9 -29.85 0  0 0 1  0 360
 conn BME280 = Rj11 -67.2 -26.5 0  -1 0 0
 conn 电磁铁 = Rj11 61.1 -54 0  1 0 0
 conn MQ2 = Rj11 -67.2 -26.5 0  -1 0 0

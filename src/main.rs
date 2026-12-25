@@ -27,6 +27,7 @@ mod insextra;
 mod lxf;
 mod meshsimplify;
 mod motion;
+mod obstacles;
 mod mcp;
 mod measure;
 mod ownflex;
@@ -560,6 +561,7 @@ impl App {
             mcp_port_text: mcp_port.to_string(),
             mcp_tab: 0,
         };
+        app.ed.tools.stop_at_parts = load_settings().get("stop_at_parts").and_then(|v| v.as_bool()).unwrap_or(true);
         app.refresh_designer_entries();
         if allow_pc {
             app.ed.load_palette_lists();

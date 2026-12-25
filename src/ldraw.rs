@@ -1180,6 +1180,8 @@ pub struct PartGeom {
     pub mouths: std::sync::OnceLock<Vec<Conn>>,
     /// Points all over its faces, for the cables that go round it (worked out when first asked for).
     pub skin: std::sync::OnceLock<Vec<Vec3>>,
+    /// See `near`.
+    pub groups: std::sync::OnceLock<Vec<(Aabb, Vec<u32>)>>,
 }
 
 impl PartGeom {
@@ -1192,6 +1194,34 @@ impl PartGeom {
     /// Points all over its faces (`lay::skin`).
     pub fn skin(&self) -> &[Vec3] {
         self.skin.get_or_init(|| crate::lay::skin(&self.tris))
+    }
+
+    /// The faces that may reach into the box `lo..hi` (its own frame). They lie in small groups, each with its
+    /// box, so that a part of 80,000 faces isn't gone through for a corner of it.
+    fn near(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = &[Vec3; 3]> {
+        const TOGETHER: usize = 32;
+        let groups = self.groups.get_or_init(|| {
+            let b = self.bbox();
+            let size = (b.max - b.min).max(Vec3::splat(1e-3));
+            // Along a line that winds through the part, so that neighbours come together.
+            let mut order: Vec<(u32, u32)> = (0..self.tris.len() as u32)
+                .map(|k| {
+                    let t = &self.tris[k as usize].0;
+                    let c = (((t[0] + t[1] + t[2]) / 3.0 - b.min) / size * 1023.0).clamp(Vec3::ZERO, Vec3::splat(1023.0)).as_uvec3();
+                    ((0..10).map(|i| ((c.x >> i & 1) << (3 * i)) | ((c.y >> i & 1) << (3 * i + 1)) | ((c.z >> i & 1) << (3 * i + 2))).sum(), k)
+                })
+                .collect();
+            order.sort_unstable();
+            order
+                .chunks(TOGETHER)
+                .map(|c| {
+                    let mut b = Aabb::empty();
+                    c.iter().flat_map(|(_, k)| self.tris[*k as usize].0).for_each(|p| b.add(p));
+                    (b, c.iter().map(|x| x.1).collect())
+                })
+                .collect()
+        });
+        groups.iter().filter(move |(b, _)| b.min.cmple(hi).all() && b.max.cmpge(lo).all()).flat_map(|(_, g)| g.iter().map(|k| &self.tris[*k as usize].0))
     }
 
     /// Whether a ray meets any of its faces.
@@ -2590,13 +2620,13 @@ impl Obb {
     /// Separating-axis test: the boxes overlap when no face or edge direction separates them.
     fn overlaps(&self, o: &Obb) -> bool {
         let t = o.c - self.c;
-        let mut axes: Vec<Vec3> = self.a.iter().chain(o.a.iter()).copied().collect();
-        for p in self.a {
-            for q in o.a {
-                axes.push(p.cross(q));
-            }
+        // Too far apart to meet however they are turned: so are most of two parts' many boxes.
+        if t.length() > self.h.length() + o.h.length() {
+            return false;
         }
-        axes.into_iter().all(|d| {
+        // One after the other, as mostly one of the first already separates them.
+        let edges = self.a.into_iter().flat_map(|p| o.a.into_iter().map(move |q| p.cross(q)));
+        self.a.into_iter().chain(o.a).chain(edges).all(|d| {
             let l = d.length();
             l < 1e-4 || t.dot(d).abs() / l < (self.radius(d) + o.radius(d)) / l
         })
@@ -2612,9 +2642,27 @@ fn surfaces_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, 
 
 /// Whether two parts are pushed into each other by more than `OWN_DEPTH`, by their shapes alone.
 pub fn bodies_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, hi: Vec3) -> bool {
-    if surfaces_cross_by(ga, ma, gb, mb, lo, hi, OWN_DEPTH) {
-        return true;
+    surfaces_cross_by(ga, ma, gb, mb, lo, hi, OWN_DEPTH) || in_line_cross(ga, ma, gb, mb)
+}
+
+/// Whether two moving parts have gone more than `depth` into each other. By their shapes, as a box that stands for
+/// something round sticks out when it turns; Studio's boxes only add what shapes of tiny faces don't show.
+pub fn moved_into(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, depth: f32) -> bool {
+    let (x, y) = (ga.body().transformed(ma), gb.body().transformed(mb));
+    let (lo, hi) = (x.min.max(y.min), x.max.min(y.max));
+    if (hi - lo).min_element() <= depth || !Obb::new(ga, ma, depth / 2.0).overlaps(&Obb::new(gb, mb, depth / 2.0)) {
+        return false;
     }
+    let boxes = |g: &PartGeom, m: &Mat4| g.colliders.iter().map(|c| Obb::from_box(c, m, depth / 2.0)).collect::<Vec<_>>();
+    let boxes_meet = || {
+        let (pa, pb) = (boxes(ga, ma), boxes(gb, mb));
+        pa.iter().any(|x| pb.iter().any(|y| x.overlaps(y)))
+    };
+    surfaces_cross_by(ga, ma, gb, mb, lo, hi, depth) || in_line_cross(ga, ma, gb, mb) || surfaces_cross_by(ga, ma, gb, mb, lo, hi, 0.4) && boxes_meet()
+}
+
+/// `bodies_cross` for two parts that stand in line with each other.
+fn in_line_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4) -> bool {
     // Bricks in line with each other: the edges of one run along the borders of the other's faces and
     // pass through none. How deep they are in each other shows once one is moved a little sideways.
     let back = ma.inverse() * *mb;
@@ -2642,7 +2690,8 @@ pub fn bodies_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3
     let sides = |g: &PartGeom, m: &Mat4, b: &Aabb| -> Vec<Side> {
         let on_side = |t: &[Vec3; 3]| (0..3).any(|k| [b.min[k], b.max[k]].iter().any(|s| t.iter().all(|p| (p[k] - s).abs() < 0.1)));
         let boxed = |t: [Vec3; 3]| (t, t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
-        g.tris.iter().map(|(t, _)| t.map(|p| m.transform_point3(p))).filter(on_side).map(boxed).filter(|t| t.1.cmple(to).all() && t.2.cmpge(from).all()).collect()
+        let own = Aabb { min: from, max: to }.transformed(&m.inverse());
+        g.near(own.min - 0.1, own.max + 0.1).map(|t| t.map(|p| m.transform_point3(p))).filter(on_side).map(boxed).filter(|t| t.1.cmple(to).all() && t.2.cmpge(from).all()).collect()
     };
     let (ta, tb) = (sides(ga, &Mat4::IDENTITY, &a), sides(gb, &back, &b));
     let through = |edges: &[Side], faces: &[Side], by: Vec3| {
@@ -2678,9 +2727,9 @@ fn pierced(e: &[Vec3; 3], t: &[Vec3; 3], depth: f32) -> Option<Vec3> {
 fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, hi: Vec3, depth: f32) -> bool {
     // World triangles meeting the region, each with its box.
     let near = |g: &PartGeom, m: &Mat4| -> Vec<([Vec3; 3], Vec3, Vec3)> {
-        g.tris
-            .iter()
-            .filter_map(|(t, _)| {
+        let own = Aabb { min: lo, max: hi }.transformed(&m.inverse());
+        g.near(own.min - 0.1, own.max + 0.1)
+            .filter_map(|t| {
                 let w = t.map(|v| m.transform_point3(v));
                 let (a, b) = (w[0].min(w[1]).min(w[2]), w[0].max(w[1]).max(w[2]));
                 (a.cmple(hi).all() && b.cmpge(lo).all()).then_some((w, a, b))
@@ -2688,10 +2737,17 @@ fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec
             .collect()
     };
     let (ta, mut tb) = (near(ga, ma), near(gb, mb));
-    // From left to right, so that each of the one's triangles meets only those of the other beside it.
-    tb.sort_by(|p, q| p.1.x.total_cmp(&q.1.x));
-    let widest = tb.iter().map(|t| t.2.x - t.1.x).fold(0.0, f32::max);
-    let beside = |a: &([Vec3; 3], Vec3, Vec3)| &tb[tb.partition_point(|b| b.1.x < a.1.x - widest)..tb.partition_point(|b| b.1.x <= a.2.x)];
+    // In order along the longest side of the region (parts that lie against each other are all at one place
+    // across it), so that each of the one's triangles meets only those of the other beside it.
+    let k = (hi - lo).max_position();
+    tb.sort_by(|p, q| p.1[k].total_cmp(&q.1[k]));
+    let widest = tb.iter().map(|t| t.2[k] - t.1[k]).fold(0.0, f32::max);
+    let beside = |a: &([Vec3; 3], Vec3, Vec3)| &tb[tb.partition_point(|b| b.1[k] < a.1[k] - widest)..tb.partition_point(|b| b.1[k] <= a.2[k])];
+    // An edge reaches past a face on both sides only when it is that long: with tiny faces few are.
+    let long = |t: &([Vec3; 3], Vec3, Vec3)| (0..3).any(|j| t.0[j].distance_squared(t.0[(j + 1) % 3]) > 4.0 * depth * depth);
+    let long_b: Vec<([Vec3; 3], Vec3, Vec3)> = tb.iter().filter(|t| long(t)).copied().collect();
+    let widest_b = long_b.iter().map(|t| t.2[k] - t.1[k]).fold(0.0, f32::max);
+    let beside_b = |a: &([Vec3; 3], Vec3, Vec3)| &long_b[long_b.partition_point(|b| b.1[k] < a.1[k] - widest_b)..long_b.partition_point(|b| b.1[k] <= a.2[k])];
     // Beside its own sides a part may be this far in the other: a brick that ends at a step in the part
     // below only touches it, although the step's edge comes up through the brick's rim.
     const BESIDE: f32 = 1.5;
@@ -2720,7 +2776,7 @@ fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec
                 by.length() < 1e-3 || faces.iter().any(|f| passes(&e.map(|p| p + by), &f.0, of).is_some())
             })
     };
-    ta.iter().any(|a| beside(a).iter().any(|b| through(a, b, &sa, &tb, &sb) || through(b, a, &sb, &ta, &sa)))
+    ta.iter().any(|a| long(a) && beside(a).iter().any(|b| through(a, b, &sa, &tb, &sb)) || beside_b(a).iter().any(|b| through(b, a, &sb, &ta, &sa)))
 }
 
 /// One judged placement for `--compare-collisions`: the two parts, Studio's collider boxes'
@@ -2847,17 +2903,43 @@ pub fn runs_into(lib: &mut Library, moving: &[Instance], others: &[Instance]) ->
     !collisions(lib, &inst, &overlaps, moved).is_empty() || !stud_pokes(lib, &inst, &overlaps.pinned, moved).is_empty()
 }
 
+/// Whether two parts are never said to overlap: a part that states no connections at all (a custom part: its
+/// holes are unknown) and a pin or axle, which may well be threaded through it. Nor is a tyre.
+pub fn excused(a: &PartGeom, b: &PartGeom) -> bool {
+    let male = |g: &PartGeom| g.conns.iter().any(|c| c.kind.male());
+    let unknown = |g: &PartGeom| !g.missing && g.conns.iter().all(|c| c.kind.rolls());
+    male(a) && unknown(b) || male(b) && unknown(a) || a.no_collision || b.no_collision
+}
+
+/// Parts on one axle may sit a little inside each other along it (a bush in a rim's hub): whether these two do
+/// no more than that. The axle's direction, a point on it, and whether it is one that has hubs on it.
+pub fn nests((axis, on_line, hub): &(Vec3, Vec3, bool), parts: [(&PartGeom, &Mat4); 2]) -> bool {
+    // (extent along the axle, farthest corner from it, round it: a wheel, a gear, a bush)
+    let [ma, mb] = parts.map(|(g, m)| {
+        let (mut lo, mut hi, mut reach) = (f32::MAX, f32::MIN, 0.0f32);
+        for c in g.body().corners() {
+            let p = m.transform_point3(c) - *on_line;
+            let t = p.dot(*axis);
+            lo = lo.min(t);
+            hi = hi.max(t);
+            reach = reach.max((p - *axis * t).length());
+        }
+        let mid = m.transform_point3(g.body().center()) - *on_line;
+        (lo, hi, reach, (mid - *axis * mid.dot(*axis)).length() < 3.0)
+    });
+    let depth = ma.1.min(mb.1) - ma.0.max(mb.0);
+    // A part much narrower than the other sits in its hub: any depth. Similar parts
+    // on one axle may only touch, or nest a little, and so do those that a screw holds, and beams.
+    depth <= NEST_DEPTH || *hub && ma.3 && mb.3 && ma.2.min(mb.2) * NEST_RADII <= ma.2.max(mb.2)
+}
+
 /// The parts that overlap; with `moved` only until one of the first so many overlaps one of the rest.
 fn collisions(lib: &mut Library, inst: &[Instance], overlaps: &Overlaps, moved: Option<usize>) -> Vec<Warning> {
     let mut w = Vec::new();
     let n = inst.len();
     // Shrunken body boxes that still overlap. Sweep along X so only boxes whose X ranges meet are compared.
     let boxes: Vec<Aabb> = inst.iter().map(|i| lib.part(&i.name).body().transformed(&i.m)).collect();
-    // A part that states no connections at all (a custom part: its holes are unknown) is not
-    // reported against a pin or axle, which may well be threaded through it. Nor is a tyre.
     let geoms: Vec<Arc<PartGeom>> = inst.iter().map(|i| lib.part(&i.name)).collect();
-    let male = |k: usize| geoms[k].conns.iter().any(|c| c.kind.male());
-    let unknown = |k: usize| !geoms[k].missing && geoms[k].conns.iter().all(|c| c.kind.rolls());
     let tol = 1.5;
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|p, q| boxes[*p].min.x.total_cmp(&boxes[*q].min.x));
@@ -2883,32 +2965,12 @@ fn collisions(lib: &mut Library, inst: &[Instance], overlaps: &Overlaps, moved: 
                 }
                 continue;
             }
-            if male(a) && unknown(b) || male(b) && unknown(a) || geoms[a].no_collision || geoms[b].no_collision {
+            if excused(&geoms[a], &geoms[b]) {
                 continue;
             }
             let (x, y) = (&boxes[a], &boxes[b]);
             let ov = (x.max.min(y.max) - x.min.max(y.min)) - Vec3::splat(2.0 * tol);
-            // Parts on one axle may sit a little inside each other along it (a bush in a rim's hub).
-            let nests = overlaps.nested.get(&(a, b)).is_some_and(|(axis, on_line, hub)| {
-                // (extent along the axle, farthest corner from it, round it: a wheel, a gear, a bush)
-                let measure = |k: usize| {
-                    let (mut lo, mut hi, mut reach) = (f32::MAX, f32::MIN, 0.0f32);
-                    for c in geoms[k].body().corners() {
-                        let p = inst[k].m.transform_point3(c) - *on_line;
-                        let t = p.dot(*axis);
-                        lo = lo.min(t);
-                        hi = hi.max(t);
-                        reach = reach.max((p - *axis * t).length());
-                    }
-                    let mid = inst[k].m.transform_point3(geoms[k].body().center()) - *on_line;
-                    (lo, hi, reach, (mid - *axis * mid.dot(*axis)).length() < 3.0)
-                };
-                let (ma, mb) = (measure(a), measure(b));
-                let depth = ma.1.min(mb.1) - ma.0.max(mb.0);
-                // A part much narrower than the other sits in its hub: any depth. Similar parts
-                // on one axle may only touch, or nest a little, and so do those that a screw holds, and beams.
-                depth <= NEST_DEPTH || *hub && ma.3 && mb.3 && ma.2.min(mb.2) * NEST_RADII <= ma.2.max(mb.2)
-            });
+            let nests = overlaps.nested.get(&(a, b)).is_some_and(|line| nests(line, [(&geoms[a], &inst[a].m), (&geoms[b], &inst[b].m)]));
             // The boxes are tested in each part's own frame: a part turned 30° has a larger
             // world box than it fills.
             // Where Studio has collider boxes for both parts, they must meet too (Studio's own test).

@@ -59,7 +59,7 @@ lamp 27191c01 = 322  0 110 255 6 Light
 # What turns when a model moves. Gears: `turn <part> = <kind> <teeth>  <middle of the toothed ring>  <axis>
 # <pitch radius>` (1.25 a tooth: gears mesh where their pitch circles touch). A worm has 1 thread; a rack has its
 # teeth per stud, the middle of its teeth and the way it slides. Motors: a point on the line the output turns about, and
-# that line. Measured from the parts' shapes. A gear that isn't here is read from its name ("... 24 Tooth").
+# that line; a servo that counts its angles from its own 0 also has its first and its last one. Measured from the parts' shapes. A gear that isn't here is read from its name ("... 24 Tooth").
 turn 3647 = spur 8 0 0 0 0 0 1 10
 turn 10928 = spur 8 0 0 0 0 0 1 10
 turn 11955 = spur 8 0 0 0 0 0 1 10
@@ -162,6 +162,7 @@ turn 58120 = motor 0 0 0 0 0 1
 turn 58121 = motor 0 0 0 0 0 1
 turn 99499 = motor 0 0 0 0 0 1
 turn 99498 = servo 0 0 0 0 0 1
+turn geekservo2 = servo 0 -30 0 0 -1 0 0 360
 turn 87574 = motor 0 42 60 1 0 0
 turn 87574 = motor 0 42 -60 1 0 0
 turn 87577 = motor 0 42 0 0 0 1

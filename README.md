@@ -52,6 +52,17 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in the next version
+
+- **Movement stops at other parts:** what moves now stops where another part is in its way, and a servo turns back
+  there. Untick *Stop at other parts* in the Movement bar to let parts go through each other as before.
+- **How far a servo can turn:** beside its *from* and *to* you now see the angles between which nothing is in its way,
+  such as *free from 51° to 208°*. Hold the mouse over them to see which part stops it. They turn orange when you ask
+  for more than that.
+- **The grey Geekservo counts from 0° to 360°**, as in its programs. The model as you built it is 180°. (This needs the
+  next version of the Robotic bricks bundle.)
+- **For AI assistants (MCP):** `movement` lists the motors and servos and how far each can turn.
+
 ## What's new in 6.1.0
 
 - **A better right bar:** the colours are sorted by basic colour (reds, yellows, blues and so on) and then by what they

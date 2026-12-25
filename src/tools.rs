@@ -156,6 +156,8 @@ pub struct Tools {
     pub select_mode: SelectMode,
     pub collisions_on: bool,
     pub snap_on: bool,
+    /// Movement: what moves stops where another part is in its way.
+    pub stop_at_parts: bool,
     pub grid_on: bool,
     pub grid: GridSize,
     /// 0 = X, 1 = Y (up), 2 = Z.
@@ -216,6 +218,7 @@ impl Default for Tools {
             select_mode: SelectMode::Single,
             collisions_on: true,
             snap_on: true,
+            stop_at_parts: true,
             grid_on: true,
             grid: GridSize::Medium,
             axis: 1,

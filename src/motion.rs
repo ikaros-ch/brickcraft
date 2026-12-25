@@ -3,11 +3,14 @@
 //! Every step looks for the motion that keeps all joints together, so cranks, rods and claws follow the
 //! way they are built, and a motor whose parts are locked stalls. The model itself is never changed.
 
+use crate::obstacles::Obstacles;
 use crate::ldraw::{gear_teeth, is_tyre, norm_name, part_extras, placed, tyres_on_wheels, Conn, ConnKind, Instance, Library};
 use eframe::egui;
 use glam::{DMat4, DQuat, DVec3, IVec3, Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -37,10 +40,13 @@ pub struct Ring {
     pub at: Vec3,
     pub axis: Vec3,
     pub radius: f32,
+    /// The angles a servo knows (degrees), and at which of them it stands as the model is built.
+    pub dial: Option<[f32; 3]>,
 }
 
 impl Ring {
-    /// `spur 24  0 0 0  0 0 1  30` (teeth, middle, axis, pitch radius) or `motor 0 0 0  0 0 1`.
+    /// `spur 24  0 0 0  0 0 1  30` (teeth, middle, axis, pitch radius), `motor 0 0 0  0 0 1` or
+    /// `servo 0 0 0  0 0 1  0 360 180` (its first and last angle, and that of the model as it is built).
     pub fn read(text: &str) -> Option<Ring> {
         let mut t = text.split_whitespace();
         let kind = match t.next()? {
@@ -56,14 +62,23 @@ impl Ring {
             _ => return None,
         };
         let f: Vec<f32> = t.map(|v| v.parse().ok().filter(|v: &f32| v.is_finite())).collect::<Option<_>>()?;
+        let dial = match (kind, &f[..]) {
+            (Kind::Servo, [.., from, to]) if f.len() == 8 => Some([*from, *to, (from + to) / 2.0]),
+            (Kind::Servo, [.., from, to, built]) if f.len() == 9 => Some([*from, *to, *built]),
+            _ => None,
+        };
+        if dial.is_some_and(|[from, to, built]| from >= to || !(from..=to).contains(&built)) {
+            return None;
+        }
         let (teeth, at, radius) = match (kind, f.len()) {
             (Kind::Motor | Kind::Servo, 6) => (0.0, 0, 0.0),
+            (Kind::Servo, 8 | 9) => (0.0, 0, 0.0),
             (Kind::Motor | Kind::Servo, _) => return None,
             (_, 8) => (f[0], 1, f[7]),
             _ => return None,
         };
         let axis = Vec3::from_slice(&f[at + 3..]).try_normalize()?;
-        Some(Ring { kind, teeth, at: Vec3::from_slice(&f[at..]), axis, radius })
+        Some(Ring { kind, teeth, at: Vec3::from_slice(&f[at..]), axis, radius, dial })
     }
 
     fn drives(&self) -> bool {
@@ -74,7 +89,10 @@ impl Ring {
 /// What turns in a part: as listed for it, else read from its name.
 pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     let (n, g) = (norm_name(name), lib.part(name));
-    if let Some(x) = [n.trim_end_matches(".dat"), g.desc.trim()].iter().filter_map(|k| part_extras().get(*k)).find(|x| !x.turns.is_empty()) {
+    // By its file name or its own description, which follows in brackets when it was given an English name.
+    let own = g.desc.trim();
+    let first = own.strip_suffix(')').and_then(|d| Some(d.split_once(" (")?.1)).unwrap_or(own);
+    if let Some(x) = [n.trim_end_matches(".dat"), own, first].iter().filter_map(|k| part_extras().get(*k)).find(|x| !x.turns.is_empty()) {
         return x.turns.clone();
     }
     let d = g.desc.to_lowercase();
@@ -82,7 +100,7 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     if let (Some(t), Some(h)) = (gear_teeth(&g.desc), holes.first()) {
         let mid = |c: &Conn| c.pos + c.axis * ((c.lo + c.hi) / 2.0);
         let at = holes.iter().filter(|c| c.axis.dot(h.axis).abs() > 0.99).map(mid).sum::<Vec3>() / holes.iter().filter(|c| c.axis.dot(h.axis).abs() > 0.99).count() as f32;
-        return vec![Ring { kind: if d.contains("double bevel") { Kind::Double } else if d.contains("crown") { Kind::Crown } else { Kind::Spur }, teeth: t as f32, at, axis: h.axis, radius: 1.25 * t as f32 }];
+        return vec![Ring { kind: if d.contains("double bevel") { Kind::Double } else if d.contains("crown") { Kind::Crown } else { Kind::Spur }, teeth: t as f32, at, axis: h.axis, radius: 1.25 * t as f32, dial: None }];
     }
     if !["motor", "servo"].iter().any(|w| d.contains(w)) {
         return vec![];
@@ -92,7 +110,7 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     let mut out: Vec<Ring> = Vec::new();
     for c in g.conns.iter().filter(|c| c.kind == ConnKind::AxleHole) {
         if !out.iter().any(|r| on_line(r.at, r.axis, c.pos, c.axis)) {
-            out.push(Ring { kind, teeth: 0.0, at: c.pos, axis: c.axis, radius: 0.0 });
+            out.push(Ring { kind, teeth: 0.0, at: c.pos, axis: c.axis, radius: 0.0, dial: None });
         }
     }
     out
@@ -111,6 +129,7 @@ fn on_line(p: Vec3, d: Vec3, q: Vec3, e: Vec3) -> bool {
     d.dot(e).abs() > 0.99 && (off - d * off.dot(d)).length() < 2.5
 }
 
+#[derive(Clone)]
 struct Body {
     /// Its place and turn now, and where it stood at the start.
     pos: DVec3,
@@ -120,6 +139,7 @@ struct Body {
 
 /// Two bodies that turn about a line (or, for a ball, a point) they share, and may slide along it. `drive`:
 /// the motor in body `a` that turns `b`.
+#[derive(Clone)]
 struct Joint {
     a: usize,
     b: usize,
@@ -132,11 +152,22 @@ struct Joint {
 }
 
 /// Two rings of teeth that meet, each in its body's own frame.
+#[derive(Clone)]
 struct Mesh {
     body: [usize; 2],
     ring: [Ring; 2],
 }
 
+/// How far a motor can turn from how the model is built until its parts are held or run into others: whole degrees
+/// each way, and the part that is in the way there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Free {
+    pub from: f64,
+    pub to: f64,
+    pub stops: [Option<usize>; 2],
+}
+
+#[derive(Clone)]
 pub struct Motor {
     /// The number of its part.
     pub part: usize,
@@ -144,18 +175,30 @@ pub struct Motor {
     /// No motor at all: the user turns that part.
     pub by_hand: bool,
     /// What it is told: on or off, turns a minute (below 0: the other way round), and from which angle
-    /// to which a servo turns (degrees; 0 is how the model is built).
+    /// to which a servo turns (degrees; `built` is how the model is built).
     pub on: bool,
     pub speed: f64,
     pub from: f64,
     pub to: f64,
+    /// The angle it stands at as the model is built: 0, but a servo with a dial of its own counts from another.
+    pub built: f64,
+    /// The first and the last angle of a servo's dial.
+    pub dial: Option<(f64, f64)>,
+    /// How far it can turn, once that is worked out.
+    pub free: Option<Free>,
     /// How far it has turned (radians), and whether its parts hold it.
     pub angle: f64,
     pub stalled: bool,
+    /// The part it has run into, and which way it was turning then.
+    pub against: Option<usize>,
+    pushed: f64,
+    /// Whether it keeps to where it is free to go.
+    kept: bool,
     /// How far a servo is on its way to and fro (radians, a whole one being a turn).
     swing: f64,
 }
 
+#[derive(Clone)]
 pub struct Mechanism {
     /// Body 0 is the one that stands still.
     bodies: Vec<Body>,
@@ -164,6 +207,11 @@ pub struct Mechanism {
     joints: Vec<Joint>,
     meshes: Vec<Mesh>,
     pub motors: Vec<Motor>,
+    /// What is in the way of its parts, and whether they stop there or go through.
+    walls: Option<Arc<Obstacles>>,
+    restrict: bool,
+    /// Whether nothing moved in the last step.
+    rested: bool,
 }
 
 /// How two parts are connected.
@@ -333,7 +381,7 @@ impl Mechanism {
                 if r.drives() {
                     out.push((motors.len(), p, r));
                     let servo = r.kind == Kind::Servo;
-                    motors.push(Motor { part: p, servo, by_hand: false, on: true, speed: if servo { 20.0 } else { 30.0 }, from: -45.0, to: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
+                    motors.push(Motor::new(p, servo, r.dial));
                 } else {
                     teeth.push((p, r));
                 }
@@ -459,8 +507,8 @@ impl Mechanism {
                 l.how = How::Driven(m);
                 // The same way round on either half of a pin.
                 let axis = if l.axis.max_element() < -l.axis.min_element() { -l.axis } else { l.axis };
-                out.push((m, l.parts[0], Ring { kind: Kind::Motor, teeth: 0.0, at: l.at, axis, radius: 0.0 }));
-                motors.push(Motor { part: p, servo: false, by_hand: true, on: true, speed: 30.0, from: -45.0, to: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
+                out.push((m, l.parts[0], Ring { kind: Kind::Motor, teeth: 0.0, at: l.at, axis, radius: 0.0, dial: None }));
+                motors.push(Motor { by_hand: true, ..Motor::new(p, false, None) });
             }
         }
         // What moves: all that a motor reaches. (What hangs together stands together: see `solve_in_place`.)
@@ -534,7 +582,96 @@ impl Mechanism {
         for (k, m) in motors.iter_mut().enumerate() {
             m.on = m.stalled || joints.iter().any(|j| j.drive == Some(k));
         }
-        motors.iter().any(|m| m.on).then_some(Mechanism { bodies, of, joints, meshes, motors })
+        motors.iter().any(|m| m.on).then(|| {
+            let walls = Obstacles::new(lib, inst, &of, &bodies.iter().map(|b| b.from).collect::<Vec<_>>());
+            Mechanism { bodies, of, joints, meshes, motors, walls: Some(Arc::new(walls)), restrict: false, rested: false }
+        })
+    }
+
+    /// Whether its parts stop at others, or go through them. Then it starts anew: they may be in others, or past them.
+    pub fn set_restrict(&mut self, on: bool) {
+        if on && !self.restrict {
+            self.reset();
+        }
+        self.restrict = on;
+        for m in &mut self.motors {
+            (m.against, m.kept) = (None, on);
+        }
+    }
+
+    /// How far each body has moved from how the model is built, if it goes on at the speeds `v` for `h` seconds.
+    fn moved(&self, v: &[(DVec3, DVec3)], h: f64) -> Vec<Mat4> {
+        let at = |(k, b): (usize, &Body)| {
+            let (x, w) = v.get(k).copied().unwrap_or_default();
+            (DMat4::from_rotation_translation((DQuat::from_scaled_axis(w * h) * b.rot).normalize(), b.pos + x * h) * DMat4::from_translation(-b.from)).as_mat4()
+        };
+        self.bodies.iter().enumerate().map(at).collect()
+    }
+
+    /// Lets the bodies go on at the speeds `v` for `h` seconds.
+    fn go(&mut self, v: &[(DVec3, DVec3)], h: f64) {
+        for (b, (x, w)) in self.bodies.iter_mut().zip(v).skip(1) {
+            b.pos += *x * h;
+            b.rot = (DQuat::from_scaled_axis(*w * h) * b.rot).normalize();
+        }
+    }
+
+    /// The longest step (seconds, up to `most`) at the speeds `v`: no more than about 6° at a time, and where
+    /// something may be in the way less than a plate is thick.
+    fn stride(&self, v: &[(DVec3, DVec3)], most: f64, look: bool) -> f64 {
+        const LOOK: f64 = 4.0;
+        let turning = v.iter().map(|b| b.1.length()).fold(0.0, f64::max);
+        let h = most.min(0.1 / turning.max(1e-9));
+        match self.walls.as_ref().filter(|_| look) {
+            Some(w) => h.min(LOOK / v.iter().enumerate().skip(1).map(|(k, b)| w.fastest(k, b.0, b.1)).fold(1e-9, f64::max)),
+            None => h,
+        }
+    }
+
+    /// How much of a step of `h` seconds at the speeds `v` there is room for, if at its end a part is in another.
+    fn room(&self, w: &Obstacles, v: &[(DVec3, DVec3)], h: f64) -> f64 {
+        let (mut near, mut far) = (0.0, h);
+        for _ in 0..4 {
+            let half = (near + far) / 2.0;
+            if w.hit(&self.moved(v, half)).is_some() { far = half } else { near = half }
+        }
+        near
+    }
+
+    /// How far motor `k` can turn while the others hold still (None: `stop` said not to go on).
+    pub fn free(&self, k: usize, stop: &dyn Fn() -> bool) -> Option<Free> {
+        let w = self.walls.clone()?;
+        let mut m = self.clone();
+        let mut out = Free { from: 0.0, to: 0.0, stops: [None; 2] };
+        for x in &mut m.motors {
+            x.on = true;
+        }
+        for (side, way) in [-1.0, 1.0].into_iter().enumerate() {
+            m.reset();
+            let want: Vec<f64> = (0..m.motors.len()).map(|j| if j == k { way } else { 0.0 }).collect();
+            let mut angle = 0.0f64;
+            while angle < TAU - 1e-6 {
+                if stop() {
+                    return None;
+                }
+                let v = m.solve(&want);
+                let speed = m.speed_of(k, &v).unwrap_or(0.0) * way;
+                if speed < 0.5 {
+                    break;
+                }
+                let h = m.stride(&v, (TAU - angle) / speed, true);
+                if let Some((a, b)) = w.hit(&m.moved(&v, h)) {
+                    angle += speed * m.room(&w, &v, h);
+                    out.stops[side] = Some(if m.of[b] == 0 || m.of[a] > 0 { b } else { a });
+                    break;
+                }
+                m.go(&v, h);
+                angle += speed * h;
+            }
+            let whole = (angle.to_degrees() + 1e-3).floor() * way;
+            if side == 0 { out.from = whole } else { out.to = whole }
+        }
+        Some(out)
     }
 
     /// Whether motor `m` turns anything.
@@ -601,19 +738,33 @@ impl Mechanism {
             (b.pos, b.rot) = (b.from, DQuat::IDENTITY);
         }
         for m in &mut self.motors {
-            (m.angle, m.swing) = (0.0, 0.0);
+            (m.angle, m.swing, m.against) = (0.0, 0.0, None);
         }
     }
 
     /// Lets the motors run for `dt` seconds.
     pub fn step(&mut self, dt: f64) {
         let mut left = dt.clamp(0.0, 0.25);
-        // Never more than about 6° at a time, whatever the gears make of it.
+        let walls = self.walls.clone().filter(|_| self.restrict);
+        // What a motor has run into may be gone when something else has moved.
+        if !self.rested {
+            self.motors.iter_mut().for_each(|m| m.against = None);
+        }
+        self.rested = true;
         for _ in 0..200 {
             if left <= 1e-6 {
                 return;
             }
             let mut want: Vec<f64> = self.motors.iter().map(|m| m.wanted()).collect();
+            // A servo doesn't go past its last angle.
+            for (m, w) in self.motors.iter().zip(&mut want).filter(|x| x.0.servo) {
+                let (low, high) = m.allowed();
+                let room = |end: f64| ((end - m.built).to_radians() - m.angle) / left;
+                *w = w.clamp(room(low).min(0.0), room(high).max(0.0));
+            }
+            for (m, w) in self.motors.iter_mut().zip(&mut want).filter(|x| x.0.against.is_some()) {
+                if *w * m.pushed > 0.0 { *w = 0.0 } else { m.against = None }
+            }
             let mut v = self.solve(&want);
             // A motor that its parts hold doesn't go on pushing at them.
             let now: Vec<Option<f64>> = (0..self.motors.len()).map(|k| self.speed_of(k, &v)).collect();
@@ -625,12 +776,24 @@ impl Mechanism {
             if self.motors.iter().zip(&mut want).filter(|(m, _)| m.stalled).map(|(_, w)| *w = 0.0).count() > 0 {
                 v = self.solve(&want);
             }
-            let fastest = v.iter().map(|b| b.1.length()).fold(0.0, f64::max);
-            let h = left.min(0.1 / fastest.max(1e-9));
-            for (b, (x, w)) in self.bodies.iter_mut().zip(&v).skip(1) {
-                b.pos += *x * h;
-                b.rot = (DQuat::from_scaled_axis(*w * h) * b.rot).normalize();
+            let mut h = self.stride(&v, left, walls.is_some());
+            if let Some(w) = &walls
+                && let Some((_, other)) = w.hit(&self.moved(&v, h))
+            {
+                // The one motor without which there is room stops, or all when it takes more than one.
+                let running: Vec<usize> = (0..want.len()).filter(|k| want[*k].abs() > 1e-3).collect();
+                let frees = |k: &&usize| {
+                    let without: Vec<f64> = want.iter().enumerate().map(|(j, x)| if j == **k { 0.0 } else { *x }).collect();
+                    w.hit(&self.moved(&self.solve(&without), h)).is_none()
+                };
+                let one = running.iter().find(frees).filter(|_| running.len() > 1).copied();
+                h = if running.is_empty() { h } else { self.room(w, &v, h) };
+                for k in one.map_or(running, |k| vec![k]) {
+                    (self.motors[k].against, self.motors[k].pushed) = (Some(other), want[k]);
+                }
             }
+            self.go(&v, h);
+            self.rested &= v.iter().all(|b| (b.0.length() + b.1.length()) * h < 1e-6);
             for k in 0..self.motors.len() {
                 let now = self.speed_of(k, &v).unwrap_or(0.0);
                 let m = &mut self.motors[k];
@@ -745,6 +908,28 @@ impl Mechanism {
 }
 
 impl Motor {
+    fn new(part: usize, servo: bool, dial: Option<[f32; 3]>) -> Motor {
+        let built = dial.map_or(0.0, |d| d[2] as f64);
+        let dial = dial.map(|d| (d[0] as f64, d[1] as f64));
+        Motor { part, servo, by_hand: false, on: true, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
+    }
+
+    /// The angles a servo knows.
+    pub fn knows(&self) -> (f64, f64) {
+        self.dial.unwrap_or((-360.0, 360.0))
+    }
+
+    /// The angles between which nothing is in its way, once that is worked out.
+    pub fn clear(&self) -> Option<(f64, f64)> {
+        let (from, to) = self.knows();
+        self.free.map(|f| (from.max(self.built + f.from), to.min(self.built + f.to)))
+    }
+
+    /// The angles a servo goes to: where it stops at other parts only as far as nothing is in its way.
+    fn allowed(&self) -> (f64, f64) {
+        self.clear().filter(|_| self.kept).unwrap_or(self.knows())
+    }
+
     /// How fast a servo goes through its to and fro (radians a second), so that it is at its speed in the middle.
     fn pace(&self) -> f64 {
         if self.on { self.speed * TAU / 60.0 / self.between().1.max(0.02) } else { 0.0 }
@@ -752,7 +937,9 @@ impl Motor {
 
     /// The middle of a servo's way and how far it goes to either side of it (radians).
     fn between(&self) -> (f64, f64) {
-        ((self.from + self.to).to_radians() / 2.0, (self.to - self.from).to_radians().abs() / 2.0)
+        let (low, high) = self.allowed();
+        let [from, to] = [self.from, self.to].map(|a| a.max(low).min(high) - self.built);
+        ((from + to).to_radians() / 2.0, (to - from).to_radians().abs() / 2.0)
     }
 
     /// How fast it would turn now (radians a second).
@@ -781,6 +968,45 @@ pub struct Motion {
     pub playing: bool,
     /// Whether the moving parts are drawn where they are now.
     drawn: bool,
+    search: Option<Search>,
+}
+
+/// How far each motor can turn is worked out beside the program: with many parts it takes a while.
+struct Search {
+    found: Arc<Mutex<Vec<(usize, Free)>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Search {
+    fn start(mech: &Mechanism) -> Search {
+        let (found, stop) = (Arc::<Mutex<Vec<(usize, Free)>>>::default(), Arc::<AtomicBool>::default());
+        let (mech, out, halt) = (mech.clone(), found.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            for k in (0..mech.motors.len()).filter(|k| mech.turns(*k)) {
+                match mech.free(k, &|| halt.load(Ordering::Relaxed)) {
+                    Some(f) => out.lock().unwrap().push((k, f)),
+                    None => return,
+                }
+            }
+        });
+        Search { found, stop, thread: Some(thread) }
+    }
+
+    /// Hands over what is found; whether there is more to come.
+    fn tell(&mut self, motors: &mut [Motor]) -> bool {
+        let done = self.thread.as_ref().is_none_or(|t| t.is_finished());
+        for (k, f) in self.found.lock().unwrap().drain(..) {
+            motors[k].free = Some(f);
+        }
+        !done
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl crate::editor::Editor {
@@ -788,7 +1014,7 @@ impl crate::editor::Editor {
     pub fn motion(&mut self) -> &mut Motion {
         let key = self.model_key();
         if self.tools.motion.as_ref().is_none_or(|m| m.key != key) {
-            self.tools.motion = Some(Motion { key, hands: vec![], mech: None, playing: false, drawn: false });
+            self.tools.motion = Some(Motion { key, hands: vec![], mech: None, playing: false, drawn: false, search: None });
             self.find_motion();
         }
         self.tools.motion.as_mut().unwrap()
@@ -804,6 +1030,7 @@ impl crate::editor::Editor {
                 (x.on, x.servo, x.speed, x.from, x.to) = (o.on, o.servo, o.speed, o.from, o.to);
             }
         }
+        m.search = m.mech.as_ref().map(Search::start);
         m.drawn = false;
         self.mesh_dirty = true;
     }
@@ -817,7 +1044,17 @@ impl crate::editor::Editor {
     /// when they have to be drawn again.
     pub fn run_motion(&mut self, dt: f32) -> Option<Vec<Instance>> {
         let dirty = self.mesh_dirty;
+        let restrict = self.tools.stop_at_parts;
         let m = self.motion();
+        if let Some(mech) = &mut m.mech {
+            if mech.restrict != restrict {
+                mech.set_restrict(restrict);
+                m.drawn = false;
+            }
+            if m.search.as_mut().is_some_and(|s| !s.tell(&mut mech.motors)) {
+                m.search = None;
+            }
+        }
         if m.playing && let Some(mech) = &mut m.mech {
             mech.step(dt as f64);
             m.drawn = false;
@@ -870,19 +1107,40 @@ impl crate::editor::Editor {
         self.status = crate::i18n::t("That part is held fast: click one that can turn, such as a gear, a wheel or an axle.").into();
     }
 
-    /// The Movement tool's bar: play, back to the start, and every motor's switch and speed.
+    /// Whether it is still being worked out how far the motors can turn.
+    pub fn motion_searching(&self) -> bool {
+        self.tools.motion.as_ref().is_some_and(|m| m.search.is_some())
+    }
+
+    /// Waits until it is known how far each motor can turn (for what runs without a window).
+    pub fn motion_found(&mut self) -> &mut Motion {
+        let m = self.motion();
+        if let (Some(mut s), Some(mech)) = (m.search.take(), &mut m.mech) {
+            let _ = s.thread.take().map(|t| t.join());
+            s.tell(&mut mech.motors);
+        }
+        m
+    }
+
+    /// The Movement tool's bar: play, back to the start, whether parts stop at others, and every motor's switch
+    /// and speed.
     pub fn motion_controls(&mut self, ui: &mut egui::Ui) {
         use crate::i18n::t;
         self.motion();
-        let parts: Vec<(usize, bool)> = self.tools.motion.iter().flat_map(|m| &m.mech).flat_map(|m| &m.motors).map(|m| (m.part, m.by_hand)).collect();
-        let names: Vec<String> = parts
+        type Ways = [Option<usize>; 3];
+        let ways = |m: &Motor| -> Ways { [m.free.and_then(|f| f.stops[0]), m.free.and_then(|f| f.stops[1]), m.against] };
+        let motors: Vec<(usize, bool, Ways)> = self.tools.motion.iter().flat_map(|m| &m.mech).flat_map(|m| &m.motors).map(|m| (m.part, m.by_hand, ways(m))).collect();
+        let mut called = |p: usize| crate::ldraw::shown_name(&self.instances[p].name, &self.lib.description(&self.instances[p].name));
+        // What is in its way at either end, and what it has run into.
+        let in_way: Vec<[Option<String>; 3]> = motors.iter().map(|m| m.2.map(|p| p.map(&mut called))).collect();
+        let names: Vec<String> = motors
             .into_iter()
-            .map(|(p, by_hand)| {
-                let file = &self.instances[p].name;
-                let name = crate::ldraw::shown_name(file, &self.lib.description(file));
+            .map(|(p, by_hand, _)| {
+                let name = called(p);
                 if by_hand { format!("{name} ({})", t("by hand")) } else { name }
             })
             .collect();
+        let mut stop = self.tools.stop_at_parts;
         let m = self.tools.motion.as_mut().unwrap();
         ui.horizontal_wrapped(|ui| {
             let Some(mech) = &mut m.mech else {
@@ -896,7 +1154,8 @@ impl crate::editor::Editor {
                 mech.reset();
                 (m.playing, m.drawn) = (false, false);
             }
-            for k in (0..names.len()).filter(|k| mech.turns(*k) || mech.motors[*k].stalled).collect::<Vec<_>>() {
+            ui.checkbox(&mut stop, t("Stop at other parts")).on_hover_text(t("On: what moves stops where another part is in its way. Off: moving parts go through others."));
+            for k in (0..names.len()).filter(|k| mech.turns(*k) || mech.motors[*k].stalled || mech.motors[*k].against.is_some()).collect::<Vec<_>>() {
                 // Of several alike each gets its number.
                 let alike = names.iter().filter(|n| **n == names[k]).count();
                 let nth = names[..=k].iter().filter(|n| **n == names[k]).count();
@@ -907,19 +1166,41 @@ impl crate::editor::Editor {
                     ui.add(egui::DragValue::new(&mut x.speed).suffix(t(" turns/min")).range(-400.0..=400.0).speed(1.0).max_decimals(0)).on_hover_text(t("Below zero it turns the other way round"));
                     ui.toggle_value(&mut x.servo, t("To and fro")).on_hover_text(t("Turn to and fro instead of round and round"));
                     if x.servo {
+                        let ((low, high), built) = (x.knows(), x.built);
                         for (angle, word) in [(&mut x.from, "from "), (&mut x.to, "to ")] {
-                            ui.add(egui::DragValue::new(angle).prefix(t(word)).suffix("°").range(-360.0..=360.0).speed(1.0).max_decimals(0))
-                                .on_hover_text(t("The angle it turns to: 0° is how the model is built. Both the same: it stays there."));
+                            ui.add(egui::DragValue::new(angle).prefix(t(word)).suffix("°").range(low..=high).speed(1.0).max_decimals(0))
+                                .on_hover_text(format!("{} {built:.0}° {}", t("The angle it turns to:"), t("is how the model is built. Both the same: it stays there.")));
+                        }
+                        if let Some((least, most)) = x.clear() {
+                            let round = (least, most) == (low, high) && x.free.is_some_and(|f| f.stops == [None; 2]);
+                            let text = if round { t("free all the way round").to_string() } else { format!("{} {least:.0}° {} {most:.0}°", t("free from"), t("to")) };
+                            // In orange when it is told to go further than that.
+                            let beyond = x.from.min(x.to) < least || x.from.max(x.to) > most;
+                            let text = if beyond { egui::RichText::new(text).color(egui::Color32::from_rgb(240, 160, 60)) } else { egui::RichText::new(text).weak() };
+                            let mut hint = t("How far it can turn before another part is in its way, while the other motors stand still.").to_string();
+                            for (end, part) in [least, most].iter().zip(&in_way[k]) {
+                                if let Some(part) = part {
+                                    hint += &format!("\n{end:.0}°: {part}");
+                                }
+                            }
+                            ui.add(egui::Label::new(text).selectable(false)).on_hover_text(hint);
                         }
                     }
                 });
-                if x.stalled {
-                    ui.colored_label(egui::Color32::from_rgb(240, 90, 70), t("blocked")).on_hover_text(t("The parts on it hold it fast"));
+                if x.stalled || x.against.is_some() {
+                    let why = in_way[k][2].as_ref().map_or(t("The parts on it hold it fast").to_string(), |p| format!("{} {p}", t("In its way:")));
+                    ui.colored_label(egui::Color32::from_rgb(240, 90, 70), t("blocked")).on_hover_text(why);
                 }
             }
             ui.separator();
             ui.weak(t("Click a gear, a wheel or an axle to turn it by hand."));
         });
+        if stop != self.tools.stop_at_parts {
+            self.tools.stop_at_parts = stop;
+            let mut s = crate::load_settings();
+            s["stop_at_parts"] = serde_json::json!(stop);
+            crate::save_settings(&s);
+        }
     }
 }
 
@@ -947,7 +1228,7 @@ fn solve_in_place(a: &mut [f64], y: &mut [f64], n: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn lib(parts: &[(&str, &str)]) -> Library {
@@ -1135,6 +1416,115 @@ mod tests {
         }
     }
 
+    /// The faces of a box from `a` to `b`, as LDraw lines.
+    fn solid(a: [i32; 3], b: [i32; 3]) -> String {
+        let p = |k: usize| (0..3).map(|i| if k >> i & 1 == 1 { b[i] } else { a[i] }.to_string()).collect::<Vec<_>>().join(" ");
+        [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].map(|f| format!("4 16 {}\n", f.map(p).join(" "))).concat()
+    }
+
+    /// A servo with an arm 80 long and 20 wide on its axle, and a post in the arm's way on either side of it: the
+    /// arm's corner (80, 10) is 2 units in a post, which is as far as parts may be, after 31.2° and 56.1°.
+    pub fn arm_between_posts() -> (Library, Vec<Instance>) {
+        let mut l = kit();
+        l.put_virtual("servo.dat", format!("0 Test Servo\n{}0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20\n", solid([-20, -20, 10], [20, 20, 40])).into_bytes());
+        l.put_virtual("arm.dat", format!("0 Arm\n{}0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n", solid([-10, -10, -10], [80, 10, 10])).into_bytes());
+        l.put_virtual("post.dat", format!("0 Post\n{}0 !BC_CONN Stud 0 0 10 0 0 -1\n", solid([-20, 0, -10], [20, 20, 10])).into_bytes());
+        // One post's side is at y = 48, the other's at y = -70: sin(a + 7.125°) = 50 / 80.62 and 72 / 80.62.
+        let i = vec![at("servo", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, 10.0, 0.0), at("arm", 0.0, 0.0, -20.0, 0.0), at("post", 60.0, 48.0, -20.0, 0.0), at("post", 40.0, -90.0, -20.0, 0.0)];
+        (l, i.into_iter().enumerate().map(|(line, i)| Instance { line, ..i }).collect())
+    }
+
+    #[test]
+    fn moving_parts_stop_at_others_or_go_through() {
+        let (mut l, i) = arm_between_posts();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        (m.motors[0].from, m.motors[0].to, m.motors[0].speed) = (-90.0, 90.0, 30.0);
+        let swing = |m: &mut Mechanism| {
+            let (mut most, mut least) = (0f32, 0f32);
+            for _ in 0..600 {
+                m.step(1.0 / 60.0);
+                let a = turned(m, &i, 2).to_degrees();
+                (most, least) = (most.max(a), least.min(a));
+            }
+            (least, most)
+        };
+        let (least, most) = swing(&mut m);
+        assert!(least < -85.0 && most > 85.0, "through them: {least} to {most}");
+        // It starts anew, as it may be past a post just then, and turns back at each post.
+        m.set_restrict(true);
+        let (least, most) = swing(&mut m);
+        assert!((most - 31.2).abs() < 1.5 && (least + 56.1).abs() < 1.5, "between them: {least} to {most}");
+        // Once it is known how far it can go it goes just that far, and nothing blocks it.
+        let free = m.free(0, &|| false).unwrap();
+        assert!((free.to.max(-free.from) - 56.1).abs() < 1.5 && (free.to - free.from - 87.3).abs() < 2.0, "{free:?}");
+        assert!(free.stops.iter().all(|p| matches!(p, Some(3 | 4))) && free.stops[0] != free.stops[1], "{free:?}");
+        m.motors[0].free = Some(free);
+        m.reset();
+        for _ in 0..600 {
+            m.step(1.0 / 60.0);
+            assert!(m.motors[0].against.is_none());
+        }
+        // A motor that goes round and round stays at the first post, until it is told to turn back.
+        m.reset();
+        (m.motors[0].servo, m.motors[0].speed) = (false, 30.0);
+        run(&mut m, 5.0);
+        let there = turned(&m, &i, 2).to_degrees();
+        assert!(m.motors[0].against.is_some() && ((there - 31.2).abs() < 1.5 || (there + 56.1).abs() < 1.5), "{there}");
+        run(&mut m, 1.0);
+        assert!(m.motors[0].against.is_some() && (turned(&m, &i, 2).to_degrees() - there).abs() < 0.5);
+        m.motors[0].speed = -30.0;
+        run(&mut m, 0.2);
+        assert!(m.motors[0].against.is_none() && (turned(&m, &i, 2).to_degrees() - there).abs() > 20.0);
+        m.set_restrict(false);
+        run(&mut m, 5.0);
+        assert!(m.motors[0].against.is_none());
+    }
+
+    /// One motor that has run into something leaves the others alone.
+    #[test]
+    fn only_the_motor_in_whose_way_something_is_stops() {
+        let (mut l, mut i) = arm_between_posts();
+        let n = i.len();
+        let more: Vec<Instance> = i[..3].iter().enumerate().map(|(k, x)| Instance { line: n + k, m: Mat4::from_translation(Vec3::X * 400.0) * x.m, ..x.clone() }).collect();
+        i.extend(more);
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        assert_eq!(m.motors.len(), 2);
+        m.set_restrict(true);
+        for x in &mut m.motors {
+            (x.servo, x.speed) = (false, 30.0);
+        }
+        run(&mut m, 5.0);
+        assert!(m.motors[0].against.is_some() && m.motors[1].against.is_none());
+        assert!((m.motors[1].angle.abs() - 5.0 * std::f64::consts::PI).abs() < 0.1, "{}", m.motors[1].angle);
+        let free = m.free(1, &|| false).unwrap();
+        assert_eq!((free.from, free.to, free.stops), (-360.0, 360.0, [None; 2]), "nothing near it");
+    }
+
+    /// A servo with a dial counts from its own 0, and never goes past its ends.
+    #[test]
+    fn a_servo_with_a_dial_keeps_to_it() {
+        let ring = Ring::read("servo 1 2 3  0 0 1  0 360").unwrap();
+        assert_eq!((ring.kind, ring.dial), (Kind::Servo, Some([0.0, 360.0, 180.0])));
+        assert_eq!(Ring::read("servo 1 2 3  0 0 1  -90 90 10").unwrap().dial, Some([-90.0, 90.0, 10.0]));
+        for bad in ["servo 1 2 3 0 0 1 5", "servo 1 2 3 0 0 1 90 0", "servo 1 2 3 0 0 1 0 90 100", "motor 1 2 3 0 0 1 0 360"] {
+            assert!(Ring::read(bad).is_none(), "{bad}");
+        }
+        let x = Motor::new(0, true, ring.dial);
+        assert_eq!((x.from, x.to, x.built, x.knows()), (135.0, 225.0, 180.0, (0.0, 360.0)));
+        let (mut l, i) = arm_between_posts();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        m.motors[0] = Motor { from: 170.0, to: 500.0, speed: 60.0, ..x };
+        let (mut most, mut least) = (0f64, 0f64);
+        for _ in 0..1200 {
+            m.step(1.0 / 60.0);
+            (most, least) = (most.max(m.motors[0].angle.to_degrees()), least.min(m.motors[0].angle.to_degrees()));
+        }
+        assert!((least + 10.0).abs() < 4.0 && (most - 180.0).abs() < 4.0, "170 to 360 on its dial: {least} to {most}");
+        m.motors[0].free = m.free(0, &|| false);
+        let (from, to) = m.motors[0].clear().unwrap();
+        assert!((to - from - 87.3).abs() < 2.0 && from > 120.0 && to < 240.0, "{from} to {to}");
+    }
+
     /// The way the crown gear is used: its teeth stand up against those of an ordinary gear.
     #[test]
     fn a_crown_gear_turns_an_ordinary_one_at_a_right_angle() {
@@ -1287,6 +1677,13 @@ mod tests {
         let hole = "0 !BC_CONN AxleHole 0 0 0 0 0 1 0 20";
         let mut l = lib(&[("a", &format!("Some Continuous Servo\n{hole}")), ("b", &format!("Some Servo\n{hole}"))]);
         assert_eq!([rings(&mut l, "a.dat")[0].kind, rings(&mut l, "b.dat")[0].kind], [Kind::Motor, Kind::Servo]);
+        // The Geekservos count from 0 to 360 and are built at 180, by file name or by the description they came with.
+        l.put_virtual("nezha-servo.dat", b"0 Nezha Servo\n3 16 0 0 0 1 0 0 0 1 0\n".to_vec());
+        l.put_virtual("other-file.dat", "0 单个舵机模型\n3 16 0 0 0 1 0 0 0 1 0\n".as_bytes().to_vec());
+        l.put_virtual("geekservo2.dat", b"0 Electric Servo Motor  5 x  3 x  3\n3 16 0 0 0 1 0 0 0 1 0\n".to_vec());
+        for n in ["nezha-servo", "other-file", "geekservo2"] {
+            assert_eq!(rings(&mut l, &format!("{n}.dat")).iter().map(|r| (r.kind, r.dial)).collect::<Vec<_>>(), [(Kind::Servo, Some([0.0, 360.0, 180.0]))], "{n}");
+        }
         let g = Ring::read("spur 24  0 0 1  0 0 2  30").unwrap();
         assert_eq!((g.kind, g.teeth, g.at, g.axis, g.radius), (Kind::Spur, 24.0, Vec3::Z, Vec3::Z, 30.0));
         assert_eq!(Ring::read("servo 1 2 3  1 0 0").map(|r| (r.kind, r.at)), Some((Kind::Servo, Vec3::new(1.0, 2.0, 3.0))));

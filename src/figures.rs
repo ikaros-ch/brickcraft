@@ -67,15 +67,15 @@ pub fn joints(g: &PartGeom) -> Vec<Conn> {
         add(HIPS_TAIL[1], Vec3::ZERO, UP);
     } else if is("Minifig Head ") && g.conns.iter().any(|c| c.kind == ConnKind::PinHole && c.axis.y.abs() > 0.99 && c.covers(v(0.0, 22.0, 0.0), UP)) {
         add(HEAD_BEARD[0], v(0.0, 22.5, 0.0), UP);
+    } else if ["Minifig Beard", "Minifig Moustache", "Minifig Bandana", "Minifig Hair Beard"].iter().any(|w| is(w)) {
+        // It hangs round the neck, under the head: a head stands 24 above the torso.
+        add(HEAD_BEARD[1], v(0.0, -1.5, 0.0), UP);
     } else if is("Minifig") || is("Figure ") && !is("Figure Friends") {
         // Whatever has a hole for the neck that is open above lies on the shoulders.
         let hole = |c: &Conn| c.kind == ConnKind::AntiStud && c.pos.length() < 4.1 && c.pos.y.abs() > c.pos.length() - 0.1 || c.kind == ConnKind::PinHole && c.covers(Vec3::ZERO, UP);
         if g.conns.iter().any(hole) && g.face_at(v(0.13, 1.0, 0.07), UP).is_none() {
             for side in [-1.0, 1.0] {
                 add(TORSO_CAPE[1], v(7.5 * side, 0.0, 0.0), UP);
-            }
-            if ["Beard", "Moustache", "Bandana"].iter().any(|w| has(w)) {
-                add(HEAD_BEARD[1], v(0.0, -1.5, 0.0), UP);
             }
         }
     } else if is("Figure Friends") {
@@ -133,6 +133,8 @@ mod tests {
         let shoulder = |g: &PartGeom, kind: ConnKind| g.conns.iter().find(|c| c.kind == kind && c.axis.x > 0.0).unwrap().pos;
         assert!((shoulder(&torso, TORSO_ARM[0]) - shoulder(&arm, TORSO_ARM[1])).distance(Vec3::new(-15.6, 9.0, 0.0)) < 0.1);
         assert!(torso.conns.iter().any(|c| c.kind == ConnKind::Stud && c.pos.y == -8.0));
+        let beard = part("Minifig Beard Short", &block([-13.0, -14.0, -14.0], [13.0, 10.0, 9.0]), &[]);
+        assert!(beard.conns.iter().any(|c| c.kind == HEAD_BEARD[1]));
         for p in [TORSO_HIPS, HIPS_LEG, TORSO_ARM, TORSO_CAPE, HIPS_TAIL, HEAD_BEARD, DOLL_WAIST, DOLL_ARM, DOLL_LEGS, DOLL_LEGS_THIN] {
             assert!(p[0].mates(p[1]), "{p:?}");
         }

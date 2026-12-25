@@ -60,6 +60,10 @@ or only the library: `brickcraft --download-library <folder>`.
   that lies on the ground. The 3D view stays still when you click a part.
 - **Tyres and bars:** with Stud.io's parts library more tyres go on their rims, such as those of the 14 x 18 wheel. A
   bar goes into either end of a deep hole.
+- **Much more connects without Stud.io:** with LDraw's free parts library, studs now go into the underside of nearly
+  every brick and plate, bars into holes and clips, balls into sockets and wheels onto their pins. Minifigs and
+  mini-dolls go together, and doors, windows, shutters and panes go into their frames. *Connect* keeps a door or a head
+  the way up you hold it, and swings a door round to the side where there is room.
 - **Fewer false overlaps:** a brick that ends right at a step in the part below, such as beside the studs of a WeDo
   motor, isn't red any more.
 - **Search:** the part of exactly that name comes first ("minifig hand"). In a narrow window the hints of the *Flexible*,

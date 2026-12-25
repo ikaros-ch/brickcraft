@@ -1769,6 +1769,23 @@ impl crate::editor::Editor {
                 Some(t) => *t,
                 None => return false,
             }
+        } else if matches!(x.kind, ConnKind::Joint(..)) && !x.kind.keyed() && x.kind.tyre_ways(y.kind).is_none() {
+            // By the smaller turn: a door or a head goes in the way up it is held. Studio lists both halves
+            // of a joint pointing the same way.
+            let (from, to) = (x.axis.normalize(), y.axis.normalize());
+            let turn = glam::Quat::from_rotation_arc(from, if from.dot(to) > -0.01 { to } else { -to });
+            let ways = [0.0, 2.0, 1.0, -1.0].map(|quarters: f32| {
+                let swing = glam::Quat::from_axis_angle(to, quarters * std::f32::consts::FRAC_PI_2);
+                Mat4::from_translation(y.pos) * Mat4::from_quat(swing * turn) * Mat4::from_translation(-x.pos)
+            });
+            // What hangs on a hinge swings round to where there is room: a door that opens to the other side.
+            if matches!(x.kind, ConnKind::Joint(6, _)) {
+                let all = self.instances.clone();
+                let pieces: Vec<Instance> = all.iter().filter(|p| lines.contains(&p.line)).cloned().collect();
+                ways.into_iter().find(|t| !self.bumps(&pieces, *t, &all, &lines)).unwrap_or(ways[0])
+            } else {
+                ways[0]
+            }
         } else {
             let turn = if x.kind.keyed() {
                 let (ux, uy) = (self.up_at(line, &x), self.up_at(onto, &y));
@@ -3292,6 +3309,57 @@ mod tests {
             let out = m.transform_vector3(if kind == ConnKind::Stud { Vec3::Y } else { Vec3::ZERO }) + if kind == ConnKind::Pin { m.w_axis.truncate() - Vec3::Z * 10.0 } else { Vec3::ZERO };
             assert!(out.z * (end - 10.0) > 0.0 && (m.w_axis.truncate() - Vec3::Z * end).length() < 0.1, "{part} at {end}: {m}");
         }
+    }
+
+    /// Connect: a door goes into its frame the way up it is held, however its joint is listed.
+    #[test]
+    fn connect_keeps_a_door_upright() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let joint = |sub: i16, up: f32| {
+            let mut b = [6, sub].map(i16::to_le_bytes).concat();
+            for v in [1.0, 0.0, 0.0, 0.0, -up, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0f32] {
+                b.extend(v.to_le_bytes());
+            }
+            b
+        };
+        for (name, sub, up) in [("frame", 97, 1.0), ("door", 96, 1.0), ("other", 96, -1.0)] {
+            ed.lib.put_virtual(&format!("{name}.dat"), format!("0 {name}\n4 16 -9 -9 0 9 -9 0 9 9 0 -9 9 0\n").into_bytes());
+            ed.lib.put_virtual(&format!("connectivity/{name}.conn"), joint(sub, up));
+        }
+        for (part, held) in [("door.dat", Mat4::IDENTITY), ("other.dat", Mat4::IDENTITY), ("door.dat", Mat4::from_rotation_z(std::f32::consts::PI))] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            let onto = ed.add_part("frame.dat", Mat4::IDENTITY, 15);
+            let line = ed.add_part(part, Mat4::from_translation(Vec3::X * 90.0) * held, 15);
+            let conn = |ed: &mut crate::editor::Editor, line: usize| {
+                let i = ed.instances.iter().find(|i| i.line == line).unwrap().clone();
+                *crate::ldraw::world_conns(&mut ed.lib, &i).iter().find(|c| matches!(c.kind, ConnKind::Joint(6, _))).unwrap()
+            };
+            let (from, to) = (conn(&mut ed, line), conn(&mut ed, onto));
+            assert!(ed.join_connectors((line, from), (onto, to)));
+            assert!(ed.doc.part(line).unwrap().m.abs_diff_eq(held, 1e-3), "{part}");
+        }
+        // One that would swing through the wall beside the frame opens to the other side, still upright.
+        let slab = |x: [i32; 2], y: [i32; 2], z: [i32; 2]| {
+            let ([a, b], [c, d], [e, f]) = (x, y, z);
+            let ends = [c, d].map(|y| format!("4 16 {a} {y} {e} {b} {y} {e} {b} {y} {f} {a} {y} {f}\n")).concat();
+            let fronts = [e, f].map(|z| format!("4 16 {a} {c} {z} {b} {c} {z} {b} {d} {z} {a} {d} {z}\n")).concat();
+            ends + &fronts + &[a, b].map(|x| format!("4 16 {x} {c} {e} {x} {c} {f} {x} {d} {f} {x} {d} {e}\n")).concat()
+        };
+        ed.lib.put_virtual("wide.dat", format!("0 wide\n{}", slab([0, 60], [0, 40], [-2, 2])).into_bytes());
+        ed.lib.put_virtual("connectivity/wide.conn", joint(96, 1.0));
+        ed.lib.put_virtual("wall.dat", format!("0 wall\n{}", slab([20, 40], [-20, 60], [-20, 20])).into_bytes());
+        ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+        let onto = ed.add_part("frame.dat", Mat4::IDENTITY, 15);
+        ed.add_part("wall.dat", Mat4::IDENTITY, 15);
+        let line = ed.add_part("wide.dat", Mat4::from_translation(Vec3::Z * 300.0), 15);
+        let of = |ed: &mut crate::editor::Editor, line: usize| {
+            let i = ed.instances.iter().find(|i| i.line == line).unwrap().clone();
+            *crate::ldraw::world_conns(&mut ed.lib, &i).iter().find(|c| matches!(c.kind, ConnKind::Joint(6, _))).unwrap()
+        };
+        let (from, to) = (of(&mut ed, line), of(&mut ed, onto));
+        assert!(ed.join_connectors((line, from), (onto, to)));
+        let m = ed.doc.part(line).unwrap().m;
+        assert!(m.x_axis.x < -0.99 && m.y_axis.y > 0.99, "{m}");
     }
 
     /// Connect: a dot of another part that doesn't go with the first pick may lie just over the one

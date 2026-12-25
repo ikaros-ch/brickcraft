@@ -70,6 +70,13 @@ fn whole_part(name: &str) -> &'static [At] {
         "2430" => &[(ConnKind::Joint(6, 61), [0.0, 4.0, 0.0], Y, 0.0)],
         "3680" => &[(ConnKind::Joint(6, 70), [0.0, 4.0, 0.0], UP, 0.0)],
         "3679" => &[(ConnKind::Joint(6, 71), [0.0, 4.0, 0.0], Y, 0.0)],
+        // Panes and the boxes' doors: LDraw draws them where they sit in their frames.
+        "60592" => &[(ConnKind::Joint(4, 182), [0.0, 24.0, -5.0], UP, 0.0)],
+        "60601" => &[(ConnKind::Joint(4, 183), [0.0, 24.0, -5.0], UP, 0.0)],
+        "60593" | "4035" => &[(ConnKind::Joint(4, 212), [0.0, 36.0, -5.0], UP, 0.0)],
+        "60602" | "4036" => &[(ConnKind::Joint(4, 213), [0.0, 36.0, -5.0], UP, 0.0)],
+        "4345a" | "4345b" => &[(ConnKind::Joint(6, 162), [0.0, 44.0, -26.0], X, 0.0)],
+        "4346" => &[(ConnKind::Joint(6, 163), [0.0, 44.0, -26.0], X, 0.0)],
         // The end of the peg that stays outside the sleeve.
         "3820" => &[(ConnKind::Joint(6, 9), [0.0; 3], Z, 0.0)],
         // LDraw's assembled 39370c01 has the ball there.
@@ -113,6 +120,36 @@ fn towball_seats(name: &str) -> &'static [[f32; 3]] {
     }
 }
 
+/// Doors, shutters and panes and the frames they turn in, with the number of their joint: upright, and
+/// halfway up the door. Measured on the round knobs and sockets LDraw draws, or on the opening's height.
+fn upright_hinges(name: &str) -> (i16, &'static [[f32; 3]]) {
+    match name {
+        "60596" => (96, &[[-32.0, 70.0, 5.0], [32.0, 70.0, 5.0]]),
+        "30179" => (96, &[[-32.0, 70.0, -6.0], [-32.0, 70.0, 6.0], [32.0, 70.0, -6.0], [32.0, 70.0, 6.0]]),
+        "60599" => (96, &[[-32.0, 70.0, -15.0], [32.0, 70.0, -15.0]]),
+        "28327" => (96, &[[29.6, 70.0, 15.6], [-15.6, 70.0, -29.6]]),
+        "60616a" | "60616b" | "60621" | "60623" | "60797c01" => (97, &[[0.0, 70.0, 0.0]]),
+        "30178c01" | "30178c02" | "30178c03" | "30178c04" | "30178c05" => (97, &[[0.0, 66.0, 0.0]]),
+        "3853" | "2443" => (64, &[[-34.0, 34.0, -4.0], [-34.0, 34.0, 4.0], [34.0, 34.0, -4.0], [34.0, 34.0, 4.0]]),
+        "6556" => (64, &[[-34.0, 34.0, 6.0], [34.0, 34.0, 6.0]]),
+        "3854" | "2529" | "6546" => (65, &[[0.0, 30.0, 0.0]]),
+        "3856" => (65, &[[0.0, 34.0, 0.0]]),
+        "60594" => (1040, &[[-32.0, 34.0, 5.0], [32.0, 34.0, 5.0]]),
+        "60607" | "60608" | "60614" => (1041, &[[0.0, 30.0, 0.0]]),
+        "40242" => (54, &[[-50.0, 96.0, 13.0], [50.0, 96.0, 13.0]]),
+        "3644" => (55, &[[0.0, 72.0, 0.0]]),
+        "3581" => (54, &[[0.0, 24.0, -12.0]]),
+        "3582" => (55, &[[0.0, 24.0, 0.0]]),
+        "4130" => (152, &[[-28.0, 60.0, -14.0], [28.0, 60.0, -14.0]]),
+        "4131" => (153, &[[0.0, 52.0, 0.0]]),
+        "4132" => (154, &[[-28.0, 36.0, -14.0], [28.0, 36.0, -14.0]]),
+        "4133" => (155, &[[0.0, 27.0, 0.0]]),
+        "4532" | "92410" => (170, &[[-24.0, 22.0, -17.0], [24.0, 22.0, -17.0]]),
+        "4533" => (171, &[[0.0, 18.0, 0.0]]),
+        _ => (0, &[]),
+    }
+}
+
 fn placed((kind, at, axis, half): At, m: &Mat4) -> Conn {
     Conn { kind, pos: m.transform_point3(Vec3::from(at)), axis: m.transform_vector3(Vec3::from(axis)).normalize_or_zero(), lo: -half, hi: half }
 }
@@ -130,7 +167,9 @@ pub fn of_piece(file: &str, m: &Mat4) -> Option<Conn> {
 pub fn of_part(file: &str, m: Mat4) -> impl Iterator<Item = Conn> {
     let name = file.trim_end_matches(".dat");
     let seats = towball_seats(name).iter().map(|at| (SOCKET_8, *at, [0.0, -1.0, 0.0], 0.0));
-    whole_part(name).iter().copied().chain(seats).map(move |p| placed(p, &m))
+    let (number, turns) = upright_hinges(name);
+    let turns = turns.iter().map(move |at| (ConnKind::Joint(6, number), *at, [0.0, -1.0, 0.0], 0.0));
+    whole_part(name).iter().copied().chain(seats).chain(turns).map(move |p| placed(p, &m))
 }
 
 /// A wall of a bar's radius that goes only part of the way round, seen from inside, as the library piece
@@ -379,6 +418,21 @@ pub mod tests {
             let c = made(&name.replace([' ', ','], ""), body);
             assert!(c.is_empty(), "{name}: {c:?}");
         }
+    }
+
+    /// Every kind of door, window or lid in the list has a frame that takes it, and the other way round.
+    #[test]
+    fn doors_and_frames_go_together() {
+        let numbers = ["60596", "30179", "60599", "28327", "3853", "6556", "60594", "40242", "3581", "4130", "4132", "4532"];
+        let doors = ["60616a", "30178c01", "60623", "60797c01", "3854", "2529", "3856", "60608", "3644", "3582", "4131", "4133", "4533"];
+        let goes = |a: &str, b: &str| ConnKind::Joint(6, upright_hinges(a).0).mates(ConnKind::Joint(6, upright_hinges(b).0));
+        for frame in numbers {
+            assert!(doors.iter().any(|d| goes(frame, d)), "{frame}");
+        }
+        for door in doors {
+            assert!(numbers.iter().any(|f| goes(f, door)), "{door}");
+        }
+        assert!(!goes("60596", "3854"), "a window's shutter is no door");
     }
 
     /// Parts LDraw keeps under a second number (55529 is 48729a, 4289538 is 48729, which is 48729a) connect

@@ -1381,9 +1381,11 @@ impl Library {
     fn ldraw_twin(&self, name: &str) -> Option<Vec<u8>> {
         // Stud.io's number, LDraw's, and the turn and shift from one to the other (measured
         // against Stud.io's own files).
-        const TWINS: [(&str, &str, &str, &str); 2] = [
+        const TWINS: [(&str, &str, &str, &str); 3] = [
             ("19071c01.dat", "19071.dat", "0 0 0 1 0 0 0 1 0 0 0 1", "Electric Power Functions 2.0 Hub with Battery Box"),
             ("57909b.dat", "57909.dat", "16.375 -24 0 -1 0 0 0 1 0 0 0 -1", "Brick 2 x 2 with Ball Joint and Axlehole"),
+            // (under BrickLink's number, with the same rim in the same place)
+            ("bl_56145c01.dat", "56145c01.dat", "0 0 0 1 0 0 0 1 0 0 0 1", "Wheel 20 x 30 with Tyre 43.2 x 26"),
         ];
         let &(_, twin, at, what) = TWINS.iter().find(|t| t.0 == name)?;
         self.read_file(twin)?;
@@ -1535,7 +1537,11 @@ impl Library {
                 }
             }
             // (a socket is drawn with the same piece several times)
-            for c in drawn {
+            for mut c in drawn {
+                // A ball turns every way: parts stay upright when one goes in.
+                if matches!(c.kind, ConnKind::Joint(1, 2..=5)) {
+                    c.axis = Vec3::NEG_Y;
+                }
                 if !g.conns.iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5) {
                     g.conns.push(c);
                 }

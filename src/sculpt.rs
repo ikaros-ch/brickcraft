@@ -649,7 +649,7 @@ impl crate::editor::Editor {
                 layer = p.y;
             }
             let m = Mat4::from_translation(shift) * p.matrix(g.w);
-            lines.push(Line::Part(PartLine { color: p.colour, m, name: BRICKS[p.brick].0.into(), orig: None, hidden: false, glow: None }));
+            lines.push(Line::Part(PartLine { color: p.colour, m, name: BRICKS[p.brick].0.into(), orig: None, hidden: false, glow: None, glue: None }));
         }
         self.push_undo();
         let sm = self.sm();

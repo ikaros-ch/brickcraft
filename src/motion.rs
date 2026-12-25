@@ -254,8 +254,8 @@ fn links(lib: &mut Library, inst: &[Instance], out: &[(usize, usize, Ring)]) -> 
             }
         }
     }
-    // A tyre goes along with its wheel.
-    found.extend(tyres_on_wheels(lib, inst).into_iter().map(|(t, w)| Link { parts: [t, w], how: How::Fast, at: inst[w].m.w_axis.truncate(), axis: Vec3::ZERO, loose: false }));
+    // A tyre goes along with its wheel, and so does what is glued.
+    found.extend(tyres_on_wheels(lib, inst).into_iter().chain(crate::glue::pairs(inst)).map(|(t, w)| Link { parts: [t, w], how: How::Fast, at: inst[w].m.w_axis.truncate(), axis: Vec3::ZERO, loose: false }));
     found
 }
 
@@ -963,7 +963,7 @@ mod tests {
     }
 
     fn at(name: &str, x: f32, y: f32, z: f32, turn: f32) -> Instance {
-        Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_rotation_z(turn), color: 0, name: format!("{name}.dat"), glow: None }
+        Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_rotation_z(turn), color: 0, name: format!("{name}.dat"), glow: None, glue: None }
     }
 
     /// How far part `k` has turned about z (radians), and where its point `p` is.
@@ -1163,6 +1163,23 @@ mod tests {
         // A wheel that has its tyre on already is a wheel, not a tyre on what it lies round.
         let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("wheel", 0.0, 0.0, -20.0, 0.0), at("ready", 0.0, 0.0, -20.0, 0.0)];
         assert!(tyres_on_wheels(&mut l, &i).is_empty());
+    }
+
+    /// What is glued to a part that turns goes along, although nothing joins them.
+    #[test]
+    fn a_glued_part_turns_with_its_part() {
+        let mut l = kit();
+        l.put_virtual("sign.dat", b"0 Sign\n3 16 0 0 0 1 0 0 0 1 0\n".to_vec());
+        let mut i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("sign", 60.0, 0.0, -40.0, 0.3), at("sign", 60.0, 90.0, -40.0, 0.0)];
+        assert!(!Mechanism::new(&mut l, &i, &[]).unwrap().moves(3));
+        [2, 3].iter().for_each(|k| i[*k].glue = Some(std::sync::Arc::new(vec![7])));
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        assert_eq!([0, 1, 2, 3, 4].map(|k| m.moves(k)), [false, false, true, true, false]);
+        m.motors[0].speed = 30.0;
+        run(&mut m, 0.5);
+        assert!((turned(&m, &i, 3) - turned(&m, &i, 2)).abs() < 1e-4 && (turned(&m, &i, 3).to_degrees().abs() - 90.0).abs() < 0.5);
+        let sign = m.placed(3, &i[3].m).w_axis;
+        assert!(sign.x.abs() < 0.5 && (sign.y.abs() - 60.0).abs() < 0.5, "round the axle: {sign}");
     }
 
     /// A servo that drives wheels, on its own axle or through gears, is one that goes round and round.

@@ -366,7 +366,7 @@ impl Editor {
             let mut doc = Document::new_empty("Tutorial");
             let sm = doc.submodels()[0].clone();
             for (name, color, p, e) in scene(stage) {
-                doc.insert_part(&sm, 0, crate::ldraw::PartLine { color, m: trs(p, e), name: name.to_string(), orig: None, hidden: false, glow: None });
+                doc.insert_part(&sm, 0, crate::ldraw::PartLine { color, m: trs(p, e), name: name.to_string(), orig: None, hidden: false, glow: None, glue: None });
             }
             let cam = self.cam;
             self.set_doc(doc, None, None, "Tutorial".into());

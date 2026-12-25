@@ -18,6 +18,8 @@ pub enum Tool {
     Clone,
     Hide,
     Connect,
+    /// Click two parts: they stay together from then on (`glue.rs`).
+    Glue,
     Render,
     Stability,
     Instruction,
@@ -135,7 +137,7 @@ pub struct RingDrag {
     axis: usize,
     pivot: Vec3,
     start_doc: Document,
-    starts: Vec<(usize, Mat4)>,
+    pub starts: Vec<(usize, Mat4)>,
     start_mouse: Pos2,
     /// Degrees turned so far (what the label shows).
     pub applied: f32,
@@ -144,7 +146,7 @@ pub struct RingDrag {
 pub struct HandleDrag {
     axis: usize,
     start_doc: Document,
-    starts: Vec<(usize, Mat4)>,
+    pub starts: Vec<(usize, Mat4)>,
     start_mouse: Pos2,
     applied: f32,
 }
@@ -170,6 +172,8 @@ pub struct Tools {
     pub clone_stack: bool,
     pub clone_offset: [f32; 3],
     pub connect_first: Option<(usize, Conn)>,
+    /// The part clicked first with the Glue tool, as long as it is the selection.
+    pub glue_first: Option<usize>,
     /// Flexible tool: the kind, its slack (0..1), whether it falls to the ground, and the first end picked.
     pub flex_kind: crate::flex::FlexKind,
     pub flex_slack: f32,
@@ -223,6 +227,7 @@ impl Default for Tools {
             clone_stack: true,
             clone_offset: [STUD, 0.0, 0.0],
             connect_first: None,
+            glue_first: None,
             flex_kind: crate::flex::FlexKind::Cable,
             flex_slack: 0.25,
             flex_falls: false,
@@ -288,6 +293,7 @@ pub(crate) enum Icon {
     Clone,
     Hide,
     Connect,
+    Glue,
     Collision,
     Snap,
     Grid,
@@ -361,6 +367,13 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.circle_stroke(at(-0.55, 0.45), s * 0.3, st);
             p.circle_filled(at(0.55, -0.45), s * 0.3, col);
             p.line_segment([at(-0.3, 0.25), at(0.3, -0.25)], st);
+        }
+        Icon::Glue => {
+            // A drop.
+            let mut pts = arc(at(0.0, 0.3), s * 0.55, -0.45, std::f32::consts::PI + 0.45, 18);
+            pts.push(at(0.0, -0.9));
+            p.add(egui::Shape::closed_line(pts, st));
+            p.add(egui::Shape::line(arc(at(0.0, 0.3), s * 0.28, 0.2, 1.4, 6), st));
         }
         Icon::Collision => {
             p.circle_stroke(at(-0.3, 0.0), s * 0.6, st);
@@ -619,6 +632,9 @@ impl App {
                     ui.label(crate::i18n::t("A filled mark goes into the hollow one of its colour."));
                 });
             }
+            Tool::Glue => {
+                ui.horizontal(|ui| self.glue_controls(ui));
+            }
             Tool::Render => {
                 // Every render setting is in the render window.
                 ui.horizontal_wrapped(|ui| self.photo_controls(ui));
@@ -808,6 +824,9 @@ impl App {
                     Tool::Connect => {
                         self.connect_click(p);
                     }
+                    Tool::Glue => {
+                        self.glue_click(p);
+                    }
                     Tool::Flex if self.own.picking => self.own_socket_click(p),
                     Tool::Flex => {
                         self.flex_click(p);
@@ -836,7 +855,7 @@ impl App {
                 }
             }
         }
-        if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Flex | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
+        if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Glue | Tool::Flex | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
             // Where the button went down: once it counts as a drag the mouse is some way off, beside a thin part.
             if let Some(p) = resp.ctx.input(|i| i.pointer.press_origin()).or(press) {
                 match self.handle_at(p) {
@@ -891,8 +910,8 @@ impl App {
         if !self.selection.contains(&line) {
             self.selection = vec![line];
         }
-        let start = self.selection.iter().filter_map(|s| self.doc.part(*s).map(|p| (*s, p.m))).collect();
-        let lines = self.selection.clone();
+        let lines = self.moving();
+        let start = lines.iter().filter_map(|s| self.doc.part(*s).map(|p| (*s, p.m))).collect();
         let pieces = self.drag_pieces(line, &lines);
         self.drag = Some(crate::Drag { line, start_doc: self.doc.clone(), start, grab_local, moved: false, pieces });
         self.mesh_dirty = true;
@@ -962,6 +981,11 @@ impl App {
             ui.label(self.lib.colours.name(p.color));
             ui.separator();
             ui.label(format!("{} × {} studs, {} LDU high", fmt_num(d.min(w).round().max(0.0)), fmt_num(d.max(w).round()), fmt_num(h)));
+            if self.selection_glued() {
+                ui.separator();
+                ui.label(crate::i18n::t("Glued"));
+                self.unglue_button(ui);
+            }
             ui.separator();
             ui.label(crate::i18n::t("Price: not available")).on_hover_text("No price data is built in.");
             ui.separator();
@@ -1011,6 +1035,12 @@ pub fn standing<'a>(parts: impl IntoIterator<Item = &'a Instance>) -> Vec<&'a In
     if rigid.is_empty() { flex } else { rigid }
 }
 
+/// The height a part stands at: its lowest anti-stud that opens downward, or its lowest point (y points down).
+pub fn underside(lib: &mut Library, i: &Instance) -> f32 {
+    let open = world_conns(lib, i).iter().filter(|c| c.kind == ConnKind::AntiStud && c.axis.y > 0.9).map(|c| c.pos.y).reduce(f32::max);
+    open.unwrap_or_else(|| lib.part(&i.name).body().transformed(&i.m).max.y)
+}
+
 /// The box round the bodies of the standing parts: the workplane is at its bottom (y points down).
 pub fn build_box<'a>(lib: &mut Library, parts: impl IntoIterator<Item = &'a Instance>) -> Aabb {
     let mut all = Aabb::empty();
@@ -1026,6 +1056,7 @@ impl crate::editor::Editor {
     pub fn set_tool(&mut self, tool: Tool) {
         self.tools.tool = tool;
         self.tools.connect_first = None;
+        self.tools.glue_first = None;
         self.placing = None;
         self.ghost = None;
         match tool {
@@ -1065,7 +1096,7 @@ impl crate::editor::Editor {
 
     /// The selected parts fall as one piece, straight down, onto the workplane.
     pub fn drop_selection(&mut self) {
-        let sel: HashSet<usize> = self.selection.iter().copied().collect();
+        let sel: HashSet<usize> = self.moving().into_iter().collect();
         if sel.is_empty() {
             self.status = crate::i18n::t("Select the parts that should fall.").into();
             return;
@@ -1232,7 +1263,7 @@ impl crate::editor::Editor {
     /// wins over a stud (which turns about its own upright axis); the first one found in line
     /// order otherwise.
     pub fn hinge_joint(&mut self) -> Option<(Vec3, Vec3)> {
-        let sel: HashSet<usize> = self.selected_parts().into_iter().collect();
+        let sel: HashSet<usize> = self.moving().into_iter().collect();
         if sel.is_empty() {
             return None;
         }
@@ -1296,7 +1327,8 @@ impl crate::editor::Editor {
         };
         self.push_undo();
         let step = if self.all_steps && self.mode == Mode::Build { self.step_count() - 1 } else { self.step };
-        let parts: Vec<PartLine> = sel.iter().map(|l| self.doc.part(*l).unwrap().clone()).collect();
+        let mut parts: Vec<PartLine> = sel.iter().map(|l| self.doc.part(*l).unwrap().clone()).collect();
+        self.doc.glue_copies(&mut parts);
         let mut new_sel: Vec<usize> = Vec::new();
         for mut p in parts {
             p.orig = None;
@@ -1692,6 +1724,10 @@ impl crate::editor::Editor {
             return false;
         }
         self.tools.connect_first = None;
+        if self.doc.mates(&[first_line]).contains(&line) {
+            self.status = crate::i18n::t("They are glued together already.").into();
+            return false;
+        }
         // Another part's mark may lie over the wanted one: then the next nearest that does go on.
         let joined = near.into_iter().any(|next| next.0 != first_line && self.join_connectors((first_line, a), next));
         if !joined {
@@ -1704,6 +1740,11 @@ impl crate::editor::Editor {
     /// match. False when the two don't go together.
     pub fn join_connectors(&mut self, (line, a): (usize, Conn), (onto, b): (usize, Conn)) -> bool {
         let (Some(i), Some(on)) = (self.part_with(line, &a), self.part_with(onto, &b)) else { return false };
+        // What is glued to the part comes along.
+        let lines = self.doc.mates(&[line]);
+        if lines.contains(&onto) {
+            return false;
+        }
         // A pin's tip and a hole's mouth are listed as studs too: those two mean the pin and the hole,
         // and a stud that goes into a hole takes the mouth's.
         let mut meant = |i: &Instance, c: Conn| crate::spots::with_mouths(&mut self.lib, i).into_iter().filter(|k| k.holds(&c) || c.holds(k) && k.pos.distance(c.pos) < 3.0).chain([c]).collect::<Vec<_>>();
@@ -1712,7 +1753,7 @@ impl crate::editor::Editor {
         let t = if x.kind.axial() {
             let screw = self.lib.part(&i.name).screw() || self.lib.part(&on.name).screw();
             let all = self.instances.clone();
-            let (moving, staying) = if screw { (world_conns(&mut self.lib, &i), self.on_line(&y, &all, &[line])) } else { Default::default() };
+            let (moving, staying) = if screw { (world_conns(&mut self.lib, &i), self.on_line(&y, &all, &lines)) } else { Default::default() };
             let ways: Vec<Mat4> = [false, true].into_iter().filter_map(|over| put_on(&mut self.lib, (&i, &x, &moving), (&on, &y, &staying), over)).collect();
             // A pin or screw goes in at the end of the hole that was picked: from there towards the hole's middle.
             let pin = screw || x.kind == ConnKind::Pin || y.kind == ConnKind::Pin;
@@ -1731,8 +1772,10 @@ impl crate::editor::Editor {
             Mat4::from_translation(y.pos) * Mat4::from_quat(turn) * Mat4::from_translation(-x.pos)
         };
         self.push_undo();
-        if let Some(p) = self.doc.part_mut(line) {
-            p.m = t * p.m;
+        for l in lines {
+            if let Some(p) = self.doc.part_mut(l) {
+                p.m = t * p.m;
+            }
         }
         self.selection = vec![line];
         self.status = "Joined.".into();
@@ -1826,7 +1869,12 @@ impl crate::editor::Editor {
                 (lo, hi)
             })
             .collect();
-        let mut tipping = crate::clutch::centre_of_mass(&boxes, &mass, &overlaps.links);
+        // Glue holds more than any clutch: five joints, as many as the test asks of the firmest.
+        let mut links = overlaps.links;
+        for pair in overlaps.glued {
+            links.entry(pair).or_default().extend([100.0; 5]);
+        }
+        let mut tipping = crate::clutch::centre_of_mass(&boxes, &mass, &links);
         for t in &mut tipping {
             for p in &mut t.parts {
                 *p = at[*p];
@@ -1834,7 +1882,7 @@ impl crate::editor::Editor {
         }
         let tips = tipping.iter().filter(|t| t.tips()).count();
         self.tools.tipping = Some(tipping);
-        let keys = crate::clutch::simulate(&overlaps.links, &mass);
+        let keys = crate::clutch::simulate(&links, &mass);
         let (warn, caution) = crate::clutch::counts(&keys);
         let paint: HashMap<usize, u32> = at
             .iter()
@@ -1898,7 +1946,7 @@ impl crate::editor::Editor {
         }
         let (x0, z0) = if bb.is_empty() { (0.0, 0.0) } else { (((bb.max.x + 40.0) / STUD).ceil() * STUD, (bb.min.z / STUD).floor() * STUD) };
         let part = if tiles { "3070b.dat" } else { "3024.dat" };
-        let plate = |name: &str, color: u32, pos: Vec3| PartLine { color, m: Mat4::from_translation(pos), name: name.into(), orig: None, hidden: false, glow: None };
+        let plate = |name: &str, color: u32, pos: Vec3| PartLine { color, m: Mat4::from_translation(pos), name: name.into(), orig: None, hidden: false, glow: None, glue: None };
         // Two backing layers of 2x2 plates hold the pixels together like a real build: the
         // upper one under the pixels, the lower one shifted a stud to bridge its seams.
         let mut lines: Vec<PartLine> = Vec::new();
@@ -2197,7 +2245,7 @@ impl crate::editor::Editor {
     }
 
     pub fn start_axis_drag(&mut self, axis: usize, mouse: Pos2) {
-        let starts = self.selection.iter().filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))).collect();
+        let starts = self.moving().iter().filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))).collect();
         self.tools.handle_drag = Some(HandleDrag { axis, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
     }
 
@@ -2241,7 +2289,7 @@ impl crate::editor::Editor {
     /// Dragging along a rotate arc: the selection turns about that axis through its centre by
     /// the angle the pointer moves round it, in whole degrees (15° steps with Shift).
     pub fn start_ring_drag(&mut self, axis: usize, mouse: Pos2) {
-        let starts = self.selection.iter().filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))).collect();
+        let starts = self.moving().iter().filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))).collect();
         let pivot = self.pivot_world();
         self.tools.ring_drag = Some(RingDrag { axis, pivot, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
     }
@@ -2399,7 +2447,7 @@ mod tests {
         let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
         ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
         let line = ed.add_part("knob.dat", Mat4::IDENTITY, 15);
-        for tool in [Tool::Connect, Tool::Flex, Tool::Measure, Tool::Hinge, Tool::Clone, Tool::Hide, Tool::Paint, Tool::Eyedrop, Tool::Move] {
+        for tool in [Tool::Connect, Tool::Glue, Tool::Flex, Tool::Measure, Tool::Hinge, Tool::Clone, Tool::Hide, Tool::Paint, Tool::Eyedrop, Tool::Move] {
             ed.selection = vec![line];
             ed.set_tool(tool);
             if tool == Tool::Connect {
@@ -2876,6 +2924,40 @@ mod tests {
         let p = look(&mut ed, Vec3::Y * -100.0, 0.6);
         let m = ed.snap("tool.dat", down, p, None, &[]).unwrap();
         println!("tool in hand: {}", m.w_axis);
+    }
+
+    /// Several parts dragged by one that isn't the lowest: the lowest stands on the ground, not the one held.
+    #[test]
+    fn a_dragged_group_stands_on_its_lowest_part() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("brick.dat", b"0 brick\n4 16 -20 0 -20 20 0 -20 20 24 20 -20 24 20\n0 !BC_CONN AntiStud 0 24 0 0 1 0\n".to_vec());
+        ed.lib.put_virtual("ball.dat", b"0 ball\n4 16 -9 0 -9 9 0 -9 9 30 9 -9 30 9\n".to_vec());
+        for low in ["brick.dat", "ball.dat"] {
+            for glued in [false, true] {
+                ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+                let [under, held] = [(low, 0.0, 0.0), ("brick.dat", 80.0, -72.0)].map(|(n, x, y)| ed.add_part(n, Mat4::from_translation(Vec3::new(x, y, 0.0)), 15));
+                assert!(!glued || ed.glue_lines(&[under, held]));
+                ed.place_y = 24.0;
+                (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::ZERO, 0.3, 0.6);
+                let lines = [held, under];
+                let pieces = ed.drag_pieces(held, &lines);
+                let mouse = ed.to_screen(Vec3::new(200.0, 24.0, 100.0)).unwrap().0;
+                let start = ed.doc.part(held).unwrap().m;
+                for turn in [0.0, 0.5] {
+                    // A turned part goes down turned.
+                    let was = Mat4::from_rotation_y(turn) * start;
+                    ed.doc.part_mut(held).unwrap().m = was;
+                    ed.doc.part_mut(under).unwrap().m = Mat4::from_rotation_y(turn);
+                    ed.collect();
+                    let m = ed.snap_pieces(&pieces, Mat4::from_rotation_y(turn), mouse, Some(Vec3::ZERO), &lines).unwrap();
+                    let bottom = (m * was.inverse() * ed.doc.part(under).unwrap().m).w_axis.y + if low == "ball.dat" { 30.0 } else { 24.0 };
+                    assert!((bottom - 24.0).abs() < 0.01, "glued {glued}, turned {turn}: the {low} under it stands at {bottom}");
+                    let off = ed.to_screen(m.transform_point3(Vec3::Y * 24.0)).unwrap().0.distance(mouse);
+                    let step = ed.to_screen(Vec3::new(210.0, 24.0, 110.0)).unwrap().0.distance(mouse);
+                    assert!(off <= step * 1.5, "what is held stays under the mouse: {off} off, a grid step is {step}");
+                }
+            }
+        }
     }
 
     /// A board that stands, as some sensors do, turns to go on a screw that stands as well, and the side you

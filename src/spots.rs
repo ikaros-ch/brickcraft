@@ -573,7 +573,7 @@ mod tests {
         let mut lib = Library::new(None);
         lib.put_virtual("hole.dat", b"0 hole\n3 16 8 8 10 9 8 10 9 9 10\n0 !BC_CONN PinHole 0 0 0 0 0 1 0 20\n".to_vec());
         lib.put_virtual("pin.dat", b"0 pin\n3 16 0 0 0 1 0 0 1 1 0\n0 !BC_CONN Pin 0 0 0 0 0 1 0 20\n0 !BC_CONN Pin 0 0 0 0 0 -1 0 20\n".to_vec());
-        let put = |line: usize, name: &str, z: f32| Instance { line, step: 0, m: Mat4::from_translation(Vec3::Z * z), color: 0, name: name.into(), glow: None };
+        let put = |line: usize, name: &str, z: f32| Instance { line, step: 0, m: Mat4::from_translation(Vec3::Z * z), color: 0, name: name.into(), glow: None, glue: None };
         let used = |lib: &mut Library, inst: &[Instance]| of_model(lib, inst).iter().map(|s| (s.line, s.used)).collect::<Vec<_>>();
         assert_eq!(used(&mut lib, &[put(1, "hole.dat", 0.0), put(2, "pin.dat", 0.0)]), [(1, true), (1, true), (2, true), (2, false)]);
         assert_eq!(used(&mut lib, &[put(1, "hole.dat", 0.0), put(2, "pin.dat", 60.0)]), [(1, false), (1, false), (2, false), (2, false)]);

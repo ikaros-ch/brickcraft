@@ -74,6 +74,7 @@ pub const BUILD: &[Tab] = &[
                     Tool(tid::CLONE, Icon::Clone, "Clone", "Clone: duplicate the selection with an offset"),
                     Tool(tid::HIDE, Icon::Hide, "Hide", "Hide: click parts to hide them; Show all brings them back"),
                     Tool(tid::CONNECT, Icon::Connect, "Connect", "Connect: click a connector on one part, then one on another part to join them"),
+                    Tool(tid::GLUE, Icon::Glue, "Glue", "Glue: click two parts to keep them together, also where nothing connects them"),
                 ],
             },
             Group {
@@ -107,7 +108,7 @@ pub const BUILD: &[Tab] = &[
     Tab {
         name: "Model",
         groups: &[
-            Group { name: "Model", items: &[Cmd("HandleSetAsOrigin", ""), Cmd("bc:DropToWorkplane", ""), Cmd("HandleAddReferenceImage", ""), Cmd("HandleModelInfo", ""), Cmd("HandleStabilityTest", "")] },
+            Group { name: "Model", items: &[Cmd("HandleSetAsOrigin", ""), Cmd("bc:DropToWorkplane", ""), Cmd("bc:Glue", ""), Cmd("bc:Unglue", ""), Cmd("HandleAddReferenceImage", ""), Cmd("HandleModelInfo", ""), Cmd("HandleStabilityTest", "")] },
             Group { name: "Colour", items: &[Cmd("bc:PickColour", ""), Cmd("bc:ReplaceColour", "")] },
             Group {
                 name: "Palette",
@@ -189,6 +190,7 @@ pub mod tid {
     pub const CLONE: ToolId = ToolId::Clone;
     pub const HIDE: ToolId = ToolId::Hide;
     pub const CONNECT: ToolId = ToolId::Connect;
+    pub const GLUE: ToolId = ToolId::Glue;
     pub const FLEX: ToolId = ToolId::Flex;
     pub const STABILITY: ToolId = ToolId::Stability;
     pub const MEASURE: ToolId = ToolId::Measure;

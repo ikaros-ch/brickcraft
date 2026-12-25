@@ -15,6 +15,7 @@ mod commands;
 mod creator;
 mod exchange;
 mod flex;
+mod glue;
 mod export;
 mod designer;
 mod editor;
@@ -698,17 +699,14 @@ impl App {
                 // Also round the parts that the Movement tool draws apart.
                 let shown = self.visible_instances();
                 let around = tools::build_box(&mut self.lib, &shown);
-                let mut under = None::<f32>;
-                for i in placed {
-                    let bottom = self.lib.part(&i.name).body().transformed(&i.m).max.y;
-                    // A part's underside: its lowest downward anti-stud (or its lowest point).
-                    let u = world_conns(&mut self.lib, i).iter().filter(|c| c.kind == ConnKind::AntiStud && c.axis.y > 0.9).map(|c| c.pos.y).reduce(f32::max).unwrap_or(bottom);
-                    under = Some(under.map_or(u, |v| v.max(u)));
-                }
+                let under = placed.into_iter().map(|i| tools::underside(&mut self.lib, i)).reduce(f32::max);
                 // (wheels that turn are not among them)
                 if !motion {
                     self.ground_y = if around.is_empty() { 0.0 } else { around.max.y };
-                    self.place_y = under.unwrap_or(0.0);
+                    // Parts being dragged don't take the ground they are put on down with them.
+                    if self.drag.is_none() {
+                        self.place_y = under.unwrap_or(0.0);
+                    }
                 }
                 if self.view.ground {
                     render::add_ground_grid(&mut mesh, render::ground_area(&around), self.ground_y, look::grid_rgba(self.dark));
@@ -766,6 +764,9 @@ impl App {
             self.draw_gears(&painter, rect);
             self.draw_handles(&painter);
             self.draw_measure(&painter);
+            if self.tools.tool == tools::Tool::Glue {
+                self.draw_glue(&painter);
+            }
             if let (Some(a), Some(b)) = (self.tools.box_start, hover) {
                 let r = Rect::from_two_pos(a, b);
                 let accent = ui.visuals().selection.bg_fill;
@@ -2115,6 +2116,7 @@ impl crate::editor::Editor {
     }
 
     pub fn changed(&mut self) {
+        self.doc.drop_lone_glue();
         self.follow_cables();
         self.settled();
     }
@@ -2267,7 +2269,7 @@ impl crate::editor::Editor {
         let step = if self.all_steps && self.mode == Mode::Build { self.step_count() - 1 } else { self.step };
         let step = step.max(self.step);
         let glow = lamp::lit(&self.lib.part(name), |l| l.on);
-        let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow });
+        let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow, glue: None });
         for s in self.selection.iter_mut() {
             if *s >= idx {
                 *s += n;
@@ -2301,9 +2303,9 @@ impl crate::editor::Editor {
         if around.is_empty() { 0.0 } else { around.max.y }
     }
 
-    /// Apply a world transform to every selected part (one undo step).
+    /// Apply a world transform to every selected part and what is glued to it (one undo step).
     pub fn transform_selection(&mut self, t: Mat4) {
-        let sel = self.selected_parts();
+        let sel = self.moving();
         if sel.is_empty() {
             return;
         }
@@ -2408,7 +2410,9 @@ impl crate::editor::Editor {
         let sm = self.sm();
         let step = self.step;
         let mut new_sel = Vec::new();
-        for mut p in self.clipboard.clone() {
+        let mut parts = self.clipboard.clone();
+        self.doc.glue_copies(&mut parts);
+        for mut p in parts {
             p.orig = None;
             p.m = Mat4::from_translation(Vec3::new(STUD, 0.0, 0.0)) * p.m;
             let (idx, n) = self.doc.insert_part(&sm, step, p);
@@ -2505,7 +2509,7 @@ impl crate::editor::Editor {
         let wanted = norm_name(name);
         match self.doc.submodels().into_iter().find(|s| !s.name.is_empty() && norm_name(&s.name) == wanted) {
             Some(s) => collect_instances(&self.doc, &s),
-            None => vec![Instance { line: usize::MAX, step: 0, m: Mat4::IDENTITY, color: 0, name: name.to_string(), glow: None }],
+            None => vec![Instance { line: usize::MAX, step: 0, m: Mat4::IDENTITY, color: 0, name: name.to_string(), glow: None, glue: None }],
         }
     }
 
@@ -2578,10 +2582,10 @@ impl crate::editor::Editor {
         let lines: HashSet<usize> = lines.iter().copied().collect();
         let parts: Vec<Instance> = self.instances.iter().filter(|i| lines.contains(&i.line)).cloned().collect();
         let screws: Vec<bool> = parts.iter().map(|i| self.lib.part(&i.name).screw()).collect();
-        let mut with = vec![line];
+        let mut with = self.doc.mates(&[line]);
         if screws.contains(&true) {
             let conns: Vec<Vec<Conn>> = parts.iter().map(|i| world_conns(&mut self.lib, i)).collect();
-            let mut next: Vec<usize> = (0..parts.len()).filter(|k| parts[*k].line == line).collect();
+            let mut next: Vec<usize> = (0..parts.len()).filter(|k| with.contains(&parts[*k].line)).collect();
             while let Some(a) = next.pop() {
                 for b in 0..parts.len() {
                     if (screws[a] || screws[b]) && !with.contains(&parts[b].line) && conns[a].iter().any(|x| conns[b].iter().any(|y| x.joins_axially(y))) {
@@ -2595,9 +2599,23 @@ impl crate::editor::Editor {
         let mut out = Vec::new();
         for l in with {
             let Some(p) = self.doc.part(l).cloned() else { continue };
-            out.extend(self.pieces(&p.name).into_iter().map(|i| Instance { m: back * p.m * i.m, ..i }));
+            out.extend(self.pieces(&p.name).into_iter().map(|i| Instance { line: l, m: back * p.m * i.m, ..i }));
         }
         out
+    }
+
+    /// The heights that the part held and all that moves with it stand at: `pieces`, turned by `rot`, and
+    /// the others in `moving`.
+    fn stands_at(&mut self, pieces: &[Instance], rot: Mat4, moving: &[usize]) -> (f32, f32) {
+        let mut all: Vec<Instance> = pieces.iter().map(|p| Instance { m: rot * p.m, ..p.clone() }).collect();
+        if let Some(held) = pieces.first().filter(|p| moving.contains(&p.line)).and_then(|p| self.doc.part(p.line)) {
+            let back = rot * held.m.inverse();
+            let others = self.instances.iter().filter(|i| moving.contains(&i.line) && !pieces.iter().any(|p| p.line == i.line) && self.visible(i));
+            all.extend(others.map(|i| Instance { m: back * i.m, ..i.clone() }));
+        }
+        let mut low = |parts: Vec<&Instance>| parts.into_iter().map(|i| tools::underside(&mut self.lib, i)).fold(f32::MIN, f32::max);
+        let held = |i: &&Instance| moving.is_empty() || i.line == all[0].line;
+        (low(tools::standing(all.iter().filter(held))), low(tools::standing(&all)))
     }
 
     /// Where a part with rotation `rot` lands for the mouse at `mouse`: the nearest matching
@@ -2784,7 +2802,10 @@ impl crate::editor::Editor {
         if rd.y.abs() < 1e-6 {
             return None;
         }
-        let t = (gy - ro.y) / rd.y;
+        // The part held stays under the mouse, also when what goes along stands lower.
+        let (held, low) = self.stands_at(pieces, rot, exclude);
+        let y = gy - low;
+        let t = (y + held - ro.y) / rd.y;
         if t <= 0.0 {
             return None;
         }
@@ -2800,13 +2821,13 @@ impl crate::editor::Editor {
                 } else {
                     (want.x, want.z)
                 };
-                Vec3::new(gx - a.pos.x, gy - a.pos.y, gz - a.pos.z)
+                Vec3::new(gx - a.pos.x, y, gz - a.pos.z)
             }
             None => {
                 let want = p - grab * Vec3::new(1.0, 0.0, 1.0);
                 let g = if self.tools.grid_on { self.grid_steps().0 / 2.0 } else { 0.0 };
                 let r = |v: f32| if g > 0.0 { (v / g).round() * g } else { v };
-                Vec3::new(r(want.x), gy - body.max.y, r(want.z))
+                Vec3::new(r(want.x), y, r(want.z))
             }
         };
         Some(Mat4::from_translation(tr) * rot)
@@ -2847,7 +2868,7 @@ impl crate::editor::Editor {
             })
             .collect();
         if let (Some(name), Some(m)) = (&self.placing, self.ghost) {
-            items.push((Instance { line: usize::MAX, step: 0, m, color: self.cur_color, name: name.clone(), glow: None }, Look::Ghost));
+            items.push((Instance { line: usize::MAX, step: 0, m, color: self.cur_color, name: name.clone(), glow: None, glue: None }, Look::Ghost));
         }
         items
     }

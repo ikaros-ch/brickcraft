@@ -981,7 +981,7 @@ mod tests {
     }
 
     fn placed(name: &str, glow: Lights) -> crate::ldraw::Instance {
-        crate::ldraw::Instance { line: 3, step: 0, m: Mat4::IDENTITY, color: 71, name: name.into(), glow: Some(Arc::new(glow)) }
+        crate::ldraw::Instance { line: 3, step: 0, m: Mat4::IDENTITY, color: 71, name: name.into(), glow: Some(Arc::new(glow)), glue: None }
     }
 
     #[test]

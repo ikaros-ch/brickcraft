@@ -80,6 +80,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("split_selection", "Split the selected bricks, plates and tiles into 1 x 1 parts of the same kind and colour, one per stud (the original's right-click Split). The new parts become the selection.", json!({}), &[]),
         tool("merge_selection", "Merge the selected bricks, plates or tiles into the one part that covers them (the original's right-click Merge). They must be the same kind, colour and height, face the same way up and fill one whole rectangle of studs.", json!({}), &[]),
         tool("clone_selection", &format!("Copy the selected parts, offset by dx, dy, dz (default: stacked on top). The copies become the selection. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
+        tool("glue_parts", "Glue tool: these parts (default: the selection) stay together from now on, also where nothing connects them: moving, turning or connecting one brings the others along, and they count as connected. Each keeps its own colour and can be deleted on its own; overlaps are still reported. off: true lets these parts go again.", json!({ "indices": indices("Part indices"), "off": { "type": "boolean" } }), &[]),
         tool("set_color", "Make a colour current and give it to the selected parts.", json!({ "color": { "type": ["string", "integer"] } }), &["color"]),
         tool("hide_parts", "Hide parts (default: the selection). Hidden parts stay in the file.", json!({ "indices": indices("Part indices") }), &[]),
         tool("show_parts", "Show hidden parts (default: all of them).", json!({ "indices": indices("Part indices") }), &[]),
@@ -322,6 +323,10 @@ fn part_row(ed: &mut Editor, line: usize, step: usize, ldu: bool) -> Value {
         "hidden": p.hidden,
         "selected": ed.selection.contains(&line),
     });
+    let glued = ed.doc.mates(&[line]);
+    if glued.len() > 1 {
+        row["glued_to"] = json!(glued[1..]);
+    }
     if let Some(g) = &p.glow {
         if !g.lamps.is_empty() {
             row["lights"] = g.lamps.iter().map(|l| json!({ "name": l.name, "color": l.color, "brightness": l.percent })).collect();
@@ -534,6 +539,21 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ed.set_selection_color(c);
             ok(json!({ "color": c, "name": ed.lib.colours.name(c), "recoloured": ed.selection.len() }))
         }
+        "glue_parts" => {
+            let t = targets(ed, a);
+            if let Some(l) = t.iter().find(|l| ed.doc.part(**l).is_none()) {
+                return Err(format!("there is no part {l}"));
+            }
+            if flag(a, "off") == Some(true) {
+                let n = ed.unglue_lines(&t);
+                return ok(json!({ "unglued": n }));
+            }
+            if ed.doc.mates(&t).len() < 2 {
+                return Err("give two parts or more".into());
+            }
+            ed.glue_lines(&t);
+            ok(json!({ "one_piece": ed.doc.mates(&t[..1]) }))
+        }
         "hide_parts" => {
             let t = targets(ed, a);
             ed.set_hidden(&t, true);
@@ -662,6 +682,9 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             }
             let ca = *part_conns(ed, l)?.get(f).ok_or("no such connector on the part (see list_connectors)")?;
             let cb = *part_conns(ed, o)?.get(t).ok_or("no such connector on the other part")?;
+            if ed.doc.mates(&[l]).contains(&o) {
+                return Err("they are glued together already (glue_parts with off lets them go)".into());
+            }
             if !ed.join_connectors((l, ca), (o, cb)) {
                 let size = if ca.kind.rolls() && cb.kind.rolls() { " (their sizes differ)" } else { "" };
                 return Err(format!("a {} doesn't fit a {}{}", kind_name(ca.kind), kind_name(cb.kind), size));
@@ -2310,6 +2333,28 @@ mod tests {
             let (said, m) = join(from, 1);
             assert!(said.as_ref().is_err_and(|e| e == what) && m == away, "{said:?} {m}");
         }
+    }
+
+    #[test]
+    fn an_assistant_glues_parts_and_lets_them_go() {
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("peg.dat", b"0 peg\n4 16 0 -5 0 20 -5 0 20 5 0 0 5 0\n0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n".to_vec());
+        ed.lib.put_virtual("beam.dat", b"0 beam\n4 16 0 -9 -9 20 -9 -9 20 9 -9 0 9 -9\n0 !BC_CONN PinHole 0 0 0 1 0 0 0 20\n".to_vec());
+        let [beam, peg, sign] = [("beam.dat", 0.0), ("peg.dat", 100.0), ("beam.dat", 300.0)].map(|(n, x)| ed.add_part(n, Mat4::from_translation(Vec3::X * x), 15));
+        let ask = |ed: &mut Editor, tool: &str, a: Value| call(ed, tool, &a).map(|v| serde_json::from_str::<Value>(v[0]["text"].as_str().unwrap()).unwrap());
+        assert_eq!(ask(&mut ed, "glue_parts", json!({ "indices": [peg, sign] })).unwrap()["one_piece"], json!([peg, sign]));
+        assert_eq!(ask(&mut ed, "list_parts", json!({})).unwrap()["parts"][1]["glued_to"], json!([sign]));
+        // Connecting one brings the other along.
+        let apart = |ed: &Editor| ed.doc.part(peg).unwrap().m.inverse() * ed.doc.part(sign).unwrap().m;
+        let (was, before) = (apart(&ed), ed.doc.part(sign).unwrap().m);
+        let to = json!({ "index": peg, "from": 0, "onto": beam, "to": 0 });
+        assert_eq!(ask(&mut ed, "connect", to.clone()).unwrap()["connected"], true);
+        assert!(apart(&ed).abs_diff_eq(was, 1e-3) && ed.doc.part(sign).unwrap().m != before);
+        assert!(ask(&mut ed, "glue_parts", json!({ "indices": [peg] })).is_ok_and(|v| v["one_piece"].as_array().unwrap().len() == 2));
+        ask(&mut ed, "glue_parts", json!({ "indices": [peg, beam] })).unwrap();
+        assert!(ask(&mut ed, "connect", to).unwrap_err().contains("glued"), "one can't move against the other");
+        assert_eq!(ask(&mut ed, "glue_parts", json!({ "indices": [beam, peg, sign], "off": true })).unwrap()["unglued"], 3);
+        assert!(ask(&mut ed, "glue_parts", json!({ "indices": [peg] })).is_err() && ask(&mut ed, "glue_parts", json!({ "indices": [peg, 999] })).is_err());
     }
 
     /// The in-window HTTP transport really speaks MCP: initialize and tools/list over TCP, on

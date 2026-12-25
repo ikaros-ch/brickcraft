@@ -181,6 +181,8 @@ pub const COMMANDS: &[Cmd] = &[
     sep("Model"),
     c("Model", "Set as Origin", "HandleSetAsOrigin", "", Done, "Moves the model so the selection's centre is at the origin"),
     c("Model", "Drop to Workplane", "bc:DropToWorkplane", "", Done, "The selected parts fall straight down, as one piece, onto the ground where the lowest part stands"),
+    c("Model", "Glue Together", "bc:Glue", "", Done, "The selected parts move, turn and snap as one piece from then on, also where nothing connects them; kept in the model's file"),
+    c("Model", "Unglue", "bc:Unglue", "", Done, "The selected parts move on their own again"),
     c("Model", "Add Reference Image…", "HandleAddReferenceImage", "", Done, "Placed, sized, faded, hidden or locked in Reference images (right panel); kept in the .io like Studio's"),
     c("Model", "Add Reference Image from File…", "HandleAddReferenceImageFromFile", "", Done, "Same as Add Reference Image"),
     c("Model/Palette", "Add Selected Bricks to Palette Folder", "HandleAddSelectedBricksToFolder", "", Done, "Folders show at the top of the parts palette; right-click one to delete it"),
@@ -1218,6 +1220,23 @@ impl App {
             self.run_command(&ctx, "bc:DropToWorkplane");
         }
         ui.separator();
+        // One part: the one it is glued to is clicked next.
+        match self.selection[..] {
+            [one] => {
+                if ui.button(crate::i18n::t("Glue to…")).on_hover_text(crate::i18n::t("Then click the other part: the two stay together, also where nothing connects them")).clicked() {
+                    self.glue_from(one);
+                }
+            }
+            _ => {
+                if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Glue Together"))).on_hover_text(crate::i18n::t("The selected parts stay together, also where nothing connects them")).clicked() {
+                    self.run_command(&ctx, "bc:Glue");
+                }
+            }
+        }
+        if ui.add_enabled(self.selection_glued(), egui::Button::new(crate::i18n::t("Unglue"))).clicked() {
+            self.run_command(&ctx, "bc:Unglue");
+        }
+        ui.separator();
         ui.menu_button(crate::i18n::t("Align"), |ui| {
             for (label, ax, max) in ALIGN {
                 if ui.add_enabled(self.selection.len() >= 2, egui::Button::new(label)).on_hover_text("Lines the selected parts up with the first one you selected").clicked() {
@@ -1291,13 +1310,20 @@ impl App {
         let r = bbox(self, sel[0]);
         let target = if max { r.max[ax] } else { r.min[ax] };
         self.push_undo();
+        // What is glued to a part comes along, and what is glued to the first one stays.
+        let mut done: HashSet<usize> = self.doc.mates(&sel[..1]).into_iter().collect();
         for &l in &sel[1..] {
+            if done.contains(&l) {
+                continue;
+            }
             let b = bbox(self, l);
             let mut d = Vec3::ZERO;
             d[ax] = target - if max { b.max[ax] } else { b.min[ax] };
-            if let Some(p) = self.doc.part_mut(l) {
-                p.m = Mat4::from_translation(d) * p.m;
-                p.orig = None;
+            for l in self.doc.mates(&[l]) {
+                done.insert(l);
+                if let Some(p) = self.doc.part_mut(l) {
+                    p.m = Mat4::from_translation(d) * p.m;
+                }
             }
         }
         self.changed();
@@ -1325,7 +1351,8 @@ impl crate::editor::Editor {
             | "HandleSetAsOrigin" | "bc:StepBack" | "bc:StepForward" | "bc:PickColour" | "bc:ReplaceColour" | "bc:TrueMirror"
             | "bc:ZoomSelection" | "bc:DropToWorkplane" => sel,
             "HandlePaste" => !self.clipboard.is_empty(),
-            "bc:Combine" => self.selection.len() >= 2,
+            "bc:Combine" | "bc:Glue" => self.selection.len() >= 2,
+            "bc:Unglue" => self.selection_glued(),
             "HandleEditSubmodel" | "HandleViewSubmodel" | "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReleaseSubmodel"
             | "HandleUnlinkSubmodel" => self.selected_submodel().is_some(),
             "HandleReturnToMainModel" | "HandleReturnToUpperModel" => self.model != 0,
@@ -1477,7 +1504,8 @@ impl crate::editor::Editor {
         if doc.submodels().len() > 1 {
             return Err("it has submodels: open it instead, or save its main model as a single file".into());
         }
-        let parts: Vec<PartLine> = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.clone()) } else { None }).collect();
+        let mut parts: Vec<PartLine> = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.clone()) } else { None }).collect();
+        self.doc.glue_copies(&mut parts);
         if parts.is_empty() {
             return Err("it has no parts".into());
         }
@@ -1580,6 +1608,12 @@ impl crate::editor::Editor {
             "HandlePaste" => self.paste(),
             "HandleDelete" => self.delete_selection(),
             "bc:DropToWorkplane" => self.drop_selection(),
+            "bc:Glue" => {
+                self.glue_lines(&self.selection.clone());
+            }
+            "bc:Unglue" => {
+                self.unglue_lines(&self.selection.clone());
+            }
             "bc:SelectAll" => {
                 self.selection = self.instances.iter().map(|i| i.line).collect::<HashSet<_>>().into_iter().collect();
                 self.mesh_dirty = true;

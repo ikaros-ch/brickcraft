@@ -437,6 +437,12 @@ impl crate::editor::Editor {
         let c = bb.center();
         let origin = Vec3::new((c.x / 10.0).round() * 10.0, (bb.max.y / PLATE).round() * PLATE, (c.z / 10.0).round() * 10.0);
         self.push_undo();
+        // What the parts are glued to outside, the submodel is glued to.
+        let mut held = self.doc.mates(&sel);
+        let outside = held.len() > sel.len();
+        held.retain(|l| self.doc.part(*l).is_some_and(|p| p.glue.is_some()));
+        self.doc.glue(&held);
+        let glue = held.first().filter(|_| outside).and_then(|l| self.doc.part(*l)?.glue);
         // Take the parts out first (their line numbers are still right)...
         let mut sorted = sel.clone();
         sorted.sort_unstable_by(|a, b| b.cmp(a));
@@ -462,7 +468,7 @@ impl crate::editor::Editor {
         self.doc.lines.extend(moved.into_iter().map(Line::Part));
         self.doc.lines.push(Line::Raw("0 NOFILE".into()));
         let sm = self.sm();
-        let (idx, _) = self.doc.insert_part(&sm, step, PartLine { color: 16, m: Mat4::from_translation(origin), name: name.to_string(), orig: None, hidden: false, glow: None });
+        let (idx, _) = self.doc.insert_part(&sm, step, PartLine { color: 16, m: Mat4::from_translation(origin), name: name.to_string(), orig: None, hidden: false, glow: None, glue });
         self.selection = vec![idx];
         self.changed();
         Some(idx)
@@ -473,7 +479,7 @@ impl crate::editor::Editor {
         let Some(&line) = self.selected_parts().first() else { return 0 };
         let r = self.doc.part(line).unwrap().clone();
         let Some(sub) = self.doc.find_submodel(&r.name) else { return 0 };
-        let inner: Vec<PartLine> = self
+        let mut inner: Vec<PartLine> = self
             .doc
             .parts_with_steps(&sub)
             .into_iter()
@@ -488,6 +494,11 @@ impl crate::editor::Editor {
             })
             .collect();
         let n = inner.len();
+        self.doc.glue_copies(&mut inner);
+        // What the submodel is glued to, all of it stays glued to.
+        if r.glue.is_some() {
+            inner.iter_mut().for_each(|q| q.glue = r.glue);
+        }
         self.push_undo();
         self.doc.lines.remove(line);
         for (k, q) in inner.into_iter().enumerate() {

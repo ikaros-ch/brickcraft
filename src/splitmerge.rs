@@ -287,11 +287,11 @@ impl Editor {
         let (mut parts, mut units) = (0, 0);
         // From the last line to the first, so the lines still to do keep their numbers.
         for (line, units_of) in plans.into_iter().rev() {
-            let (color, hidden) = self.doc.part(line).map(|p| (p.color, p.hidden)).unwrap_or((16, false));
+            let (color, hidden, glue) = self.doc.part(line).map(|p| (p.color, p.hidden, p.glue)).unwrap_or((16, false, None));
             let k = units_of.len();
             self.doc.lines.remove(line);
             for (n, (unit, m)) in units_of.into_iter().enumerate() {
-                self.doc.lines.insert(line + n, Line::Part(PartLine { color, m, name: unit, orig: None, hidden, glow: None }));
+                self.doc.lines.insert(line + n, Line::Part(PartLine { color, m, name: unit, orig: None, hidden, glow: None, glue }));
             }
             for s in made.iter_mut().chain(rest.iter_mut()) {
                 if *s > line {
@@ -469,6 +469,9 @@ impl Editor {
         };
         self.push_undo();
         let joined = plan.remove.len() + 1;
+        // What one of them is glued to, the new part is.
+        let held: Vec<usize> = plan.remove.iter().copied().filter(|l| self.doc.part(*l).is_some_and(|p| p.glue.is_some())).chain([plan.keep]).collect();
+        self.doc.glue(&held);
         if let Some(Line::Part(p)) = self.doc.lines.get_mut(plan.keep) {
             p.name = plan.name.clone();
             p.m = plan.m;

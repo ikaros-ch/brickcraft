@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn a_rim_is_marked_all_round() {
         let mut l = library();
-        let at = |n: &str, x: f32| crate::ldraw::Instance { line: x as usize, color: 16, name: format!("{n}.dat"), m: Mat4::from_translation(Vec3::X * x), step: 0, glow: None };
+        let at = |n: &str, x: f32| crate::ldraw::Instance { line: x as usize, color: 16, name: format!("{n}.dat"), m: Mat4::from_translation(Vec3::X * x), step: 0, glow: None, glue: None };
         let spots = crate::spots::of_model(&mut l, &[at("rim", 0.0), at("tyre", 0.0), at("rim", 200.0)]);
         let of = |p: usize| spots.iter().filter(move |s| s.part == p && s.conn.kind.rolls());
         for p in 0..3 {

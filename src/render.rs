@@ -681,7 +681,7 @@ mod tests {
         let p = |k: usize| format!("{} {} {}", [-10, 10][k & 1], [0, 24][k >> 1 & 1], [-10, 10][k >> 2]);
         let faces: String = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].iter().map(|q| format!("4 16 {} {} {} {}\n", p(q[0]), p(q[1]), p(q[2]), p(q[3]))).collect();
         lib.put_virtual("block.dat", format!("0 block\n{faces}").into_bytes());
-        let at = |line: usize, x: f32, y: f32| Instance { line, step: 0, m: Mat4::from_translation(Vec3::new(x, y, 0.0)), color: 4, name: "block.dat".into(), glow: None };
+        let at = |line: usize, x: f32, y: f32| Instance { line, step: 0, m: Mat4::from_translation(Vec3::new(x, y, 0.0)), color: 4, name: "block.dat".into(), glow: None, glue: None };
         let mut drawn = |i: Instance| {
             let mesh = build_mesh(&mut lib, &[(i, Look::Normal)], true);
             (mesh.bbox.unwrap(), mesh.opaque[0].col)

@@ -24,6 +24,8 @@ pub struct PartLine {
     /// its surroundings in the photo-real render. Saved as a `0 !BRICKCRAFT LIGHT` line before
     /// the part, which other programs read as a comment.
     pub glow: Option<Arc<Lights>>,
+    /// Which parts of the same model it is glued to: those with the same number (`glue.rs`).
+    pub glue: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,7 +119,7 @@ pub fn parse_line(s: &str) -> Line {
         let probe = format!("1 16 {} x.dat\n", toks[2..14].join(" "));
         if let (Some(color), Ok(cmds)) = (parse_color(toks[1]), weldr::parse_raw(probe.as_bytes())) {
             if let Some(weldr::Command::SubFileRef(r)) = cmds.first() {
-                return Line::Part(PartLine { color, m: mat_from_weldr(r), name, orig: Some(s.to_string()), hidden: false, glow: None });
+                return Line::Part(PartLine { color, m: mat_from_weldr(r), name, orig: Some(s.to_string()), hidden: false, glow: None, glue: None });
             }
         }
     }
@@ -199,11 +201,16 @@ impl Document {
         if final_eol {
             parts.pop();
         }
-        // Light lines belong to the part right after them.
+        // Light lines belong to the part right after them, and so does a glue line, which comes first.
         let mut held: Vec<&str> = Vec::new();
         let plain = |held: &mut Vec<&str>, lines: &mut Vec<Line>| lines.extend(held.drain(..).map(|l| Line::Raw(l.to_string())));
         for l in parts {
             let l = if crlf { l.strip_suffix('\r').unwrap_or(l) } else { l };
+            if crate::glue::parse(l).is_some() {
+                plain(&mut held, &mut lines);
+                held.push(l);
+                continue;
+            }
             let whole = Glow::parse(l).is_some();
             if whole || Lit::parse(l).is_some() {
                 // The whole part's light is the last of them.
@@ -215,7 +222,11 @@ impl Document {
             }
             let mut line = parse_line(l);
             match &mut line {
-                Line::Part(p) => p.glow = Lights::read(&std::mem::take(&mut held)),
+                Line::Part(p) => {
+                    p.glue = held.first().and_then(|h| crate::glue::parse(h));
+                    p.glow = Lights::read(&held.split_off(p.glue.is_some() as usize));
+                    held.clear();
+                }
                 Line::Raw(_) => plain(&mut held, &mut lines),
             }
             lines.push(line);
@@ -233,7 +244,7 @@ impl Document {
             }
             match l {
                 Line::Part(p) => {
-                    for l in p.glow.iter().flat_map(|g| g.lines()) {
+                    for l in p.glue.map(crate::glue::meta).into_iter().chain(p.glow.iter().flat_map(|g| g.lines())) {
                         s.push_str(&l);
                         s.push_str(eol);
                     }
@@ -1972,6 +1983,8 @@ pub struct Instance {
     pub color: u32,
     pub name: String,
     pub glow: Option<Arc<Lights>>,
+    /// Instances with one of these in common are glued together (`glue::pairs`).
+    pub glue: Option<Arc<Vec<u64>>>,
 }
 
 pub fn collect_instances(doc: &Document, sm: &SubModel) -> Vec<Instance> {
@@ -1984,25 +1997,26 @@ pub fn collect_instances(doc: &Document, sm: &SubModel) -> Vec<Instance> {
     let mut out = Vec::new();
     for (i, step) in doc.parts_with_steps(sm) {
         let p = doc.part(i).unwrap();
-        expand(doc, &subs, p, p.m, p.color, None, i, step, 0, &mut out);
+        expand(doc, &subs, p, p.m, p.color, None, (0, crate::glue::held(&None, 0, p.glue)), (i, i), step, 0, &mut out);
     }
     out
 }
 
 #[allow(clippy::too_many_arguments)]
-fn expand(doc: &Document, subs: &HashMap<String, Vec<usize>>, p: &PartLine, m: Mat4, color: u32, light: Option<Glow>, line: usize, step: usize, depth: u32, out: &mut Vec<Instance>) {
+fn expand(doc: &Document, subs: &HashMap<String, Vec<usize>>, p: &PartLine, m: Mat4, color: u32, light: Option<Glow>, (place, glue): (u64, Option<Arc<Vec<u64>>>), (line, own): (usize, usize), step: usize, depth: u32, out: &mut Vec<Instance>) {
     let light = p.glow.as_ref().and_then(|g| g.whole).or(light);
     if depth < 16 {
         if let Some(sub) = subs.get(&norm_name(&p.name)) {
+            let place = crate::glue::within(place, own);
             for &j in sub {
                 let q = doc.part(j).unwrap();
                 let c = if q.color == 16 { color } else { q.color };
-                expand(doc, subs, q, m * q.m, c, light, line, step, depth + 1, out);
+                expand(doc, subs, q, m * q.m, c, light, (place, crate::glue::held(&glue, place, q.glue)), (line, j), step, depth + 1, out);
             }
             return;
         }
     }
-    out.push(Instance { line, step, m, color, name: p.name.clone(), glow: Lights::inherit(p.glow.as_ref(), light) });
+    out.push(Instance { line, step, m, color, name: p.name.clone(), glow: Lights::inherit(p.glow.as_ref(), light), glue });
 }
 
 #[derive(Clone, Debug)]
@@ -2212,6 +2226,8 @@ pub struct Overlaps {
     /// Every joined pair (lower index first) with the clutch weight of each connection
     /// between them (see `clutch_weight`); the clutch-power test reads these.
     pub links: HashMap<(usize, usize), Vec<f32>>,
+    /// Pairs that only glue holds together (`glue::pairs`).
+    pub glued: Vec<(usize, usize)>,
 }
 
 /// How much one connection holds, on the scale of Studio's clutch-power test:
@@ -2439,8 +2455,10 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             }
         }
     }
+    let glued = crate::glue::pairs(inst);
+    glued.iter().for_each(|&(a, b)| join(&mut parent, a, b));
     let roots = (0..n).map(|i| find(&mut parent, i)).collect();
-    (roots, Overlaps { pinned, nested, links })
+    (roots, Overlaps { pinned, nested, links, glued })
 }
 
 /// A part's body box in the world, kept as turned (centre, half sizes, three unit axes).
@@ -3004,8 +3022,8 @@ mod extras_tests {
         let slot = lib.part("nz.dat").conns.iter().find(|c| c.kind.mark() == Some("EdgeSlot")).copied().expect("the board's slot");
         assert!(edge.kind.mates(slot.kind));
         // Placed as in a model where it sits in the slot: they join, and their overlap is no collision.
-        let board = Instance { line: 0, step: 0, m: Mat4::IDENTITY, color: 15, name: "nz.dat".into(), glow: None };
-        let mb = Instance { line: 1, step: 0, m: Mat4::from_translation(slot.pos - edge.pos), color: 15, name: "mb.dat".into(), glow: None };
+        let board = Instance { line: 0, step: 0, m: Mat4::IDENTITY, color: 15, name: "nz.dat".into(), glow: None, glue: None };
+        let mb = Instance { line: 1, step: 0, m: Mat4::from_translation(slot.pos - edge.pos), color: 15, name: "mb.dat".into(), glow: None, glue: None };
         let (roots, ov) = connectivity(&mut lib, &[board, mb]);
         assert_eq!(roots[0], roots[1], "joined at the slot");
         assert!(ov.pinned.contains(&(0, 1)));
@@ -3239,7 +3257,7 @@ mod tests {
         let inst: Vec<Instance> = crate::editor::Editor::tutorial_snail()
             .into_iter()
             .enumerate()
-            .map(|(k, (n, c, m))| Instance { line: k, step: 0, m, color: c, name: n.to_string(), glow: None })
+            .map(|(k, (n, c, m))| Instance { line: k, step: 0, m, color: c, name: n.to_string(), glow: None, glue: None })
             .collect();
         let (roots, ov) = connectivity(&mut lib, &inst);
         // Every part is in one group: 3004, 3021, 3660, 4286 x2, head 3004, 3298, and the
@@ -3269,7 +3287,7 @@ mod tests {
         lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n4 16 -9 0 -9 9 0 -9 9 24 -9 -9 24 -9\n4 16 -4 0 -4 4 0 -4 4 -4 -4 -4 -4 -4\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
         lib.put_virtual("collider/knob.col", b"9 0 1 0 0 0 1 0 0 0 1 0 10 0 9 14 9 null\n".to_vec());
         lib.put_virtual("peg.dat", b"0 peg\n4 16 -6 -16 0 6 -16 0 6 0 0 -6 0 0\n0 !BC_CONN Pin 0 -16 0 0 1 0 0 16\n0 !BC_CONN Stud 0 0 0 0 1 0\n".to_vec());
-        let at = |name: &str, m: Mat4, line: usize| Instance { line, step: 0, m, color: 15, name: name.into(), glow: None };
+        let at = |name: &str, m: Mat4, line: usize| Instance { line, step: 0, m, color: 15, name: name.into(), glow: None, glue: None };
         let (up, over) = (|y: f32| Mat4::from_translation(Vec3::Y * y), Mat4::from_rotation_x(std::f32::consts::PI));
         let said = |lib: &mut Library, v: &[Instance]| analyse(lib, v).into_iter().map(|w| w.kind).collect::<Vec<_>>();
         let sensor = at("sensor.dat", Mat4::IDENTITY, 0);
@@ -3286,8 +3304,8 @@ mod tests {
     fn studs_off_the_grid_still_connect() {
         // Studio lets a brick sit about 1.5 LDU off its neighbour (the WeDo 4WD car does).
         let mut lib = Library::new(None);
-        let base = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)), color: 2, name: "3020.dat".into(), glow: None };
-        let on = |z: f32| Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, z)), color: 4, name: "3001.dat".into(), glow: None };
+        let base = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)), color: 2, name: "3020.dat".into(), glow: None, glue: None };
+        let on = |z: f32| Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, z)), color: 4, name: "3001.dat".into(), glow: None, glue: None };
         assert!(!analyse(&mut lib, &[base.clone(), on(1.5)]).iter().any(|w| w.kind == "Not connected"));
         assert!(analyse(&mut lib, &[base, on(10.0)]).iter().any(|w| w.kind == "Not connected"));
     }
@@ -3295,10 +3313,10 @@ mod tests {
     #[test]
     fn pin_in_technic_brick_connects() {
         let mut lib = Library::new(None);
-        let brick = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, 0.0)), color: 4, name: "3700.dat".into(), glow: None };
-        let base = Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)), color: 2, name: "3020.dat".into(), glow: None };
+        let brick = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, 0.0)), color: 4, name: "3700.dat".into(), glow: None, glue: None };
+        let base = Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)), color: 2, name: "3020.dat".into(), glow: None, glue: None };
         // Pin turned to run along Z, its middle on the hole's front face.
-        let pin = Instance { line: 2, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -14.0, 10.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), color: 0, name: "3673.dat".into(), glow: None };
+        let pin = Instance { line: 2, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -14.0, 10.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), color: 0, name: "3673.dat".into(), glow: None, glue: None };
         let w = analyse(&mut lib, &[brick.clone(), base.clone(), pin.clone()]);
         assert!(w.is_empty(), "{w:?}");
         let far = Instance { m: Mat4::from_translation(Vec3::new(0.0, -14.0, 60.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), ..pin };
@@ -3608,9 +3626,9 @@ mod real_library {
                 println!("    {:?} at {:?} axis {:?}", c.kind, c.pos, c.axis);
             }
         }
-        let brick = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, 0.0)), color: 4, name: "3700.dat".into(), glow: None };
-        let base = Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)), color: 2, name: "3001.dat".into(), glow: None };
-        let pin = Instance { line: 2, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -14.0, 10.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), color: 0, name: "3673.dat".into(), glow: None };
+        let brick = Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -24.0, 0.0)), color: 4, name: "3700.dat".into(), glow: None, glue: None };
+        let base = Instance { line: 1, step: 0, m: Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)), color: 2, name: "3001.dat".into(), glow: None, glue: None };
+        let pin = Instance { line: 2, step: 0, m: Mat4::from_translation(Vec3::new(0.0, -14.0, 10.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), color: 0, name: "3673.dat".into(), glow: None, glue: None };
         let w = analyse(&mut lib, &[brick, base, pin]);
         assert!(w.is_empty(), "real pin in real Technic brick: {w:?}");
         let w = analyse(&mut lib, &axle_through_two_beams(-10.0));
@@ -3621,7 +3639,7 @@ mod real_library {
 /// Two 3-hole beams stacked, with an axle 8 standing in the end hole; `axle_y` is its middle.
 /// Used by the unit tests and the in-app self-test.
 pub fn axle_through_two_beams(axle_y: f32) -> Vec<Instance> {
-    let at = |line, m: Mat4, name: &str| Instance { line, step: 0, m, color: 0, name: name.into(), glow: None };
+    let at = |line, m: Mat4, name: &str| Instance { line, step: 0, m, color: 0, name: name.into(), glow: None, glue: None };
     vec![
         at(0, Mat4::IDENTITY, "32523.dat"),
         at(1, Mat4::from_translation(Vec3::new(0.0, -20.0, 0.0)), "32523.dat"),
@@ -3702,7 +3720,7 @@ pub fn instances_from_lines(lines: &[&str]) -> Vec<Instance> {
         .iter()
         .enumerate()
         .filter_map(|(i, l)| match parse_line(l) {
-            Line::Part(p) => Some(Instance { line: i, step: 0, m: p.m, color: p.color, name: p.name, glow: None }),
+            Line::Part(p) => Some(Instance { line: i, step: 0, m: p.m, color: p.color, name: p.name, glow: None, glue: None }),
             Line::Raw(_) => None,
         })
         .collect()
@@ -3856,8 +3874,8 @@ mod studio_files_tests {
                 let o = lib.part(other);
                 let m = Mat4::from_translation(on - o.body().center());
                 let inst = vec![
-                    Instance { line: 0, step: 0, m: Mat4::IDENTITY, color: 4, name: p.into(), glow: None },
-                    Instance { line: 1, step: 0, m, color: 1, name: other.into(), glow: None },
+                    Instance { line: 0, step: 0, m: Mat4::IDENTITY, color: 4, name: p.into(), glow: None, glue: None },
+                    Instance { line: 1, step: 0, m, color: 1, name: other.into(), glow: None, glue: None },
                 ];
                 let w = analyse(&mut lib, &inst);
                 if !w.iter().any(|w| w.kind == "Collision") {

@@ -326,7 +326,7 @@ pub fn tree_instances(lib: &mut Library, floor_y: f32, trees: &[env::Tree]) -> V
     let mut out = Vec::new();
     for t in trees {
         let foot = glam::Mat4::from_translation(Vec3::new(t.x, floor_y, t.z)) * glam::Mat4::from_scale(Vec3::splat(t.scale));
-        let inst = |name: &str, color: u32, y: f32| Instance { line: usize::MAX, step: 0, m: foot * glam::Mat4::from_translation(Vec3::new(0.0, y, 0.0)), color, name: name.to_string(), glow: None };
+        let inst = |name: &str, color: u32, y: f32| Instance { line: usize::MAX, step: 0, m: foot * glam::Mat4::from_translation(Vec3::new(0.0, y, 0.0)), color, name: name.to_string(), glow: None, glue: None };
         // A 2x2 round brick is 24 high with its origin at its top.
         let mut y = 0.0;
         for _ in 0..t.trunk {
@@ -1531,9 +1531,9 @@ mod tests {
     #[test]
     fn a_top_heavy_model_falls_over_and_rests() {
         let mut lib = Library::new(None);
-        let brick = Instance { line: 0, step: 0, m: glam::Mat4::from_translation(Vec3::new(0.0, -100.0, 0.0)), color: 4, name: "3005.dat".into(), glow: None };
-        let plate = Instance { line: 1, step: 0, m: glam::Mat4::from_translation(Vec3::new(150.0, -124.0, 0.0)), color: 1, name: "3001.dat".into(), glow: None };
-        let wide = Instance { line: 2, step: 0, m: glam::Mat4::from_translation(Vec3::new(300.0, -148.0, 0.0)), color: 1, name: "3001.dat".into(), glow: None };
+        let brick = Instance { line: 0, step: 0, m: glam::Mat4::from_translation(Vec3::new(0.0, -100.0, 0.0)), color: 4, name: "3005.dat".into(), glow: None, glue: None };
+        let plate = Instance { line: 1, step: 0, m: glam::Mat4::from_translation(Vec3::new(150.0, -124.0, 0.0)), color: 1, name: "3001.dat".into(), glow: None, glue: None };
+        let wide = Instance { line: 2, step: 0, m: glam::Mat4::from_translation(Vec3::new(300.0, -148.0, 0.0)), color: 1, name: "3001.dat".into(), glow: None, glue: None };
         let insts = [brick, plate, wide];
         let m = settle(&mut lib, &insts);
         let corners: Vec<Vec3> = insts.iter().flat_map(|i| lib.part(&i.name).body().transformed(&(m * i.m)).corners()).collect();
@@ -1544,7 +1544,7 @@ mod tests {
         // Resting: more than one point touches the floor.
         assert!(corners.iter().filter(|p| (p.y - low).abs() < 0.6).count() >= 3);
         // A model already standing on its own base stays as it is.
-        let base = [Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None }];
+        let base = [Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None, glue: None }];
         assert!(settle(&mut lib, &base).abs_diff_eq(glam::Mat4::IDENTITY, 1e-3));
     }
 
@@ -1552,7 +1552,7 @@ mod tests {
     #[test]
     fn gpu_matches_cpu() {
         let mut lib = Library::new(None);
-        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None };
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None, glue: None };
         let sc = scene(&mut lib, &[inst]);
         let mut cam = Camera::default();
         cam.target = Vec3::new(0.0, -12.0, 0.0);
@@ -1580,7 +1580,7 @@ mod tests {
     fn shining(name: &str, color: u32, percent: Option<u8>, whole: Option<f32>) -> Instance {
         let lamps = percent.map(|percent| crate::lamp::Lit { name: "Light".into(), color: [255, 0, 0], percent, orig: None }).into_iter().collect();
         let glow = crate::lamp::Lights { whole: whole.map(|strength| crate::ldraw::Glow { color: [255, 0, 0], strength }), lamps };
-        Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color, name: name.into(), glow: Some(Arc::new(glow)) }
+        Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color, name: name.into(), glow: Some(Arc::new(glow)), glue: None }
     }
 
     /// The red light a ray from `o` to `at` brings back over `n` tries, with no other light: the average,
@@ -1703,7 +1703,7 @@ mod tests {
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "each card is listed once: {names:?}");
         let mut lib = Library::new(None);
-        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None };
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None, glue: None };
         let sc = scene(&mut lib, &[inst]);
         let mut cam = Camera::default();
         cam.target = Vec3::new(0.0, -12.0, 0.0);
@@ -1722,7 +1722,7 @@ mod tests {
     #[test]
     fn renders_a_brick_with_shadow_and_alpha() {
         let mut lib = Library::new(None);
-        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None };
+        let inst = Instance { line: 0, step: 0, m: glam::Mat4::IDENTITY, color: 4, name: "3001.dat".into(), glow: None, glue: None };
         let mut cam = Camera::default();
         cam.target = Vec3::new(0.0, -12.0, 0.0);
         cam.dist = 260.0;

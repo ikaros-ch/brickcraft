@@ -711,6 +711,35 @@ pub fn run_tools(app: &mut App, st: &mut SelfTest) {
         format!("joined {joined}: 2x2 brick moved onto the 2x4 (now at {moved_to:?}), {loose} unconnected; undo puts it back {undone}"),
     );
 
+    // --- Glue: two bricks apart, one dragged with the mouse and lined up with a third
+    fresh(app);
+    let one = app.add_part("3003.dat", t(0.0, -24.0, 0.0), 4);
+    let two = app.add_part("3003.dat", t(200.0, -72.0, 60.0), 1);
+    let third = app.add_part("3003.dat", t(-300.0, -24.0, 0.0), 2);
+    let glued = app.glue_lines(&[one, two]);
+    app.selection = vec![one];
+    let from = app.to_screen(pos(app, one)).map(|p| p.0).unwrap_or_default();
+    let mut apart = Vec::new();
+    for snap in [true, false] {
+        app.tools.snap_on = snap;
+        app.start_part_drag(one, Vec3::ZERO);
+        app.update_part_drag(from + egui::vec2(90.0, 30.0));
+        let moved = app.drag.take().is_some_and(|d| d.moved);
+        app.changed();
+        apart.push((moved, pos(app, two) - pos(app, one)));
+    }
+    app.tools.snap_on = true;
+    let low = pos(app, one).y;
+    app.selection = vec![third, one, two];
+    app.align_selection(0, false);
+    let lined = (pos(app, one).x - pos(app, third).x).abs().min((pos(app, two).x - pos(app, third).x).abs());
+    apart.push((lined < 0.1, pos(app, two) - pos(app, one)));
+    st.add(
+        "tool_glue",
+        glued && low == -24.0 && apart.iter().all(|(moved, d)| *moved && close(*d, Vec3::new(200.0, -48.0, 60.0))),
+        format!("glued {glued}; dragged with Snap, without it, and aligned (moved, apart): {apart:?}"),
+    );
+
     // --- Collision toggle: overlapping parts drawn red only when on
     fresh(app);
     let ca = app.add_part("3001.dat", t(0.0, -24.0, 0.0), 4);

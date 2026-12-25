@@ -150,7 +150,7 @@ pub fn import(text: &str, title: &str, map: &Mapping) -> Result<(Document, usize
         let t = map.turn(design);
         let mat = p.get("materials").and_then(|m| m.split([',', ':']).next()).and_then(|m| m.parse::<u32>().ok()).unwrap_or(194);
         let colour = map.to_ldraw_colour.get(&mat).copied().unwrap_or(7);
-        let line = PartLine { color: colour, m: to_ldraw(&b, &t), name: t.ldraw.clone(), orig: None, hidden: false, glow: None };
+        let line = PartLine { color: colour, m: to_ldraw(&b, &t), name: t.ldraw.clone(), orig: None, hidden: false, glow: None, glue: None };
         out.push_str(&line.text());
         out.push_str("\r\n");
     }
@@ -214,8 +214,8 @@ mod tests {
         let map = Mapping::parse(TABLE, None);
         let turned = Mat4::from_cols_array(&[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 50.0, -70.0, 110.0, 1.0]);
         let inst = vec![
-            Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(20.0, -24.0, -40.0)), color: 4, name: "3001.dat".into(), glow: None },
-            Instance { line: 1, step: 0, m: turned, color: 1, name: "41239.dat".into(), glow: None },
+            Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(20.0, -24.0, -40.0)), color: 4, name: "3001.dat".into(), glow: None, glue: None },
+            Instance { line: 1, step: 0, m: turned, color: 1, name: "41239.dat".into(), glow: None, glue: None },
         ];
         let x = export(&inst, "t", &map);
         assert!(x.contains("designID=\"3001\"") && x.contains("materials=\"21:0\""));

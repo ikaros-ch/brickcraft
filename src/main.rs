@@ -216,8 +216,9 @@ const SEARCH_ALIASES: &[(&str, &str)] = &[
 ];
 
 /// How well a part answers a search, best first: 0 its exact number, 1 its number with a
-/// letter suffix (3001a, 3001p01), 2 its whole name, 3 what its name begins with, 4 the whole query as
-/// one phrase in its name ("2 x 2"), 5 every word somewhere (what `catalogue_match` lets through).
+/// letter suffix (3001a, 3001p01), 2 its whole name, 4 what its name begins with, 6 the whole query as
+/// one phrase in its name ("2 x 2"), 7 every word somewhere (what `catalogue_match` lets through).
+/// One more (3 and 5) when only the name of its family stands in front ("pin" and "Technic Pin").
 pub fn search_rank(part: &str, desc: &str, q: &str) -> u8 {
     let squash = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     let q = squash(q);
@@ -231,12 +232,13 @@ pub fn search_rank(part: &str, desc: &str, q: &str) -> u8 {
     }
     // Marks in front of a name say that the part has another number or is only a piece of one.
     let desc = squash(desc.trim_start_matches(['=', '~', '_', '|', ' ']));
-    match desc.strip_prefix(q.as_str()) {
-        Some("") => 2,
-        Some(rest) if rest.starts_with(' ') => 3,
-        _ if desc.contains(&q) => 4,
-        _ => 5,
-    }
+    let begins = |d: &str| match d.strip_prefix(q.as_str()) {
+        Some("") => Some(2),
+        Some(rest) if rest.starts_with(' ') => Some(4),
+        _ => None,
+    };
+    let family = || ["technic ", "minifig "].iter().find_map(|f| desc.strip_prefix(f)).and_then(begins).map(|r| r + 1);
+    begins(&desc).or_else(family).unwrap_or(if desc.contains(&q) { 6 } else { 7 })
 }
 
 pub fn catalogue_match(e: &Entry, q: &str) -> bool {
@@ -2648,12 +2650,19 @@ impl crate::editor::Editor {
         let holed = loose && (ring || own.iter().any(|w| matches!(w.0.kind, ConnKind::Clip | ConnKind::PinHole)));
         // So does a tool that goes into a figure's hand, which is tilted as its arm is.
         let tool = pieces.len() == 1 && !screws[0] && own.iter().any(|w| w.0.kind == ConnKind::Bar);
-        let turns = |(o, k): &(Conn, usize), t: &Conn, on_screw: bool, hand: bool| {
-            let by_screw = screws[*k] && o.kind == ConnKind::Bar || on_screw && t.kind == ConnKind::Bar && (ring || matches!(o.kind, ConnKind::Clip | ConnKind::PinHole));
-            (loose && by_screw || hand && t.kind == ConnKind::Clip) && o.kind.mates(t.kind)
-        };
         // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.
         let tips: Vec<bool> = own.iter().map(|(o, k)| own.iter().any(|(p, j)| j == k && p.kind == ConnKind::Pin && p.holds(o))).collect();
+        // So does a pin, an axle and what goes on one: a beam, a gear, a wheel. What has studs, or holes for them
+        // besides its pin holes' mouths, stays upright.
+        let shaft = |k: ConnKind| matches!(k, ConnKind::Pin | ConnKind::Axle | ConnKind::PinHole | ConnKind::AxleHole);
+        let in_hole = |o: &Conn| mouths.contains(&o.pos) || own.iter().any(|(h, _)| matches!(h.kind, ConnKind::PinHole | ConnKind::AxleHole) && h.holds(o));
+        let upright = own.iter().zip(&tips).any(|((o, _), tip)| matches!(o.kind, ConnKind::Stud | ConnKind::AntiStud) && !tip && !in_hole(o));
+        let technic = pieces.len() == 1 && exclude.len() <= 1 && !screws[0] && !upright;
+        let swings = |o: &Conn, t: &Conn| technic && shaft(o.kind) && shaft(t.kind) && o.kind.mates(t.kind);
+        let turns = |(o, k): &(Conn, usize), t: &Conn, on_screw: bool, hand: bool| {
+            let by_screw = screws[*k] && o.kind == ConnKind::Bar || on_screw && t.kind == ConnKind::Bar && (ring || matches!(o.kind, ConnKind::Clip | ConnKind::PinHole));
+            (loose && by_screw || hand && t.kind == ConnKind::Clip) && o.kind.mates(t.kind) || swings(o, t)
+        };
         for i in &candidates {
             if exclude.contains(&i.line) || !self.visible(i) {
                 continue;
@@ -2689,7 +2698,12 @@ impl crate::editor::Editor {
                 if hidden && (n >= listed || t.axis.y > 0.9 && t.pos.y > self.place_y - 4.0) {
                     continue;
                 }
-                let mut nearest = |goes: &dyn Fn(&(Conn, usize)) -> bool| own.iter().enumerate().find(|(n, w)| goes(w) && !(hidden && tips[*n]) && free(*n)).map(|w| *w.1);
+                let mut nearest = |goes: &dyn Fn(&(Conn, usize)) -> bool| {
+                    let found = own.iter().enumerate().find(|(n, w)| goes(w) && !(hidden && tips[*n]) && free(*n)).map(|w| *w.1)?;
+                    // Of an axle pin held in the middle the pin goes in a pin hole, not the axle.
+                    let pin = |w: &&(Conn, usize)| w.0.kind == ConnKind::Pin && goes(w) && w.0.pos.distance(grab) < found.0.pos.distance(grab) + 5.0;
+                    Some(if (found.0.kind, t.kind) == (ConnKind::Axle, ConnKind::PinHole) { own.iter().find(pin).copied().unwrap_or(found) } else { found })
+                };
                 let as_held = nearest(&|w| fits(&w.0, &t));
                 let Some((o, k)) = as_held.or_else(|| nearest(&|w| turns(w, &t, on_screw, hand))) else { continue };
                 let pins = pins.get_or_insert_with(|| {
@@ -2703,21 +2717,23 @@ impl crate::editor::Editor {
                 // axle's depth follows the hole's own point.
                 let to_stop = o.kind == ConnKind::Pin || screws[k] && o.kind == ConnKind::Bar;
                 let t = if t.kind != ConnKind::PinHole || to_stop { slide_along_shaft(t, ro, rd) } else { t };
+                let swung = as_held.is_none() && swings(&o, &t);
                 if let Some((sp, depth)) = self.to_screen(t.pos) {
                     let px = sp.distance(mouse);
-                    if px >= SNAP_RADIUS_PX {
-                        continue;
-                    }
                     // Of two holes the one whose opening you point at: behind it may lie the inside of the other.
-                    let off = if to_stop && t.kind == ConnKind::PinHole {
+                    let into = if to_stop { t.kind == ConnKind::PinHole } else { o.kind == ConnKind::Axle && t.kind == ConnKind::AxleHole };
+                    let off = if into {
                         let w = whole(&conns, &t);
                         let ends = [(w.axis, w.hi), (-w.axis, -w.lo)].into_iter().filter(|(out, _)| out.dot(rd) < 0.2);
                         ends.filter_map(|(out, end)| self.to_screen(w.pos + out * end)).map(|(p, _)| p.distance(mouse)).fold(f32::MAX, f32::min)
                     } else {
                         px
                     };
+                    if px.min(off) >= SNAP_RADIUS_PX {
+                        continue;
+                    }
                     // A board turns only where nothing else there takes it as it is held.
-                    let last = hidden || as_held.is_none() && !screw && !ring;
+                    let last = hidden || as_held.is_none() && !screw && (!ring || swung);
                     let score = off + depth * 0.002 + if last { SNAP_RADIUS_PX } else { 0.0 };
                     if best.as_ref().is_none_or(|b| score < b.0) {
                         // An axle has room beside what is on it, so there it only loses to what is free.
@@ -2748,7 +2764,10 @@ impl crate::editor::Editor {
                 // fit you go on seeing the same side, unless there is only room for it the other way round or
                 // after a quarter turn. A tool turns the smaller way, if there is room.
                 let away = |c: &Conn| c.axis.dot(rd) >= 0.0;
-                let first = (screw || !fits(&o, &t) && !hand) && (o.axis.dot(t.axis) >= 0.0) != ((screw || away(&o)) == away(&t));
+                let swung = !fits(&o, &t) && swings(&o, &t);
+                // A pin and an axle go in from the side you see, as a screw does.
+                let inserts = screw || swung && o.kind.male();
+                let first = (screw || !fits(&o, &t) && !hand) && (o.axis.dot(t.axis) >= 0.0) != ((inserts || away(&o)) == away(&t));
                 // A hand or a clip holds a stick where you hold it, in half-stud steps from its end.
                 let open = t.kind == ConnKind::Clip && !on_screw && !screws.contains(&true) && ldraw::way_in(&mut self.lib, &on, &t).is_none();
                 let gripped = |o: &Conn| {
@@ -2760,7 +2779,7 @@ impl crate::editor::Editor {
                 };
                 let way = |lib: &mut Library, over: bool| ways.iter().find_map(|(o, k)| put_on(lib, (&held(*k), &gripped(o), &moving), (&on, &t, &staying), over)).map(|m| m * rot);
                 let m = way(&mut self.lib, first);
-                let turned = !screw && (!ring || hand) && !fits(&o, &t);
+                let turned = !screw && (!ring || hand || swung) && !fits(&o, &t);
                 let other = if turned || m.is_none() { way(&mut self.lib, !first) } else { None };
                 if turned {
                     let round = |m: Option<Mat4>, side: f32| m.map(|m| Mat4::from_translation(t.pos) * Mat4::from_quat(glam::Quat::from_axis_angle(t.axis, side * std::f32::consts::FRAC_PI_2)) * Mat4::from_translation(-t.pos) * m);
@@ -2890,15 +2909,19 @@ mod splash_tests {
     #[test]
     fn search_puts_the_exact_number_and_the_whole_phrase_first() {
         assert_eq!(search_rank("3027.dat", "Plate  6 x 16", "3027"), 0);
-        assert_eq!(search_rank("30272.dat", "Arch 4 x 12 x 6", "3027"), 5);
+        assert_eq!(search_rank("30272.dat", "Arch 4 x 12 x 6", "3027"), 7);
         assert_eq!(search_rank("3001a.dat", "Brick 2 x 4", "3001"), 1);
         assert_eq!(search_rank("3003.dat", "Brick  2 x  2", "brick 2 x 2"), 2);
-        assert_eq!(search_rank("3005.dat", "Brick  1 x  1 with 2 Studs", "brick 2 x 2"), 5);
+        assert_eq!(search_rank("3005.dat", "Brick  1 x  1 with 2 Studs", "brick 2 x 2"), 7);
         // The part of that name, then what its name goes on from, then parts that have it on them.
         assert_eq!(search_rank("3820.dat", "=Minifig Hand", "minifig hand"), 2);
-        assert_eq!(search_rank("30176.dat", "Minifig Hand Truck", "minifig hand"), 3);
-        assert_eq!(search_rank("30031.dat", "Minifig Handlebars", "minifig hand"), 4);
-        assert_eq!(search_rank("76382.dat", "Arm Right with Minifig Hand", "minifig hand"), 4);
+        assert_eq!(search_rank("30176.dat", "Minifig Hand Truck", "minifig hand"), 4);
+        assert_eq!(search_rank("30031.dat", "Minifig Handlebars", "minifig hand"), 6);
+        assert_eq!(search_rank("76382.dat", "Arm Right with Minifig Hand", "minifig hand"), 6);
+        // People leave out the family in front of the name.
+        assert_eq!(search_rank("4519.dat", "Technic Axle  3", "axle 3"), 3);
+        assert_eq!(search_rank("2780.dat", "Technic Pin with Friction and Slots", "pin with friction"), 5);
+        assert_eq!(search_rank("76116.dat", "Arm Piece with Pin with Friction", "pin with friction"), 6);
     }
 
     #[test]

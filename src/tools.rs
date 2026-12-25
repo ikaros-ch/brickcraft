@@ -2875,6 +2875,58 @@ mod tests {
     /// stacks up on the shaft: board, washer, beam. A board with its screw in it goes on a beam by the
     /// screw, dragged by either. A minifig's tool still goes into the hand where you point.
     #[test]
+    fn pins_axles_and_what_goes_on_them_turn_to_go_in() {
+        use std::f32::consts::PI;
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let slab = |x: i32, y: [i32; 2], z: i32| format!("4 16 -{x} {0} -{z} {x} {0} -{z} {x} {0} {z} -{x} {0} {z}\n4 16 -{x} {1} -{z} {x} {1} -{z} {x} {1} {z} -{x} {1} {z}\n", y[0], y[1]);
+        ed.lib.put_virtual("pin.dat", b"0 pin\n3 16 -20 -2 0 20 -2 0 20 2 0\n0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n0 !BC_CONN Pin 0 0 0 -1 0 0 0 20\n".to_vec());
+        ed.lib.put_virtual("axlepin.dat", b"0 axle pin\n3 16 -20 -2 0 20 -2 0 20 2 0\n0 !BC_CONN Axle 0 0 0 -1 0 0 0 20\n0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n".to_vec());
+        ed.lib.put_virtual("axle.dat", b"0 axle\n3 16 -30 -2 0 30 -2 0 30 2 0\n0 !BC_CONN Axle 0 0 0 1 0 0 -30 30\n".to_vec());
+        ed.lib.put_virtual("beam.dat", format!("0 beam\n{}0 !BC_CONN PinHole -20 0 0 0 1 0 0 20\n0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n0 !BC_CONN AxleHole 20 0 0 0 1 0 0 20\n", slab(30, [0, 20], 10)).into_bytes());
+        ed.lib.put_virtual("gear.dat", format!("0 gear\n{}0 !BC_CONN AxleHole 0 0 0 0 1 0 0 20\n", slab(20, [0, 20], 20)).into_bytes());
+        ed.lib.put_virtual("brick.dat", format!("0 brick\n{}0 !BC_CONN Stud 0 0 0 0 -1 0\n0 !BC_CONN AntiStud 0 24 0 0 1 0\n0 !BC_CONN PinHole 0 10 -10 0 0 1 0 20\n", slab(20, [0, 24], 10)).into_bytes());
+        let views = [(0.4, 0.5), (0.4 + PI, 0.5), (1.2, 0.3), (0.4, -0.5)];
+        // The beam stands on its side, its holes from front to back; the part from the palette lies along x.
+        let wall = Mat4::from_translation(Vec3::Y * -100.0) * Mat4::from_rotation_x(FRAC_PI_2);
+        let mut look = |ed: &mut crate::editor::Editor, there: (&str, Mat4), at: Vec3, (yaw, pitch): (f32, f32)| {
+            ed.set_doc(crate::ldraw::Document::new_empty("t"), None, None, "t".into());
+            ed.add_part(there.0, there.1, 15);
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (at, yaw, pitch);
+            let mouse = ed.to_screen(at).unwrap().0;
+            (mouse, ed.ray_at(mouse).1)
+        };
+        for view in views {
+            for (part, x, half) in [("pin.dat", 0.0, None), ("axlepin.dat", 0.0, Some(Vec3::X)), ("axlepin.dat", 20.0, Some(Vec3::NEG_X)), ("axle.dat", 20.0, None), ("axle.dat", 0.0, None)] {
+                // Pointing at the end of the hole that is in view.
+                let hole = [0.0, 20.0].map(|y| wall.transform_point3(Vec3::new(x, y, 0.0)));
+                let (_, rd) = look(&mut ed, ("beam.dat", wall), hole[0], view);
+                let open = if (hole[1] - hole[0]).dot(rd) > 0.0 { hole[0] } else { hole[1] };
+                let (mouse, rd) = look(&mut ed, ("beam.dat", wall), open, view);
+                let m = ed.snap(part, Mat4::IDENTITY, mouse, None, &[]).unwrap();
+                ed.add_part(part, m, 4);
+                assert!(ed.warnings.is_empty(), "{part} at x {x} from {view:?}: {m}, {:?}", ed.warnings);
+                if part != "axle.dat" {
+                    assert!(m.w_axis.truncate().distance(open) < 0.01, "{part} at x {x} from {view:?}: its collar is at {}, the opening at {open}", m.w_axis);
+                }
+                if let Some(h) = half {
+                    assert!(m.transform_vector3(h).dot(rd) > 0.0, "{part} at x {x} from {view:?}: the wrong half is in the hole");
+                }
+            }
+            // A beam and a gear lying flat go on a pin and an axle that stick out to the front.
+            for (part, on) in [("beam.dat", "pin.dat"), ("gear.dat", "axle.dat")] {
+                let (mouse, _) = look(&mut ed, (on, Mat4::from_translation(Vec3::Y * -100.0) * Mat4::from_rotation_y(FRAC_PI_2)), Vec3::new(0.0, -100.0, 10.0), view);
+                let m = ed.snap(part, Mat4::IDENTITY, mouse, None, &[]).unwrap();
+                ed.add_part(part, m, 4);
+                assert!(ed.warnings.is_empty(), "{part} on {on} from {view:?}: {m}, {:?}", ed.warnings);
+            }
+            // A brick stays upright.
+            let (mouse, _) = look(&mut ed, ("pin.dat", Mat4::from_translation(Vec3::Y * -100.0)), Vec3::new(10.0, -100.0, 0.0), view);
+            let m = ed.snap("brick.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+            assert!(m.y_axis.y > 0.999 && m.x_axis.x > 0.999, "the brick turned: {m}");
+        }
+    }
+
+    #[test]
     fn the_view_steps_back_for_a_part_that_is_too_big_for_it() {
         let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
         let bx = |r: f32, h: f32| format!("0 box\n4 16 -{r} -{h} -{r} {r} -{h} -{r} {r} -{h} {r} -{r} -{h} {r}\n4 16 -{r} 0 -{r} {r} 0 -{r} {r} 0 {r} -{r} 0 {r}\n").into_bytes();

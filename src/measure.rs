@@ -76,6 +76,31 @@ fn temp(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("brickcraft-measure-{}-{name}", std::process::id()))
 }
 
+/// Copies the lists of parts libraries (`scan_library`) from one settings folder to another.
+/// They hold the dates of the library they were made from, so an old one is never used.
+fn copy_lists(from: &Path, to: &Path) {
+    for f in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let name = f.file_name();
+        if name.to_string_lossy().starts_with("parts-index") {
+            let _ = std::fs::copy(f.path(), to.join(name));
+        }
+    }
+}
+
+/// Moves this run to a new settings folder, so the person's settings, recent parts and Brick Creator
+/// folder stay as they are. The lists of parts come along: making one reads every file of the library.
+/// Gives the new folder, and the one a script set (it gets the lists made here).
+fn own_folder(name: &str) -> (PathBuf, Option<PathBuf>) {
+    let (tmp, script) = (temp(name), crate::data_dir());
+    let _ = std::fs::create_dir_all(&tmp);
+    if let Some(d) = crate::settings_path().as_deref().and_then(Path::parent) {
+        copy_lists(d, &tmp);
+    }
+    // SAFETY: set before any other thread starts.
+    unsafe { std::env::set_var("BRICKCRAFT_DATA_DIR", &tmp) };
+    (tmp, script)
+}
+
 fn zip_entry(path: &Path, name: &str, password: Option<&[u8]>) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut z = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -308,12 +333,12 @@ const CASES: &[Case] = &[
 /// `--test-connections`: every case above, plus two that must be flagged (a brick pushed into
 /// another, a brick off to the side). Prints one line per case; exit code 1 when any fails.
 pub fn test_connections() -> i32 {
-    let tmp = temp("conn-data");
-    let _ = std::fs::create_dir_all(&tmp);
-    // SAFETY: set before any other thread starts.
-    unsafe { std::env::set_var("BRICKCRAFT_DATA_DIR", &tmp) };
+    let (tmp, script) = own_folder("conn-data");
     let mut ed = Editor::headless();
     ed.ensure_catalogue(true);
+    if let Some(d) = &script {
+        copy_lists(&tmp, d);
+    }
     let mut failed = 0;
     for c in CASES {
         let r = (|| -> Result<String, String> {
@@ -363,13 +388,12 @@ const NEEDS_WINDOW: &str = "needs the window (camera, mouse, keys or timing) or 
 
 pub fn run(args: &[String]) -> i32 {
     let sheet = args.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("mechanics.json"));
-    // Never touch the person's settings, recent parts or Brick Creator folder.
-    let tmp = temp("data");
-    let _ = std::fs::create_dir_all(&tmp);
-    // SAFETY: set before any other thread starts.
-    unsafe { std::env::set_var("BRICKCRAFT_DATA_DIR", &tmp) };
+    let (tmp, script) = own_folder("data");
     let mut ed = Editor::headless();
     ed.ensure_catalogue(true);
+    if let Some(d) = &script {
+        copy_lists(&tmp, d);
+    }
     let found = measurements(&mut ed);
     let _ = std::fs::remove_dir_all(&tmp);
 

@@ -1445,6 +1445,19 @@ impl Library {
             if text.contains('_') {
                 text = text.lines().map(|l| if l.trim_start().starts_with("1 ") { l.replace('_', UNDERSCORE) } else { l.to_string() } + "\n").collect();
             }
+            // Newer Stud.io parts say after a surface's corners where its print goes (six more
+            // numbers). weldr would skip the whole surface: leave them out.
+            let known = |l: &str| match l.trim_start().as_bytes().first() {
+                Some(b'3') => Some(11),
+                Some(b'4') => Some(14),
+                _ => None,
+            };
+            if text.lines().any(|l| known(l).is_some_and(|n| l.split_whitespace().nth(n).is_some())) {
+                text = text
+                    .lines()
+                    .map(|l| known(l).map_or(l.to_string(), |n| l.split_whitespace().take(n).collect::<Vec<_>>().join(" ")) + "\n")
+                    .collect();
+            }
             // Direct colours (0x2RRGGBB, decals) are outside weldr's grammar: give them as numbers.
             if text.contains("0x") || text.contains("0X") {
                 text = text
@@ -3454,6 +3467,18 @@ fn find_own_ldraw_dir(configured: Option<&Path>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Newer Stud.io files end a surface with where its print goes; the surface must still be there.
+    #[test]
+    fn surfaces_with_print_places_are_read() {
+        let mut lib = Library::new(None);
+        lib.put_virtual(
+            "printed.dat",
+            b"0 Printed\n3 16 0 0 0 20 0 0 0 0 20 0.1 0.2 0.3 0.4 0.5 0.6\n4 16 0 0 0 20 0 0 20 0 20 0 0 20 0 0 1 0 1 1 0 1\n3 0x2FF0000 0 0 0 20 0 0 0 0 20 0 0 1 0 1 1\n3 16 0 8 0 20 8 0 0 8 20\n".to_vec(),
+        );
+        // Three triangles and a square of two.
+        assert_eq!(lib.part("printed.dat").tris.len(), 5);
+    }
 
     #[test]
     fn roundtrip_exact() {

@@ -2538,6 +2538,19 @@ impl crate::editor::Editor {
         out
     }
 
+    /// Whether `pieces`, placed by `m`, run into a shown part other than the lines being moved.
+    fn bumps(&mut self, pieces: &[Instance], m: Mat4, all: &[Instance], moving: &[usize]) -> bool {
+        let mut near: Vec<Instance> = pieces.iter().map(|p| Instance { line: usize::MAX, m: m * p.m, ..p.clone() }).collect();
+        let boxes: Vec<Aabb> = near.iter().map(|i| self.lib.part(&i.name).body().transformed(&i.m)).collect();
+        for i in all {
+            let b = self.lib.part(&i.name).body().transformed(&i.m);
+            if !moving.contains(&i.line) && self.visible(i) && boxes.iter().any(|a| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all()) {
+                near.push(i.clone());
+            }
+        }
+        ldraw::analyse(&mut self.lib, &near).iter().any(|w| w.kind == "Collision" && w.lines.contains(&usize::MAX))
+    }
+
     /// What snaps when the parts in `lines` are dragged by `line`, placed in that one's frame: the part
     /// itself, and of the others those that are screwed to it. A board goes where its screws go.
     pub fn drag_pieces(&mut self, line: usize, lines: &[usize]) -> Vec<Instance> {
@@ -2619,9 +2632,17 @@ impl crate::editor::Editor {
             o.kind.mates(t.kind)
                 && (o.kind.keyed() || o.kind.ball() || o.kind.rolls() || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
         };
-        // A screw turns to go in however it is held, and so does a washer or nut that goes on one.
+        // A screw turns to go in however it is held, also with the boards and washers on it, and so does what
+        // goes on one by a screw hole or its only hole. With more than that it keeps its turn: a model with a
+        // screw or a board somewhere doesn't turn over.
         let (screw, ring) = (pieces.len() == 1 && screws[0], pieces.len() == 1 && own.len() == 1);
-        let turns = |o: &Conn, t: &Conn, on_screw: bool| screw && o.kind == ConnKind::Bar && o.kind.mates(t.kind) || ring && on_screw && t.kind == ConnKind::Bar && o.kind.mates(t.kind);
+        let hangs = |k: usize| own.iter().any(|(c, j)| *j == k && c.kind == ConnKind::Clip && own.iter().any(|(b, s)| screws[*s] && b.joins_axially(c)));
+        let loose = screw || ring || exclude.len() <= pieces.len() && (pieces.len() == 1 || (0..pieces.len()).all(|k| screws[k] || hangs(k)));
+        let holed = loose && (ring || own.iter().any(|w| w.0.kind == ConnKind::Clip));
+        let turns = |(o, k): &(Conn, usize), t: &Conn, on_screw: bool| {
+            let by_screw = screws[*k] && o.kind == ConnKind::Bar || on_screw && t.kind == ConnKind::Bar && (ring || o.kind == ConnKind::Clip);
+            loose && by_screw && o.kind.mates(t.kind)
+        };
         // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.
         let tips: Vec<bool> = own.iter().map(|(o, k)| own.iter().any(|(p, j)| j == k && p.kind == ConnKind::Pin && p.holds(o))).collect();
         for i in &candidates {
@@ -2630,7 +2651,7 @@ impl crate::editor::Editor {
             }
             let conns = spots::with_mouths(&mut self.lib, i);
             let g = self.lib.part(&i.name);
-            let (listed, on_screw) = (g.conns.len(), ring && g.screw());
+            let (listed, on_screw) = (g.conns.len(), holed && g.screw());
             // Pins and pin holes this part can go on or in: not on the studs that stand for them.
             // Worked out for the first point near the mouse, as a submodel has many to try.
             let mut pins: Option<Vec<Conn>> = None;
@@ -2649,13 +2670,15 @@ impl crate::editor::Editor {
                         }
                     }
                 }
-                // The one nearest to where the part is held.
+                // The one nearest to where the part is held, of those that go there as it is held if there are any.
                 let hidden = !t.kind.axial() && !t.kind.rolls() && t.axis.dot(rd) > 0.2;
                 // A brick doesn't jump in below a beam that lies on the ground.
                 if hidden && n >= listed {
                     continue;
                 }
-                let Some((_, &(o, k))) = own.iter().enumerate().find(|(n, w)| (fits(&w.0, &t) || turns(&w.0, &t, on_screw)) && !(hidden && tips[*n]) && free(*n)) else { continue };
+                let mut nearest = |goes: &dyn Fn(&(Conn, usize)) -> bool| own.iter().enumerate().find(|(n, w)| goes(w) && !(hidden && tips[*n]) && free(*n)).map(|w| *w.1);
+                let as_held = nearest(&|w| fits(&w.0, &t));
+                let Some((o, k)) = as_held.or_else(|| nearest(&|w| turns(w, &t, on_screw))) else { continue };
                 let pins = pins.get_or_insert_with(|| {
                     let takes = |k: &&Conn| own.iter().any(|(o, _)| matches!((o.kind, k.kind), (ConnKind::Pin, ConnKind::PinHole) | (ConnKind::PinHole, ConnKind::Pin)) && fits(o, k));
                     conns.iter().filter(|k| matches!(k.kind, ConnKind::Pin | ConnKind::PinHole)).filter(takes).copied().collect()
@@ -2680,7 +2703,9 @@ impl crate::editor::Editor {
                     } else {
                         px
                     };
-                    let score = off + depth * 0.002 + if hidden { SNAP_RADIUS_PX } else { 0.0 };
+                    // A board turns only where nothing else there takes it as it is held.
+                    let last = hidden || as_held.is_none() && !screw && !ring;
+                    let score = off + depth * 0.002 + if last { SNAP_RADIUS_PX } else { 0.0 };
                     if best.as_ref().is_none_or(|b| score < b.0) {
                         // An axle has room beside what is on it, so there it only loses to what is free.
                         let used = self.taken(&t, i, &candidates, exclude);
@@ -2700,17 +2725,22 @@ impl crate::editor::Editor {
                 // the hole that you see.
                 let toward = |o: &Conn| o.kind == ConnKind::Pin && o.axis.dot(t.axis) * t.axis.dot(rd) < 0.0;
                 let on_screw = self.lib.part(&on.name).screw();
-                let mut ways: Vec<&(Conn, usize)> = own.iter().enumerate().filter(|(n, w)| w.0.kind == o.kind && (fits(&w.0, &t) || turns(&w.0, &t, on_screw)) && free(*n)).map(|w| w.1).collect();
+                let mut ways: Vec<&(Conn, usize)> = own.iter().enumerate().filter(|(n, w)| w.0.kind == o.kind && (fits(&w.0, &t) || turns(w, &t, on_screw)) && free(*n)).map(|w| w.1).collect();
                 // Already nearest first.
-                ways.sort_by_key(|w| toward(&w.0));
+                ways.sort_by_key(|w| (toward(&w.0), !fits(&w.0, &t)));
                 let (moving, staying): (Vec<Conn>, Vec<Conn>) = if on_screw || screws.contains(&true) { (own.iter().map(|w| w.0).collect(), self.on_line(&t, &candidates, exclude)) } else { Default::default() };
                 // Turned onto the other's axis by the smaller turn (either end first), or right over
-                // when that is the only way in. A screw goes in from the side you see.
-                let first = screw && (o.axis.dot(t.axis) >= 0.0) != (t.axis.dot(rd) >= 0.0);
-                for over in [first, !first] {
-                    if let Some(m) = ways.iter().find_map(|(o, k)| put_on(&mut self.lib, (&held(*k), o, &moving), (&on, &t, &staying), over)) {
-                        return Some(m * rot);
-                    }
+                // when that is the only way in. A screw goes in from the side you see. Of a board that turns to
+                // fit you go on seeing the same side, unless there is only room for it the other way round.
+                let away = |c: &Conn| c.axis.dot(rd) >= 0.0;
+                let first = (screw || !fits(&o, &t)) && (o.axis.dot(t.axis) >= 0.0) != ((screw || away(&o)) == away(&t));
+                let way = |lib: &mut Library, over: bool| ways.iter().find_map(|(o, k)| put_on(lib, (&held(*k), o, &moving), (&on, &t, &staying), over)).map(|m| m * rot);
+                let m = way(&mut self.lib, first);
+                let turned = !screw && !ring && !fits(&o, &t);
+                let blocked = m.is_none_or(|m| turned && self.bumps(pieces, m, &candidates, exclude));
+                let other = if blocked { way(&mut self.lib, !first).filter(|n| m.is_none() || !self.bumps(pieces, *n, &candidates, exclude)) } else { None };
+                if let Some(m) = other.or(m) {
+                    return Some(m);
                 }
             }
             // A plug turns to go into its socket whichever way the part is held.

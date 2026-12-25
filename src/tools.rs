@@ -2857,6 +2857,120 @@ mod tests {
         println!("tool in hand: {}", m.w_axis);
     }
 
+    /// A board that stands, as some sensors do, turns to go on a screw that stands as well, and the side you
+    /// see stays in view. With a screw in it, it turns to go into a beam. It goes first to what it fits as it
+    /// is held, and a beam with a screw in it doesn't turn over to go in somewhere.
+    #[test]
+    fn a_board_turns_onto_a_screw_and_with_one_into_a_beam() {
+        use std::f32::consts::PI;
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let shaft = "4 16 -3 0 -25 3 0 -25 3 0 0 -3 0 0\n4 16 -7 -7 0 7 -7 0 7 7 0 -7 7 0\n4 16 -7 -7 4 7 -7 4 7 7 4 -7 7 4\n0 !BC_CONN Bar 0 0 0 0 0 -1 0 25\n";
+        ed.lib.put_virtual("screw.dat", format!("0 Test Screw\n{shaft}").into_bytes());
+        ed.lib.put_virtual("beam.dat", b"0 beam\n4 16 -10 0 -10 -10 20 -10 -10 20 10 -10 0 10\n4 16 10 0 -10 10 20 -10 10 20 10 10 0 10\n0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n".to_vec());
+        // Two holes from front to back below the board, and a place for a stud under it.
+        ed.lib.put_virtual("board.dat", b"0 board\n4 16 -30 -80 -4 -30 10 -4 -30 10 0 -30 -80 0\n4 16 30 -80 -4 30 10 -4 30 10 0 30 -80 0\n0 !BC_CONN Clip -20 0 -4 0 0 1 0 4\n0 !BC_CONN Clip 20 0 -4 0 0 1 0 4\n0 !BC_CONN AntiStud 0 10 -2 0 1 0\n".to_vec());
+        ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -6 0 -6 6 0 -6 6 0 6 -6 0 6\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
+        let at = |y: f32| Mat4::from_translation(Vec3::Y * y);
+        let down = Mat4::from_rotation_x(FRAC_PI_2);
+        let look = |ed: &mut crate::editor::Editor, p: Vec3, (yaw, pitch): (f32, f32)| {
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (p, yaw, pitch);
+            let mouse = ed.to_screen(p).unwrap().0;
+            (mouse, ed.ray_at(mouse).1)
+        };
+        let views = [(0.4, 0.6), (0.4, -0.6), (0.4 + PI, 0.6), (0.4 + PI, -0.6)];
+        let fresh = |ed: &mut crate::editor::Editor| ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+        // Where the middle of its nearest hole ends up, and whether the side that was in view still is.
+        let lies = |m: Mat4, rd: Vec3, want: Vec3| {
+            let hole = [-20.0, 20.0].map(|x| m.transform_point3(Vec3::new(x, 0.0, -2.0))).into_iter().min_by(|a, b| a.distance(want).total_cmp(&b.distance(want))).unwrap();
+            let seen = if rd.z > 0.0 { Vec3::NEG_Z } else { Vec3::Z };
+            (hole.distance(want) < 0.01, m.transform_vector3(seen).dot(rd) < 0.0, hole)
+        };
+        // Onto a screw that is in a beam, its tip down or up: against the beam, wherever along the shaft you point.
+        for (screw, tip, want) in [(at(-100.0) * down, 1.0, -78.0), (at(-80.0) * down.inverse(), -1.0, -102.0)] {
+            for view in views {
+                for along in [2.0, 23.0] {
+                    fresh(&mut ed);
+                    ed.add_part("beam.dat", at(-100.0), 15);
+                    ed.add_part("screw.dat", screw, 15);
+                    let (mouse, rd) = look(&mut ed, screw.w_axis.truncate() + Vec3::Y * tip * along, view);
+                    let m = ed.snap("board.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+                    let (there, seen, hole) = lies(m, rd, Vec3::Y * want);
+                    assert!(there && seen, "tip {tip}, from {view:?}, pointing at {along}: the hole is at {hole}, not {want}, in view: {seen}");
+                }
+            }
+        }
+        // With its screw in it, head in front or behind, dragged to a beam by either.
+        for (screw, front) in [(Mat4::from_translation(Vec3::new(-20.0, 0.0, -4.0)) * Mat4::from_rotation_y(PI), true), (Mat4::from_translation(Vec3::new(-20.0, 0.0, 0.0)), false)] {
+            for view in views {
+                for held in ["board.dat", "screw.dat"] {
+                    fresh(&mut ed);
+                    let away = Mat4::from_translation(Vec3::new(300.0, -200.0, 60.0));
+                    let lines = [ed.add_part("board.dat", away, 15), ed.add_part("screw.dat", away * screw, 15)];
+                    ed.add_part("beam.dat", at(-100.0), 15);
+                    let line = lines[usize::from(held == "screw.dat")];
+                    let start = ed.doc.part(line).unwrap().m;
+                    let pieces = ed.drag_pieces(line, &lines);
+                    let (mouse, rd) = look(&mut ed, Vec3::Y * if view.1 > 0.0 { -100.0 } else { -80.0 }, view);
+                    let m = ed.snap_pieces(&pieces, Mat4::from_cols(start.x_axis, start.y_axis, start.z_axis, glam::Vec4::W), mouse, None, &lines).unwrap() * start.inverse() * away;
+                    // The board lies on the beam at the end where the screw's head is.
+                    let near = (rd.z > 0.0) == front;
+                    let want = if near == (rd.y > 0.0) { -102.0 } else { -78.0 };
+                    let (there, seen, hole) = lies(m, rd, Vec3::Y * want);
+                    assert!(there && seen, "head in front {front}, from {view:?}, held by the {held}: the hole is at {hole}, not {want}, in view: {seen}");
+                }
+            }
+        }
+        // What stands out in front of a board doesn't go into a long beam if the other way round there is room.
+        let block = |x: [i32; 2], y: [i32; 2], z: [i32; 2]| {
+            let p = |i: usize| format!("{} {} {}", x[i & 1], y[i >> 1 & 1], z[i >> 2]);
+            [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].map(|q| format!("4 16 {} {} {} {}\n", p(q[0]), p(q[1]), p(q[2]), p(q[3]))).concat()
+        };
+        ed.lib.put_virtual("long.dat", format!("0 long beam\n{}0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n", block([-10, 10], [0, 20], [-100, 100])).into_bytes());
+        ed.lib.put_virtual("eyes.dat", format!("0 eyes\n{}{}0 !BC_CONN Clip -20 0 -4 0 0 1 0 4\n0 !BC_CONN Clip 20 0 -4 0 0 1 0 4\n", block([-60, 60], [-80, -20], [-4, 0]), block([-60, 60], [-70, -40], [-30, -4])).into_bytes());
+        for screw in [at(-100.0) * down, at(-80.0) * down.inverse()] {
+            for view in views {
+                fresh(&mut ed);
+                ed.add_part("long.dat", at(-100.0), 15);
+                ed.add_part("screw.dat", screw, 15);
+                let (mouse, _) = look(&mut ed, screw.w_axis.truncate(), view);
+                let m = ed.snap("eyes.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+                ed.add_part("eyes.dat", m, 15);
+                assert!(m.y_axis.y.abs() < 0.1 && ed.warnings.is_empty(), "from {view:?}: {m}, {:?}", ed.warnings);
+            }
+        }
+        // A stud beside the screw takes it as it is held.
+        fresh(&mut ed);
+        ed.add_part("screw.dat", at(-100.0) * down, 15);
+        ed.add_part("knob.dat", Mat4::from_translation(Vec3::new(8.0, -88.0, 0.0)), 15);
+        let (mouse, _) = look(&mut ed, Vec3::Y * -88.0, (0.4, 0.3));
+        let m = ed.snap("board.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+        assert!(m.transform_point3(Vec3::new(0.0, 10.0, -2.0)).distance(Vec3::new(8.0, -88.0, 0.0)) < 0.01, "on the stud, not at {}", m.w_axis);
+        // A beam that lies, with a screw in it, near one that stands.
+        fresh(&mut ed);
+        let away = Mat4::from_translation(Vec3::new(300.0, -200.0, 60.0));
+        let lines = [ed.add_part("beam.dat", away, 15), ed.add_part("screw.dat", away * down, 15)];
+        ed.add_part("beam.dat", at(-100.0) * down, 15);
+        for line in lines {
+            let start = ed.doc.part(line).unwrap().m;
+            let pieces = ed.drag_pieces(line, &lines);
+            assert_eq!(pieces.len(), 2);
+            let (mouse, _) = look(&mut ed, Vec3::Y * -100.0, (0.4, 0.3));
+            let rot = Mat4::from_cols(start.x_axis, start.y_axis, start.z_axis, glam::Vec4::W);
+            let m = ed.snap_pieces(&pieces, rot, mouse, None, &lines).unwrap();
+            assert!(m.y_axis.distance(rot.y_axis) < 1e-4, "the beam keeps its turn: {m}");
+        }
+        // Nor does a model that is dragged by one of its boards.
+        fresh(&mut ed);
+        ed.add_part("screw.dat", at(-100.0) * down, 15);
+        let lines = [ed.add_part("board.dat", away, 15), ed.add_part("knob.dat", away, 15)];
+        let (mouse, _) = look(&mut ed, Vec3::Y * -90.0, (0.4, 0.3));
+        for (moved, turned) in [(&lines[..1], true), (&lines[..], false)] {
+            let pieces = ed.drag_pieces(lines[0], moved);
+            let m = ed.snap_pieces(&pieces, Mat4::IDENTITY, mouse, None, moved).unwrap();
+            assert_eq!(m.y_axis.y < 0.9, turned, "{} parts dragged: {m}", moved.len());
+        }
+    }
+
     /// A ball turns any way in its socket, so it snaps however it is held. A hinge's two sides
     /// still have to face each other.
     #[test]

@@ -3,7 +3,7 @@
 //! Every step looks for the motion that keeps all joints together, so cranks, rods and claws follow the
 //! way they are built, and a motor whose parts are locked stalls. The model itself is never changed.
 
-use crate::ldraw::{gear_teeth, norm_name, part_extras, placed, Conn, ConnKind, Instance, Library};
+use crate::ldraw::{gear_teeth, is_tyre, norm_name, part_extras, placed, tyres_on_wheels, Conn, ConnKind, Instance, Library};
 use eframe::egui;
 use glam::{DMat4, DQuat, DVec3, IVec3, Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -102,7 +102,7 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
 fn goes_round(desc: &str) -> bool {
     let d = desc.trim_start_matches(['~', '=', '_', ' ']);
     let d = d.strip_prefix("Technic ").unwrap_or(d);
-    d.starts_with("Wedge Belt") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Tyre", "Worm"].contains(&w))
+    d.starts_with("Wedge Belt") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Worm"].contains(&w)) || is_tyre(d)
 }
 
 /// Whether two lines (a point and a direction each) are the same one.
@@ -254,6 +254,8 @@ fn links(lib: &mut Library, inst: &[Instance], out: &[(usize, usize, Ring)]) -> 
             }
         }
     }
+    // A tyre goes along with its wheel.
+    found.extend(tyres_on_wheels(lib, inst).into_iter().map(|(t, w)| Link { parts: [t, w], how: How::Fast, at: inst[w].m.w_axis.truncate(), axis: Vec3::ZERO, loose: false }));
     found
 }
 
@@ -353,6 +355,14 @@ impl Mechanism {
             let two = l.parts.map(|p| root(of, p));
             l.loose && teeth.iter().any(|(p, r)| r.kind == Kind::Rack && r.axis.dot(l.axis).abs() > 0.99 && two.contains(&root(of, *p)))
         };
+        // How big each part is; wheels and the like don't count, as the biggest body is to stand still.
+        let big: Vec<f32> = inst
+            .iter()
+            .map(|i| {
+                let b = lib.part(&i.name).body();
+                if goes_round(&lib.description(&i.name)) { 0.0 } else { (b.max - b.min).max(Vec3::ZERO).element_product() }
+            })
+            .collect();
         // Joined about two different lines, two bodies hold each other fast; and a body that turns about one
         // line only and neither drives nor is driven (a pin, a loose wheel) moves nothing by turning there.
         loop {
@@ -377,7 +387,14 @@ impl Mechanism {
             let n = size(&mut of);
             let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(hands.iter().copied()).map(|p| root(&mut of, p)).collect();
             let two = lines.iter().filter(|x| x.1.len() > 1).map(|x| *x.0).min();
-            let idle = about.iter().filter(|(k, x)| x.2 && !geared.contains(k)).map(|(k, x)| (n[*k], *k, *x.3.iter().max_by_key(|o| (n[**o], **o)).unwrap())).min();
+            // (but not the frame that a wheel turned by hand is on: the biggest that such a wheel is joined to)
+            let turned: HashSet<usize> = hands.iter().map(|p| root(&mut of, *p)).collect();
+            let mut bulk = vec![0.0f32; of.len()];
+            for (k, b) in big.iter().enumerate() {
+                bulk[root(&mut of, k)] += b;
+            }
+            let stands = |k: usize, on: &HashSet<usize>| on.iter().all(|h| turned.contains(h) && about[h].3.iter().all(|o| bulk[*o] <= bulk[k]));
+            let idle = about.iter().filter(|(k, x)| x.2 && !geared.contains(k) && !stands(**k, &x.3)).map(|(k, x)| (n[*k], *k, *x.3.iter().max_by_key(|o| (n[**o], **o)).unwrap())).min();
             match two.or(idle.map(|x| (x.1, x.2))) {
                 Some((a, b)) => of[a] = b,
                 None => break,
@@ -386,11 +403,9 @@ impl Mechanism {
         // Of all that hangs together the biggest body stands still, wheels and the like not counted (of equal ones
         // that with a motor in it, or more parts).
         let mut weight: HashMap<usize, (f32, usize, usize)> = HashMap::new();
-        for (k, i) in inst.iter().enumerate() {
-            let b = lib.part(&i.name).body();
-            let size = if goes_round(&lib.description(&i.name)) { Vec3::ZERO } else { (b.max - b.min).max(Vec3::ZERO) };
+        for (k, b) in big.iter().enumerate() {
             let w = weight.entry(root(&mut of, k)).or_default();
-            *w = (w.0 + size.element_product(), w.1 + motors.iter().filter(|m| m.part == k).count(), w.2 + 1);
+            *w = (w.0 + b, w.1 + motors.iter().filter(|m| m.part == k).count(), w.2 + 1);
         }
         let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
         for [a, b] in links.iter().filter(|l| l.how != How::Fast).map(|l| l.parts).chain(meshes.iter().map(|&(a, b)| [teeth[a].0, teeth[b].0])) {
@@ -1117,6 +1132,39 @@ mod tests {
         }
     }
 
+    /// A tyre has no connection points: it goes along with the wheel it is on, whoever turns that.
+    #[test]
+    fn a_tyre_turns_with_its_wheel() {
+        // A round part along z, `across` wide and `long` thick.
+        let round = |across: i32, long: i32| format!("3 16 -{0} -{0} -{1} {0} {0} -{1} {0} -{0} {1}\n", across / 2, long / 2);
+        let mut l = kit();
+        for (n, t) in [
+            ("wheel", format!("Wheel Rim 20 x 30\n{}0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20", round(50, 20))),
+            ("loose", format!("Wheel Rim 20 x 30 with Pin Hole\n{}0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20", round(50, 20))),
+            ("tyre", format!("Tyre 24/ 43 x 20\n{}", round(80, 24))),
+            ("ready", format!("Wheel Rim 20 x 30 with Tyre 24/ 43 x 20\n{}0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20", round(80, 24))),
+        ] {
+            l.put_virtual(&format!("{n}.dat"), format!("0 {t}\n").into_bytes());
+        }
+        // Set on turned a little, and close enough to the frame to lie round one of its holes too. One more
+        // lies beside the wheel, on nothing.
+        let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("wheel", 0.0, 0.0, -20.0, 0.0), at("tyre", 0.0, 0.0, -20.0, 0.6), at("tyre", 90.0, 0.0, -20.0, 0.0)];
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|k| m.moves(k)), [false, false, true, true, true, false]);
+        m.motors[0].speed = 60.0;
+        run(&mut m, 0.25);
+        assert!((turned(&m, &i, 4) - turned(&m, &i, 3)).abs() < 1e-4 && (turned(&m, &i, 4).abs().to_degrees() - 90.0).abs() < 0.5, "{}", turned(&m, &i, 4).to_degrees());
+        // A wheel that runs free on a pin turns by hand, by its tyre too.
+        let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("pin", 0.0, 0.0, -10.0, 0.0), at("loose", 0.0, 0.0, -20.0, 0.0), at("tyre", 0.0, 0.0, -20.0, 0.0), at("axle", 40.0, 0.0, -10.0, 0.0)];
+        for hand in [2, 3] {
+            let m = Mechanism::new(&mut l, &i, &[hand]).expect("a wheel turns by hand");
+            assert_eq!([0, 2, 3].map(|k| m.moves(k)), [false, true, true], "by {hand}");
+        }
+        // A wheel that has its tyre on already is a wheel, not a tyre on what it lies round.
+        let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("wheel", 0.0, 0.0, -20.0, 0.0), at("ready", 0.0, 0.0, -20.0, 0.0)];
+        assert!(tyres_on_wheels(&mut l, &i).is_empty());
+    }
+
     /// A servo that drives wheels, on its own axle or through gears, is one that goes round and round.
     #[test]
     fn a_servo_with_wheels_goes_round_and_round() {
@@ -1143,6 +1191,28 @@ mod tests {
         assert_eq!((0..9).map(|k| m.moves(k)).collect::<Vec<_>>(), [false, false, false, true, true, false, false, true, true]);
         run(&mut m, 0.5);
         assert!([4, 8].iter().all(|k| (turned(&m, &i, *k).to_degrees() - 90.0).abs() < 0.5));
+    }
+
+    /// A car without a motor: its frame is what stands still, even where the wheel turned by hand is all that
+    /// it is joined to. What only hangs on that wheel goes along with it.
+    #[test]
+    fn a_wheel_turns_by_hand_on_a_car_without_a_motor() {
+        let mut l = kit();
+        l.put_virtual("wheel.dat", b"0 Wheel Rim 20 x 30\n3 16 -25 -25 -10 25 25 -10 25 -25 10\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n".to_vec());
+        for xs in [&[0.0f32][..], &[0.0, 80.0], &[0.0, 40.0, 80.0]] {
+            let i: Vec<Instance> = [at("frame", 0.0, 0.0, 0.0, 0.0)].into_iter().chain(xs.iter().flat_map(|x| [at("axle", *x, 0.0, -10.0, 0.0), at("wheel", *x, 0.0, -20.0, 0.0)])).collect();
+            for hand in 1..i.len() {
+                let mut m = Mechanism::new(&mut l, &i, &[hand]).unwrap_or_else(|| panic!("{} axles, part {hand} is held fast", xs.len()));
+                run(&mut m, 0.5);
+                let turn: Vec<bool> = (0..i.len()).map(|k| (turned(&m, &i, k).abs().to_degrees() - 90.0).abs() < 0.5).collect();
+                assert!((0..i.len()).all(|k| turn[k] == (k > 0 && (k - 1) / 2 == (hand - 1) / 2) && turn[k] == m.moves(k)), "{} axles, part {hand}: {turn:?}", xs.len());
+            }
+            assert!(Mechanism::new(&mut l, &i, &[0]).is_none(), "the frame can't be turned");
+        }
+        let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("crank", 0.0, 0.0, -20.0, 0.0), at("pin", 20.0, 0.0, -30.0, 0.0), at("rod40", 20.0, 0.0, -40.0, 0.0)];
+        let m = Mechanism::new(&mut l, &i, &[2]).unwrap();
+        assert_eq!([0, 1, 2, 3, 4].map(|k| m.moves(k)), [false, true, true, true, true]);
+        assert!(m.together(2, 4), "{}", m.about(&mut l, &i));
     }
 
     #[test]

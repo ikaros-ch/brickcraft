@@ -1854,6 +1854,57 @@ fn disc_axis(g: &PartGeom) -> Option<(Vec3, f32, f32)> {
     Some((axis, thin, wide))
 }
 
+/// Whether a part is a tyre by itself, not a wheel with its tyre on ("Wheel Rim ... with Tyre ...").
+pub fn is_tyre(desc: &str) -> bool {
+    let d = desc.to_lowercase();
+    d.split(" with ").next().is_some_and(|d| d.split(|c: char| !c.is_alphanumeric()).any(|w| w == "tyre" || w == "tire"))
+}
+
+/// The tyres in `inst`, each with the part it is pressed on. Tyres have no connection points; the wheel is
+/// the widest round part on the same axis that fills at least half of the tyre's width.
+pub fn tyres_on_wheels(lib: &mut Library, inst: &[Instance]) -> Vec<(usize, usize)> {
+    struct Round {
+        centre: Vec3,
+        axis: Vec3,
+        half: f32,
+        across: f32,
+    }
+    let tyre: Vec<bool> = inst.iter().map(|i| is_tyre(&lib.description(&i.name))).collect();
+    if !tyre.contains(&true) {
+        return vec![];
+    }
+    // The ways each part is round: two sides of nearly one length, about the third.
+    let round: Vec<Vec<Round>> = inst
+        .iter()
+        .map(|i| {
+            let Some(b) = lib.part(&i.name).body else { return vec![] };
+            let cols = [i.m.x_axis, i.m.y_axis, i.m.z_axis].map(|c| c.truncate());
+            let size: [f32; 3] = std::array::from_fn(|k| (b.max - b.min)[k] * cols[k].length());
+            (0..3)
+                .filter_map(|k| {
+                    let (p, q) = (size[(k + 1) % 3], size[(k + 2) % 3]);
+                    ((p - q).abs() <= 0.15 * p.max(q)).then(|| Round { centre: i.m.transform_point3(b.center()), axis: cols[k].normalize_or_zero(), half: size[k] / 2.0, across: p.max(q) })
+                })
+                .collect()
+        })
+        .collect();
+    let on = |t: &Round, w: &Round| {
+        let off = w.centre - t.centre;
+        let along = off.dot(t.axis);
+        let shared = t.half.min(along + w.half) - (-t.half).max(along - w.half);
+        // (a train wheel's flange is wider than its tyre)
+        t.axis.dot(w.axis).abs() > 0.99 && (off - t.axis * along).length() < 2.0 && shared >= t.half && w.across < 1.4 * t.across
+    };
+    (0..inst.len())
+        .filter(|t| tyre[*t])
+        .filter_map(|t| {
+            let wheels = (0..inst.len()).filter(|w| !tyre[*w]).flat_map(|w| round[w].iter().map(move |r| (w, r)));
+            let best = wheels.filter(|(_, r)| round[t].iter().any(|t| on(t, r))).max_by(|a, b| a.1.across.total_cmp(&b.1.across));
+            best.map(|(w, _)| (t, w))
+        })
+        .collect()
+}
+
 /// A few gears (3648a/b, 24505) build their centre bore from unmarked subparts, so no primitive
 /// says "axle hole" even though the description does. Put the hole on the disc's own axis.
 fn derive_gear_bore(g: &mut PartGeom) {

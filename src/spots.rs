@@ -428,6 +428,8 @@ pub struct Seen {
     key: u64,
     spots: Arc<Vec<Spot>>,
     hidden: Vec<bool>,
+    /// Which is looked at when: the few sockets and wires for cables before all the rest.
+    order: Vec<usize>,
     /// The camera that `hidden` is for, as far as `done`.
     cam: [f32; 8],
     done: usize,
@@ -444,7 +446,9 @@ impl crate::editor::Editor {
         let key = h.finish();
         if self.tools.spots.as_ref().is_none_or(|s| s.key != key) {
             let spots = Arc::new(of_model(&mut self.lib, &inst));
-            self.tools.spots = Some(Seen { key, hidden: vec![false; spots.len()], spots, cam: [f32::NAN; 8], done: 0 });
+            let mut order: Vec<usize> = (0..spots.len()).collect();
+            order.sort_by_key(|k| spots[*k].conn.kind.mark().is_none());
+            self.tools.spots = Some(Seen { key, hidden: vec![false; spots.len()], order, spots, cam: [f32::NAN; 8], done: 0 });
         }
         self.tools.spots.as_ref().unwrap().spots.clone()
     }
@@ -463,12 +467,13 @@ impl crate::editor::Editor {
             let parts: Vec<_> = self.visible_instances().iter().map(|i| (i.m.inverse(), self.lib.part(&i.name))).collect();
             let start = std::time::Instant::now();
             while seen.done < spots.len() && start.elapsed().as_millis() < 4 {
-                let s = &spots[seen.done];
+                let k = seen.order[seen.done];
+                let s = &spots[k];
                 let eye = self.to_eye(s.at);
                 // A ball or a socket lies inside its own part.
                 let inside = !s.conn.kind.axial() && !s.conn.kind.rolls() && !matches!(s.conn.kind, ConnKind::Stud | ConnKind::AntiStud);
                 let from = s.at + s.out * 0.6 + eye * 0.4;
-                seen.hidden[seen.done] = parts.iter().enumerate().any(|(n, (back, g))| !(inside && n == s.part) && g.meets(back.transform_point3(from), back.transform_vector3(eye)));
+                seen.hidden[k] = parts.iter().enumerate().any(|(n, (back, g))| !(inside && n == s.part) && g.meets(back.transform_point3(from), back.transform_vector3(eye)));
                 seen.done += 1;
             }
         }
@@ -529,12 +534,15 @@ impl crate::editor::Editor {
         let under = mouse.and_then(|m| self.connectors_at(m).first().copied());
         let first = if self.tools.tool == Tool::Flex { self.tools.flex_first } else { self.tools.connect_first };
         let is = |s: &Spot, k: &Option<(usize, Conn)>| k.is_some_and(|k| k.0 == s.line && k.1.kind == s.conn.kind && k.1.pos.distance(s.conn.pos) < 0.01 && k.1.axis.dot(s.conn.axis) > 0.9);
+        // For a cable with plugs there are few: the free ones out of sight show too, so that it is plain
+        // where to turn the view.
+        let few = self.tools.tool == Tool::Flex && (self.tools.flex_kind.plugged() || self.tools.all_sockets);
         // The clear ones lie over the faint ones.
         spots.sort_by_key(|(s, faint)| (is(s, &under) || is(s, &first), !faint));
         for (s, faint) in &spots {
             let (hit, picked) = (is(s, &under), is(s, &first));
             let Some((at, _)) = self.to_screen(s.at) else { continue };
-            if *faint && !picked && first.is_none() && mouse.is_none_or(|m| m.distance(at) > NEAR_MOUSE) {
+            if *faint && !picked && first.is_none() && !(few && !s.used) && mouse.is_none_or(|m| m.distance(at) > NEAR_MOUSE) {
                 continue;
             }
             let look = Look { grow: if hit || picked { 1.35 } else { 1.0 }, faint: *faint && !hit && !picked };
@@ -552,7 +560,7 @@ impl crate::editor::Editor {
                 p.galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
             }
         }
-        legend(p, view.left_top() + EVec2::new(12.0, 40.0), spots.iter().filter(|s| !s.1 || is(&s.0, &first)).map(|s| s.0.conn.kind), dark);
+        legend(p, view.left_top() + EVec2::new(12.0, 40.0), spots.iter().filter(|s| !s.1 || few || is(&s.0, &first)).map(|s| s.0.conn.kind), dark);
     }
 }
 

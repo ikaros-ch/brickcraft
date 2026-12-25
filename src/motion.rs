@@ -143,11 +143,12 @@ pub struct Motor {
     pub servo: bool,
     /// No motor at all: the user turns that part.
     pub by_hand: bool,
-    /// What it is told: on or off, turns a minute (below 0: the other way round), and how far a servo
-    /// turns to either side (degrees).
+    /// What it is told: on or off, turns a minute (below 0: the other way round), and from which angle
+    /// to which a servo turns (degrees; 0 is how the model is built).
     pub on: bool,
     pub speed: f64,
-    pub reach: f64,
+    pub from: f64,
+    pub to: f64,
     /// How far it has turned (radians), and whether its parts hold it.
     pub angle: f64,
     pub stalled: bool,
@@ -332,7 +333,7 @@ impl Mechanism {
                 if r.drives() {
                     out.push((motors.len(), p, r));
                     let servo = r.kind == Kind::Servo;
-                    motors.push(Motor { part: p, servo, by_hand: false, on: true, speed: if servo { 20.0 } else { 30.0 }, reach: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
+                    motors.push(Motor { part: p, servo, by_hand: false, on: true, speed: if servo { 20.0 } else { 30.0 }, from: -45.0, to: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
                 } else {
                     teeth.push((p, r));
                 }
@@ -459,7 +460,7 @@ impl Mechanism {
                 // The same way round on either half of a pin.
                 let axis = if l.axis.max_element() < -l.axis.min_element() { -l.axis } else { l.axis };
                 out.push((m, l.parts[0], Ring { kind: Kind::Motor, teeth: 0.0, at: l.at, axis, radius: 0.0 }));
-                motors.push(Motor { part: p, servo: false, by_hand: true, on: true, speed: 30.0, reach: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
+                motors.push(Motor { part: p, servo: false, by_hand: true, on: true, speed: 30.0, from: -45.0, to: 45.0, angle: 0.0, stalled: false, swing: 0.0 });
             }
         }
         // What moves: all that a motor reaches. (What hangs together stands together: see `solve_in_place`.)
@@ -746,7 +747,12 @@ impl Mechanism {
 impl Motor {
     /// How fast a servo goes through its to and fro (radians a second), so that it is at its speed in the middle.
     fn pace(&self) -> f64 {
-        if self.on { self.speed * TAU / 60.0 / self.reach.to_radians().max(0.02) } else { 0.0 }
+        if self.on { self.speed * TAU / 60.0 / self.between().1.max(0.02) } else { 0.0 }
+    }
+
+    /// The middle of a servo's way and how far it goes to either side of it (radians).
+    fn between(&self) -> (f64, f64) {
+        ((self.from + self.to).to_radians() / 2.0, (self.to - self.from).to_radians().abs() / 2.0)
     }
 
     /// How fast it would turn now (radians a second).
@@ -755,7 +761,13 @@ impl Motor {
             (false, _) => 0.0,
             (true, false) => self.speed * TAU / 60.0,
             // Where it should be, and what it is behind.
-            (true, true) => self.speed * TAU / 60.0 * self.swing.cos() + 8.0 * (self.reach.to_radians() * self.swing.sin() - self.angle),
+            (true, true) => {
+                let (middle, side) = self.between();
+                // It starts as the model is built, or at the end nearest to that.
+                let at = self.swing + (-middle / side.max(1e-6)).clamp(-1.0, 1.0).asin();
+                let along = if side > 0.02 { self.speed * TAU / 60.0 * at.cos() } else { 0.0 };
+                along + 8.0 * (middle + side * at.sin() - self.angle)
+            }
         }
     }
 }
@@ -789,7 +801,7 @@ impl crate::editor::Editor {
         m.mech = Mechanism::new(&mut self.lib, &self.instances, &m.hands);
         for x in m.mech.iter_mut().flat_map(|m| &mut m.motors) {
             if let Some(o) = before.iter().flat_map(|b| &b.motors).find(|o| (o.part, o.by_hand) == (x.part, x.by_hand)) {
-                (x.on, x.servo, x.speed, x.reach) = (o.on, o.servo, o.speed, o.reach);
+                (x.on, x.servo, x.speed, x.from, x.to) = (o.on, o.servo, o.speed, o.from, o.to);
             }
         }
         m.drawn = false;
@@ -895,7 +907,10 @@ impl crate::editor::Editor {
                     ui.add(egui::DragValue::new(&mut x.speed).suffix(t(" turns/min")).range(-400.0..=400.0).speed(1.0).max_decimals(0)).on_hover_text(t("Below zero it turns the other way round"));
                     ui.toggle_value(&mut x.servo, t("To and fro")).on_hover_text(t("Turn to and fro instead of round and round"));
                     if x.servo {
-                        ui.add(egui::DragValue::new(&mut x.reach).prefix("±").suffix("°").range(5.0..=180.0).speed(1.0).max_decimals(0)).on_hover_text(t("How far it turns to either side"));
+                        for (angle, word) in [(&mut x.from, "from "), (&mut x.to, "to ")] {
+                            ui.add(egui::DragValue::new(angle).prefix(t(word)).suffix("°").range(-360.0..=360.0).speed(1.0).max_decimals(0))
+                                .on_hover_text(t("The angle it turns to: 0° is how the model is built. Both the same: it stays there."));
+                        }
                     }
                 });
                 if x.stalled {
@@ -1093,7 +1108,7 @@ mod tests {
         let side = |name: &str, x: f32| Instance { m: Mat4::from_translation(Vec3::new(x, 0.0, -45.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), ..at(name, 0.0, 0.0, 0.0, 0.0) };
         let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("servo", 0.0, 0.0, 0.0, 0.0), at("block", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, 10.0, 0.0), at("b12", 0.0, 0.0, -30.0, 0.0), side("axle", 45.0), side("b12", 15.0)];
         let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
-        (m.motors[0].speed, m.motors[0].reach) = (60.0, 40.0);
+        (m.motors[0].speed, m.motors[0].from, m.motors[0].to) = (60.0, -40.0, 40.0);
         let (mut most, mut least) = (0f32, 0f32);
         for _ in 0..240 {
             m.step(1.0 / 60.0);
@@ -1104,6 +1119,20 @@ mod tests {
             (most, least) = (most.max(own), least.min(own));
         }
         assert!(most.to_degrees() > 36.0 && most.to_degrees() < 43.0 && least.to_degrees() < -36.0 && least.to_degrees() > -43.0, "{most} {least}");
+        // From how it is built to one side only, and to an angle to stay at.
+        for (from, to) in [(0.0, 90.0), (-90.0, 0.0), (30.0, 80.0), (60.0, 60.0)] {
+            m.reset();
+            (m.motors[0].from, m.motors[0].to) = (from, to);
+            let (mut most, mut least) = (0f32, 0f32);
+            for k in 0..600 {
+                m.step(1.0 / 60.0);
+                let own = turned(&m, &i, 4).to_degrees() * m.motors[0].angle.signum() as f32 * turned(&m, &i, 4).signum();
+                if k > 120 {
+                    (most, least) = if k == 121 { (own, own) } else { (most.max(own), least.min(own)) };
+                }
+            }
+            assert!((most - to as f32).abs() < 4.0 && (least - from as f32).abs() < 4.0, "{from} to {to}: {least} to {most}");
+        }
     }
 
     /// The way the crown gear is used: its teeth stand up against those of an ordinary gear.

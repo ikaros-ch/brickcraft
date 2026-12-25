@@ -99,6 +99,13 @@ slider.addEventListener('input', () => {
 
 show(last);
 
+// The gears turn while the button says Pause.
+const gears = byId('gears');
+const turn = byId('turn');
+turn.addEventListener('click', () => (gears.paused ? gears.play() : gears.pause()));
+gears.addEventListener('play', () => (turn.textContent = say.pause));
+gears.addEventListener('pause', () => (turn.textContent = say.play));
+
 // Fetch every step's pictures when the player comes near, so dragging doesn't flicker.
 let loaded = false;
 function preload() {

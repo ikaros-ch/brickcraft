@@ -54,6 +54,7 @@
         <a class="btn" href="https://github.com/ikaros-ch/brickcraft/releases/latest/download/BrickCraft-Setup.exe">Download for Windows</a>
         <a class="btn btn-line" href="https://github.com/ikaros-ch/brickcraft">View the source</a>
       </div>
+      <p class="note">Version 6.0.2, 25 December 2026. <a href="https://github.com/ikaros-ch/brickcraft/releases/latest">What’s new</a></p>
     </div>
   </div>
 </section>
@@ -77,6 +78,31 @@
     <div class="controls">
       <button type="button" class="btn" id="play">Play</button>
       <input type="range" id="slider" min="1" max="28" value="28" aria-label="Building step">
+    </div>
+  </div>
+</section>
+
+<section id="building" class="split wrap" aria-labelledby="building-title">
+  <div class="split-text">
+    <h2 id="building-title">Parts that snap like the real ones</h2>
+    <p>Bring a part near another and it snaps into place: studs, pins, axles, clips, hinges, ball joints, and tyres on their rims. Minifigs go together piece by piece, and doors, windows and shutters go into their frames and swing open.</p>
+    <p>For most parts the free LDraw library is enough, without BrickLink Studio. Where two parts don’t connect, choose Glue and click both: from then on they move as one.</p>
+  </div>
+  <div class="split-media">
+    <img src="img/build.webp" width="1100" height="821" loading="lazy" alt="Two minifigs, one with a broom and one with a helmet and a spanner, in front of a small house with an open door and shutters">
+  </div>
+</section>
+
+<section id="movement" class="split split-flip wrap" aria-labelledby="movement-title">
+  <div class="split-text">
+    <h2 id="movement-title">Press Play and it moves</h2>
+    <p>The Movement tool finds the motors in your model and turns everything they drive: axles, gears, wheels with their tyres, cranks and claws. Set the speed of each motor, or let it go to and fro.</p>
+    <p>No motor? Click a gear, a wheel or an axle and turn it by hand.</p>
+  </div>
+  <div class="split-media">
+    <video id="gears" src="img/gears.mp4" poster="img/gears.webp" width="1084" height="662" preload="none" loop muted playsinline aria-label="A motor turning a row of coloured gears and a wheel with its tyre"></video>
+    <div class="controls">
+      <button type="button" class="btn" id="turn">Play</button>
     </div>
   </div>
 </section>
@@ -170,14 +196,11 @@
 <section class="more wrap" aria-labelledby="more-title">
   <h2 id="more-title">Also in BrickCraft</h2>
   <ul>
-    <li>Movement: press Play and the motors turn axles, gears, wheels with their tyres, cranks and claws, or turn a gear or a wheel by hand</li>
-    <li>Studs that go into pin holes, and tyres that snap onto their rims</li>
-    <li>Minifigs you put together piece by piece, and doors, windows and shutters that go into their frames</li>
-    <li>Glue: click two parts and they stay together, even where nothing connects them</li>
+    <li>Studs that go into pin holes, as on real bricks</li>
     <li>Screws, washers and nuts, and sensors and boards that turn by themselves to fit on a screw</li>
     <li>A workplane that grows with your model, and parts that drop onto it</li>
     <li>Newer versions of your bundles, found by Check for Updates</li>
-    <li>Warnings for collisions and loose parts, with snap points read from the parts’ own shapes, so Studio isn’t needed</li>
+    <li>Warnings for parts that overlap or aren’t attached</li>
     <li>Stability test and clutch-power check for weak joints</li>
     <li>Gear ratios, with arrows showing which way every gear turns</li>
     <li>Cables, ribbed hoses, strings and rubber bands that sag and wrap</li>

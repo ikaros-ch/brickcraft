@@ -2926,6 +2926,29 @@ mod tests {
         println!("tool in hand: {}", m.w_axis);
     }
 
+    /// A deep hole for a bar is listed from one end only: the bar goes in at either.
+    #[test]
+    fn a_bar_goes_into_either_end_of_a_deep_hole() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("tower.dat", b"0 tower\n4 16 -20 0 -20 20 0 -20 20 120 -20 -20 120 -20\n0 !BC_CONN Clip 0 120 0 0 -1 0 0 120\n".to_vec());
+        ed.lib.put_virtual("bar.dat", b"0 bar\n4 16 -4 0 0 4 0 0 4 80 0 -4 80 0\n0 !BC_CONN Bar 0 0 0 0 1 0 0 80\n".to_vec());
+        for (end, pitch) in [(0.0, 0.7), (120.0, -0.7)] {
+            for turned in [Mat4::IDENTITY, Mat4::from_rotation_x(std::f32::consts::PI)] {
+                ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+                ed.add_part("tower.dat", Mat4::from_translation(Vec3::Y * -300.0), 15);
+                let at = Vec3::Y * (end - 300.0);
+                (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (at, 0.4, pitch);
+                let mouse = ed.to_screen(at).unwrap().0;
+                let m = ed.snap("bar.dat", turned, mouse, None, &[]).unwrap();
+                ed.add_part("bar.dat", m, 4);
+                assert!(ed.warnings.is_empty(), "at the end {end}: the bar is at {}, {:?}", m.w_axis, ed.warnings);
+                // Its one end is at this mouth, or it is all the way in.
+                let (a, b) = (m.w_axis.y, m.transform_point3(Vec3::Y * 80.0).y);
+                assert!((a - at.y).abs().min((b - at.y).abs()) < 0.1 || a.min(b) > -300.1 && a.max(b) < -179.9, "at the end {end}: the bar runs from {a} to {b}");
+            }
+        }
+    }
+
     /// Several parts dragged by one that isn't the lowest: the lowest stands on the ground, not the one held.
     #[test]
     fn a_dragged_group_stands_on_its_lowest_part() {

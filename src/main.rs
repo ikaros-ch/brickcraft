@@ -2981,10 +2981,10 @@ fn attach_console() {
     }
 }
 
-/// An axle, bar, pin or pin hole is a line, not a point: a gear or wheel goes where the mouse points
+/// An axle, bar, pin or hole is a line, not a point: a gear or wheel goes where the mouse points
 /// along it (in half-stud steps), not only onto its one recorded end.
 pub fn slide_along_shaft(t: Conn, ro: Vec3, rd: Vec3) -> Conn {
-    if !matches!(t.kind, ConnKind::Axle | ConnKind::Bar | ConnKind::Pin | ConnKind::PinHole) || t.hi - t.lo <= 10.0 {
+    if !matches!(t.kind, ConnKind::Axle | ConnKind::Bar | ConnKind::Clip | ConnKind::Pin | ConnKind::PinHole) || t.hi - t.lo <= 10.0 {
         return t;
     }
     let a = t.axis.normalize_or_zero();
@@ -2992,7 +2992,12 @@ pub fn slide_along_shaft(t: Conn, ro: Vec3, rd: Vec3) -> Conn {
     let (b, d, e) = (a.dot(rd), a.dot(w), rd.dot(w));
     let denom = 1.0 - b * b;
     let s = if denom > 1e-6 { (b * e - d) / denom } else { 0.0 };
-    let s = ((s / 10.0).round() * 10.0).clamp(t.lo, t.hi);
+    // In a hole for a bar its two mouths count, and they are seldom half studs apart.
+    let s = match t.kind {
+        ConnKind::Clip if (s - t.lo).abs() < 5.0 => t.lo,
+        ConnKind::Clip if (s - t.hi).abs() < 5.0 => t.hi,
+        _ => ((s / 10.0).round() * 10.0).clamp(t.lo, t.hi),
+    };
     Conn { pos: t.pos + a * s, lo: t.lo - s, hi: t.hi - s, ..t }
 }
 

@@ -188,6 +188,8 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.weak_text_color = Some(t.text_dim);
     v.hyperlink_color = t.accent;
     v.selection.bg_fill = t.accent_soft;
+    // The rest of a slider's track has nearly the colour of the bar it is on.
+    v.slider_trailing_fill = true;
     v.selection.stroke = Stroke::new(1.0, t.selected_ink);
     v.warn_fg_color = t.warning;
     v.error_fg_color = t.error;

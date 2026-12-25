@@ -10,7 +10,7 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   LDraw `.ldr` and multi-model `.mpd`; unedited saves keep every entry byte-for-byte.
 - Snap points (studs, anti-studs, pin and axle holes) come from LDraw geometry.
 - Build steps, parts list, connectivity and collision warnings, PDF instructions.
-- Studio-style toolbar (Select, Hinge, Move, Clone, Hide, Connect, Collision, Snap, Grid,
+- Studio-style toolbar (Select, Hinge, Move, Clone, Hide, Connect, Glue, Collision, Snap, Grid,
   Render, Stability, Instruction, Mosaic, Measure), view presets and orthographic view.
 - Model tools: submodels, step tools and playback, colour replace / eyedropper, statistics.
 - Right panel laid out like Studio's: Color Palette (paint bucket, eyedropper, colour chooser by
@@ -49,6 +49,21 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+
+## What's new in 6.0.2
+
+- **Glue** (Build > Transform, or the right-click menu): click two parts and they stay together, also where nothing
+  connects them. Move, turn or connect one and the other comes along; they count as connected, and in *Movement* they
+  turn as one. Each keeps its own colour and can be deleted by itself. *Unglue* lets them go. It is saved in the model.
+- **Dragging:** several parts dragged by one that isn't the lowest no longer sink into the ground. A part held in front
+  of another stands beside it instead of inside it, or on top where it is smooth, and nothing jumps in below a part
+  that lies on the ground. The 3D view stays still when you click a part.
+- **Tyres and bars:** with Stud.io's parts library more tyres go on their rims, such as those of the 14 x 18 wheel. A
+  bar goes into either end of a deep hole.
+- **Fewer false overlaps:** a brick that ends right at a step in the part below, such as beside the studs of a WeDo
+  motor, isn't red any more.
+- **Search:** the part of exactly that name comes first ("minifig hand"). In a narrow window the hints of the *Flexible*,
+  *Connect* and *Measure* tools are shown in full.
 
 ## What's new in 6.0.1
 
@@ -581,7 +596,7 @@ What the tools cover:
   `search_palette` ("2x4", "technic beam", "3001"), `list_colors`, `check_model`,
   `export` (ldr, mpd, io, obj, stl, dae, pov, csv, wantedlist, pdf).
 - Building: `place_part`, `select`, `move_selection`, `rotate_selection`, `clone_selection`,
-  `delete_selection`, `split_selection`, `merge_selection`, `set_color`, `hide_parts`,
+  `delete_selection`, `split_selection`, `merge_selection`, `glue_parts`, `set_color`, `hide_parts`,
   `show_parts`, `undo`, `redo`.
 - Steps and submodels: `add_step`, `remove_step`, `goto_step`, `move_to_step`, `create_submodel`,
   `release_submodel`, `list_submodels`.

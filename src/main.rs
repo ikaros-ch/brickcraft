@@ -2166,6 +2166,20 @@ impl crate::editor::Editor {
     }
 
     pub fn fit_view(&mut self) {
+        self.cam = self.fitted(self.aspect());
+        self.mesh_dirty = true;
+    }
+
+    /// The build view's camera for a picture `aspect` times as wide as high. A model that was fitted to
+    /// the view is fitted to the picture; a view that was zoomed or moved stays as it is.
+    pub fn cam_for(&mut self, aspect: f32) -> render::Camera {
+        let here = self.fitted(self.aspect());
+        let as_fitted = self.cam.target.distance(here.target) < 0.1 && (self.cam.dist / here.dist - 1.0).abs() < 1e-3;
+        if as_fitted { self.fitted(aspect) } else { self.cam }
+    }
+
+    /// The camera, from the side it looks from now, with the whole model in view.
+    fn fitted(&mut self, aspect: f32) -> render::Camera {
         let mut bb = Aabb::empty();
         for i in &self.instances {
             let b = self.lib.part(&i.name).bbox().transformed(&i.m);
@@ -2175,8 +2189,9 @@ impl crate::editor::Editor {
         if bb.is_empty() {
             bb = Aabb { min: Vec3::new(-80.0, -48.0, -80.0), max: Vec3::new(80.0, 0.0, 80.0) };
         }
-        self.cam.fit(bb, self.aspect());
-        self.mesh_dirty = true;
+        let mut cam = self.cam;
+        cam.fit(bb, aspect);
+        cam
     }
 
     pub fn load_file(&mut self, path: &Path) -> Result<(), String> {
@@ -2736,15 +2751,22 @@ impl crate::editor::Editor {
                 let (moving, staying): (Vec<Conn>, Vec<Conn>) = if on_screw || screws.contains(&true) { (own.iter().map(|w| w.0).collect(), self.on_line(&t, &candidates, exclude)) } else { Default::default() };
                 // Turned onto the other's axis by the smaller turn (either end first), or right over
                 // when that is the only way in. A screw goes in from the side you see. Of a board that turns to
-                // fit you go on seeing the same side, unless there is only room for it the other way round.
+                // fit you go on seeing the same side, unless there is only room for it the other way round or
+                // after a quarter turn.
                 let away = |c: &Conn| c.axis.dot(rd) >= 0.0;
                 let first = (screw || !fits(&o, &t)) && (o.axis.dot(t.axis) >= 0.0) != ((screw || away(&o)) == away(&t));
                 let way = |lib: &mut Library, over: bool| ways.iter().find_map(|(o, k)| put_on(lib, (&held(*k), o, &moving), (&on, &t, &staying), over)).map(|m| m * rot);
                 let m = way(&mut self.lib, first);
                 let turned = !screw && !ring && !fits(&o, &t);
-                let blocked = m.is_none_or(|m| turned && self.bumps(pieces, m, &candidates, exclude));
-                let other = if blocked { way(&mut self.lib, !first).filter(|n| m.is_none() || !self.bumps(pieces, *n, &candidates, exclude)) } else { None };
-                if let Some(m) = other.or(m) {
+                let other = if turned || m.is_none() { way(&mut self.lib, !first) } else { None };
+                if turned {
+                    let round = |m: Option<Mat4>, side: f32| m.map(|m| Mat4::from_translation(t.pos) * Mat4::from_quat(glam::Quat::from_axis_angle(t.axis, side * std::f32::consts::FRAC_PI_2)) * Mat4::from_translation(-t.pos) * m);
+                    let ways = [m, other, round(m, 1.0), round(m, -1.0), round(other, 1.0), round(other, -1.0)];
+                    if let Some(m) = ways.into_iter().flatten().find(|m| !self.bumps(pieces, *m, &candidates, exclude)) {
+                        return Some(m);
+                    }
+                }
+                if let Some(m) = m.or(other) {
                     return Some(m);
                 }
             }

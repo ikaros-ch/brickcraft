@@ -2968,6 +2968,27 @@ mod tests {
             let middle = m.transform_point3(Vec3::Y * 10.0);
             assert!(m.y_axis.y.abs() > 0.999 && middle.distance(Vec3::Y * -90.0) < 0.01, "from {view:?}: the beam's middle is at {middle}");
         }
+        // A housing that stands beside its hole goes into a long beam's side either way round, which is
+        // seen, but has room beside it after a quarter turn.
+        ed.lib.put_virtual("camera.dat", format!("0 camera\n{}{}0 !BC_CONN PinHole 0 -10 -10 0 0 1 0 20\n0 !BC_CONN PinHole 20 -10 -10 0 0 1 0 20\n", block([-40, 40], [-100, -20], [-30, 30]), block([-10, 30], [-20, 0], [-10, 10])).into_bytes());
+        ed.lib.put_virtual("five.dat", format!("0 beam of five\n{}0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n", block([-10, 10], [0, 20], [-50, 50])).into_bytes());
+        fresh(&mut ed);
+        ed.add_part("five.dat", at(-100.0), 15);
+        ed.add_part("screw.dat", at(-100.0) * down, 15);
+        let line = ed.add_part("camera.dat", Mat4::from_translation(Vec3::new(0.0, -70.0, 10.0)) * down, 15);
+        assert!(ed.warnings.iter().any(|w| w.kind == "Collision" && w.lines.contains(&line)), "the housing is in the beam: {:?}", ed.warnings);
+        for screw in [at(-100.0) * down, at(-80.0) * down.inverse()] {
+            for view in views {
+                fresh(&mut ed);
+                ed.add_part("long.dat", at(-100.0), 15);
+                ed.add_part("screw.dat", screw, 15);
+                let (mouse, _) = look(&mut ed, screw.w_axis.truncate(), view);
+                let m = ed.snap("camera.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+                ed.add_part("camera.dat", m, 15);
+                let holes = [0.0, 20.0].map(|x| m.transform_point3(Vec3::new(x, -10.0, 0.0)));
+                assert!(ed.warnings.is_empty() && holes.iter().any(|h| Vec3::new(h.x, 0.0, h.z).length() < 0.01), "from {view:?}: holes at {holes:?}, {:?}", ed.warnings);
+            }
+        }
         // A stud beside the screw takes it as it is held.
         fresh(&mut ed);
         ed.add_part("screw.dat", at(-100.0) * down, 15);
@@ -2999,6 +3020,23 @@ mod tests {
             let m = ed.snap_pieces(&pieces, Mat4::IDENTITY, mouse, None, moved).unwrap();
             assert_eq!(m.y_axis.y < 0.9, turned, "{} parts dragged: {m}", moved.len());
         }
+    }
+
+    /// A model that fills a narrow view fills a wide picture too; what you zoomed to stays.
+    #[test]
+    fn a_picture_shows_what_the_view_does() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("beam.dat", b"0 beam\n4 16 -10 0 -100 -10 20 -100 -10 20 100 -10 0 100\n4 16 10 0 -100 10 20 -100 10 20 100 10 0 100\n".to_vec());
+        ed.add_part("beam.dat", Mat4::IDENTITY, 15);
+        ed.view_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 900.0));
+        ed.fit_view();
+        let narrow = ed.cam;
+        let wide = ed.cam_for(4.0 / 3.0);
+        assert!(wide.dist < narrow.dist * 0.5 && wide.target == narrow.target && wide.yaw == narrow.yaw, "{} and {}", wide.dist, narrow.dist);
+        ed.cam.yaw += 1.0;
+        assert_eq!(ed.cam_for(4.0 / 3.0).dist, wide.dist, "also after turning it");
+        ed.cam.dist *= 0.8;
+        assert_eq!(ed.cam_for(4.0 / 3.0).dist, ed.cam.dist, "zoomed");
     }
 
     /// A ball turns any way in its socket, so it snaps however it is held. A hinge's two sides

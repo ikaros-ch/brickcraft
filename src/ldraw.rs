@@ -2206,7 +2206,7 @@ pub struct Overlaps {
     pub pinned: std::collections::HashSet<(usize, usize)>,
     /// Both are threaded on the same pin or axle (the pair maps to its direction): they may
     /// nest a little along it.
-    pub nested: HashMap<(usize, usize), (Vec3, Vec3)>,
+    pub nested: HashMap<(usize, usize), (Vec3, Vec3, bool)>,
     /// Every joined pair (lower index first) with the clutch weight of each connection
     /// between them (see `clutch_weight`); the clutch-power test reads these.
     pub links: HashMap<(usize, usize), Vec<f32>>,
@@ -2254,7 +2254,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     let mut pinned: std::collections::HashSet<(usize, usize)> = Default::default();
     // Parts threaded on the same pin or axle may nest (a bush in a rim's hub): they get more
     // room along it.
-    let mut nested: HashMap<(usize, usize), (Vec3, Vec3)> = HashMap::new();
+    let mut nested: HashMap<(usize, usize), (Vec3, Vec3, bool)> = HashMap::new();
     for (pi, i) in inst.iter().enumerate() {
         mouths.extend(placed(crate::spots::mouths(&lib.part(&i.name)), &i.m).into_iter().map(|c| (pi, c)));
         for c in world_conns(lib, i) {
@@ -2365,7 +2365,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
         for (k, &p) in threaded.iter().enumerate() {
             for &q in &threaded[k + 1..] {
                 if p != q {
-                    nested.insert((p.min(q), p.max(q)), (x.axis, x.pos));
+                    nested.insert((p.min(q), p.max(q)), (x.axis, x.pos, x.kind != ConnKind::Bar));
                 }
             }
         }
@@ -2691,7 +2691,7 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
             let (x, y) = (&boxes[a], &boxes[b]);
             let ov = (x.max.min(y.max) - x.min.max(y.min)) - Vec3::splat(2.0 * tol);
             // Parts on one axle may sit a little inside each other along it (a bush in a rim's hub).
-            let nests = overlaps.nested.get(&(a, b)).is_some_and(|(axis, on_line)| {
+            let nests = overlaps.nested.get(&(a, b)).is_some_and(|(axis, on_line, hub)| {
                 // (extent along the axle, farthest corner from it)
                 let measure = |k: usize| {
                     let (mut lo, mut hi, mut reach) = (f32::MAX, f32::MIN, 0.0f32);
@@ -2707,8 +2707,8 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                 let (ma, mb) = (measure(a), measure(b));
                 let depth = ma.1.min(mb.1) - ma.0.max(mb.0);
                 // A part much narrower than the other sits in its hub: any depth. Similar parts
-                // on one axle may only touch, or nest a little.
-                depth <= NEST_DEPTH || ma.2.min(mb.2) * NEST_RADII <= ma.2.max(mb.2)
+                // on one axle may only touch, or nest a little, and so do those that a screw holds.
+                depth <= NEST_DEPTH || *hub && ma.2.min(mb.2) * NEST_RADII <= ma.2.max(mb.2)
             });
             // The boxes are tested in each part's own frame: a part turned 30° has a larger
             // world box than it fills.

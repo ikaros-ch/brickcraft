@@ -145,13 +145,19 @@ impl crate::App {
         let r = &mut self.photo.ui;
         r.open = true;
         if r.cam.is_none() {
-            r.cam = Some(self.ed.cam);
             r.preset = 2;
             r.quality = 0;
             r.set.samples = QUALITIES[0].1;
             r.env_size = 1.0;
             r.surround = Some(Surround::None);
+            self.take_build_cam();
         }
+    }
+
+    /// The picture shows what the build view does.
+    fn take_build_cam(&mut self) {
+        let (w, h) = self.render_size();
+        self.photo.ui.cam = Some(self.ed.cam_for(w as f32 / h.max(1) as f32));
     }
 
     /// The parts the render shows: this model's visible parts and the other models in the scene
@@ -761,9 +767,7 @@ impl crate::App {
             }
         });
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("CAMERA SETUP")).strong()).default_open(true).show(ui, |ui| {
-            let build_cam = self.ed.cam;
-            let r = &mut self.photo.ui;
-            let mut cam = r.cam.unwrap_or(build_cam);
+            let mut cam = self.photo.ui.cam.unwrap_or(self.ed.cam);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut cam.ortho, false, crate::i18n::t("Perspective"));
                 ui.selectable_value(&mut cam.ortho, true, crate::i18n::t("Orthographic"));
@@ -798,10 +802,10 @@ impl crate::App {
                     cam.fov = f.to_radians();
                 }
             });
+            self.photo.ui.cam = Some(cam);
             if ui.button(crate::i18n::t("Use the build view's camera")).clicked() {
-                cam = build_cam;
+                self.take_build_cam();
             }
-            r.cam = Some(cam);
         });
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("DEPTH OF FIELD")).strong()).default_open(true).show(ui, |ui| {
             let cam = self.photo.ui.cam.unwrap_or(self.ed.cam);

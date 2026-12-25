@@ -13,9 +13,11 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
 - Studio-style toolbar (Select, Hinge, Move, Clone, Hide, Connect, Glue, Collision, Snap, Grid,
   Render, Stability, Instruction, Mosaic, Measure), view presets and orthographic view.
 - Model tools: submodels, step tools and playback, colour replace / eyedropper, statistics.
-- Right panel laid out like Studio's: Color Palette (paint bucket, eyedropper, colour chooser by
-  family, favourite colours, colours in the model) and Step List (model chooser, search, steps
-  that fold open to their parts, drag parts onto another step, hide / delete / new step).
+- Right panel: Color Palette (paint bucket, eyedropper, colours by basic colour and by material,
+  favourite colours, colours in the model), Selection, Step List (model chooser, search, steps
+  open with their parts, drag parts onto another step, hide / delete / new step), Reference
+  Images, Parts List and Warnings. Each section can be made taller or lower, folded, or detached
+  into a window of its own and reattached.
 - Instruction Maker page designer: pages holding several steps, step pictures, parts lists,
   submodel callouts and numbers moved and sized by hand, text, arrows and pictures, page setup;
   PDF and PNG pages follow the layout. Studio's own layouts (model.ins) open, and are saved back
@@ -36,8 +38,8 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
 
 ## Install
 
-Download **BrickCraft-Setup.exe** from the newest GitHub release and run it. Pick where BrickCraft
-goes and which parts library it uses:
+Download **BrickCraft-Setup.exe** from the newest GitHub release, run it and press *Install*. Under
+*Choose the folders and the parts library* you can pick where BrickCraft goes and which parts it uses:
 
 - **Download the official LDraw library** (about 137 MB from library.ldraw.org, free under
   CC BY 4.0) into a folder you choose; BrickLink Studio is not needed.
@@ -49,6 +51,26 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+
+## What's new in the next version
+
+- **A better right bar:** the colours are sorted by basic colour (reds, yellows, blues and so on) and then by what they
+  are made of (transparent, metallic, rubber and so on), and in a wide bar they use the whole width. Drag the line
+  between two sections to make them taller or lower. The steps are open and take less room. Right-click a section and
+  choose *Detach* to make it a window of its own; *Reattach* or closing that window puts it back.
+- **Pins, axles, beams, gears and wheels turn by themselves** to go in where you point. Then *R* turns a beam on its pin
+  and *T* tips it over, and it stays on the pin. An axle goes on through a beam into the motor behind it, and what you
+  put on the axle goes up against its neighbour.
+- **Servos turn from one angle to another:** in *Movement* set *from* and *to*, such as from -90° to 0°. Set both the
+  same and the servo stays at that angle.
+- **Cables:** while you lay a cable with plugs, the free sockets out of sight show faintly too, so that you see where to
+  turn the view.
+- **Tools in hands:** drag a broom or a sword to a minifig's hand and it goes in where you hold it. Single minifig legs
+  stand on studs without Stud.io too, and hair and hats have only their right place on the head.
+- **Overlaps:** a door turned through its frame and a beam pushed into the one beside it on the same axle are noticed.
+  Checking a model with a big, detailed part such as a robot is about 20 times faster.
+- **Settings are safe** when several BrickCraft windows save them at the same moment. Before, they could be lost.
+- **Setup is simpler:** press *Install*. The folders are there for those who want to choose them.
 
 ## What's new in 6.0.2
 

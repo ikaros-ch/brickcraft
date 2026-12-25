@@ -472,7 +472,10 @@ fn run_technic_snap(app: &mut App, st: &mut SelfTest) {
                 bad.push(format!("{label} {mode}: {} has no {:?} connector", case.target, case.hole));
                 continue;
             };
-            let Some((at, _)) = app.to_screen(hole.pos) else {
+            // At the end of the hole you see: the file may list its other end.
+            let (_, rd) = app.ray_at(app.to_screen(hole.pos).map_or(egui::Pos2::ZERO, |p| p.0));
+            let mouth = if hole.axis.dot(rd) < 0.0 { hole.hi } else { hole.lo };
+            let Some((at, _)) = app.to_screen(hole.pos + hole.axis * mouth) else {
                 bad.push(format!("{label} {mode}: the hole is off screen"));
                 continue;
             };
@@ -497,7 +500,7 @@ fn run_technic_snap(app: &mut App, st: &mut SelfTest) {
             } else {
                 // "drop": the shaft turned onto the hole's axis (the part stands along Y, the hole may
                 // not); "drop turned over": the same, pointing the other way along it; "tilted":
-                // the drop leaned 30° / 60° off that axis (snap turns it within ~45°, not beyond).
+                // the drop leaned 30° / 60° off that axis (pins and axles turn by themselves from any angle).
                 let rot = match shaft_axis {
                     Some(a) => {
                         let same = if a.dot(hole.axis) < 0.0 { -hole.axis } else { hole.axis };
@@ -526,17 +529,11 @@ fn run_technic_snap(app: &mut App, st: &mut SelfTest) {
             };
             let on_hole = seated(app, l, case.kind, &hole);
             let warns: Vec<String> = app.warnings.iter().map(|w| format!("{}: {}", w.kind, w.text)).collect();
-            if mode == "drop tilted 60" {
-                // Too far off the axis to be turned: it must not end up in this hole.
-                if on_hole {
-                    bad.push(format!("{label} {mode}: turned into the hole from 60° off its axis"));
-                } else {
-                    good += 1;
-                }
-            } else if on_hole && warns.is_empty() {
+            if on_hole && warns.is_empty() {
                 good += 1;
             } else {
-                bad.push(format!("{label} {mode}: seated {on_hole}, warnings [{}]", warns.join("; ")));
+                let part = app.doc.part(l).map(|p| p.m).unwrap_or_default();
+                bad.push(format!("{label} {mode}: seated {on_hole} at {:.1} along {:.2}, the hole at {:.1} along {:.2} ({:?}), warnings [{}]", part.w_axis.truncate(), part.x_axis.truncate(), hole.pos, hole.axis, (hole.lo, hole.hi), warns.join("; ")));
             }
         }
     }
@@ -545,7 +542,7 @@ fn run_technic_snap(app: &mut App, st: &mut SelfTest) {
         "technic_snap",
         bad.is_empty(),
         if bad.is_empty() {
-            format!("{good} of {total} ok: drops (straight, turned over, leaned 30° and turned onto the axis) and Connect-tool joins seat without warnings, a drop leaned 60° is not turned in (pin and axle in a beam, axle in a bush, 8t and 24t gears, pin and axle in a cross block)")
+            format!("{good} of {total} ok: drops (straight, turned over, leaned 30° and 60° and turned onto the axis) and Connect-tool joins seat without warnings (pin and axle in a beam, axle in a bush, 8t and 24t gears, pin and axle in a cross block)")
         } else {
             format!("{good} of {total} ok | {}", bad.join(" | "))
         },

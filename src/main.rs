@@ -2609,7 +2609,7 @@ impl crate::editor::Editor {
         holes.sort_by(|a, b| a.0.total_cmp(&b.0));
         let by = if hole(t) && !own.is_empty() && own.iter().all(|c| c.kind == ConnKind::Axle) {
             let ((s0, s1), (h0, h1)) = (whole(&own, &own[0]).span_along(into), whole(&ldraw::deep_conns(&mut self.lib, on), t).span_along(into));
-            let mut end = s1;
+            let (mut end, mut stopped) = (s1, false);
             for (a, b, w, i) in &holes {
                 if w.kind != ConnKind::AxleHole || *a < h1 - 1.0 || *a > h0 + s1 - s0 - 5.0 {
                     continue;
@@ -2617,14 +2617,15 @@ impl crate::editor::Editor {
                 match ldraw::way_in(&mut self.lib, i, w) {
                     Some((way, _)) if way.dot(into) < 0.0 => break,
                     Some((_, deep)) => {
-                        end = a + deep;
+                        (end, stopped) = (a + deep, true);
                         break;
                     }
                     None => end = end.max(*b),
                 }
             }
-            // Its other end stays outside.
-            (end.min(h0 + s1 - s0) - s1).max(0.0)
+            // Its other end stays outside. Past the stop it comes back to it.
+            let by = end.min(h0 + s1 - s0) - s1;
+            if stopped { by } else { by.max(0.0) }
         } else if t.kind == ConnKind::Axle {
             let (s0, s1) = whole(&ldraw::deep_conns(&mut self.lib, on), t).span_along(into);
             let on_it = |c: &&Conn| hole(c) && { let (a, b) = c.span_along(into); b.min(s1) - a.max(s0) > 0.5 };
@@ -2829,7 +2830,7 @@ impl crate::editor::Editor {
                 if let Some((sp, depth)) = self.to_screen(t.pos) {
                     let px = sp.distance(mouse);
                     // Of two holes the one whose opening you point at: behind it may lie the inside of the other.
-                    let into = if to_stop { t.kind == ConnKind::PinHole } else { o.kind == ConnKind::Axle && t.kind == ConnKind::AxleHole };
+                    let into = if to_stop { t.kind == ConnKind::PinHole } else { o.kind == ConnKind::Axle && !t.kind.male() };
                     let off = if into {
                         let w = whole(&conns, &t);
                         let ends = [(w.axis, w.hi), (-w.axis, -w.lo)].into_iter().filter(|(out, _)| out.dot(rd) < 0.2);
@@ -2840,9 +2841,10 @@ impl crate::editor::Editor {
                     if px.min(off) >= SNAP_RADIUS_PX {
                         continue;
                     }
-                    // A board turns only where nothing else there takes it as it is held.
-                    let last = hidden || as_held.is_none() && !screw && (!ring || swung);
-                    let score = off + depth * 0.002 + if last { SNAP_RADIUS_PX } else { 0.0 };
+                    // A board turns only where nothing else there takes it as it is held. A pin, an axle or a beam
+                    // turns where you point: only at much the same place the one that takes it as it is comes first.
+                    let last = if hidden || as_held.is_none() && !screw && !ring && !swung { SNAP_RADIUS_PX } else if swung { SNAP_RADIUS_PX / 3.0 } else { 0.0 };
+                    let score = off + depth * 0.002 + last;
                     if best.as_ref().is_none_or(|b| score < b.0) {
                         // An axle has room beside what is on it, so there it only loses to what is free.
                         let used = self.taken(&t, i, &candidates, exclude);

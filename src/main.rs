@@ -628,7 +628,12 @@ impl App {
     fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let sized = self.view_rect == rect;
         self.view_rect = rect;
+        // A model that opens with the program was fitted before the window had its size.
+        if self.frames < 5 && !sized {
+            self.fit_view();
+        }
         self.hud.viewport = true;
         let editing = self.mode == Mode::Build;
 
@@ -2170,7 +2175,7 @@ impl crate::editor::Editor {
         if bb.is_empty() {
             bb = Aabb { min: Vec3::new(-80.0, -48.0, -80.0), max: Vec3::new(80.0, 0.0, 80.0) };
         }
-        self.cam.fit(bb);
+        self.cam.fit(bb, self.aspect());
         self.mesh_dirty = true;
     }
 

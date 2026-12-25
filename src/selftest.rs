@@ -561,6 +561,8 @@ pub fn run_tools(app: &mut App, st: &mut SelfTest) {
     app.click_select(c_face, false);
     let same_col = app.selection == vec![c];
     app.tools.select_mode = SelectMode::Single;
+    // All three in view, also in a narrow window.
+    app.fit_view();
     let view = app.view_rect;
     app.box_select(view, false);
     let boxed = app.selection.len() == 3;

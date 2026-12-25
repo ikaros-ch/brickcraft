@@ -283,10 +283,13 @@ impl Camera {
         let b = inv.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
         (a, (b - a).normalize())
     }
-    pub fn fit(&mut self, b: Aabb) {
+    /// Brings all of `b` into a view that is `aspect` times as wide as high.
+    pub fn fit(&mut self, b: Aabb, aspect: f32) {
         self.target = b.center();
         let r = ((b.max - b.min).length() * 0.5).max(20.0);
-        self.dist = r / (self.fov * 0.5).sin() * 1.05;
+        // Half the angle that is seen across the narrower side.
+        let half = ((self.fov * 0.5).tan() * aspect.clamp(0.1, 1.0)).atan();
+        self.dist = r / half.sin() * 1.05;
     }
     /// Screen-plane pan: right and up vectors scaled to world units per pixel.
     pub fn pan(&mut self, dx: f32, dy: f32, px_height: f32) {
@@ -649,6 +652,27 @@ mod workplane_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All of a model is in view after Zoom to Fit, in a wide window and in a narrow one, from any side.
+    #[test]
+    fn fit_shows_the_whole_model_in_a_view_of_any_shape() {
+        let b = Aabb { min: Vec3::new(-200.0, -60.0, -40.0), max: Vec3::new(120.0, 0.0, 40.0) };
+        for aspect in [2.5, 1.0, 0.45, 0.2] {
+            let mut far = 0f32;
+            for (yaw, ortho) in (0..12).flat_map(|k| [(k as f32 * 0.55, false), (k as f32 * 0.55, true)]) {
+                let mut cam = Camera { yaw, ortho, ..Default::default() };
+                cam.fit(b, aspect);
+                let vp = cam.view_proj(aspect);
+                for k in 0..8 {
+                    let c = Vec3::new([b.min.x, b.max.x][k & 1], [b.min.y, b.max.y][k >> 1 & 1], [b.min.z, b.max.z][k >> 2]);
+                    let p = vp.project_point3(c);
+                    assert!(p.x.abs() < 1.0 && p.y.abs() < 1.0, "a view {aspect} times as wide as high, turned {yaw}: a corner is at {p}");
+                    far = far.max(p.x.abs()).max(p.y.abs());
+                }
+            }
+            assert!(far > 0.6, "and it isn't small: {far} at {aspect}");
+        }
+    }
 
     /// Bricks that touch are drawn touching: no gap to look into, just two shades of their colour.
     #[test]

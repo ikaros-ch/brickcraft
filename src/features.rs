@@ -325,7 +325,7 @@ impl crate::editor::Editor {
         if bb.is_empty() {
             self.fit_view();
         } else {
-            self.cam.fit(bb);
+            self.cam.fit(bb, self.aspect());
         }
         self.mesh_dirty = true;
     }

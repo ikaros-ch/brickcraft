@@ -225,7 +225,7 @@ mod tests {
         let items: Vec<_> = collect_instances(&doc, &doc.submodels()[0]).into_iter().map(|i| (i, Look::Normal)).collect();
         let mesh = build_mesh(&mut lib, &items, true);
         let mut cam = Camera::default();
-        cam.fit(mesh.bbox.unwrap());
+        cam.fit(mesh.bbox.unwrap(), 400.0 / 300.0);
         let s = CartoonSettings { supersample: 1, ..Default::default() };
         let img = render(&mesh, 400, 300, cam.view_proj(400.0 / 300.0), cam.view(), &s);
         let dark = img.pixels().filter(|p| p.0[..3] == s.outline_color).count();

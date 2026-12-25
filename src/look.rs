@@ -243,8 +243,12 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
 mod tests {
     use super::*;
 
+    /// The tests take turns: the theme is one for the whole program.
+    static THEME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn studio_is_a_dark_theme_with_its_own_greys() {
+        let _turn = THEME.lock();
         set_studio(true);
         assert_eq!(tokens(true).panel, STUDIO.panel);
         assert_eq!(tokens(false).panel, LIGHT.panel);
@@ -257,6 +261,7 @@ mod tests {
 
     #[test]
     fn both_themes_apply_and_the_renderer_colours_match_the_view() {
+        let _turn = THEME.lock();
         let ctx = egui::Context::default();
         for dark in [true, false] {
             apply(&ctx, dark);

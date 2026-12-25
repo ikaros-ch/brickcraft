@@ -3467,7 +3467,8 @@ impl crate::editor::Editor {
 
     pub fn cr_fit(&mut self) {
         let b = self.creator.bounds(false).unwrap_or(Aabb { min: Vec3::new(-40.0, -24.0, -40.0), max: Vec3::new(40.0, 0.0, 40.0) });
-        self.creator.cam.fit(b);
+        let r = self.creator.rect;
+        self.creator.cam.fit(b, r.width() / r.height().max(1.0));
     }
 
     /// Places a library part (or PartDesigner primitive) standing on the ground at the centre.

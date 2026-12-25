@@ -20,6 +20,8 @@ pub struct State {
     pub search: String,
     /// The command search box asked for focus (Ctrl+K).
     pub focus_search: bool,
+    /// Its list of matches is showing.
+    search_open: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -461,55 +463,24 @@ impl App {
 
     /// The command search box and its list of matches.
     fn command_search(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
-        let ctx = ui.ctx().clone();
-        let id = egui::Id::NULL.with("command-search");
-        let edit = egui::TextEdit::singleline(&mut self.rb.search).id(id).desired_width(210.0).hint_text(crate::i18n::t("Search commands")).margin(egui::Margin::symmetric(8, 5));
-        let resp = ui.add(edit);
-        if std::mem::take(&mut self.rb.focus_search) {
-            resp.request_focus();
+        let (mut text, mut open, focus) = (std::mem::take(&mut self.rb.search), self.rb.search_open, std::mem::take(&mut self.rb.focus_search));
+        let chosen = search_box(ui, t, &mut text, &mut open, focus, |q| self.found(q));
+        (self.rb.search, self.rb.search_open) = (text, open);
+        match chosen {
+            Some(Act::Run(h)) => self.run_command(&ui.ctx().clone(), h),
+            Some(Act::Press(it)) => self.press(it),
+            None => {}
         }
-        let q = self.rb.search.trim().to_lowercase();
-        if q.is_empty() || !resp.has_focus() && !ctx.memory(|m| m.has_focus(egui::Id::NULL.with("command-search-list"))) {
-            return;
-        }
-        let matches: Vec<&'static CmdRow> = COMMANDS
-            .iter()
-            .filter(|c| c.handler != "-" && c.status != crate::commands::Status::Online && self.cmd_visible(c.handler) && crate::i18n::t(c.label).to_lowercase().contains(&q) || c.handler != "-" && c.status != crate::commands::Status::Online && self.cmd_visible(c.handler) && c.menu.to_lowercase().contains(&q))
-            .take(12)
-            .collect();
-        let mut run: Option<&'static str> = None;
-        if resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            run = matches.first().map(|c| c.handler);
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.rb.search.clear();
-            return;
-        }
-        egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(resp.rect.right_bottom() + Vec2::new(-330.0 - 16.0, 4.0)).show(&ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(330.0);
-                if matches.is_empty() {
-                    ui.label(egui::RichText::new(crate::i18n::t("No command found")).color(t.text_dim));
-                }
-                for c in &matches {
-                    let enabled = self.cmd_enabled(c.handler);
-                    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), if enabled { Sense::click() } else { Sense::hover() });
-                    if r.hovered() && enabled {
-                        ui.painter().rect_filled(rect, 5.0, t.hover);
-                    }
-                    let ink = if enabled { t.text } else { t.text_dim };
-                    ui.painter().text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::t(c.label), FontId::proportional(13.0), ink);
-                    ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, c.menu.replace('/', " › "), FontId::proportional(11.0), t.text_dim);
-                    if r.clicked() && enabled {
-                        run = Some(c.handler);
-                    }
-                }
-            });
-        });
-        if let Some(h) = run {
-            self.rb.search.clear();
-            self.run_command(&ctx, h);
-        }
+    }
+
+    /// What the command search lists for `q` (lower case): the ribbon's buttons, then the commands.
+    fn found(&self, q: &str) -> Vec<Hit> {
+        let mut hits = if self.mode == Mode::Build { found_buttons(q) } else { Vec::new() };
+        hits.truncate(6);
+        let shown = COMMANDS.iter().filter(|c| c.handler != "-" && c.status != crate::commands::Status::Online && self.cmd_visible(c.handler));
+        let named = shown.filter(|c| crate::i18n::t(c.label).to_lowercase().contains(q) || c.menu.to_lowercase().contains(q));
+        hits.extend(named.take(12 - hits.len()).map(|c| Hit { act: Act::Run(c.handler), label: c.label, place: c.menu.replace('/', " › "), enabled: self.cmd_enabled(c.handler) }));
+        hits
     }
 
     fn ribbon(&mut self, ui: &mut egui::Ui, t: &look::Tokens) {
@@ -550,7 +521,7 @@ impl App {
                 });
                 // The groups of the chosen tab.
                 let tab = tabs.get(self.rb.tab[ws]);
-                egui::ScrollArea::horizontal().id_salt("ribbon-scroll").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+                sideways(ui, t, |ui| {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         if ws == 2 {
@@ -869,7 +840,7 @@ impl App {
         match it {
             Tool(tool, icon, label, tip) => {
                 if big_button(ui, *icon, &crate::i18n::t(label), self.tools.tool == *tool, true, tip).clicked() {
-                    self.set_tool(*tool);
+                    self.press(it);
                 }
             }
             Flag(flag, icon, label, tip) => {
@@ -880,18 +851,7 @@ impl App {
                     FlagId::Gears => self.tools.gears_on,
                 };
                 if big_button(ui, *icon, &crate::i18n::t(label), on, true, tip).clicked() {
-                    match flag {
-                        FlagId::Collision => {
-                            self.tools.collisions_on = !self.tools.collisions_on;
-                            self.mesh_dirty = true;
-                        }
-                        FlagId::Snap => self.tools.snap_on = !self.tools.snap_on,
-                        FlagId::Grid => self.tools.grid_on = !self.tools.grid_on,
-                        FlagId::Gears => {
-                            self.tools.gears_on = !self.tools.gears_on;
-                            self.mesh_dirty = true;
-                        }
-                    }
+                    self.press(it);
                 }
             }
             Big(h, icon, label) => {
@@ -902,13 +862,145 @@ impl App {
             }
             Render => {
                 if big_button(ui, Icon::Render, &crate::i18n::t("Render"), self.photo.ui.open, true, "Render: open the render window (photo-real pictures and animations)").clicked() {
-                    self.open_render_window();
+                    self.press(it);
                 }
             }
             _ => {}
         }
     }
+
+    /// What a click on a tool, a switch or Render does.
+    fn press(&mut self, it: &It) {
+        match it {
+            Tool(tool, ..) => self.set_tool(*tool),
+            Flag(FlagId::Collision, ..) => {
+                self.tools.collisions_on = !self.tools.collisions_on;
+                self.mesh_dirty = true;
+            }
+            Flag(FlagId::Snap, ..) => self.tools.snap_on = !self.tools.snap_on,
+            Flag(FlagId::Grid, ..) => self.tools.grid_on = !self.tools.grid_on,
+            Flag(FlagId::Gears, ..) => {
+                self.tools.gears_on = !self.tools.gears_on;
+                self.mesh_dirty = true;
+            }
+            Render => self.open_render_window(),
+            _ => {}
+        }
+    }
 }
+
+/// What a result of the command search does: runs a command or presses a button of the ribbon.
+#[derive(Clone, Copy)]
+enum Act {
+    Run(&'static str),
+    Press(&'static It),
+}
+
+/// A result of the command search; `place` is its menu or tab.
+struct Hit {
+    act: Act,
+    label: &'static str,
+    place: String,
+    enabled: bool,
+}
+
+/// The ribbon's buttons that are no commands (tools, switches, Render) with `q` (lower case) in their name.
+fn found_buttons(q: &str) -> Vec<Hit> {
+    let items = BUILD.iter().flat_map(|tab| tab.groups.iter().flat_map(|g| g.items).map(move |it| (it, tab.name)));
+    let named = items.filter_map(|(it, tab)| match it {
+        Tool(_, _, label, _) | Flag(_, _, label, _) => Some((it, *label, tab)),
+        Render => Some((it, "Render", tab)),
+        _ => None,
+    });
+    let hits = named.filter(|(_, label, _)| crate::i18n::t(label).to_lowercase().contains(q));
+    hits.map(|(it, label, tab)| Hit { act: Act::Press(it), label, place: crate::i18n::t(tab).to_string(), enabled: true }).collect()
+}
+
+/// The command search's box with its list under it, which shows what `hits` finds for the text. Returns
+/// the result that was clicked, or with Enter the first one.
+fn search_box(ui: &mut egui::Ui, t: &look::Tokens, text: &mut String, open: &mut bool, focus: bool, hits: impl FnOnce(&str) -> Vec<Hit>) -> Option<Act> {
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::NULL.with("command-search");
+    let list = id.with("list");
+    let resp = ui.add(egui::TextEdit::singleline(text).id(id).desired_width(210.0).hint_text(crate::i18n::t("Search commands")).margin(egui::Margin::symmetric(8, 5)));
+    if focus {
+        resp.request_focus();
+    }
+    let q = text.trim().to_lowercase();
+    // A press on the list, like Enter, takes the focus from the box before it counts.
+    let on_list = *open && ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| ctx.memory(|m| m.area_rect(list)).is_some_and(|r| r.contains(p)));
+    let enter = resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if escape && (*open || resp.lost_focus()) {
+        text.clear();
+    }
+    *open = !q.is_empty() && !escape && !enter && (resp.has_focus() || on_list);
+    if q.is_empty() || !*open && !enter {
+        return None;
+    }
+    let hits = hits(&q);
+    let mut chosen = hits.iter().find(|h| enter && h.enabled).map(|h| h.act);
+    if *open {
+        egui::Area::new(list).order(egui::Order::Foreground).fixed_pos(resp.rect.right_bottom() + Vec2::new(-330.0 - 16.0, 4.0)).show(&ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(330.0);
+                if hits.is_empty() {
+                    ui.label(egui::RichText::new(crate::i18n::t("No command found")).color(t.text_dim));
+                }
+                for h in &hits {
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), if h.enabled { Sense::click() } else { Sense::hover() });
+                    if r.hovered() && h.enabled {
+                        ui.painter().rect_filled(rect, 5.0, t.hover);
+                    }
+                    let ink = if h.enabled { t.text } else { t.text_dim };
+                    ui.painter().text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::t(h.label), FontId::proportional(13.0), ink);
+                    ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, &h.place, FontId::proportional(11.0), t.text_dim);
+                    if r.clicked() && h.enabled {
+                        chosen = Some(h.act);
+                    }
+                }
+            });
+        });
+    }
+    if chosen.is_some() {
+        text.clear();
+        *open = false;
+    }
+    chosen
+}
+
+/// A row that may be wider than the window: the mouse wheel moves it, and an arrow at each end
+/// where there is more shows it and moves it too.
+fn sideways(ui: &mut egui::Ui, t: &look::Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    ui.style_mut().always_scroll_the_only_direction = true;
+    let mut row = egui::ScrollArea::horizontal().id_salt("ribbon-scroll").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+    // Where an arrow sent it.
+    let to = ui.id().with("ribbon-to");
+    if let Some(x) = ui.data_mut(|d| d.remove_temp::<f32>(to)) {
+        row = row.horizontal_scroll_offset(x);
+    }
+    let out = row.show(ui, add);
+    let (seen, at) = (out.inner_rect, out.state.clamped_offset().x);
+    let far = out.content_size.x - seen.width();
+    for (way, more) in [(-1.0, at > 1.0), (1.0, at < far - 1.0)] {
+        if !more {
+            continue;
+        }
+        let x = if way < 0.0 { seen.left() } else { seen.right() - ARROW_W };
+        let rect = Rect::from_min_size(Pos2::new(x, seen.top()), Vec2::new(ARROW_W, seen.height()));
+        let r = ui.interact(rect, ui.id().with(("ribbon-arrow", way > 0.0)), Sense::click());
+        ui.painter().rect_filled(rect, 4.0, if r.hovered() { t.hover } else { t.panel_header });
+        let (c, d) = (rect.center(), 4.0 * way);
+        ui.painter().add(egui::Shape::convex_polygon(vec![c + Vec2::new(-d * 0.6, -5.0), c + Vec2::new(d * 0.9, 0.0), c + Vec2::new(-d * 0.6, 5.0)], t.text, Stroke::NONE));
+        if r.clicked() {
+            let x = (at + way * seen.width() * 0.7).clamp(0.0, far);
+            ui.data_mut(|d| d.insert_temp(to, x));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+/// Width of the arrows at the ends of a ribbon that is wider than the window.
+const ARROW_W: f32 = 18.0;
 
 /// The ends of the compass's axes: name, direction (LDraw's y points down) and the view from
 /// there. The opposite end of `k` is `(k + 3) % 6`.
@@ -995,6 +1087,92 @@ mod tests {
         for h in &placed {
             assert!(command(h).is_some(), "{h} is not a command");
         }
+    }
+
+    /// The command search finds the buttons too, Movement for one, in English and in Greek.
+    #[test]
+    fn the_search_finds_every_button() {
+        for it in BUILD.iter().flat_map(|t| t.groups).flat_map(|g| g.items) {
+            let (Tool(_, _, label, _) | Flag(_, _, label, _)) = it else { continue };
+            assert!(found_buttons(&crate::i18n::t(label).to_lowercase()).iter().any(|b| b.label == *label), "{label}");
+        }
+        assert_eq!(found_buttons("movem").iter().map(|b| b.label).collect::<Vec<_>>(), ["Movement"]);
+        assert_eq!(found_buttons("render").len(), 1);
+        assert!(found_buttons("no such thing").is_empty());
+    }
+
+    /// A result of the command search is chosen by a click, or the first one that can be used by Enter.
+    #[test]
+    fn the_search_does_what_you_choose() {
+        let t = look::tokens(true);
+        let hit = |label, enabled| Hit { act: Act::Run(label), label, place: "View".into(), enabled };
+        let mouse = |x: f32, y: f32| {
+            let button = |pressed| egui::Event::PointerButton { pos: Pos2::new(x, y), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            [Some(egui::Event::PointerMoved(Pos2::new(x, y))), None, Some(button(true)), None, Some(button(false)), None]
+        };
+        let key = |key| [Some(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }), None];
+        // Types "zoom", then does `then`: what was chosen, the text left and whether the list still shows.
+        let run = |then: Vec<Option<egui::Event>>| {
+            let (ctx, mut text, mut open, mut chosen) = (egui::Context::default(), String::new(), false, None);
+            for (n, e) in [None, None, Some(egui::Event::Text("zoom".into())), None, None].into_iter().chain(then).enumerate() {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))), time: Some(n as f64 / 60.0), events: e.into_iter().collect(), focused: true, ..Default::default() };
+                let out = ctx.run_ui(input, |ui| {
+                    ui.add_space(20.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(170.0);
+                        let hits = |q: &str| if q == "zoom" { vec![hit("Grey", false), hit("First", true), hit("Second", true)] } else { vec![] };
+                        if let Some(Act::Run(h)) = search_box(ui, &t, &mut text, &mut open, n == 0, hits) {
+                            assert!(chosen.replace(h).is_none(), "only once");
+                        }
+                    });
+                });
+                out.drop_without_applying_deltas();
+            }
+            (chosen, text, open)
+        };
+        assert_eq!(run(vec![]), (None, "zoom".into(), true));
+        let at = |row: f32| mouse(200.0, 20.0 + 26.0 + 4.0 + 7.0 + 29.0 * row + 13.0).to_vec();
+        assert_eq!(run(at(1.0)), (Some("First"), "".into(), false));
+        assert_eq!(run(at(2.0)), (Some("Second"), "".into(), false));
+        assert_eq!(run(at(0.0)).0, None, "a grey one does nothing");
+        assert_eq!(run(key(egui::Key::Enter).to_vec()), (Some("First"), "".into(), false));
+        assert_eq!(run(key(egui::Key::Escape).to_vec()), (None, "".into(), false));
+        assert_eq!(run(mouse(20.0, 380.0).to_vec()), (None, "zoom".into(), false), "a click elsewhere closes the list");
+    }
+
+    /// In a narrow window the wheel and the arrows bring every button of the ribbon into view.
+    #[test]
+    fn a_ribbon_wider_than_the_window_moves_sideways() {
+        let ctx = egui::Context::default();
+        let t = look::tokens(true);
+        let mut n = 0;
+        // Where the row of 1000 points starts in a window of 400, after `events`, one a frame.
+        let mut left = |events: Vec<egui::Event>| {
+            let mut x = 0.0;
+            for e in events.into_iter().map(Some).chain((0..30).map(|_| None)) {
+                n += 1;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))), time: Some(n as f64 / 60.0), events: e.into_iter().collect(), ..Default::default() };
+                let out = ctx.run_ui(input, |ui| sideways(ui, &t, |ui| x = ui.allocate_exact_size(Vec2::new(1000.0, 60.0), Sense::click()).0.left()));
+                out.drop_without_applying_deltas();
+            }
+            x
+        };
+        let click = |x: f32| {
+            let button = |pressed| egui::Event::PointerButton { pos: Pos2::new(x, 30.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            vec![egui::Event::PointerMoved(Pos2::new(x, 30.0)), button(true), button(false)]
+        };
+        let start = left(vec![]);
+        assert_eq!(left(click(5.0)), start, "no arrow where there is no more");
+        let once = left(click(390.0));
+        assert!(once < start - 200.0, "the right arrow moves it: {start} to {once}");
+        left(click(390.0));
+        let end = left(click(390.0));
+        assert!((start - end - 600.0).abs() < 20.0, "to its end: {start} to {end}");
+        assert_eq!(left(click(390.0)), end, "and no further");
+        assert!(left(click(10.0)) > end + 200.0, "the left arrow moves it back");
+        let before = left(vec![]);
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -80.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE };
+        assert!(left(vec![egui::Event::PointerMoved(Pos2::new(200.0, 30.0)), wheel]) < before - 40.0, "the wheel moves it");
     }
 
     /// Moves the mouse to `from`, presses, moves by `drag` and lets go, one event a frame as in

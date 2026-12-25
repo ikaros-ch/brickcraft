@@ -29,6 +29,11 @@ pub fn is_one(name: &str) -> bool {
     ["mini", "head", "torso", "armo", "figure"].iter().any(|w| name.contains(w))
 }
 
+/// Whether a joint is one of a figure's arms, legs or hands: made for one side only.
+pub fn limb(kind: ConnKind) -> bool {
+    matches!(kind, ConnKind::Joint(6, 6..=11 | -180..=-175))
+}
+
 /// The neck joint that a stud or an anti-stud of the same part stands for. A neck ends in a stud, 8 above the
 /// shoulders, that takes a brick; a head goes down to the shoulders.
 pub fn neck(conns: &[Conn], c: &Conn) -> Option<Conn> {
@@ -60,7 +65,9 @@ pub fn joints(g: &PartGeom) -> Vec<Conn> {
         let arms = has("Arm") || b.max.x > 24.0;
         for side in [-1.0, 1.0] {
             if !arms {
-                add(TORSO_ARM[0], v(14.6 * side, 9.0, 0.0), Vec3::X * -side);
+                // An arm lies along the torso's slanting side: LDraw's figures all have it at 15.552, 9, turned so.
+                let slant = v(-0.985 * side, 0.17, 0.0);
+                add(TORSO_ARM[0], v(15.552 * side, 9.0, 0.0) + slant, slant);
             }
             let end = if arms && !has("Long") { 32.0 } else { b.max.y };
             if near(end, 32.0, 2.5) || near(end, 48.0, 1.0) {
@@ -152,8 +159,11 @@ mod tests {
         let arm = part("Minifig Arm Right", &block([-10.1, -6.5, -13.4], [7.0, 22.4, 6.5]), &[]);
         assert_eq!(put(&torso, &hips, TORSO_HIPS, 1.0), Vec3::new(0.0, 32.0, 0.0));
         assert_eq!(put(&hips, &leg, HIPS_LEG, -1.0), Vec3::new(0.0, 12.0, 0.0));
-        let shoulder = |g: &PartGeom, kind: ConnKind| g.conns.iter().find(|c| c.kind == kind && c.axis.x > 0.0).unwrap().pos;
-        assert!((shoulder(&torso, TORSO_ARM[0]) - shoulder(&arm, TORSO_ARM[1])).distance(Vec3::new(-15.6, 9.0, 0.0)) < 0.1);
+        // The arm's joint lies 1 from its origin, along the joint.
+        let shoulder = |g: &PartGeom, kind: ConnKind| *g.conns.iter().find(|c| c.kind == kind && c.axis.x > 0.0).unwrap();
+        let (on, of) = (shoulder(&torso, TORSO_ARM[0]), shoulder(&arm, TORSO_ARM[1]));
+        assert_eq!((of.pos, of.axis), (Vec3::X, Vec3::X));
+        assert!((on.pos - on.axis).distance(Vec3::new(-15.552, 9.0, 0.0)) < 0.1);
         assert!(torso.conns.iter().any(|c| c.kind == ConnKind::Stud && c.pos.y == -8.0));
         let beard = part("Minifig Beard Short", &block([-13.0, -14.0, -14.0], [13.0, 10.0, 9.0]), &[]);
         assert!(beard.conns.iter().any(|c| c.kind == HEAD_BEARD[1]));
@@ -161,6 +171,7 @@ mod tests {
         let stud = |y: f32| Conn { kind: ConnKind::Stud, pos: Vec3::Y * y, axis: UP, lo: 0.0, hi: 0.0 };
         assert_eq!(neck(&torso.conns, &stud(-8.0)).map(|c| c.pos), Some(Vec3::ZERO));
         assert!(neck(&torso.conns, &stud(-32.0)).is_none());
+        assert!([HIPS_LEG, TORSO_ARM, DOLL_ARM, DOLL_LEGS, DOLL_LEGS_THIN].iter().flatten().all(|k| limb(*k)) && !limb(HEAD_BEARD[0]));
         for p in [NECK, TORSO_HIPS, HIPS_LEG, TORSO_ARM, TORSO_CAPE, HIPS_TAIL, HEAD_BEARD, DOLL_WAIST, DOLL_ARM, DOLL_LEGS, DOLL_LEGS_THIN] {
             assert!(p[0].mates(p[1]), "{p:?}");
         }

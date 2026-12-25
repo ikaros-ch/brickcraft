@@ -1779,12 +1779,25 @@ impl crate::editor::Editor {
             // of a joint pointing the same way.
             let (from, to) = (x.axis.normalize(), y.axis.normalize());
             let turn = glam::Quat::from_rotation_arc(from, if from.dot(to) > -0.01 { to } else { -to });
-            let ways = [0.0, 2.0, 1.0, -1.0].map(|quarters: f32| {
+            let mut ways = [0.0, 2.0, 1.0, -1.0].map(|quarters: f32| {
                 let swing = glam::Quat::from_axis_angle(to, quarters * std::f32::consts::FRAC_PI_2);
                 Mat4::from_translation(y.pos) * Mat4::from_quat(swing * turn) * Mat4::from_translation(-x.pos)
             });
             // What hangs on a hinge swings round to where there is room: a door that opens to the other side.
             if matches!(x.kind, ConnKind::Joint(6, _)) {
+                // An arm on the wrong shoulder would lie inside the torso: it turns round there, still upright.
+                if crate::figures::limb(x.kind) {
+                    let (ga, gb) = (self.lib.part(&i.name), self.lib.part(&on.name));
+                    let within = |t: &Mat4| {
+                        let (a, b) = (ga.body().transformed(&(*t * i.m)), gb.body().transformed(&on.m));
+                        crate::ldraw::bodies_cross(&ga, &(*t * i.m), &gb, &on.m, a.min.max(b.min), a.max.min(b.max))
+                    };
+                    let up = if to.y.abs() < 0.7 { Vec3::Y } else { Vec3::X };
+                    let round = Mat4::from_translation(y.pos) * Mat4::from_axis_angle(up.reject_from_normalized(to).normalize(), std::f32::consts::PI) * Mat4::from_translation(-y.pos) * ways[0];
+                    if within(&ways[0]) && !within(&round) {
+                        ways[0] = round;
+                    }
+                }
                 let all = self.instances.clone();
                 let pieces: Vec<Instance> = all.iter().filter(|p| lines.contains(&p.line)).cloned().collect();
                 ways.into_iter().find(|t| !self.bumps(&pieces, *t, &all, &lines)).unwrap_or(ways[0])
@@ -3375,6 +3388,45 @@ mod tests {
         assert!(ed.join_connectors((line, from), (onto, to)));
         let m = ed.doc.part(line).unwrap().m;
         assert!(m.x_axis.x < -0.99 && m.y_axis.y > 0.99, "{m}");
+    }
+
+    /// Connect: an arm made for the other shoulder turns round instead of going through the torso.
+    #[test]
+    fn connect_puts_an_arm_outside_the_torso() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let slab = |x: [i32; 2], y: [i32; 2], z: [i32; 2]| {
+            let ([a, b], [c, d], [e, f]) = (x, y, z);
+            let ends = [c, d].map(|y| format!("4 16 {a} {y} {e} {b} {y} {e} {b} {y} {f} {a} {y} {f}\n")).concat();
+            let fronts = [e, f].map(|z| format!("4 16 {a} {c} {z} {b} {c} {z} {b} {d} {z} {a} {d} {z}\n")).concat();
+            ends + &fronts + &[a, b].map(|x| format!("4 16 {x} {c} {e} {x} {c} {f} {x} {d} {f} {x} {d} {e}\n")).concat()
+        };
+        let joint = |sub: i16, x: f32, axis: f32| {
+            let mut b = [6, sub].map(i16::to_le_bytes).concat();
+            for v in [0.0, 1.0, 0.0, -axis, 0.0, 0.0, 0.0, 0.0, 1.0, x, 10.0, 0.0f32] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend([0; 17]);
+            b
+        };
+        ed.lib.put_virtual("trunk.dat", format!("0 trunk\n{}", slab([-20, 20], [0, 40], [-10, 10])).into_bytes());
+        ed.lib.put_virtual("connectivity/trunk.conn", [joint(10, 20.0, -1.0), joint(10, -20.0, 1.0)].concat());
+        // Drawn for the shoulder at -20: it reaches further out from there.
+        ed.lib.put_virtual("limb.dat", format!("0 limb\n{}", slab([-15, 0], [5, 45], [-6, 6])).into_bytes());
+        ed.lib.put_virtual("connectivity/limb.conn", joint(11, 0.0, 1.0));
+        for side in [-20.0, 20.0f32] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            let onto = ed.add_part("trunk.dat", Mat4::IDENTITY, 15);
+            let line = ed.add_part("limb.dat", Mat4::from_translation(Vec3::Z * 90.0), 15);
+            let at = |ed: &mut crate::editor::Editor, line: usize, x: f32| {
+                let i = ed.instances.iter().find(|i| i.line == line).unwrap().clone();
+                *crate::ldraw::world_conns(&mut ed.lib, &i).iter().find(|c| matches!(c.kind, ConnKind::Joint(6, _)) && (c.pos.x - x).abs() < 1.0).unwrap()
+            };
+            let (from, to) = (at(&mut ed, line, 0.0), at(&mut ed, onto, side));
+            assert!(ed.join_connectors((line, from), (onto, to)));
+            let m = ed.doc.part(line).unwrap().m;
+            let hand = m.transform_point3(Vec3::new(-15.0, 45.0, 0.0));
+            assert!(hand.x * side.signum() > 34.0 && (hand.y - 45.0).abs() < 0.1, "at {side}: the hand is at {hand}");
+        }
     }
 
     /// A head goes down onto the shoulders, dragged or connected, although the neck ends in a stud higher up.

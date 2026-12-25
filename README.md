@@ -52,7 +52,7 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in the next version
+## What's new in 6.1.0
 
 - **A better right bar:** the colours are sorted by basic colour (reds, yellows, blues and so on) and then by what they
   are made of (transparent, metallic, rubber and so on), and in a wide bar they use the whole width. Drag the line

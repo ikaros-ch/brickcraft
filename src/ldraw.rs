@@ -489,6 +489,11 @@ pub enum ConnKind {
     /// one spot when their types match and their subtypes are a pair (2k and 2k+1), e.g. a
     /// minifig arm (6, 8) and hand (6, 9), hinge plates 2429 (6, 60) and 2430 (6, 61).
     Joint(i16, i16),
+    /// A rim and the tyre round it (`tyres`), at the middle of the stretch where they touch: how far from the
+    /// axis the rim's edge is at the end the axis comes from and at the other, and how far apart those two
+    /// are, in tenths of a unit.
+    Rim([u16; 2], u16),
+    Tyre([u16; 2], u16),
 }
 
 impl ConnKind {
@@ -509,6 +514,19 @@ impl ConnKind {
     /// Joints whose parts may turn about the meeting point (they sit inside each other).
     pub fn pivot(self) -> bool {
         matches!(self, ConnKind::Hinge | ConnKind::Joint(..))
+    }
+
+    /// A rim or a tyre.
+    pub fn rolls(self) -> bool {
+        matches!(self, ConnKind::Rim(..) | ConnKind::Tyre(..))
+    }
+
+    /// Which ways round a tyre goes on a rim, if it fits (`tyres::ways`).
+    pub fn tyre_ways(self, other: ConnKind) -> Option<[bool; 2]> {
+        match (self, other) {
+            (ConnKind::Rim(a, w), ConnKind::Tyre(b, v)) | (ConnKind::Tyre(a, w), ConnKind::Rim(b, v)) => crate::tyres::ways((a, w), (b, v)),
+            _ => None,
+        }
     }
 
     /// The `!BC_CONN` name of a place a cable plugs into or leaves from. These never join each
@@ -541,6 +559,7 @@ impl ConnKind {
                 | (AxleHole, Axle) | (Axle, PinHole) | (PinHole, Axle) | (Hinge, Hinge) | (Bar, Clip) | (Clip, Bar)
                 | (Bar, PinHole) | (PinHole, Bar)
         ) || matches!((self, other), (Joint(t, a), Joint(u, b)) if t == u && a == (b ^ 1))
+            || self.tyre_ways(other).is_some()
     }
 }
 
@@ -1564,6 +1583,10 @@ impl Library {
                 g.conns.extend(pegs.iter().filter(|c| c.joins_axially(bore)));
             }
         }
+        if !g.missing {
+            let seat = crate::tyres::seat(n.trim_end_matches(".dat"), &g);
+            g.conns.extend(seat);
+        }
         g.desc = shown_name(&n, &g.desc);
         for p in &pictures {
             crate::partpic::paint(&mut g, p);
@@ -2275,12 +2298,12 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
                 if kb <= ka || pa == pb || ca.pos.distance(cb.pos) >= POINT_TOLERANCE {
                     continue;
                 }
-                let hinge_off_axis = ca.kind == ConnKind::Hinge && ca.axis.dot(cb.axis).abs() < AXIAL_PARALLEL;
-                if ca.kind.mates(cb.kind) && !hinge_off_axis {
+                let off_axis = (ca.kind == ConnKind::Hinge || ca.kind.rolls()) && ca.axis.dot(cb.axis).abs() < AXIAL_PARALLEL;
+                if ca.kind.mates(cb.kind) && !off_axis {
                     join(&mut parent, *pa, *pb);
                     let pair = (*pa.min(pb), *pa.max(pb));
-                    // A hinge's ball sits in the other part's socket: not a collision.
-                    if ca.kind.pivot() {
+                    // A hinge's ball sits in the other part's socket, a rim in its tyre: not a collision.
+                    if ca.kind.pivot() || ca.kind.rolls() {
                         pinned.insert(pair);
                     }
                     if !(ca.kind == ConnKind::Hinge && joint_pairs.contains(&pair)) {
@@ -2355,8 +2378,8 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             }
         }
     }
-    // Tyres have no connection points of their own: one sits around a rim or hub on the same
-    // axis. It joins any part that has a bore or axle on its axis inside its width; that part
+    // Not every tyre lies on a rim of its size: one sits around whatever is on the same axis.
+    // It joins any part that has a bore or axle on its axis inside its width; that part
     // lies within the tyre, which is not a collision. Meshing gears overlap by design.
     struct Disc {
         at: usize,
@@ -2394,8 +2417,8 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             if on_axis {
                 join(&mut parent, t.at, pj);
                 pinned.insert((t.at.min(pj), t.at.max(pj)));
-                // A tyre pressed on a rim: Studio's "anything else" weight.
-                links.entry((t.at.min(pj), t.at.max(pj))).or_default().push(0.5);
+                // A tyre pressed on a rim: Studio's "anything else" weight (its own rim has it already).
+                links.entry((t.at.min(pj), t.at.max(pj))).or_insert_with(|| vec![0.5]);
             }
         }
     }
@@ -2643,10 +2666,10 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
     // X ranges meet are compared.
     let boxes: Vec<Aabb> = inst.iter().map(|i| lib.part(&i.name).body().transformed(&i.m)).collect();
     // A part that states no connections at all (a custom part: its holes are unknown) is not
-    // reported against a pin or axle, which may well be threaded through it.
+    // reported against a pin or axle, which may well be threaded through it. Nor is a tyre.
     let geoms: Vec<Arc<PartGeom>> = inst.iter().map(|i| lib.part(&i.name)).collect();
     let male = |k: usize| geoms[k].conns.iter().any(|c| c.kind.male());
-    let unknown = |k: usize| !geoms[k].missing && geoms[k].conns.is_empty();
+    let unknown = |k: usize| !geoms[k].missing && geoms[k].conns.iter().all(|c| c.kind.rolls());
     let tol = 1.5;
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|p, q| boxes[*p].min.x.total_cmp(&boxes[*q].min.x));
@@ -2738,13 +2761,15 @@ pub fn stud_pokes(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                 let inside = (0..3).all(|k| lq[k] > body.min[k] + 1.0 && lq[k] < body.max[k] - 1.0);
                 // Taken: an anti-stud at the stud, or a hole whose line it lies on (a pin's
                 // collar is built from stud shapes and sits in the hole it's pushed into).
-                let on_line = |c: &Conn| {
+                // The studs on a wheel's hub stand in the tyre's hole.
+                let off_line = |c: &Conn| {
                     let d = s.pos - c.pos;
-                    (d - c.axis * d.dot(c.axis)).length() < 6.0
+                    (d - c.axis * d.dot(c.axis)).length()
                 };
                 let taken = conns[b].iter().any(|c| match c.kind {
                     ConnKind::AntiStud => c.pos.distance(s.pos) < 4.0,
-                    ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip => on_line(c),
+                    ConnKind::PinHole | ConnKind::AxleHole | ConnKind::Clip => off_line(c) < 6.0,
+                    ConnKind::Tyre(edge, _) => off_line(c) < edge[0].min(edge[1]) as f32 / 10.0,
                     _ => false,
                 });
                 if inside && !taken && seen.insert((a.min(b), a.max(b) + inst.len())) {

@@ -47,6 +47,7 @@ mod steplist;
 mod studiopal;
 mod tools;
 mod tutorial;
+mod tyres;
 mod i18n;
 mod icons;
 mod look;
@@ -2496,7 +2497,7 @@ impl crate::editor::Editor {
             let (head, tip) = t.span_along(t.axis);
             return ldraw::stacked(&self.on_line(t, all, moving), t, head, t.axis) > tip - 0.5;
         }
-        if !matches!(t.kind, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::Stud | ConnKind::AntiStud | ConnKind::Clip) {
+        if !t.kind.rolls() && !matches!(t.kind, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::Stud | ConnKind::AntiStud | ConnKind::Clip) {
             return false;
         }
         // A pin or hole where it is pointed at, a little way from its ends.
@@ -2612,11 +2613,11 @@ impl crate::editor::Editor {
         // above) lose to the ones you can see, so a part goes on top unless you look from below.
         let (ro, rd) = self.ray_at(mouse);
         // Which of its connectors go on `t`: a pin, axle or hole is up to ~45° off, a hinge's two sides
-        // are in line, and a stud points into the opening of the anti-stud.
+        // are in line, and a stud points into the opening of the anti-stud. A tyre turns onto its rim.
         let fits = |o: &Conn, t: &Conn| {
             let d = o.axis.dot(t.axis);
             o.kind.mates(t.kind)
-                && (o.kind.keyed() || o.kind.ball() || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
+                && (o.kind.keyed() || o.kind.ball() || o.kind.rolls() || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
         };
         // A screw turns to go in however it is held, and so does a washer or nut that goes on one.
         let (screw, ring) = (pieces.len() == 1 && screws[0], pieces.len() == 1 && own.len() == 1);
@@ -2649,7 +2650,7 @@ impl crate::editor::Editor {
                     }
                 }
                 // The one nearest to where the part is held.
-                let hidden = !t.kind.axial() && t.axis.dot(rd) > 0.2;
+                let hidden = !t.kind.axial() && !t.kind.rolls() && t.axis.dot(rd) > 0.2;
                 // A brick doesn't jump in below a beam that lies on the ground.
                 if hidden && n >= listed {
                     continue;
@@ -2713,7 +2714,11 @@ impl crate::editor::Editor {
                 }
             }
             // A plug turns to go into its socket whichever way the part is held.
-            let q = if o.kind.keyed() { flex::plug_turn(&o, flex::plug_up(&held(k).m, &o), &t, up) } else { glam::Quat::IDENTITY };
+            let q = match o.kind {
+                _ if o.kind.keyed() => flex::plug_turn(&o, flex::plug_up(&held(k).m, &o), &t, up),
+                _ if o.kind.rolls() => tyres::turn(&o, &t),
+                _ => glam::Quat::IDENTITY,
+            };
             return Some(Mat4::from_translation(t.pos) * Mat4::from_quat(q) * Mat4::from_translation(-o.pos) * rot);
         }
         // Ground: anti-studs sit on the stud grid, on the work plane (the build's lowest point).

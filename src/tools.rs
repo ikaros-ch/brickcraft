@@ -6,7 +6,7 @@ use crate::ldraw::*;
 use crate::render::{self, Look};
 use crate::{export, App, Mode, BRICK, PLATE, STUD};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2 as EVec2};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
@@ -1726,7 +1726,7 @@ impl crate::editor::Editor {
                 let (ux, uy) = (self.up_at(line, &x), self.up_at(onto, &y));
                 crate::flex::plug_turn(&x, ux, &y, uy)
             } else {
-                Quat::from_rotation_arc(x.axis.normalize(), -y.axis.normalize())
+                crate::tyres::turn(&x, &y)
             };
             Mat4::from_translation(y.pos) * Mat4::from_quat(turn) * Mat4::from_translation(-x.pos)
         };

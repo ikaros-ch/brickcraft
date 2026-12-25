@@ -299,6 +299,10 @@ const CASES: &[Case] = &[
     Case { label: "turntable", a: "3680", ka: "Joint(6, 70)", b: "3679", kb: "Joint(6, 71)" },
     Case { label: "click hinge", a: "44301", ka: "Joint(6, 27)", b: "44302", kb: "Joint(6, 26)" },
     Case { label: "ball in socket", a: "39370", ka: "Joint(1, 22)", b: "52629", kb: "Joint(1, 23)" },
+    Case { label: "tyre on rim", a: "56145", ka: "Rim", b: "44309", kb: "Tyre" },
+    Case { label: "tyre with offset centre", a: "55982", ka: "Rim", b: "56891", kb: "Tyre" },
+    Case { label: "tyre on stepped rim", a: "6595", ka: "Rim", b: "6594", kb: "Tyre" },
+    Case { label: "rim in tyre", a: "4084", ka: "Tyre", b: "4624", kb: "Rim" },
 ];
 
 /// `--test-connections`: every case above, plus two that must be flagged (a brick pushed into

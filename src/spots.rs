@@ -7,7 +7,7 @@ use crate::meshsimplify::ray_tri;
 use crate::tools::Tool;
 use eframe::egui::{epaint::PathShape, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2 as EVec2};
 use glam::{IVec3, Vec2, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -45,6 +45,14 @@ pub fn of_part(g: &PartGeom) -> Vec<Spot> {
     };
     let body = g.body();
     for c in &g.conns {
+        // Round the rim or the tyre: in the middle lies the mark of the axle's hole.
+        if c.kind.rolls() {
+            let (u, v) = c.axis.any_orthonormal_pair();
+            for d in [u, v, -u, -v] {
+                add(*c, c.pos + d * ((body.max - body.min).dot(d.abs()) / 2.0), d);
+            }
+            continue;
+        }
         if !c.kind.axial() {
             // A pin's tip is listed as a stud too, and a hole's mouth as an anti-stud.
             if !g.conns.iter().any(|k| k.holds(c)) {
@@ -181,6 +189,7 @@ enum Family {
     Ball,
     Hinge,
     Cable,
+    Tyre,
 }
 
 /// A connection's family, and whether it is the side that goes in.
@@ -199,6 +208,8 @@ fn family(k: ConnKind) -> (Family, bool) {
         // Of Studio's pairs the odd one is the ball, the hand or the tongue.
         ConnKind::Joint(1, side) => (Family::Ball, side % 2 != 0),
         ConnKind::Joint(_, side) => (Family::Hinge, side % 2 != 0),
+        ConnKind::Rim(..) => (Family::Tyre, true),
+        ConnKind::Tyre(..) => (Family::Tyre, false),
     }
 }
 
@@ -211,6 +222,7 @@ fn colour(f: Family) -> Color32 {
         Family::Ball => Color32::from_rgb(255, 120, 215),
         Family::Hinge => Color32::from_rgb(176, 136, 255),
         Family::Cable => Color32::from_rgb(60, 225, 215),
+        Family::Tyre => Color32::from_rgb(255, 150, 40),
     }
 }
 
@@ -230,6 +242,8 @@ pub fn name(k: ConnKind) -> &'static str {
         (Family::Hinge, _) => "Hinge",
         (Family::Cable, true) => "Plug",
         (Family::Cable, false) => "Socket",
+        (Family::Tyre, true) => "Rim",
+        (Family::Tyre, false) => "Tyre",
     }
 }
 
@@ -334,6 +348,12 @@ pub fn draw(p: &Painter, kind: ConnKind, (at, out, eye): (Vec3, Vec3, Vec3), loo
             fill(vec![at(-0.95 - edge, -0.4 - edge), at(0.95 + edge, -0.4 - edge), at(0.95 + edge, 0.9 + edge), at(-0.95 - edge, 0.9 + edge)], dark);
             fill(vec![at(-0.95, -0.4), at(0.95, -0.4), at(0.95, 0.9), at(-0.95, 0.9)], col);
         }
+        (Family::Tyre, true) => {
+            fill(round(0.5 + edge), dark);
+            fill(round(0.5), col);
+            line(round(1.0), w * 0.5, true);
+        }
+        (Family::Tyre, false) => line(round(0.85), w * 1.7, true),
         (Family::Cable, false) => {
             line(slab(1.0, 0.8), w * 0.75, true);
             for x in [-0.4, 0.4] {
@@ -425,7 +445,7 @@ impl crate::editor::Editor {
                 let s = &spots[seen.done];
                 let eye = self.to_eye(s.at);
                 // A ball or a socket lies inside its own part.
-                let inside = !s.conn.kind.axial() && !matches!(s.conn.kind, ConnKind::Stud | ConnKind::AntiStud);
+                let inside = !s.conn.kind.axial() && !s.conn.kind.rolls() && !matches!(s.conn.kind, ConnKind::Stud | ConnKind::AntiStud);
                 let from = s.at + s.out * 0.6 + eye * 0.4;
                 seen.hidden[seen.done] = parts.iter().enumerate().any(|(n, (back, g))| !(inside && n == s.part) && g.meets(back.transform_point3(from), back.transform_vector3(eye)));
                 seen.done += 1;
@@ -438,7 +458,7 @@ impl crate::editor::Editor {
 
     /// The places the tool in hand shows, each with whether only faintly: taken already, out of sight, on
     /// the part that is picked, or a joint that nothing here goes with (Studio lists one under every 2x2
-    /// brick). Once one is picked only what fits it is left.
+    /// brick) or a rim or tyre without the other. Once one is picked only what fits it is left.
     pub fn tool_spots(&mut self) -> Vec<(Spot, bool)> {
         let all = self.tools.all_sockets;
         let cable = Some(self.tools.flex_kind).filter(|k| self.tools.tool == Tool::Flex && (all || k.plugged()));
@@ -448,10 +468,9 @@ impl crate::editor::Editor {
         let shown = |s: &Spot| {
             cable.is_none_or(|k| s.conn.kind.mark().is_some_and(|w| all || k.takes(w))) && first.is_none_or(|(l, c)| s.line == l || fits(c.kind, s.conn.kind))
         };
-        let mut joints: Vec<ConnKind> = spots.iter().map(|s| s.conn.kind).filter(|k| k.pivot()).collect();
-        joints.sort_by_key(|k| if let ConnKind::Joint(t, side) = k { (*t, *side) } else { (0, 0) });
-        joints.dedup();
-        let alone = |k: ConnKind| self.tools.tool == Tool::Connect && k.pivot() && !joints.iter().any(|j| k.mates(*j));
+        let pairs = |k: ConnKind| k.pivot() || k.rolls();
+        let joints: HashSet<ConnKind> = spots.iter().map(|s| s.conn.kind).filter(|k| pairs(*k)).collect();
+        let alone = |k: ConnKind| self.tools.tool == Tool::Connect && pairs(k) && !joints.iter().any(|j| k.mates(*j));
         let faint = |(n, s): (usize, &Spot)| {
             s.used || hidden[n] || s.out.dot(self.to_eye(s.at)) < 0.0 || first.is_some_and(|f| f.0 == s.line) || alone(s.conn.kind)
         };
@@ -503,7 +522,9 @@ impl crate::editor::Editor {
                 p.circle_stroke(at, r + 5.0, Stroke::new(2.0, Color32::WHITE));
             }
             let mark = s.conn.kind.mark().filter(|_| self.tools.all_sockets);
-            if let Some(words) = mark.or(hit.then(|| crate::i18n::t(name(s.conn.kind)))) {
+            // (a rim has several marks: only the one under the mouse is named)
+            let named = hit && mouse.is_some_and(|m| m.distance(at) < 12.0);
+            if let Some(words) = mark.or(named.then(|| crate::i18n::t(name(s.conn.kind)))) {
                 let g = p.layout_no_wrap(words.to_string(), FontId::proportional(12.5), Color32::WHITE);
                 let pill = Align2::LEFT_CENTER.anchor_size(at + EVec2::new(r + 8.0, 0.0), g.size() + EVec2::new(12.0, 6.0));
                 p.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(20, 22, 28, 230));

@@ -203,7 +203,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("View", "Hide Ground", "HandleHideGround", "", Done, ""),
     c("View", "Show Ground", "HandleShowGround", "", Done, ""),
     c("View", "Show All Steps", "bc:AllSteps", "", Done, "A BrickCraft extra"),
-    c("View", "Seams Between Bricks", "bc:Seams", "", Done, "Each brick drawn a hair smaller and a shade lighter or darker, so bricks that touch don't look like one block (also in renders); Settings (the gear at the top) > General"),
+    c("View", "Seams Between Bricks", "bc:Seams", "", Done, "Each brick a shade lighter or darker, so bricks that touch don't look like one block (in photo-real renders with a thin line between them); Settings (the gear at the top) > General"),
     sep("View"),
     c("View", "Add Viewport", "HandleAddViewport", "", Done, "Up to three more views beside the main one (Top, Front, Right), each with its own camera"),
     c("View", "Delete Viewport", "HandleDeleteViewport", "", Done, ""),
@@ -893,7 +893,7 @@ impl App {
                         ui.small("Η ελληνική μετάφραση είναι σε εξέλιξη: μενού, εργαλεία, πάνελ, οθόνη υποδοχής, ρυθμίσεις και render είναι μεταφρασμένα, τα υπόλοιπα είναι ακόμη στα αγγλικά. (Greek is a work in progress.)");
                     }
                     let mut seams = crate::render::seams_on();
-                    if ui.checkbox(&mut seams, crate::i18n::t("Show seams between bricks")).on_hover_text("Each brick drawn a hair smaller and a shade lighter or darker, so bricks that touch don't look like one block (also in renders)").changed() {
+                    if ui.checkbox(&mut seams, crate::i18n::t("Show seams between bricks")).on_hover_text("Each brick a shade lighter or darker, so bricks that touch don't look like one block (in photo-real renders with a thin line between them)").changed() {
                         self.set_seams(seams);
                     }
                     setting_check(ui, "welcome_on_start", true, crate::i18n::t("Show the welcome screen when BrickCraft starts"));

@@ -281,7 +281,7 @@ fn add_part(lib: &mut Library, inst: &Instance, tris: &mut Vec<Tri>, mats: &mut 
     // Tyres, rubber bands and belts are matte rubber whatever their colour is called.
     let desc = lib.description(&inst.name).to_lowercase();
     let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
-    // Seams between bricks, as in the build view.
+    // Seams between bricks: nothing else shows where one ends here.
     let pm = crate::render::seam_matrix(&inst.m, g.body());
     let shining = crate::lamp::shining(&g, inst.glow.as_ref());
     let faces = g.tris.iter().enumerate().map(|(k, (v, c))| (v, *c, shining.faces.get(&(k as u32))));

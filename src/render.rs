@@ -45,10 +45,10 @@ pub const HIGHLIGHT: [f32; 3] = [0.18, 0.52, 1.0];
 pub const COLLIDE: [f32; 3] = [0.95, 0.12, 0.12];
 pub const UNSTABLE: [f32; 3] = [1.0, 0.72, 0.0];
 
-/// Seams between bricks (setting `seams`, on unless turned off): each part is drawn `SEAM` LDU
-/// smaller on every side and a shade lighter or darker than its neighbour, so bricks that touch
-/// show where one ends instead of looking like one block. Only the picture changes; snapping,
-/// connections and collisions use the real sizes.
+/// Seams between bricks (setting `seams`, on unless turned off): each part is drawn a shade lighter
+/// or darker than its neighbour, so bricks that touch show where one ends instead of looking like
+/// one block. They keep their real size: with a gap between them they look badly joined up close.
+/// A photo-real render has no edge lines, so there each part is `SEAM` LDU smaller on every side.
 static SEAMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub const SEAM: f32 = 0.35;
 
@@ -64,8 +64,8 @@ pub fn set_seams(on: bool) {
     }
 }
 
-/// `m` with the part pulled in by `SEAM` on each side of its body box `body` (as it is when
-/// seams are off). Sides thinner than a few seams stay as they are.
+/// `m` with the part pulled in by `SEAM` on each side of its body box `body`, for photo-real renders
+/// (as it is when seams are off). Sides thinner than a few seams stay as they are.
 pub fn seam_matrix(m: &Mat4, body: Aabb) -> Mat4 {
     if !seams_on() || body.is_empty() {
         return *m;
@@ -88,7 +88,7 @@ pub fn build_mesh(lib: &mut Library, items: &[(Instance, Look)], edges: bool) ->
     mesh_of(lib, items, edges, seams_on())
 }
 
-/// The mesh at the parts' real sizes, with no seams (3D files for other programs and printing).
+/// The mesh in the parts' own colours, not a shade apart (3D files for other programs and printing).
 pub fn build_mesh_exact(lib: &mut Library, items: &[(Instance, Look)], edges: bool) -> Mesh {
     mesh_of(lib, items, edges, false)
 }
@@ -103,10 +103,10 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
     let mut through: Vec<Vertex> = Vec::new();
     for (inst, look) in items {
         let g = lib.part(&inst.name);
-        let m = if seams { seam_matrix(&inst.m, g.body()) } else { inst.m };
         let lights = inst.glow.as_ref().filter(|_| matches!(look, Look::Lit | Look::Selected));
         let whole = lights.and_then(|l| l.whole).filter(|_| *look == Look::Lit);
         let shining = crate::lamp::shining(&g, lights);
+        let m = inst.m;
         let shade = if seams && whole.is_none() && matches!(look, Look::Normal | Look::Lit | Look::Paint(_)) { seam_shade(inst.line) } else { 1.0 };
         // A lit spot is solid and in the light's colour, paler when it is turned down.
         let lamp = |own: [f32; 4], l: &crate::lamp::Lit| {
@@ -643,5 +643,28 @@ mod workplane_tests {
         assert_eq!(m.lines.len(), 2 * (41 + 33));
         let (lo, hi) = m.lines.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), v| (a.min(v.pos.into()), b.max(v.pos.into())));
         assert_eq!((lo, hi), (Vec3::new(-320.0, 8.0, -320.0), Vec3::new(480.0, 8.0, 320.0)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bricks that touch are drawn touching: no gap to look into, just two shades of their colour.
+    #[test]
+    fn touching_bricks_are_drawn_flush_and_in_two_shades() {
+        let mut lib = Library::new(None);
+        let p = |k: usize| format!("{} {} {}", [-10, 10][k & 1], [0, 24][k >> 1 & 1], [-10, 10][k >> 2]);
+        let faces: String = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].iter().map(|q| format!("4 16 {} {} {} {}\n", p(q[0]), p(q[1]), p(q[2]), p(q[3]))).collect();
+        lib.put_virtual("block.dat", format!("0 block\n{faces}").into_bytes());
+        let at = |line: usize, x: f32, y: f32| Instance { line, step: 0, m: Mat4::from_translation(Vec3::new(x, y, 0.0)), color: 4, name: "block.dat".into(), glow: None };
+        let mut drawn = |i: Instance| {
+            let mesh = build_mesh(&mut lib, &[(i, Look::Normal)], true);
+            (mesh.bbox.unwrap(), mesh.opaque[0].col)
+        };
+        let ((a, shade), (beside, other), (below, _)) = (drawn(at(1, 0.0, 0.0)), drawn(at(2, 20.0, 0.0)), drawn(at(3, 0.0, 24.0)));
+        assert!((beside.min.x - a.max.x).abs() < 1e-3, "a gap of {} beside it", beside.min.x - a.max.x);
+        assert!((below.min.y - a.max.y).abs() < 1e-3, "a gap of {} below it", below.min.y - a.max.y);
+        assert_ne!(shade, other);
     }
 }

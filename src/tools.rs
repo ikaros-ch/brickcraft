@@ -1754,7 +1754,12 @@ impl crate::editor::Editor {
         }
         // A pin's tip and a hole's mouth are listed as studs too: those two mean the pin and the hole,
         // and a stud that goes into a hole takes the mouth's.
-        let mut meant = |i: &Instance, c: Conn| crate::spots::with_mouths(&mut self.lib, i).into_iter().filter(|k| k.holds(&c) || c.holds(k) && k.pos.distance(c.pos) < 3.0).chain([c]).collect::<Vec<_>>();
+        // So do a neck's stud and a head's opening.
+        let mut meant = |i: &Instance, c: Conn| {
+            let all = crate::spots::with_mouths(&mut self.lib, i);
+            let neck = crate::figures::neck(&all, &c);
+            neck.into_iter().chain(all.into_iter().filter(|k| k.holds(&c) || c.holds(k) && k.pos.distance(c.pos) < 3.0)).chain([c]).collect::<Vec<_>>()
+        };
         let (xs, ys) = (meant(&i, a), meant(&on, b));
         let Some((x, y)) = xs.iter().find_map(|x| ys.iter().find(|y| x.kind.mates(y.kind)).map(|y| (*x, *y))) else { return false };
         let t = if x.kind.axial() {
@@ -3338,6 +3343,16 @@ mod tests {
             assert!(ed.join_connectors((line, from), (onto, to)));
             assert!(ed.doc.part(line).unwrap().m.abs_diff_eq(held, 1e-3), "{part}");
         }
+        // Its handle, a stud, is no overlap in the frame's opening. Off its hinge it is.
+        ed.lib.put_virtual("opening.dat", b"0 opening\n4 16 -40 0 -10 40 0 -10 40 0 10 -40 0 10\n4 16 -40 80 -10 40 80 -10 40 80 10 -40 80 10\n".to_vec());
+        ed.lib.put_virtual("connectivity/opening.conn", joint(97, 1.0));
+        ed.lib.put_virtual("handle.dat", b"0 handle\n4 16 0 10 0 30 10 0 30 70 0 0 70 0\n0 !BC_CONN Stud 25 40 2 0 0 1\n".to_vec());
+        ed.lib.put_virtual("connectivity/handle.conn", joint(96, 1.0));
+        let inst = |name: &str, line: usize, x: f32| Instance { name: name.into(), line, m: Mat4::from_translation(Vec3::X * x), ..ed.instances[0].clone() };
+        for (x, overlaps) in [(0.0, false), (-4.0, true)] {
+            let two = [inst("opening.dat", 1, 0.0), inst("handle.dat", 2, x)];
+            assert_eq!(crate::ldraw::analyse(&mut ed.lib, &two).iter().any(|w| w.kind == "Collision"), overlaps, "at {x}");
+        }
         // One that would swing through the wall beside the frame opens to the other side, still upright.
         let slab = |x: [i32; 2], y: [i32; 2], z: [i32; 2]| {
             let ([a, b], [c, d], [e, f]) = (x, y, z);
@@ -3360,6 +3375,48 @@ mod tests {
         assert!(ed.join_connectors((line, from), (onto, to)));
         let m = ed.doc.part(line).unwrap().m;
         assert!(m.x_axis.x < -0.99 && m.y_axis.y > 0.99, "{m}");
+    }
+
+    /// A head goes down onto the shoulders, dragged or connected, although the neck ends in a stud higher up.
+    /// A brick goes onto that stud.
+    #[test]
+    fn a_head_goes_down_on_its_neck() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        // Studio's records: a post or a hole with its length, and a grid of one stud or one opening.
+        let record = |t: i16, sub: i16, at: [f32; 3], rest: Vec<u8>| {
+            let mut b = [t, sub].map(i16::to_le_bytes).concat();
+            for v in [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0f32].into_iter().chain(at) {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend(rest);
+            b
+        };
+        let round = |sub: i16, y: f32, closed: u8, long: f32| record(0, sub, [0.0, y, 0.0], [vec![0, closed], long.to_le_bytes().to_vec(), vec![0, 0]].concat());
+        let grid = |t: i16, y: f32| record(t, 0, [0.0, y, 0.0], [0i16, 0, 10, 4].map(i16::to_le_bytes).concat());
+        let body = |name: &str| format!("0 {name}\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n").into_bytes();
+        for (file, name, conns) in [
+            ("body", "Minifig Torso", [grid(3, -8.0), round(11, 0.0, 0, 12.0)].concat()),
+            ("head", "Minifig Head", [grid(2, 24.0), round(10, 24.0, 1, 20.0)].concat()),
+            ("brick", "Brick 1 x 1 Round", [grid(2, 24.0), round(10, 24.0, 1, 20.0)].concat()),
+        ] {
+            ed.lib.put_virtual(&format!("{file}.dat"), body(name));
+            ed.lib.put_virtual(&format!("connectivity/{file}.conn"), conns);
+        }
+        for (part, y) in [("head.dat", -24.0), ("brick.dat", -32.0)] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            let torso = ed.add_part("body.dat", Mat4::IDENTITY, 15);
+            let spot = Vec3::Y * -8.0;
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (spot, 0.6, 0.5);
+            let at = ed.to_screen(spot).unwrap().0;
+            assert_eq!(ed.snap(part, Mat4::IDENTITY, at, None, &[]).unwrap().w_axis.y, y, "{part} dragged");
+            let line = ed.add_part(part, Mat4::from_translation(Vec3::X * 90.0), 15);
+            let stud = Conn { kind: ConnKind::Stud, pos: spot, axis: Vec3::NEG_Y, lo: 0.0, hi: 0.0 };
+            let below = Conn { kind: ConnKind::AntiStud, pos: Vec3::new(90.0, 24.0, 0.0), axis: Vec3::Y, lo: 0.0, hi: 0.0 };
+            assert!(ed.join_connectors((line, below), (torso, stud)));
+            assert_eq!(ed.doc.part(line).unwrap().m.w_axis.y, y, "{part} connected");
+            let all = ed.instances.clone();
+            assert!(crate::ldraw::analyse(&mut ed.lib, &all).is_empty(), "{part} counts as connected");
+        }
     }
 
     /// Connect: a dot of another part that doesn't go with the first pick may lie just over the one

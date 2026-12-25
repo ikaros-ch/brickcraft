@@ -245,6 +245,8 @@ fn links(lib: &mut Library, inst: &[Instance], out: &[(usize, usize, Ring)]) -> 
                                     _ => How::Fast,
                                 }
                             }
+                            // A head is held by its neck.
+                            (a, _) if crate::figures::NECK.contains(&a) => How::Fast,
                             (a, _) if a.axial() || a.pivot() && !a.keyed() => if a.ball() { How::Ball } else { How::Turns },
                             _ => How::Fast,
                         };

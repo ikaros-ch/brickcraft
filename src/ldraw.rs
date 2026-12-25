@@ -585,7 +585,8 @@ pub fn conns_for_io(b: &[u8]) -> bool {
 /// then position; LDraw units and axes), then the type's data. Type 3 is a stud grid and 2 a
 /// receptacle grid (cells 10 LDU apart, value 10 at a stud's centre); type 0 an axial connection
 /// (subtype 2 pin hole, 3 pin, 6 axle hole, 7 axle, 12 clip, 13 bar; its length is a float at
-/// byte 2 of 8). Types 1, 4, 6 and 8 are paired joints (`ConnKind::Joint`); others are skipped.
+/// byte 2 of 8; 10 a round hole and 11 a post, of which only necks and what goes on one are read:
+/// `figures::NECK`). Types 1, 4, 6 and 8 are paired joints (`ConnKind::Joint`); others are skipped.
 pub fn studio_conns(b: &[u8]) -> Vec<Conn> {
     if conns_for_io(b) {
         return studio_conns_v1(b);
@@ -648,6 +649,11 @@ pub fn studio_conns(b: &[u8]) -> Vec<Conn> {
                     };
                     if let Some(kind) = kind {
                         out.push(studio_axial(kind, pos, axis, &b[i..]));
+                    }
+                    // A neck is 12 long; what goes on it is closed at the end, or thin.
+                    let long = f(i + 2);
+                    if sub == 11 && (long - 12.0).abs() < 0.1 || sub == 10 && (b[i + 1] == 1 || long < 3.6) {
+                        out.push(Conn { kind: ConnKind::Joint(0, sub), pos, axis, lo: 0.0, hi: 0.0 });
                     }
                 } else if matches!(t, 1 | 4 | 6 | 8) {
                     out.push(Conn { kind: ConnKind::Joint(t, sub), pos, axis, lo: 0.0, hi: 0.0 });
@@ -1587,7 +1593,11 @@ impl Library {
         // underside) are added; ones the geometry already has are kept as they are.
         if !g.missing {
             if let Some(c) = side {
+                let figure = crate::figures::is_one(&g.desc);
                 for sc in studio_conns(&c) {
+                    if sc.kind == crate::figures::NECK[1] && !figure {
+                        continue;
+                    }
                     // A Studio joint where the shape already has a hinge point is that hinge.
                     let same = |k: &Conn| k.kind == sc.kind || k.kind == ConnKind::Hinge && matches!(sc.kind, ConnKind::Joint(..));
                     if !g.conns.iter().any(|k| same(k) && k.pos.distance(sc.pos) < 2.0) {
@@ -2827,14 +2837,15 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
         }
     }
     w.extend(gear_gaps(lib, inst));
-    w.extend(stud_pokes(lib, inst));
+    w.extend(stud_pokes(lib, inst, &overlaps.pinned));
     w
 }
 
 /// Studs standing out sideways (from a SNOT brick or a Brick Creator side face) whose middle is
 /// inside another part's body with nothing there to take them (no anti-stud or hole at the
-/// stud): they would push into that part. Upright studs are left to the shape test.
-pub fn stud_pokes(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
+/// stud): they would push into that part. Upright studs are left to the shape test. So are parts on one
+/// hinge (`pinned`): a door's handle, drawn as a stud, stands in the frame's opening.
+fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::HashSet<(usize, usize)>) -> Vec<Warning> {
     let conns: Vec<Vec<Conn>> = inst.iter().map(|i| world_conns(lib, i)).collect();
     let bodies: Vec<(Mat4, Aabb)> = inst.iter().map(|i| (i.m.inverse(), lib.part(&i.name).body())).collect();
     let mut w = Vec::new();
@@ -2843,7 +2854,7 @@ pub fn stud_pokes(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
         for s in ca.iter().filter(|c| c.kind == ConnKind::Stud && c.axis.y.abs() < 0.5) {
             let q = s.pos + s.axis * 2.0;
             for (b, (inv, body)) in bodies.iter().enumerate() {
-                if a == b || inst[a].line == inst[b].line || !seen.insert((a, b)) && false {
+                if a == b || inst[a].line == inst[b].line || pinned.contains(&(a.min(b), a.max(b))) {
                     continue;
                 }
                 let lq = inv.transform_point3(q);

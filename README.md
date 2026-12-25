@@ -64,6 +64,8 @@ or only the library: `brickcraft --download-library <folder>`.
   every brick and plate, bars into holes and clips, balls into sockets and wheels onto their pins. Minifigs and
   mini-dolls go together, and doors, windows, shutters and panes go into their frames. *Connect* keeps a door or a head
   the way up you hold it, and swings a door round to the side where there is room.
+- **Minifig heads** go down onto the shoulders, also with Stud.io's parts; they used to float a little above them. A
+  closed door is no overlap with its frame any more.
 - **Fewer false overlaps:** a brick that ends right at a step in the part below, such as beside the studs of a WeDo
   motor, isn't red any more.
 - **Search:** the part of exactly that name comes first ("minifig hand"). In a narrow window the hints of the *Flexible*,

@@ -2737,6 +2737,10 @@ impl crate::editor::Editor {
                         }
                     }
                 }
+                // A head goes on the neck, not on the stud that the neck ends in.
+                if crate::figures::neck(&conns, &t).is_some_and(|j| own.iter().any(|(o, _)| o.kind.mates(j.kind))) {
+                    continue;
+                }
                 // The one nearest to where the part is held, of those that go there as it is held if there are any.
                 let hidden = !t.kind.axial() && !t.kind.rolls() && t.axis.dot(rd) > 0.2;
                 // A brick doesn't jump in below a beam, nor below anything that lies on the ground.

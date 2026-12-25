@@ -8,6 +8,9 @@ use glam::Vec3;
 
 const UP: Vec3 = Vec3::NEG_Y;
 
+/// A torso's neck, at the shoulders, and the hole of what goes on it: a head, armour, air tanks.
+pub const NECK: [ConnKind; 2] = [ConnKind::Joint(0, 11), ConnKind::Joint(0, 10)];
+
 // Studio's numbers for the pairs, the upper or inner half first.
 const TORSO_HIPS: [ConnKind; 2] = [ConnKind::Joint(4, 138), ConnKind::Joint(4, 139)];
 const HIPS_LEG: [ConnKind; 2] = [ConnKind::Joint(6, 7), ConnKind::Joint(6, 6)];
@@ -19,6 +22,22 @@ const DOLL_WAIST: [ConnKind; 2] = [ConnKind::Joint(4, 9), ConnKind::Joint(4, 8)]
 const DOLL_ARM: [ConnKind; 2] = [ConnKind::Joint(6, -177), ConnKind::Joint(6, -178)];
 const DOLL_LEGS: [ConnKind; 2] = [ConnKind::Joint(6, -176), ConnKind::Joint(6, -175)];
 const DOLL_LEGS_THIN: [ConnKind; 2] = [ConnKind::Joint(6, -179), ConnKind::Joint(6, -180)];
+
+/// Whether a part belongs to a figure, by its name: Studio lists other round holes like a head's.
+pub fn is_one(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["mini", "head", "torso", "armo", "figure"].iter().any(|w| name.contains(w))
+}
+
+/// The neck joint that a stud or an anti-stud of the same part stands for. A neck ends in a stud, 8 above the
+/// shoulders, that takes a brick; a head goes down to the shoulders.
+pub fn neck(conns: &[Conn], c: &Conn) -> Option<Conn> {
+    let at = |j: &&Conn| {
+        let (up, d) = (j.axis.normalize_or_zero(), c.pos - j.pos);
+        NECK.contains(&j.kind) && (d - up * d.dot(up)).length() < 1.0 && (-1.0..9.0).contains(&d.dot(up))
+    };
+    conns.iter().filter(|_| matches!(c.kind, ConnKind::Stud | ConnKind::AntiStud)).find(at).copied()
+}
 
 /// The joints of the figure part `g`, by its name and its size.
 pub fn joints(g: &PartGeom) -> Vec<Conn> {
@@ -33,6 +52,7 @@ pub fn joints(g: &PartGeom) -> Vec<Conn> {
     if is("Minifig Torso") && near(b.min.y, -13.0, 2.0) {
         // The neck a head is pushed on, and the ledges beside it that carry a cape or air tanks.
         add(ConnKind::Stud, v(0.0, -8.0, 0.0), UP);
+        add(NECK[0], Vec3::ZERO, UP);
         for side in [-1.0, 1.0] {
             add(TORSO_CAPE[0], v(7.5 * side, 0.0, 0.0), UP);
         }
@@ -67,6 +87,7 @@ pub fn joints(g: &PartGeom) -> Vec<Conn> {
         add(HIPS_TAIL[1], Vec3::ZERO, UP);
     } else if is("Minifig Head ") && g.conns.iter().any(|c| c.kind == ConnKind::PinHole && c.axis.y.abs() > 0.99 && c.covers(v(0.0, 22.0, 0.0), UP)) {
         add(HEAD_BEARD[0], v(0.0, 22.5, 0.0), UP);
+        add(NECK[1], v(0.0, 24.0, 0.0), UP);
     } else if ["Minifig Beard", "Minifig Moustache", "Minifig Bandana", "Minifig Hair Beard"].iter().any(|w| is(w)) {
         // It hangs round the neck, under the head: a head stands 24 above the torso.
         add(HEAD_BEARD[1], v(0.0, -1.5, 0.0), UP);
@@ -74,6 +95,7 @@ pub fn joints(g: &PartGeom) -> Vec<Conn> {
         // Whatever has a hole for the neck that is open above lies on the shoulders.
         let hole = |c: &Conn| c.kind == ConnKind::AntiStud && c.pos.length() < 4.1 && c.pos.y.abs() > c.pos.length() - 0.1 || c.kind == ConnKind::PinHole && c.covers(Vec3::ZERO, UP);
         if g.conns.iter().any(hole) && g.face_at(v(0.13, 1.0, 0.07), UP).is_none() {
+            add(NECK[1], Vec3::ZERO, UP);
             for side in [-1.0, 1.0] {
                 add(TORSO_CAPE[1], v(7.5 * side, 0.0, 0.0), UP);
             }
@@ -135,7 +157,11 @@ mod tests {
         assert!(torso.conns.iter().any(|c| c.kind == ConnKind::Stud && c.pos.y == -8.0));
         let beard = part("Minifig Beard Short", &block([-13.0, -14.0, -14.0], [13.0, 10.0, 9.0]), &[]);
         assert!(beard.conns.iter().any(|c| c.kind == HEAD_BEARD[1]));
-        for p in [TORSO_HIPS, HIPS_LEG, TORSO_ARM, TORSO_CAPE, HIPS_TAIL, HEAD_BEARD, DOLL_WAIST, DOLL_ARM, DOLL_LEGS, DOLL_LEGS_THIN] {
+        // The stud on top of the neck stands for the neck, the one on a head doesn't.
+        let stud = |y: f32| Conn { kind: ConnKind::Stud, pos: Vec3::Y * y, axis: UP, lo: 0.0, hi: 0.0 };
+        assert_eq!(neck(&torso.conns, &stud(-8.0)).map(|c| c.pos), Some(Vec3::ZERO));
+        assert!(neck(&torso.conns, &stud(-32.0)).is_none());
+        for p in [NECK, TORSO_HIPS, HIPS_LEG, TORSO_ARM, TORSO_CAPE, HIPS_TAIL, HEAD_BEARD, DOLL_WAIST, DOLL_ARM, DOLL_LEGS, DOLL_LEGS_THIN] {
             assert!(p[0].mates(p[1]), "{p:?}");
         }
     }

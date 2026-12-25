@@ -469,7 +469,12 @@ fn run_technic_snap(app: &mut App, st: &mut SelfTest) {
                 match end.and_then(|s| app.to_screen(s.0.at)) {
                     Some((from, _)) => {
                         let first = app.connect_click(from);
-                        let joined = app.connect_click(at);
+                        // The marks lie at the hole's ends, the hole's own point where its drawing has it (LDraw's
+                        // beams: in the middle): click the mark nearest to that, a clear one rather than a faint one.
+                        let marks = app.tool_spots().into_iter().filter(|(s, _)| s.line == fixed && s.conn.kind == case.hole && (s.at - hole.pos).cross(hole.axis).length() < 1.0).collect::<Vec<_>>();
+                        let on = marks.iter().filter_map(|(s, faint)| Some((app.to_screen(s.at)?.0, if *faint { 6.0 } else { 0.0 })));
+                        let mark = on.min_by(|a, b| (a.0.distance(at) + a.1).total_cmp(&(b.0.distance(at) + b.1)));
+                        let joined = mark.is_some_and(|m| app.connect_click(m.0));
                         (!first && joined).then_some(l)
                     }
                     None => None,
@@ -501,7 +506,7 @@ fn run_technic_snap(app: &mut App, st: &mut SelfTest) {
                 l
             };
             let Some(l) = placed else {
-                bad.push(format!("{label} {mode}: nothing was placed or joined"));
+                bad.push(format!("{label} {mode}: nothing was placed or joined ({})", app.status));
                 continue;
             };
             let on_hole = seated(app, l, case.kind, &hole);

@@ -35,9 +35,21 @@ pub fn data_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// BrickCraft, to be started. The tests' data folder names no parts library: without Studio's they use
+/// the one Setup downloads, unless `LDRAWDIR` says otherwise.
+pub fn program() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_brickcraft"));
+    let studio = std::env::var_os("BRICKCRAFT_NO_STUDIO").is_none() && Path::new("C:/Program Files/Studio 2.0/ldraw/parts/3001.dat").is_file();
+    let own = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("BrickCraft").join("ldraw")).filter(|d| d.join("parts/3001.dat").is_file());
+    if let (None, false, Some(own)) = (std::env::var_os("LDRAWDIR"), studio, own) {
+        c.env("LDRAWDIR", own);
+    }
+    c
+}
+
 /// Starts a server on `dir` and does the MCP handshake.
 pub fn start(dir: &Path) -> Client {
-    let child = Command::new(env!("CARGO_BIN_EXE_brickcraft"))
+    let child = program()
         .arg("--mcp")
         .env("BRICKCRAFT_DATA_DIR", dir)
         .stdin(Stdio::piped())

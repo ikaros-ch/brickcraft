@@ -53,6 +53,7 @@ mod look;
 mod ribbon;
 mod sets;
 mod setup;
+mod shapes;
 mod update;
 mod welcome;
 mod xml;

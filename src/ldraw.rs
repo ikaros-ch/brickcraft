@@ -1117,6 +1117,8 @@ pub struct PartGeom {
     pub tris: Vec<([Vec3; 3], u32)>,
     pub edges: Vec<[Vec3; 2]>,
     pub conns: Vec<Conn>,
+    /// Clips, bars and joints the shape shows (`shapes`), until it is known whether Studio lists them.
+    pub drawn: Vec<Conn>,
     /// Holes as long as Studio has them where `conns` has the drawing's, which may lack a rim: for `put_on`.
     pub holes: Vec<Conn>,
     pub bbox: Option<Aabb>,
@@ -1476,7 +1478,14 @@ impl Library {
             c.kind = ConnKind::AxleHole;
             inside || goes_on(&axles)
         });
-        derive_antistuds(&mut g, &tubes);
+        // What the shape alone tells counts where Studio has no file for one of the library's parts.
+        let side = self.side_file(&n, "connectivity", "conn");
+        let drawn: Vec<Conn> = std::mem::take(&mut g.drawn).into_iter().chain(crate::shapes::of_part(&n)).collect();
+        let unlisted = side.is_none() && !g.missing && self.own_file(&n).is_none();
+        derive_antistuds(&mut g, &tubes, unlisted);
+        if unlisted {
+            g.conns.extend(drawn);
+        }
         derive_gear_bore(&mut g);
         // A cable's plug keeps its studs and the port on top of it. Its underside is in a socket, and
         // the piece of wire some plugs come with is where this cable goes on.
@@ -1495,7 +1504,7 @@ impl Library {
         // without stud, tube, pin or axle primitives, e.g. 19071c01 the WeDo 2.0 hub, or 44728's
         // underside) are added; ones the geometry already has are kept as they are.
         if !g.missing {
-            if let Some(c) = self.side_file(&n, "connectivity", "conn") {
+            if let Some(c) = side {
                 for sc in studio_conns(&c) {
                     // A Studio joint where the shape already has a hinge point is that hinge.
                     let same = |k: &Conn| k.kind == sc.kind || k.kind == ConnKind::Hinge && matches!(sc.kind, ConnKind::Joint(..));
@@ -1627,6 +1636,10 @@ impl Library {
                             (round(4.0) && inside == Some(true)).then_some(ConnKind::Bar)
                         }
                     });
+                    if !in_conn && !named {
+                        let rod = norm_name(&name).rsplit('/').next() == Some("4-4cyli.dat") && inside == Some(false);
+                        g.drawn.extend(crate::shapes::of_piece(&norm_name(&name), &cm).or_else(|| if rod { crate::shapes::rod(&cm) } else { None }));
+                    }
                     let first_tri = g.tris.len();
                     if let Some(sub) = sub {
                         let stud = in_stud || kind == Some(ConnKind::Stud);
@@ -1709,12 +1722,14 @@ fn add_tri(g: &mut PartGeom, v: [Vec3; 3], color: u32, in_stud: bool, bbox: &mut
 /// Anti-studs come from the part's own geometry: if it has top studs or underside tubes
 /// (stud3/stud4 primitives) and its footprint is a whole number of studs, every stud-grid
 /// position on the bottom face is a receptacle.
-// ponytail: grid rule misses odd undersides (1x1 tiles, jumpers); upgrade by sampling the
-// underside geometry when those matter.
-fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn]) {
+/// `unlisted`: Studio has nothing on the part, so its underside is looked at more closely. A groove round
+/// the bottom edge (tiles, jumpers) doesn't make it narrower, and a part with neither studs nor tubes
+/// (the 1 x 1 tile) takes a stud where its walls stand round one.
+fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn], unlisted: bool) {
     let has_studs = g.conns.iter().any(|c| c.kind == ConnKind::Stud);
     let Some(b) = g.body else { return };
-    if !has_studs && tubes.is_empty() {
+    let bare = !has_studs && tubes.is_empty();
+    if bare && !unlisted {
         return;
     }
     // The underside's own outline: the points at the bottom face's height (a handle or arm
@@ -1727,9 +1742,17 @@ fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn]) {
             }
         }
     }
+    let whole = |v: f32| (v / 20.0).round() >= 1.0 && (v - (v / 20.0).round() * 20.0).abs() < 1.5;
+    if unlisted && !foot.is_empty() {
+        for k in [0, 2] {
+            let (full, cut) = (b.max[k] - b.min[k], foot.max[k] - foot.min[k]);
+            if whole(full) && full - cut < GROOVE {
+                (foot.min[k], foot.max[k]) = (b.min[k], b.max[k]);
+            }
+        }
+    }
     let b = if foot.is_empty() { b } else { Aabb { min: Vec3::new(foot.min.x, b.min.y, foot.min.z), max: Vec3::new(foot.max.x, b.max.y, foot.max.z) } };
     let (w, d) = (b.max.x - b.min.x, b.max.z - b.min.z);
-    let whole = |v: f32| (v / 20.0).round() >= 1.0 && (v - (v / 20.0).round() * 20.0).abs() < 1.5;
     if !whole(w) || !whole(d) {
         // Narrower than one stud (4592's 16 LDU round base is stud4a turned upside down): each
         // upright tube is a receptacle at the body's bottom, under the tube.
@@ -1746,15 +1769,24 @@ fn derive_antistuds(g: &mut PartGeom, tubes: &[Conn]) {
     }
     for i in 0..nx {
         for k in 0..nz {
-            g.conns.push(Conn {
-                kind: ConnKind::AntiStud,
-                pos: Vec3::new(b.min.x + 10.0 + 20.0 * i as f32, b.max.y, b.min.z + 10.0 + 20.0 * k as f32),
-                axis: Vec3::Y,
-                lo: 0.0,
-                hi: 0.0,
-            });
+            let pos = Vec3::new(b.min.x + 10.0 + 20.0 * i as f32, b.max.y, b.min.z + 10.0 + 20.0 * k as f32);
+            if !bare || walls_round_stud(g, pos) {
+                g.conns.push(Conn { kind: ConnKind::AntiStud, pos, axis: Vec3::Y, lo: 0.0, hi: 0.0 });
+            }
         }
     }
+}
+
+/// A groove round a tile's bottom edge takes this much off its width, both sides together.
+const GROOVE: f32 = 2.5;
+
+/// Whether a stud at `p` on the underside finds room (it is 4 high and 6 in radius) and walls on at least
+/// three sides that hold it.
+fn walls_round_stud(g: &PartGeom, p: Vec3) -> bool {
+    let free = |o: Vec3, d: Vec3| g.face_at(o, d).map_or(f32::MAX, |f| f.0);
+    let inside = p - Vec3::Y * 2.0;
+    let sides = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].map(|d| free(inside, d));
+    free(p + Vec3::Y, Vec3::NEG_Y) > 4.5 && sides.iter().all(|s| *s > 5.0) && sides.iter().filter(|s| **s < 7.0).count() >= 3
 }
 
 /// A part file's description: its first comment. A file that sits inside a model (an .io's
@@ -2359,6 +2391,66 @@ fn surfaces_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, 
     surfaces_cross_by(ga, ma, gb, mb, lo, hi, 1.5)
 }
 
+/// Whether two parts are pushed into each other by more than `OWN_DEPTH`, by their shapes alone.
+pub fn bodies_cross(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, hi: Vec3) -> bool {
+    if surfaces_cross_by(ga, ma, gb, mb, lo, hi, OWN_DEPTH) {
+        return true;
+    }
+    // Bricks in line with each other: the edges of one run along the borders of the other's faces and
+    // pass through none. How deep they are in each other shows once one is moved a little sideways.
+    let back = ma.inverse() * *mb;
+    let in_line = [back.x_axis, back.y_axis, back.z_axis].iter().all(|v| v.truncate().abs().max_element() > 0.9999);
+    let (a, b) = (ga.body(), gb.body().transformed(&back));
+    let deep = a.max.min(b.max) - a.min.max(b.min);
+    if !in_line || deep.min_element() <= OWN_DEPTH {
+        return false;
+    }
+    // One in the other's place: their faces lie on each other all round.
+    let (low, high) = ((a.min - b.min).abs(), (a.max - b.max).abs());
+    if low.max(high).max_element() < 1.0 {
+        return true;
+    }
+    // Only along the sides that lie in one plane: along the others it would change how deep they are in.
+    const ASIDE: f32 = 0.2;
+    let aside = Vec3::select(low.min(high).cmplt(Vec3::splat(ASIDE)), Vec3::splat(ASIDE), Vec3::ZERO);
+    // Only where an outer edge of one runs along the outer border of the other's side, in those planes.
+    // Tight fits (a post in a hollow stud, a motor in a frame) lie on each other elsewhere.
+    let in_planes = |p: Vec3| (0..3).all(|k| aside[k] == 0.0 || low[k] < ASIDE && (p[k] - a.min[k]).abs() < 0.5 || high[k] < ASIDE && (p[k] - a.max[k]).abs() < 0.5);
+    let border = |p: Vec3, b: &Aabb| (0..3).filter(|k| (p[*k] - b.min[*k]).abs().min((p[*k] - b.max[*k]).abs()) < 0.5).count() >= 2;
+    let sides = |g: &PartGeom, m: &Mat4, b: &Aabb| -> Vec<[Vec3; 3]> {
+        let on_side = |t: &[Vec3; 3]| (0..3).any(|k| [b.min[k], b.max[k]].iter().any(|s| t.iter().all(|p| (p[k] - s).abs() < 0.1)));
+        g.tris.iter().map(|(t, _)| t.map(|p| m.transform_point3(p))).filter(on_side).collect()
+    };
+    let (ta, tb) = (sides(ga, &Mat4::IDENTITY, &a), sides(gb, &back, &b));
+    let through = |edges: &[[Vec3; 3]], faces: &[[Vec3; 3]], by: Vec3| {
+        edges.iter().any(|e| {
+            let e = e.map(|p| p + by);
+            faces.iter().any(|t| pierced(&e, t, OWN_DEPTH).is_some_and(|x| in_planes(x) && border(x, &a) && border(x, &b)))
+        })
+    };
+    through(&tb, &ta, aside) || through(&ta, &tb, -aside)
+}
+
+/// Where an edge of `e` passes through triangle `t` (well inside its edges), reaching more than `depth`
+/// past it on both sides.
+fn pierced(e: &[Vec3; 3], t: &[Vec3; 3], depth: f32) -> Option<Vec3> {
+    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+    let len = n.length();
+    if len < 1e-6 {
+        return None;
+    }
+    let n = n / len;
+    (0..3).find_map(|k| {
+        let (p, q) = (e[k], e[(k + 1) % 3]);
+        let (dp, dq) = ((p - t[0]).dot(n), (q - t[0]).dot(n));
+        if !(dp > depth && dq < -depth || dp < -depth && dq > depth) {
+            return None;
+        }
+        let x = p + (q - p) * (dp / (dp - dq));
+        (0..3).all(|j| (t[(j + 1) % 3] - t[j]).cross(x - t[j]).dot(n) > 0.01 * len.sqrt()).then_some(x)
+    })
+}
+
 /// surfaces_cross with the depth an edge must reach past a face on both sides.
 fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec3, hi: Vec3, depth: f32) -> bool {
     // World triangles meeting the region, each with its box.
@@ -2372,26 +2464,8 @@ fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec
             })
             .collect()
     };
-    // An edge of `e` passing through triangle `t` (well inside its edges).
-    let pierces = |e: &[Vec3; 3], t: &[Vec3; 3]| {
-        let n = (t[1] - t[0]).cross(t[2] - t[0]);
-        let len = n.length();
-        if len < 1e-6 {
-            return false;
-        }
-        let n = n / len;
-        (0..3).any(|k| {
-            let (p, q) = (e[k], e[(k + 1) % 3]);
-            let (dp, dq) = ((p - t[0]).dot(n), (q - t[0]).dot(n));
-            if !(dp > depth && dq < -depth || dp < -depth && dq > depth) {
-                return false;
-            }
-            let x = p + (q - p) * (dp / (dp - dq));
-            (0..3).all(|j| (t[(j + 1) % 3] - t[j]).cross(x - t[j]).dot(n) > 0.01 * len.sqrt())
-        })
-    };
     let (ta, tb) = (near(ga, ma), near(gb, mb));
-    ta.iter().any(|(a, a0, a1)| tb.iter().any(|(b, b0, b1)| a0.cmple(*b1).all() && b0.cmple(*a1).all() && (pierces(a, b) || pierces(b, a))))
+    ta.iter().any(|(a, a0, a1)| tb.iter().any(|(b, b0, b1)| a0.cmple(*b1).all() && b0.cmple(*a1).all() && (pierced(a, b, depth).is_some() || pierced(b, a, depth).is_some())))
 }
 
 /// One judged placement for `--compare-collisions`: the two parts, Studio's collider boxes'
@@ -2539,7 +2613,7 @@ pub fn analyse(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
                     // No Studio boxes: the parts' own surfaces decide, letting them sink in as far
                     // as Studio's boxes do (`--compare-collisions` picked the depth: closest to
                     // Studio's verdicts before real overlaps start to be missed).
-                    return surfaces_cross_by(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, x.min.max(y.min), x.max.min(y.max), OWN_DEPTH);
+                    return bodies_cross(&geoms[a], &inst[a].m, &geoms[b], &inst[b].m, x.min.max(y.min), x.max.min(y.max));
                 }
                 let (pa, pb) = (studio(a), studio(b));
                 // Meshing gears and racks interleave their teeth: Studio's boxes alone decide.
@@ -2888,6 +2962,10 @@ pub fn find_studio() -> Option<PathBuf> {
 /// Studio's install folder: the `studio_dir` setting, else found on this computer. Looked up
 /// once a run.
 pub fn studio_dir() -> Option<PathBuf> {
+    // For the checks: how BrickCraft works on a computer without Studio, tried on one that has it.
+    if std::env::var_os("BRICKCRAFT_NO_STUDIO").is_some() {
+        return None;
+    }
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| crate::load_settings().get("studio_dir").and_then(|v| v.as_str()).map(PathBuf::from).filter(|d| is_studio(d)).or_else(find_studio)).clone()
 }
@@ -3008,11 +3086,10 @@ mod tests {
     /// Where cables go on LEGO's electric parts, by number. Needs Studio's library.
     #[test]
     fn lego_electric_parts_have_their_sockets_and_wires() {
-        let root = std::path::PathBuf::from(STUDIO_LDRAW);
-        if !root.join("UnOfficial/parts/19071c01.dat").is_file() {
+        let Some(root) = studio_ldraw().filter(|r| r.join("UnOfficial/parts/19071c01.dat").is_file()) else {
             eprintln!("skipped: no Studio library");
             return;
-        }
+        };
         let mut lib = Library::new(Some(root));
         for (what, turn, parts) in [
             // WeDo 2.0's hub, motor, tilt and motion sensors; SPIKE's hubs, motors and sensors; the
@@ -3038,14 +3115,13 @@ mod tests {
     }
 
     /// Studio's tutorial snail (TutorialManager's stage-16 scene): the head brick sits on
-    /// the 3660's two front studs and the whole body is one piece. Needs Studio's library.
+    /// the 3660's two front studs and the whole body is one piece. Needs a parts library.
     #[test]
     fn studio_snail_body_and_head_connect() {
-        let root = std::path::PathBuf::from(STUDIO_LDRAW);
-        if !root.join("parts/3660.dat").is_file() {
-            eprintln!("skipped: no Studio library");
+        let Some(root) = find_ldraw_dir(None, true).filter(|r| r.join("parts/3660.dat").is_file()) else {
+            eprintln!("skipped: no parts library");
             return;
-        }
+        };
         let mut lib = Library::new(Some(root));
         let inst: Vec<Instance> = crate::editor::Editor::tutorial_snail()
             .into_iter()
@@ -3645,14 +3721,13 @@ mod studio_files_tests {
     }
 
     /// Shock absorbers and suspension arms with a brick, a beam, an axle or a pin pushed
-    /// through their material must be reported as colliding. Needs Studio's library.
+    /// through their material must be reported as colliding. Needs a parts library.
     #[test]
     fn suspension_parts_collide_with_what_goes_through_them() {
-        let root = std::path::PathBuf::from(STUDIO_LDRAW);
-        if !root.join("parts/73129.dat").is_file() {
-            eprintln!("skipped: no Studio library");
+        let Some(root) = find_ldraw_dir(None, true).filter(|r| r.join("parts/73129.dat").is_file()) else {
+            eprintln!("skipped: no parts library");
             return;
-        }
+        };
         let mut lib = Library::new(Some(root));
         let parts = ["73129.dat", "76138.dat", "76537.dat", "41838.dat", "48912c01.dat", "48912c04.dat", "32181c05.dat", "2909c01.dat", "74741-f1.dat", "75348-f1.dat", "47373-f1.dat", "32294.dat", "57515.dat", "2738.dat", "32195b.dat", "15459.dat", "6572.dat"];
         let mut missed = Vec::new();

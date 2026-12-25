@@ -1,6 +1,8 @@
 //! The mechanics sheet describes what the build does: `--measure-mechanics` on a copy of it
 //! must find no measured value that disagrees.
 
+mod common;
+
 #[test]
 fn mechanics_sheet_matches_measurements() {
     let sheet = concat!(env!("CARGO_MANIFEST_DIR"), "/mechanics.json");
@@ -10,7 +12,7 @@ fn mechanics_sheet_matches_measurements() {
     }
     let copy = std::env::temp_dir().join(format!("brickcraft-mechanics-{}.json", std::process::id()));
     std::fs::copy(sheet, &copy).unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_brickcraft")).arg("--measure-mechanics").arg(&copy).output().unwrap();
+    let out = common::program().arg("--measure-mechanics").arg(&copy).output().unwrap();
     let _ = std::fs::remove_file(&copy);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
@@ -22,7 +24,7 @@ fn mechanics_sheet_matches_measurements() {
 /// reported.
 #[test]
 fn every_connection_kind_joins_without_collision() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_brickcraft")).arg("--test-connections").output().unwrap();
+    let out = common::program().arg("--test-connections").output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
 }

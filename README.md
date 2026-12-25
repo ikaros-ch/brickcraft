@@ -50,6 +50,23 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 6.0.1
+
+- **Tyres stay on their wheels:** a tyre snaps onto a rim of its size, however you hold it, by dragging or with
+  *Connect*. In *Movement* it turns with its wheel. A wheel can now be turned by hand in a model without a motor too.
+- **Boards go onto screws:** a sensor, a board or a beam turns by itself to fit on a screw, also when the screw is in a
+  beam already, and picks a side where there is room. Drag a board with its screw in it to a beam and the two go in
+  together. A screw goes in from the side you see, up to its head.
+- **More connects without Stud.io:** with LDraw's free parts library, clips, bars, hinges, turntables, ball joints,
+  tiles, jumper plates and minifig hands now connect too. That takes away many false warnings, and bricks pushed into
+  each other are noticed.
+- **Bricks sit flush:** bricks that touch are drawn touching; before, there was a thin gap between them. *Seams Between
+  Bricks* tells them apart by a slightly lighter or darker shade. Photo-real renders keep a thin line.
+- **The command search does what you choose:** click a result or press Enter. Before, nothing happened. It also finds the
+  tools and switches of the ribbon, such as *Movement*.
+- **Narrow windows:** an arrow at the end of the ribbon shows that there is more, and the mouse wheel moves it. *Zoom to
+  Fit* and opening a model show all of it.
+
 ## What's new in 6.0.0
 
 - **Movement** (Build > Analyze): press *Play* and the motors turn everything they are connected to: axles, gears,

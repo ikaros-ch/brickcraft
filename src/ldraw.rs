@@ -2594,7 +2594,35 @@ fn surfaces_cross_by(ga: &PartGeom, ma: &Mat4, gb: &PartGeom, mb: &Mat4, lo: Vec
             .collect()
     };
     let (ta, tb) = (near(ga, ma), near(gb, mb));
-    ta.iter().any(|(a, a0, a1)| tb.iter().any(|(b, b0, b1)| a0.cmple(*b1).all() && b0.cmple(*a1).all() && (pierced(a, b, depth).is_some() || pierced(b, a, depth).is_some())))
+    // Beside its own sides a part may be this far in the other: a brick that ends at a step in the part
+    // below only touches it, although the step's edge comes up through the brick's rim.
+    const BESIDE: f32 = 1.5;
+    let side = |g: &PartGeom, m: &Mat4| {
+        let b = g.body();
+        let edge = ((b.max - b.min) / 4.0).min(Vec3::splat(BESIDE));
+        (b.min + edge, b.max - edge, *m, m.inverse())
+    };
+    let (sa, sb) = (side(ga, ma), side(gb, mb));
+    // The way from `x` to where the part's box, that much smaller, begins; not along the face's normal.
+    let inward = |x: Vec3, n: Vec3, (low, high, m, back): &(Vec3, Vec3, Mat4, Mat4)| {
+        let (p, n) = (back.transform_point3(x), back.transform_vector3(n).normalize_or_zero().abs());
+        let d = p.clamp(*low, *high) - p;
+        m.transform_vector3(Vec3::select(n.cmpgt(Vec3::splat(0.7)), Vec3::ZERO, d))
+    };
+    type Tri = ([Vec3; 3], Vec3, Vec3);
+    let passes = |e: &[Vec3; 3], t: &[Vec3; 3], of: &(Vec3, Vec3, Mat4, Mat4)| {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]);
+        pierced(e, t, depth).filter(|x| inward(*x, n, of).length() < 1e-3).map(|x| (x, n))
+    };
+    let through = |(e, e0, e1): &Tri, (t, t0, t1): &Tri, own: &(Vec3, Vec3, Mat4, Mat4), faces: &[Tri], of: &(Vec3, Vec3, Mat4, Mat4)| {
+        e0.cmple(*t1).all()
+            && t0.cmple(*e1).all()
+            && passes(e, t, of).is_some_and(|(x, n)| {
+                let by = inward(x, n, own);
+                by.length() < 1e-3 || faces.iter().any(|f| passes(&e.map(|p| p + by), &f.0, of).is_some())
+            })
+    };
+    ta.iter().any(|a| tb.iter().any(|b| through(a, b, &sa, &tb, &sb) || through(b, a, &sb, &ta, &sa)))
 }
 
 /// One judged placement for `--compare-collisions`: the two parts, Studio's collider boxes'
@@ -2965,6 +2993,25 @@ mod extras_tests {
     use super::*;
 
     /// TPBot (its own connection file is empty) gets its 8 studs and 10 side pin holes.
+    /// A brick that ends right at a step in the part below it: the step's edge comes up through the brick's
+    /// rim, but only a hair in from its side. A stud further on the two are really in each other.
+    #[test]
+    fn a_brick_against_a_step_does_not_collide() {
+        let mut lib = Library::new(None);
+        let block = |x: [f32; 2], y: [f32; 2], z: [f32; 2]| {
+            let q = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| format!("4 16 {}\n", [a, b, c, d].iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(" "));
+            let p = |i: usize, j: usize, k: usize| [x[i], y[j], z[k]];
+            [q(p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)), q(p(0, 1, 0), p(1, 1, 0), p(1, 1, 1), p(0, 1, 1)), q(p(0, 0, 0), p(1, 0, 0), p(1, 1, 0), p(0, 1, 0)), q(p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)), q(p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)), q(p(1, 0, 0), p(1, 0, 1), p(1, 1, 1), p(1, 1, 0))].concat()
+        };
+        lib.put_virtual("stepped.dat", format!("0 stepped\n{}{}", block([-30.0, 30.0], [0.0, 56.0], [-20.0, 100.0]), block([-21.0, 21.0], [-4.0, 8.0], [19.0, 39.0])).into_bytes());
+        lib.put_virtual("brick.dat", format!("0 brick\n{}", block([-40.0, 40.0], [0.0, 24.0], [-20.0, 20.0])).into_bytes());
+        for (z, turn, crash) in [(0.0, 0.0, false), (-20.0, std::f32::consts::FRAC_PI_2, false), (20.0, 0.0, true), (0.0, std::f32::consts::FRAC_PI_2, true), (4.0, 0.0, true)] {
+            let m = Mat4::from_translation(Vec3::new(0.0, -24.0, z)) * Mat4::from_rotation_y(turn);
+            let i: Vec<Instance> = [("stepped.dat", Mat4::IDENTITY), ("brick.dat", m)].iter().enumerate().map(|(k, (n, m))| Instance { line: k, step: 0, m: *m, color: 0, name: n.to_string(), glow: None, glue: None }).collect();
+            assert_eq!(analyse(&mut lib, &i).iter().any(|w| w.kind == "Collision"), crash, "at {z}, turned {turn}");
+        }
+    }
+
     #[test]
     fn tpbot_gets_its_studs_and_pin_holes() {
         let mut lib = Library::new(None);

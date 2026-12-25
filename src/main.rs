@@ -209,8 +209,8 @@ const SEARCH_ALIASES: &[(&str, &str)] = &[
 ];
 
 /// How well a part answers a search, best first: 0 its exact number, 1 its number with a
-/// letter suffix (3001a, 3001p01), 2 the whole query as one phrase in its name ("2 x 2"),
-/// 3 every word somewhere (what `catalogue_match` lets through).
+/// letter suffix (3001a, 3001p01), 2 its whole name, 3 what its name begins with, 4 the whole query as
+/// one phrase in its name ("2 x 2"), 5 every word somewhere (what `catalogue_match` lets through).
 pub fn search_rank(part: &str, desc: &str, q: &str) -> u8 {
     let squash = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     let q = squash(q);
@@ -222,10 +222,14 @@ pub fn search_rank(part: &str, desc: &str, q: &str) -> u8 {
     if stem.strip_prefix(q.as_str()).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit())) {
         return 1;
     }
-    if squash(desc).contains(&q) {
-        return 2;
+    // Marks in front of a name say that the part has another number or is only a piece of one.
+    let desc = squash(desc.trim_start_matches(['=', '~', '_', '|', ' ']));
+    match desc.strip_prefix(q.as_str()) {
+        Some("") => 2,
+        Some(rest) if rest.starts_with(' ') => 3,
+        _ if desc.contains(&q) => 4,
+        _ => 5,
     }
-    3
 }
 
 pub fn catalogue_match(e: &Entry, q: &str) -> bool {
@@ -1009,7 +1013,7 @@ impl App {
                 for g in &mut groups {
                     g.items.sort_by_key(|(it, _)| rank(it));
                 }
-                groups.sort_by_key(|g| g.items.first().map_or(3, |(it, _)| rank(it)));
+                groups.sort_by_key(|g| g.items.first().map_or(u8::MAX, |(it, _)| rank(it)));
             }
             self.pal.cache = Some((key, Arc::new(groups)));
         }
@@ -2463,9 +2467,31 @@ impl crate::editor::Editor {
 
     /// The part a ray meets first, by its number among the parts, and how far along.
     pub fn pick_instance(&mut self, o: Vec3, d: Vec3) -> Option<(usize, f32)> {
+        let (seen, boxed) = self.meets(o, d, &[]);
+        seen.or(boxed)
+    }
+
+    /// The nearest surface a ray meets on a part that isn't in `without` (cables aside): how far along, and
+    /// which way it faces.
+    fn surface(&mut self, o: Vec3, d: Vec3, without: &[usize]) -> Option<(f32, Vec3)> {
+        let cables = self.instances.iter().filter(|i| flex::is_flex(&i.name)).map(|i| i.line);
+        let without: Vec<usize> = without.iter().copied().chain(cables).collect();
+        let (n, t) = self.meets(o, d, &without).0?;
+        let i = self.instances[n].clone();
+        let inv = i.m.inverse();
+        let (lo, ld) = (inv.transform_point3(o), inv.transform_vector3(d));
+        let g = self.lib.part(&i.name);
+        let (face, _) = g.tris.iter().find(|(f, _)| meshsimplify::ray_tri(lo, ld, f) == Some(t))?;
+        let out = i.m.transform_vector3((face[1] - face[0]).cross(face[2] - face[0])).normalize_or_zero();
+        Some((t, if out.dot(d) > 0.0 { -out } else { out }))
+    }
+
+    /// The nearest surface, and the nearest box, that a ray meets: the part's number and how far along.
+    #[allow(clippy::type_complexity)]
+    fn meets(&mut self, o: Vec3, d: Vec3, without: &[usize]) -> (Option<(usize, f32)>, Option<(usize, f32)>) {
         let (mut seen, mut boxed): (Option<(usize, f32)>, Option<(usize, f32)>) = (None, None);
         for (n, i) in self.instances.clone().into_iter().enumerate() {
-            if !self.visible(&i) {
+            if !self.visible(&i) || without.contains(&i.line) {
                 continue;
             }
             let inv = i.m.inverse();
@@ -2500,7 +2526,7 @@ impl crate::editor::Editor {
                 }
             }
         }
-        seen.or(boxed)
+        (seen, boxed)
     }
 
     /// What a line called `name` moves, each placed in its own frame: a part is just itself; a
@@ -2710,8 +2736,8 @@ impl crate::editor::Editor {
                 }
                 // The one nearest to where the part is held, of those that go there as it is held if there are any.
                 let hidden = !t.kind.axial() && !t.kind.rolls() && t.axis.dot(rd) > 0.2;
-                // A brick doesn't jump in below a beam that lies on the ground.
-                if hidden && n >= listed {
+                // A brick doesn't jump in below a beam, nor below anything that lies on the ground.
+                if hidden && (n >= listed || t.axis.y > 0.9 && t.pos.y > self.place_y - 4.0) {
                     continue;
                 }
                 let mut nearest = |goes: &dyn Fn(&(Conn, usize)) -> bool| own.iter().enumerate().find(|(n, w)| goes(w) && !(hidden && tips[*n]) && free(*n)).map(|w| *w.1);
@@ -2806,28 +2832,39 @@ impl crate::editor::Editor {
         let (held, low) = self.stands_at(pieces, rot, exclude);
         let y = gy - low;
         let t = (y + held - ro.y) / rd.y;
-        if t <= 0.0 {
+        // Another part's surface in front of that spot: it goes beside it, or on top.
+        let wall = if self.tools.snap_on { self.surface(ro, rd, exclude).filter(|w| t <= 0.0 || w.0 < t) } else { None };
+        if t <= 0.0 && wall.is_none() {
             return None;
         }
-        let p = ro + rd * t;
+        let p = ro + rd * wall.map_or(t, |w| w.0);
+        let y = if wall.is_some_and(|w| w.1.y < -0.7) { p.y - low } else { y };
+        // The way out from the wall, and where the part's middle is then: its side against the wall.
+        let beside = wall.filter(|w| w.1.y.abs() <= 0.7).map(|(_, n)| {
+            let k = if n.x.abs() >= n.z.abs() { 0 } else { 2 };
+            (k, n[k].signum(), p[k] - if n[k] > 0.0 { body.min[k] } else { body.max[k] })
+        });
+        // On the grid, a step further out rather than into the wall.
+        let on_grid = |k: usize, v: f32, at: f32, step: f32| match beside {
+            Some((b, way, clear)) if b == k => {
+                let v = clear + at;
+                if step > 0.0 { (((v - 10.0) / step * way - 0.01).ceil() * way) * step + 10.0 } else { v }
+            }
+            _ if step > 0.0 => ((v - 10.0) / step).round() * step + 10.0,
+            _ => v,
+        };
         let anti = own.iter().enumerate().find(|(n, o)| o.0.kind == ConnKind::AntiStud && o.0.axis.y > 0.9 && !mouths.contains(&o.0.pos) && free(*n)).map(|o| o.1 .0);
         let tr = match anti {
             Some(a) => {
                 let want = p + (a.pos - grab) * Vec3::new(1.0, 0.0, 1.0);
                 // Grid on: anti-studs land on grid points (stud centres for the stud grid).
-                let (gx, gz) = if self.tools.grid_on {
-                    let g = self.grid_steps().0;
-                    (((want.x - 10.0) / g).round() * g + 10.0, ((want.z - 10.0) / g).round() * g + 10.0)
-                } else {
-                    (want.x, want.z)
-                };
-                Vec3::new(gx - a.pos.x, y, gz - a.pos.z)
+                let g = if self.tools.grid_on { self.grid_steps().0 } else { 0.0 };
+                Vec3::new(on_grid(0, want.x, a.pos.x, g) - a.pos.x, y, on_grid(2, want.z, a.pos.z, g) - a.pos.z)
             }
             None => {
                 let want = p - grab * Vec3::new(1.0, 0.0, 1.0);
                 let g = if self.tools.grid_on { self.grid_steps().0 / 2.0 } else { 0.0 };
-                let r = |v: f32| if g > 0.0 { (v / g).round() * g } else { v };
-                Vec3::new(r(want.x), y, r(want.z))
+                Vec3::new(on_grid(0, want.x + 10.0, 10.0, g) - 10.0, y, on_grid(2, want.z + 10.0, 10.0, g) - 10.0)
             }
         };
         Some(Mat4::from_translation(tr) * rot)
@@ -2894,10 +2931,15 @@ mod splash_tests {
     #[test]
     fn search_puts_the_exact_number_and_the_whole_phrase_first() {
         assert_eq!(search_rank("3027.dat", "Plate  6 x 16", "3027"), 0);
-        assert_eq!(search_rank("30272.dat", "Arch 4 x 12 x 6", "3027"), 3);
+        assert_eq!(search_rank("30272.dat", "Arch 4 x 12 x 6", "3027"), 5);
         assert_eq!(search_rank("3001a.dat", "Brick 2 x 4", "3001"), 1);
         assert_eq!(search_rank("3003.dat", "Brick  2 x  2", "brick 2 x 2"), 2);
-        assert_eq!(search_rank("3005.dat", "Brick  1 x  1 with 2 Studs", "brick 2 x 2"), 3);
+        assert_eq!(search_rank("3005.dat", "Brick  1 x  1 with 2 Studs", "brick 2 x 2"), 5);
+        // The part of that name, then what its name goes on from, then parts that have it on them.
+        assert_eq!(search_rank("3820.dat", "=Minifig Hand", "minifig hand"), 2);
+        assert_eq!(search_rank("30176.dat", "Minifig Hand Truck", "minifig hand"), 3);
+        assert_eq!(search_rank("30031.dat", "Minifig Handlebars", "minifig hand"), 4);
+        assert_eq!(search_rank("76382.dat", "Arm Right with Minifig Hand", "minifig hand"), 4);
     }
 
     #[test]

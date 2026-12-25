@@ -95,6 +95,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Show Only Selected Bricks", "Εμφάνιση μόνο των επιλεγμένων"),
     ("Set as Origin", "Ορισμός ως αρχή"),
     ("Drop to Workplane", "Πτώση στο επίπεδο εργασίας"),
+    ("Click a part to see what it is.", "Κάνε κλικ σε ένα κομμάτι για να δεις τι είναι."),
     ("Glue", "Κόλλα"),
     ("Glue Together", "Κόλλησε μαζί"),
     ("Glue to…", "Κόλλησε σε…"),

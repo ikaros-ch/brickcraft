@@ -593,7 +593,7 @@ impl App {
                 });
             }
             Tool::Flex => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("flex-kind").selected_text(self.tools.flex_kind.shown()).height(440.0).show_ui(ui, |ui| {
                         for k in crate::flex::FlexKind::all() {
                             ui.selectable_value(&mut self.tools.flex_kind, k, k.shown());
@@ -621,7 +621,7 @@ impl App {
                 });
             }
             Tool::Connect => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(match &self.tools.connect_first {
                         None => crate::i18n::t("Click a mark on the part to move.").to_string(),
                         Some((_, c)) => format!("{}: {}", crate::i18n::t(crate::spots::name(c.kind)), crate::i18n::t("now click where it goes. Only what fits is shown.")),
@@ -688,7 +688,7 @@ impl App {
                 ui.label(crate::i18n::t("Eyedropper: click a part to take its colour."));
             }
             Tool::Measure => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(match self.measured() {
                         Some(d) => crate::features::measure_text(d),
                         None => "Click two points: a stud, hole or other connector snaps exactly; otherwise the part surface or the ground.".into(),
@@ -964,7 +964,14 @@ impl App {
 
     pub fn selection_status(&mut self, ui: &mut egui::Ui) {
         let sel: Vec<usize> = self.selection.iter().copied().filter(|l| self.doc.part(*l).is_some()).collect();
-        let Some(&first) = sel.first() else { return };
+        let Some(&first) = sel.first() else {
+            // The row stays, or the 3D view would move under the mouse with every click on a part.
+            ui.horizontal(|ui| {
+                ui.set_min_height(ui.spacing().interact_size.y);
+                ui.weak(crate::i18n::t("Click a part to see what it is."));
+            });
+            return;
+        };
         let p = self.doc.part(first).unwrap().clone();
         let g = self.lib.part(&p.name);
         let b = g.body();
@@ -2946,6 +2953,64 @@ mod tests {
                 let (a, b) = (m.w_axis.y, m.transform_point3(Vec3::Y * 80.0).y);
                 assert!((a - at.y).abs().min((b - at.y).abs()) < 0.1 || a.min(b) > -300.1 && a.max(b) < -179.9, "at the end {end}: the bar runs from {a} to {b}");
             }
+        }
+    }
+
+    /// A part held in front of another's side stands on the ground beside it, not inside it, and over a
+    /// smooth top it stands on that.
+    #[test]
+    fn a_part_goes_beside_what_is_in_the_way() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let wall = |x: i32, z: i32| format!("4 16 {0} -200 {1} {0} -200 {2} {0} 0 {2} {0} 0 {1}\n4 16 {3} -200 {1} {3} -200 {2} {3} 0 {2} {3} 0 {1}\n4 16 {0} -200 {1} {3} -200 {1} {3} 0 {1} {0} 0 {1}\n4 16 {0} -200 {2} {3} -200 {2} {3} 0 {2} {0} 0 {2}\n4 16 {0} -200 {1} {3} -200 {1} {3} -200 {2} {0} -200 {2}\n", -x, -z, z, x);
+        ed.lib.put_virtual("post.dat", format!("0 post\n{}", wall(40, 20)).into_bytes());
+        ed.lib.put_virtual("brick.dat", b"0 brick\n4 16 -20 0 -20 20 0 -20 20 24 20 -20 24 20\n0 !BC_CONN AntiStud -10 24 -10 0 1 0\n".to_vec());
+        ed.lib.put_virtual("ball.dat", b"0 ball\n4 16 -9 0 -9 9 0 -9 9 30 9 -9 30 9\n".to_vec());
+        ed.add_part("post.dat", Mat4::IDENTITY, 15);
+        ed.place_y = 0.0;
+        for (part, half, tall) in [("brick.dat", 20.0, 24.0), ("ball.dat", 9.0, 30.0)] {
+            for grid in [true, false] {
+                ed.tools.grid_on = grid;
+                for (at, side) in [(Vec3::new(40.0, -120.0, 5.0), Vec3::X), (Vec3::new(-40.0, -90.0, 0.0), -Vec3::X), (Vec3::new(12.0, -100.0, 20.0), Vec3::Z), (Vec3::new(0.0, -100.0, -20.0), -Vec3::Z), (Vec3::new(5.0, -200.0, 0.0), -Vec3::Y)] {
+                    // From a little above, on that side.
+                    ed.cam.target = at;
+                    ed.cam.pitch = 0.5;
+                    ed.cam.yaw = (0..64).map(|k| k as f32 * 0.0982).max_by(|a, b| {
+                        let mut toward = |yaw: f32| { ed.cam.yaw = yaw; let p = ed.to_screen(at).unwrap().0; -ed.ray_at(p).1.dot(side) };
+                        toward(*a).total_cmp(&toward(*b))
+                    }).unwrap();
+                    let mouse = ed.to_screen(at).unwrap().0;
+                    let m = ed.snap(part, Mat4::IDENTITY, mouse, None, &[]).unwrap().w_axis.truncate();
+                    if side.y != 0.0 {
+                        assert!((m.y + tall + 200.0).abs() < 0.01, "{part}: over the top it stands at {m}");
+                        continue;
+                    }
+                    let gap = (m - at).dot(side) - half;
+                    assert!((m.y + tall).abs() < 0.01, "{part}: beside it, on the ground, not at {m}");
+                    assert!((-0.01..if grid { 20.0 } else { 0.1 }).contains(&gap), "{part}, grid {grid}, on the side {side}: {gap} away, at {m}");
+                }
+            }
+        }
+        // Without Snap it goes where it is put.
+        ed.tools.snap_on = false;
+        ed.cam.target = Vec3::new(40.0, -20.0, 0.0);
+        let mouse = ed.to_screen(ed.cam.target).unwrap().0;
+        assert!(ed.snap("brick.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap().w_axis.x < 40.0);
+    }
+
+    /// Nothing goes in below a tile that lies on the ground; below one that hangs in the air it does.
+    #[test]
+    fn a_brick_goes_on_a_tile_on_the_ground_not_under_it() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.lib.put_virtual("tile.dat", b"0 tile\n4 16 -20 0 -20 20 0 -20 20 0 20 -20 0 20\n4 16 -20 8 -20 20 8 -20 20 8 20 -20 8 20\n0 !BC_CONN AntiStud 0 8 0 0 1 0\n".to_vec());
+        ed.lib.put_virtual("brick.dat", b"0 brick\n4 16 -20 0 -20 20 0 -20 20 24 20 -20 24 20\n0 !BC_CONN Stud 0 0 0 0 -1 0\n0 !BC_CONN AntiStud 0 24 0 0 1 0\n".to_vec());
+        for (ground, want) in [(8.0, -24.0), (200.0, 8.0)] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            ed.add_part("tile.dat", Mat4::IDENTITY, 15);
+            ed.place_y = ground;
+            (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (Vec3::ZERO, 0.4, 0.7);
+            let mouse = ed.to_screen(Vec3::ZERO).unwrap().0;
+            let m = ed.snap("brick.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
+            assert!((m.w_axis.y - want).abs() < 0.01, "with the ground at {ground} the brick is at {}", m.w_axis);
         }
     }
 

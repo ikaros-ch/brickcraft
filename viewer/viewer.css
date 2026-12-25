@@ -1,0 +1,142 @@
+/* The model viewer. The 3D stage is an instruction page that can be turned: a pale sheet with the
+   big step number and the light blue parts box in its corner. */
+:root { --stage: #e2ecee; }
+
+.start [hidden], #viewer [hidden] { display: none; }
+.start { display: grid; grid-template-columns: 5fr 7fr; gap: 40px 56px; align-items: center; padding-top: clamp(32px, 6vw, 88px); }
+.start h1 { font-size: clamp(2.5rem, 5.4vw, 4.2rem); }
+.start .shot { width: 100%; border-radius: 8px; }
+#problem { background: var(--red); color: var(--white); border-radius: 4px; padding: 12px 16px; }
+#again { margin-top: 12px; }
+.how { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: var(--gap); }
+.how h2 { font-size: 1.7rem; margin-bottom: 10px; }
+.how p { margin: 0; }
+.credit { margin-top: calc(var(--gap) / 2); font-size: .95rem; color: #9aa0a3; max-width: 46em; }
+
+#loading, #dropit { position: fixed; inset: 0; z-index: 40; display: none; place-content: center; justify-items: center; gap: 18px; background: rgba(0, 0, 0, .86); color: var(--white); font-size: 1.25rem; text-align: center; padding: 24px; }
+.busy #loading, .drop #dropit { display: grid; }
+#dropit { border: 6px dashed var(--azure); font-weight: 700; font-size: 1.8rem; }
+progress { appearance: none; width: min(320px, 70vw); height: 12px; border: 0; border-radius: 6px; overflow: hidden; background: #333; }
+progress::-webkit-progress-bar { background: #333; }
+progress::-webkit-progress-value { background: var(--azure); transition: width .15s; }
+progress::-moz-progress-bar { background: var(--azure); }
+
+#viewer { display: none; margin: 0; }
+.viewing { overflow: hidden; }
+.viewing > .bar, .viewing > .skip, .viewing footer, .viewing .page { display: none; }
+.viewing #viewer { position: fixed; inset: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--black); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+
+.tools { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 16px; padding: 8px 16px; }
+.what { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.what a { flex: none; }
+.what h1 { font-size: 1.35rem; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
+.tabs { display: flex; border: 2px solid #6a6a6a; border-radius: 4px; }
+.tabs button { font: inherit; font-size: 1rem; font-weight: 600; color: var(--text); background: none; border: 0; padding: 7px 18px; cursor: pointer; white-space: nowrap; }
+.tabs button:hover { color: var(--white); }
+.tabs button[aria-selected="true"] { background: var(--azure); color: var(--black); }
+.tools > .btn { justify-self: end; }
+
+.view { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); position: relative; }
+[data-tab="model"] .view { grid-template-columns: minmax(0, 1fr) 340px; }
+[data-tab="pages"] #stage, #papers, #panel, #run { display: none; }
+#stage { position: relative; min-width: 0; min-height: 0; background: var(--stage); color: #111; overflow: hidden; }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#canvas:active { cursor: grabbing; }
+
+/* The corner of the page: number and parts. The pointer goes through where nothing is. */
+#card { position: absolute; left: 0; top: 0; max-width: min(100%, 720px); display: none; align-items: flex-start; gap: 14px; padding: 16px 20px 8px; pointer-events: none; }
+[data-tab="steps"] #card { display: flex; }
+#number { font-size: 5rem; font-weight: 700; font-stretch: 78%; line-height: .8; color: #000; min-width: 1.05em; font-variant-numeric: tabular-nums; }
+#tiles { display: flex; flex-wrap: wrap; gap: 2px; background: #d6efff; border: 2px solid #000; border-radius: 4px; padding: 6px; pointer-events: auto; max-height: 38vh; overflow: auto; }
+#tiles[hidden] { display: none; }
+.tile { position: relative; display: grid; justify-items: start; font: inherit; line-height: 1.1; color: #000; background: none; border: 0; border-radius: 3px; padding: 2px 4px; cursor: pointer; }
+.tile canvas { width: 66px; height: 66px; display: block; }
+.tile b { font-size: 1rem; }
+.tile span { font-size: .82rem; color: #333; }
+.tile:hover { outline: 2px solid #7fb8dc; }
+.tile.sub { background: #fff5da; cursor: default; outline: 0; }
+.tile.sub canvas { width: 92px; height: 74px; }
+#card :focus-visible, #home:focus-visible { outline-color: #000; }
+#what { margin: 6px 0 0; font-size: .95rem; line-height: 1.3; color: #111; }
+#home { position: absolute; right: 14px; bottom: 14px; width: 46px; height: 46px; display: grid; place-items: center; background: var(--white); border: 2px solid #000; border-radius: 4px; cursor: pointer; padding: 0; color: #000; }
+#hint { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); margin: 0; font-size: 1rem; color: #223; background: rgba(255, 255, 255, .8); border-radius: 4px; padding: 6px 14px; pointer-events: none; transition: opacity .4s; white-space: nowrap; }
+#hint.gone { opacity: 0; }
+#hint .finger { display: none; }
+@media (pointer: coarse) { #hint .finger { display: inline; } #hint .mouse { display: none; } }
+
+[data-tab="steps"] #run { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 20px; align-items: center; padding: 10px 16px 12px; }
+#run .btn { min-width: 118px; }
+#run .btn:disabled { background: #2b2b2b; border-color: #2b2b2b; color: #8a8a8a; cursor: default; }
+.track { display: flex; align-items: center; gap: 20px; min-width: 0; }
+.track p { margin: 0; font-size: 1rem; line-height: 1.25; font-variant-numeric: tabular-nums; }
+#of { color: var(--white); font-weight: 600; white-space: nowrap; }
+#which { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
+#which:empty { display: none; }
+
+[data-tab="model"] #panel { display: block; overflow-y: auto; overscroll-behavior: contain; padding: 18px 20px 28px; }
+#panel h2 { font-size: 1.6rem; margin: 0 0 4px; }
+#panel p { margin: 0 0 14px; font-size: 1rem; }
+#lost { background: #3a2a00; color: #ffdf8a; border-radius: 4px; padding: 10px 12px; overflow-wrap: anywhere; }
+#list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+#list li { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: center; content-visibility: auto; contain-intrinsic-size: auto 72px; }
+#list canvas { width: 72px; height: 72px; background: var(--stage); border-radius: 4px; }
+#list b { color: var(--white); margin-right: 8px; }
+#list span { color: var(--white); }
+#list div { font-size: 1rem; line-height: 1.3; overflow-wrap: anywhere; }
+#list small { display: block; font-size: .88rem; color: #9aa0a3; margin-top: 2px; }
+
+[data-tab="pages"] #papers { display: block; overflow-y: auto; overscroll-behavior: contain; padding: 12px max(12px, (100% - 1080px) / 2) 40px; }
+.paper { position: relative; background: #fff; margin: 0 auto 20px; border-radius: 3px; overflow: hidden; }
+.paper svg { position: absolute; inset: 0; width: 100%; height: 100%; font-family: "Plex", "Segoe UI", system-ui, sans-serif; }
+.paper svg { z-index: 2; }
+.pic { position: absolute; z-index: 3; }
+.pic.big { z-index: 1; }
+.paper .words { z-index: 4; pointer-events: none; }
+.to3d { position: absolute; z-index: 5; font: inherit; font-size: clamp(.8rem, 1.6vw, 1rem); font-weight: 600; background: var(--azure); color: #000; border: 0; border-radius: 4px; padding: .4em .8em; cursor: pointer; }
+.to3d:hover { background: #43b3ea; }
+
+@media (max-width: 900px) {
+  .start, .how { grid-template-columns: 1fr; }
+  .start .shot { max-width: 560px; }
+}
+
+/* A phone held upright: tabs get their own row, the parts box runs across the top. */
+@media (max-width: 760px) {
+  .tools { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 6px 12px 8px; }
+  .tabs { grid-column: 1 / -1; grid-row: 2; }
+  .tabs button { flex: 1; padding: 8px 4px; }
+  .tools > .btn { padding: 6px 12px; font-size: 1rem; }
+  [data-tab="model"] .view { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
+  #card { width: 100%; max-width: none; padding: 10px 10px 4px; gap: 10px; }
+  #hint { left: 12px; transform: none; bottom: 18px; }
+  #number { font-size: 3.6rem; }
+  .box { min-width: 0; }
+  #tiles { flex-wrap: nowrap; overflow-x: auto; padding: 4px; max-width: 100%; }
+  .tile { flex: none; }
+  .tile canvas { width: 56px; height: 56px; }
+  .tile.sub canvas { width: 70px; height: 56px; }
+  [data-tab="steps"] #run { grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: 8px 12px 10px; }
+  .track { grid-column: 1 / -1; grid-row: 1; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; }
+  .track input { flex-basis: 100%; order: 2; }
+  #run .btn { padding-block: 14px; }
+}
+
+/* A phone on its side: everything in one low row, the parts box down the left. */
+@media (max-height: 480px) and (min-width: 560px) {
+  .tools { grid-template-columns: minmax(0, 1fr) auto auto; padding: 4px 12px; gap: 12px; }
+  .tabs { grid-column: auto; grid-row: auto; }
+  .tabs button { padding: 4px 12px; }
+  .tools > .btn { padding: 4px 12px; }
+  .what h1 { font-size: 1.1rem; }
+  #card { width: auto; max-width: 42%; padding: 8px 0 0 10px; }
+  #number { font-size: 3rem; }
+  #tiles { flex-wrap: wrap; max-height: calc(100vh - 130px); }
+  .tile canvas { width: 48px; height: 48px; }
+  [data-tab="model"] .view { grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: minmax(0, 1fr); }
+  [data-tab="steps"] #run { grid-template-columns: auto minmax(0, 1fr) auto; padding: 4px 12px 6px; }
+  .track { grid-column: auto; grid-row: auto; flex-wrap: nowrap; }
+  .track input { flex-basis: auto; order: 0; }
+  #run .btn { padding-block: 7px; min-width: 96px; }
+}
+
+@media (prefers-reduced-motion: reduce) { #hint, progress::-webkit-progress-value { transition: none; } }

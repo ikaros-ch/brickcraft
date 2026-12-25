@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Χτίστε το μοντέλο σας σε 3D | BrickCraft</title>
+<meta name="description" content="Ανοίξτε ένα αρχείο .io από το BrickLink Studio ή το BrickCraft στον browser: δείτε το μοντέλο, διαβάστε τις οδηγίες και χτίστε το βήμα βήμα σε 3D, και σε κινητό ή tablet.">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://ikaros-ch.github.io/brickcraft/viewer-el.html">
+<link rel="alternate" hreflang="en" href="https://ikaros-ch.github.io/brickcraft/viewer.html">
+<link rel="alternate" hreflang="el" href="https://ikaros-ch.github.io/brickcraft/viewer-el.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Χτίστε το μοντέλο σας σε 3D">
+<meta property="og:description" content="Ανοίξτε ένα αρχείο .io από το BrickLink Studio ή το BrickCraft στον browser: δείτε το μοντέλο, διαβάστε τις οδηγίες και χτίστε το βήμα βήμα σε 3D, και σε κινητό ή tablet.">
+<meta property="og:url" content="https://ikaros-ch.github.io/brickcraft/viewer-el.html">
+<meta property="og:image" content="https://ikaros-ch.github.io/brickcraft/img/social.png">
+<link rel="icon" type="image/png" href="img/icon.png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="viewer/viewer.css?d801982a">
+</head>
+<body>
+<a class="skip" href="#main">Μετάβαση στο περιεχόμενο</a>
+
+<header class="bar">
+  <div class="wrap bar-in">
+    <a class="brand" href="el.html"><img src="img/icon.png" alt="" width="36" height="36">BrickCraft</a>
+    <nav aria-label="Κύρια πλοήγηση">
+      <a href="viewer-el.html" aria-current="page">Προβολή 3D</a>
+      <a href="el.html#steps">Βήματα</a>
+      <a href="el.html#instructions">Οδηγίες</a>
+      <a href="el.html#parts">Κομμάτια</a>
+      <a href="el.html#bundles">Πακέτα</a>
+      <a href="studio-parts-el.html">Κομμάτια Stud.io</a>
+      <a href="el.html#render">Render</a>
+      <a href="el.html#assistants">AI</a>
+    </nav>
+    <a class="repo" href="https://github.com/ikaros-ch/brickcraft">GitHub</a>
+    <a class="lang" href="viewer.html" hreflang="en" lang="en">English</a>
+    <a class="btn btn-small" href="el.html#download">Λήψη</a>
+  </div>
+</header>
+
+<main id="main" class="page wrap">
+  <section class="start">
+    <div>
+      <h1 id="start-title">Χτίστε το μοντέλο σας σε 3D</h1>
+      <p>Ανοίξτε ένα αρχείο <code>.io</code> από το BrickLink Studio ή το BrickCraft. Δείτε ολόκληρο το μοντέλο, διαβάστε τις σελίδες των οδηγιών ή χτίστε το βήμα βήμα και γυρίστε κάθε βήμα όπως σας βολεύει.</p>
+      <p id="problem" role="alert" hidden></p>
+      <div class="actions">
+        <button class="btn" type="button" data-open>Άνοιγμα αρχείου .io</button>
+        <button class="btn btn-line" type="button" id="example">Δοκιμάστε το Μεσαιωνικό σπίτι</button>
+      </div>
+      <button class="btn btn-line" type="button" id="again" hidden></button>
+      <p class="note">Λειτουργεί σε κινητά, tablet και υπολογιστές. Το αρχείο μένει στη συσκευή σας: κατεβαίνουν μόνο τα σχήματα των κομματιών.</p>
+    </div>
+    <img class="shot" src="img/viewer.webp" width="1200" height="760" alt="Ένα βήμα από το Μεσαιωνικό σπίτι: ο αριθμός του βήματος, τα κομμάτια που χρειάζεται και το σπίτι ως εκεί σε 3D">
+  </section>
+  <div class="how">
+    <div><h2>Μοντέλο</h2><p>Γυρίστε ολόκληρο το μοντέλο με το δάχτυλο ή το ποντίκι και δείτε κάθε κομμάτι που χρειάζεται, με όνομα, χρώμα και πλήθος.</p></div>
+    <div><h2>Οδηγίες</h2><p>Οι σελίδες όπως στήθηκαν στο Studio ή στο BrickCraft: αριθμοί βημάτων, πλαίσια με κομμάτια, κείμενα και βέλη.</p></div>
+    <div><h2>Βήματα 3D</h2><p>Κάθε βήμα είναι ένα μοντέλο που γυρίζει και μεγεθύνεται. Τα νέα κομμάτια μπαίνουν στη θέση τους με κόκκινη γραμμή γύρω τους, ακόμη και πίσω από άλλα.</p></div>
+  </div>
+  <p class="credit">Τα σχήματα των κομματιών προέρχονται από τη <a href="https://www.ldraw.org/">βιβλιοθήκη LDraw</a>, με άδειες <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> και <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>, και συμπιέστηκαν για το διαδίκτυο. Κομμάτια που έχει μόνο το Stud.io φαίνονται σαν κουτιά, εκτός αν τα περιέχει το αρχείο. Ανοίγουν και αρχεία <code>.ldr</code> και <code>.mpd</code>.</p>
+</main>
+
+<section id="viewer" aria-labelledby="name">
+  <div class="tools">
+    <div class="what">
+      <a href="viewer-el.html" aria-label="Πίσω στην αρχική σελίδα"><img src="img/icon.png" alt="" width="36" height="36"></a>
+      <h1 id="name"></h1>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Προβολές">
+      <button type="button" role="tab" data-go="model">Μοντέλο</button>
+      <button type="button" role="tab" data-go="pages">Οδηγίες</button>
+      <button type="button" role="tab" data-go="steps">Βήματα 3D</button>
+    </div>
+    <button class="btn btn-small btn-line" type="button" data-open>Άλλο αρχείο</button>
+  </div>
+  <div class="view">
+    <div id="stage">
+      <canvas id="canvas" role="img"></canvas>
+      <div id="card">
+        <div id="number" aria-hidden="true"></div>
+        <div class="box"><div id="tiles"></div><p id="what" aria-live="polite"></p></div>
+      </div>
+      <p id="hint"><span class="finger">Ένα δάχτυλο: στροφή, δύο: ζουμ</span><span class="mouse">Σύρετε για στροφή, ροδέλα για ζουμ</span></p>
+      <button type="button" id="home" aria-label="Δείτε ολόκληρο το βήμα" title="Δείτε ολόκληρο το βήμα"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
+    </div>
+    <div id="panel">
+      <h2>Κομμάτια</h2>
+      <p id="about"></p>
+      <p id="lost" hidden></p>
+      <ul id="list" lang="en"></ul>
+    </div>
+    <div id="papers" tabindex="0"></div>
+  </div>
+  <div id="run">
+    <button class="btn btn-line" type="button" id="back">Πίσω</button>
+    <div class="track">
+      <p id="of" aria-live="polite"></p>
+      <input type="range" id="slider" min="1" max="1" value="1" aria-label="Βήμα κατασκευής">
+      <p id="which"></p>
+    </div>
+    <button class="btn" type="button" id="next">Επόμενο</button>
+  </div>
+</section>
+
+<div id="loading" role="status"><span id="doing"></span><progress id="bar"></progress></div>
+<div id="dropit" aria-hidden="true">Αφήστε το αρχείο για να ανοίξει</div>
+<input type="file" id="file" hidden>
+
+<footer class="wrap">
+  <p>Το BrickCraft διατίθεται με την <a href="https://github.com/ikaros-ch/brickcraft/blob/main/LICENSE">άδεια MIT</a>. Κάθε εικόνα εδώ φτιάχτηκε με το BrickCraft, με σχήματα κομματιών από τη <a href="https://www.ldraw.org/">βιβλιοθήκη LDraw</a> (CC BY). Τα ηλεκτρονικά στις εικόνες του πακέτου και των φώτων είναι σχέδια προϊόντων της ELECFREAKS, και το σχήμα του hub ανάμεσα στα φώτα είναι από τη βιβλιοθήκη του BrickLink Studio.</p>
+  <p>Το LEGO® είναι εμπορικό σήμα του LEGO Group, και τα BrickLink® και Studio ανήκουν στην BrickLink του LEGO Group. Κανένας τους δεν χορηγεί ούτε εγκρίνει αυτό το έργο.</p>
+</footer>
+
+<script src="viewer/view.js?d801982a"></script>
+<script src="viewer/pages.js?d801982a"></script>
+<script src="viewer/app.js?d801982a"></script>
+</body>
+</html>

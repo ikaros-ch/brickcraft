@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Build your model in 3D | BrickCraft</title>
+<meta name="description" content="Open a .io file from BrickLink Studio or BrickCraft in your browser: see the model, read its instructions and build it step by step in 3D, also on a phone or tablet.">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://ikaros-ch.github.io/brickcraft/viewer.html">
+<link rel="alternate" hreflang="en" href="https://ikaros-ch.github.io/brickcraft/viewer.html">
+<link rel="alternate" hreflang="el" href="https://ikaros-ch.github.io/brickcraft/viewer-el.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Build your model in 3D">
+<meta property="og:description" content="Open a .io file from BrickLink Studio or BrickCraft in your browser: see the model, read its instructions and build it step by step in 3D, also on a phone or tablet.">
+<meta property="og:url" content="https://ikaros-ch.github.io/brickcraft/viewer.html">
+<meta property="og:image" content="https://ikaros-ch.github.io/brickcraft/img/social.png">
+<link rel="icon" type="image/png" href="img/icon.png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="viewer/viewer.css?d801982a">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <div class="wrap bar-in">
+    <a class="brand" href="index.html"><img src="img/icon.png" alt="" width="36" height="36">BrickCraft</a>
+    <nav aria-label="Main">
+      <a href="viewer.html" aria-current="page">3D viewer</a>
+      <a href="index.html#steps">Steps</a>
+      <a href="index.html#instructions">Instructions</a>
+      <a href="index.html#parts">Parts</a>
+      <a href="index.html#bundles">Bundles</a>
+      <a href="studio-parts.html">Stud.io parts</a>
+      <a href="index.html#render">Rendering</a>
+      <a href="index.html#assistants">AI</a>
+    </nav>
+    <a class="repo" href="https://github.com/ikaros-ch/brickcraft">GitHub</a>
+    <a class="lang" href="viewer-el.html" hreflang="el" lang="el">Ελληνικά</a>
+    <a class="btn btn-small" href="index.html#download">Download</a>
+  </div>
+</header>
+
+<main id="main" class="page wrap">
+  <section class="start">
+    <div>
+      <h1 id="start-title">Build your model in 3D</h1>
+      <p>Open a <code>.io</code> file from BrickLink Studio or BrickCraft. See the whole model, read its instruction pages, or build it step by step and turn every step to the side you need.</p>
+      <p id="problem" role="alert" hidden></p>
+      <div class="actions">
+        <button class="btn" type="button" data-open>Open a .io file</button>
+        <button class="btn btn-line" type="button" id="example">Try the Medieval House</button>
+      </div>
+      <button class="btn btn-line" type="button" id="again" hidden></button>
+      <p class="note">Works on phones, tablets and computers. Your file stays on your device: only the shapes of its parts are downloaded.</p>
+    </div>
+    <img class="shot" src="img/viewer.webp" width="1200" height="760" alt="A step of the Medieval House in the viewer: the step number, the parts it needs, and the house so far in 3D">
+  </section>
+  <div class="how">
+    <div><h2>Model</h2><p>Turn the whole model with your finger or the mouse, and see every part it needs, with its name, colour and number.</p></div>
+    <div><h2>Instructions</h2><p>The pages as they were laid out in Studio or BrickCraft: step numbers, parts boxes, texts and arrows.</p></div>
+    <div><h2>3D steps</h2><p>Each step is a model you can turn and zoom. New parts drop into place with a red line around them, even behind others.</p></div>
+  </div>
+  <p class="credit">Part shapes come from the <a href="https://www.ldraw.org/">LDraw library</a>, used under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> and <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>, and were packed smaller for the web. Parts that only Stud.io has are shown as boxes, unless the file brings them along. <code>.ldr</code> and <code>.mpd</code> files open too.</p>
+</main>
+
+<section id="viewer" aria-labelledby="name">
+  <div class="tools">
+    <div class="what">
+      <a href="viewer.html" aria-label="Back to the start page"><img src="img/icon.png" alt="" width="36" height="36"></a>
+      <h1 id="name"></h1>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" data-go="model">Model</button>
+      <button type="button" role="tab" data-go="pages">Instructions</button>
+      <button type="button" role="tab" data-go="steps">3D steps</button>
+    </div>
+    <button class="btn btn-small btn-line" type="button" data-open>Open another</button>
+  </div>
+  <div class="view">
+    <div id="stage">
+      <canvas id="canvas" role="img"></canvas>
+      <div id="card">
+        <div id="number" aria-hidden="true"></div>
+        <div class="box"><div id="tiles"></div><p id="what" aria-live="polite"></p></div>
+      </div>
+      <p id="hint"><span class="finger">Drag to turn, pinch to zoom</span><span class="mouse">Drag to turn, scroll to zoom</span></p>
+      <button type="button" id="home" aria-label="See the whole step" title="See the whole step"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
+    </div>
+    <div id="panel">
+      <h2>Parts</h2>
+      <p id="about"></p>
+      <p id="lost" hidden></p>
+      <ul id="list" lang="en"></ul>
+    </div>
+    <div id="papers" tabindex="0"></div>
+  </div>
+  <div id="run">
+    <button class="btn btn-line" type="button" id="back">Back</button>
+    <div class="track">
+      <p id="of" aria-live="polite"></p>
+      <input type="range" id="slider" min="1" max="1" value="1" aria-label="Building step">
+      <p id="which"></p>
+    </div>
+    <button class="btn" type="button" id="next">Next</button>
+  </div>
+</section>
+
+<div id="loading" role="status"><span id="doing"></span><progress id="bar"></progress></div>
+<div id="dropit" aria-hidden="true">Drop the file to open it</div>
+<input type="file" id="file" hidden>
+
+<footer class="wrap">
+  <p>BrickCraft is released under the <a href="https://github.com/ikaros-ch/brickcraft/blob/main/LICENSE">MIT licence</a>. Every picture here was made with BrickCraft, using part shapes from the <a href="https://www.ldraw.org/">LDraw library</a> (CC BY). The electronics in the bundle and lights pictures are ELECFREAKS’ product designs, and the shape of the hub among the lights is from BrickLink Studio’s library.</p>
+  <p>LEGO® is a trademark of the LEGO Group, and BrickLink® and Studio belong to the LEGO Group’s BrickLink. Neither sponsors or endorses this project.</p>
+</footer>
+
+<script src="viewer/view.js?d801982a"></script>
+<script src="viewer/pages.js?d801982a"></script>
+<script src="viewer/app.js?d801982a"></script>
+</body>
+</html>

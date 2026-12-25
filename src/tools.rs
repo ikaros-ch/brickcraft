@@ -3001,7 +3001,7 @@ mod tests {
                 let mouse = ed.to_screen(Vec3::new(0.0, -100.0, z)).unwrap().0;
                 let m = ed.snap("gear.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
                 let got = span(m, Vec3::ZERO, Vec3::Y * 20.0);
-                assert!(got.0 > 19.4 && got.0 < 31.0, "pointing at {z} the gear is at {got:?} at {yaw}, {pitch}");
+                assert!((got.0 - 20.0).abs() < 0.6 || got.0 > 28.9 && got.0 < 31.0, "pointing at {z} the gear is at {got:?} at {yaw}, {pitch}");
             }
         }
         // A beam held by its end is not in the hub of the shorter one behind it: that is an overlap.

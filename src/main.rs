@@ -2633,7 +2633,9 @@ impl crate::editor::Editor {
             let clear = |by: f32| holes.iter().all(|h| (a1 + by).min(h.1) - (a0 + by).max(h.0) < 0.5);
             let holds = |by: f32| (a1 + by).min(s1) - (a0 + by).max(s0) >= ((a1 - a0) / 2.0).min(10.0) - 0.5;
             let ways = holes.iter().flat_map(|h| [h.1 - a0, h.0 - a1]).filter(|by| clear(*by) && holds(*by));
-            if clear(0.0) { 0.0 } else { ways.min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0) }
+            // Beside its neighbour also where a gap would stay that no part goes in: the thinnest bush is 10.
+            let gap = clear(0.0);
+            ways.min_by(|a, b| a.abs().total_cmp(&b.abs())).filter(|by| !gap || by.abs() < 9.5).unwrap_or(0.0)
         } else {
             0.0
         };

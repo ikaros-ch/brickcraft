@@ -52,16 +52,20 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in the next version
+## What's new in 6.2.0
 
 - **Movement stops at other parts:** what moves now stops where another part is in its way, and a servo turns back
   there. Untick *Stop at other parts* in the Movement bar to let parts go through each other as before.
 - **How far a servo can turn:** beside its *from* and *to* you now see the angles between which nothing is in its way,
   such as *free from 51° to 208°*. Hold the mouse over them to see which part stops it. They turn orange when you ask
   for more than that.
-- **The grey Geekservo counts from 0° to 360°**, as in its programs. The model as you built it is 180°. (This needs the
-  next version of the Robotic bricks bundle.)
+- **The grey Geekservo counts from 0° to 360°**, as in its programs. The model as you built it is 180°. (In the Robotic
+  bricks bundle this needs version 1.5.2.)
+- **Parts from newer Stud.io files are whole:** some custom parts inside `.io` files, and about 1,800 of Stud.io's own,
+  showed only their edges. Now their surfaces are there too.
 - **For AI assistants (MCP):** `movement` lists the motors and servos and how far each can turn.
+- **On the web:** the [3D viewer](https://ikaros-ch.github.io/brickcraft/viewer.html) opens a `.io` file in the browser,
+  also on a phone or tablet, with its instruction pages and every step in 3D.
 
 ## What's new in 6.1.0
 

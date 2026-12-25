@@ -2633,14 +2633,14 @@ impl crate::editor::Editor {
                 && (o.kind.keyed() || o.kind.ball() || o.kind.rolls() || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
         };
         // A screw turns to go in however it is held, also with the boards and washers on it, and so does what
-        // goes on one by a screw hole or its only hole. With more than that it keeps its turn: a model with a
+        // goes on one by a screw hole, a pin hole or its only hole. With more than that it keeps its turn: a model with a
         // screw or a board somewhere doesn't turn over.
         let (screw, ring) = (pieces.len() == 1 && screws[0], pieces.len() == 1 && own.len() == 1);
         let hangs = |k: usize| own.iter().any(|(c, j)| *j == k && c.kind == ConnKind::Clip && own.iter().any(|(b, s)| screws[*s] && b.joins_axially(c)));
         let loose = screw || ring || exclude.len() <= pieces.len() && (pieces.len() == 1 || (0..pieces.len()).all(|k| screws[k] || hangs(k)));
-        let holed = loose && (ring || own.iter().any(|w| w.0.kind == ConnKind::Clip));
+        let holed = loose && (ring || own.iter().any(|w| matches!(w.0.kind, ConnKind::Clip | ConnKind::PinHole)));
         let turns = |(o, k): &(Conn, usize), t: &Conn, on_screw: bool| {
-            let by_screw = screws[*k] && o.kind == ConnKind::Bar || on_screw && t.kind == ConnKind::Bar && (ring || o.kind == ConnKind::Clip);
+            let by_screw = screws[*k] && o.kind == ConnKind::Bar || on_screw && t.kind == ConnKind::Bar && (ring || matches!(o.kind, ConnKind::Clip | ConnKind::PinHole));
             loose && by_screw && o.kind.mates(t.kind)
         };
         // A pin's tip is listed as a stud too: it only goes into an opening you see, not in from below.

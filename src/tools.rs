@@ -2793,6 +2793,9 @@ mod tests {
         ed.lib.put_virtual("board.dat", format!("0 board\n{}0 !BC_CONN Clip 0 0 0 0 1 0 0 4\n0 !BC_CONN Clip 40 0 0 0 1 0 0 4\n", tube(20.0, 0.0, 4.0)).into_bytes());
         ed.lib.put_virtual("washer.dat", format!("0 washer\n{}0 !BC_CONN Clip 0 0 0 0 1 0 0 1.25\n", tube(9.0, 0.0, 1.25)).into_bytes());
         ed.lib.put_virtual("beam.dat", format!("0 beam\n{}0 !BC_CONN PinHole 0 0 0 0 1 0 0 20\n", tube(10.0, 0.0, 20.0)).into_bytes());
+        // A board on a base: its narrow hole goes on in the base as a pin hole, which it closes for a pin.
+        let rim = [[-10.0, 10.0, -10.0, -3.3], [-10.0, 10.0, 3.3, 10.0], [-10.0, -3.3, -3.3, 3.3], [3.3, 10.0, -3.3, 3.3]].map(|[a, b, c, d]| format!("4 16 {a} 8 {c} {b} 8 {c} {b} 8 {d} {a} 8 {d}\n")).concat();
+        ed.lib.put_virtual("module.dat", format!("0 module\n{}{}{rim}0 !BC_CONN Clip 0 0 0 0 1 0 0 8\n0 !BC_CONN PinHole 0 8 0 0 1 0 0 20\n", tube(3.3, 0.0, 8.0), tube(10.0, 8.0, 28.0)).into_bytes());
         let at = |y: f32| Mat4::from_translation(Vec3::Y * y);
         let look = |ed: &mut crate::editor::Editor, p: Vec3, pitch: f32| {
             (ed.cam.target, ed.cam.yaw, ed.cam.pitch) = (p, 0.4, pitch);
@@ -2802,7 +2805,7 @@ mod tests {
         let down = Mat4::from_rotation_x(FRAC_PI_2);
         assert!(down.transform_vector3(Vec3::NEG_Z).distance(Vec3::Y) < 1e-5, "the tip points down");
         // Into a board's or a beam's hole, from above and from below, held any way.
-        for (part, thick) in [("board.dat", 4.0), ("beam.dat", 20.0), ("washer.dat", 1.25)] {
+        for (part, thick) in [("board.dat", 4.0), ("beam.dat", 20.0), ("washer.dat", 1.25), ("module.dat", 28.0)] {
             for (pitch, mouth, tip) in [(0.6, -100.0, 1.0), (-0.6, -100.0 + thick, -1.0)] {
                 for rot in [Mat4::IDENTITY, down, down.inverse(), Mat4::from_rotation_y(1.0)] {
                     fresh(&mut ed);
@@ -2813,6 +2816,24 @@ mod tests {
                     assert!(head.distance(Vec3::Y * mouth) < 0.01 && dir.y * tip > 0.999, "{part} from pitch {pitch}: head at {head}, tip to {dir}");
                 }
             }
+        }
+        // It goes in from the side you see also when you point into the hole, not at its edge.
+        for (pitch, deep, mouth) in [(0.6, [4.0, 9.0, 16.0], -100.0), (-0.6, [24.0, 19.0, 12.0], -72.0)] {
+            for y in deep {
+                fresh(&mut ed);
+                ed.add_part("module.dat", at(-100.0), 15);
+                let p = look(&mut ed, Vec3::Y * (-100.0 + y), pitch);
+                let head = ed.snap("screw.dat", down, p, None, &[]).unwrap().w_axis.truncate();
+                assert!(head.distance(Vec3::Y * mouth) < 0.01, "from pitch {pitch}, pointing at {y}: head at {head}, not {mouth}");
+            }
+        }
+        // And its board comes against the head when it is put on a screw that stands with its tip down.
+        for along in [3.0, 12.0, 22.0] {
+            fresh(&mut ed);
+            ed.add_part("screw.dat", at(-100.0) * down, 15);
+            let p = look(&mut ed, Vec3::Y * (-100.0 + along), -0.3);
+            let top = ed.snap("module.dat", Mat4::IDENTITY, p, None, &[]).unwrap().w_axis.truncate();
+            assert!(top.distance(Vec3::Y * -100.0) < 0.01, "pointing at {along}: the module is at {top}");
         }
         // Stacked on a screw that stands with its tip down, wherever along the shaft you point.
         fresh(&mut ed);
@@ -2937,6 +2958,15 @@ mod tests {
                 ed.add_part("eyes.dat", m, 15);
                 assert!(m.y_axis.y.abs() < 0.1 && ed.warnings.is_empty(), "from {view:?}: {m}, {:?}", ed.warnings);
             }
+        }
+        // So does a part with pin holes only.
+        for view in views {
+            fresh(&mut ed);
+            ed.add_part("screw.dat", at(-100.0) * down, 15);
+            let (mouse, _) = look(&mut ed, Vec3::Y * -90.0, view);
+            let m = ed.snap("beam.dat", down, mouse, None, &[]).unwrap();
+            let middle = m.transform_point3(Vec3::Y * 10.0);
+            assert!(m.y_axis.y.abs() > 0.999 && middle.distance(Vec3::Y * -90.0) < 0.01, "from {view:?}: the beam's middle is at {middle}");
         }
         // A stud beside the screw takes it as it is held.
         fresh(&mut ed);

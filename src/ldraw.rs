@@ -2120,7 +2120,10 @@ pub fn put_on(lib: &mut Library, (i, a, moving): (&Instance, &Conn, &[Conn]), (o
     if !pin && !screw && s.kind != ConnKind::Axle {
         return as_is;
     }
-    let closed = way_in(lib, holed, &h);
+    // What closes a hole for a pin may have a narrower one in it that a screw goes on through.
+    let conns = deep_conns(lib, holed);
+    let on_through = |into: Vec3| screw && { let end = h.span_along(into).1; stacked(&conns, &h, end, into) > end + 0.5 };
+    let closed = way_in(lib, holed, &h).filter(|c| !on_through(c.0));
     // Pieces shorter than a plate is thick are often no pin hole at all.
     if !screw && closed.is_none() && (!pin || h.hi - h.lo < 7.5) {
         return as_is;

@@ -355,6 +355,9 @@ pub(crate) fn text_width(ui: &egui::Ui, s: &str, size: f32) -> f32 {
     ui.painter().layout_no_wrap(s.to_string(), FontId::proportional(size), Color32::WHITE).size().x
 }
 
+/// How wide the view buttons at the bottom of the 3D view are.
+pub const VIEW_BAR_W: f32 = 5.0 * 32.0 + 16.0;
+
 impl App {
     /// The app bar, the ribbon and (below the 3D view) the bottom bar are drawn from here.
     pub fn chrome(&mut self, ui: &mut egui::Ui) {
@@ -726,7 +729,7 @@ impl App {
         let ground = self.view.ground;
         let ortho = self.cam.ortho;
         // The view toolbar.
-        let w = 5.0 * 32.0 + 16.0;
+        let w = VIEW_BAR_W;
         let at = Pos2::new(rect.center().x - w / 2.0, rect.bottom() - 52.0);
         egui::Area::new(egui::Id::NULL.with("view-toolbar")).order(egui::Order::Background).fixed_pos(at).show(ctx, |ui| {
             egui::Frame::NONE.fill(t.panel.gamma_multiply(0.96)).stroke(Stroke::new(1.0, t.border)).corner_radius(14).inner_margin(egui::Margin::symmetric(8, 4)).shadow(egui::epaint::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(70) }).show(ui, |ui| {

@@ -807,14 +807,17 @@ impl App {
             } else if self.placing.is_some() {
                 Some("Click to place  |  R / T rotate  |  right-click or Esc to stop")
             } else if !self.selection.is_empty() {
-                Some(crate::i18n::t("Arrows: move  |  Page Up / Down: up and down  |  R: turn  |  Delete: remove  |  Ctrl+C / Ctrl+V: copy"))
+                Some(crate::i18n::t("Arrows: move  |  Page Up / Down: up and down  |  R: turn  |  T: tip over  |  Delete: remove  |  Ctrl+C / Ctrl+V: copy"))
             } else if self.instances.len() < 4 {
                 Some(crate::i18n::t("Right-drag: turn the view  |  Middle-drag or Shift+right-drag: move it  |  Scroll: zoom  |  Pick a part on the left to start"))
             } else {
                 None
             };
             if let Some(h) = hint {
-                painter.text(rect.left_bottom() + EVec2::new(12.0, -10.0), egui::Align2::LEFT_BOTTOM, h, egui::FontId::proportional(12.0), text.gamma_multiply(0.75));
+                let g = painter.layout(h.to_string(), egui::FontId::proportional(12.0), text.gamma_multiply(0.75), rect.width() - 24.0);
+                // Beside the view buttons, or above them where it is too long for that.
+                let beside = 12.0 + g.size().x + 12.0 < rect.width() / 2.0 - ribbon::VIEW_BAR_W / 2.0;
+                painter.galley(rect.left_bottom() + EVec2::new(12.0, if beside { -10.0 } else { -60.0 } - g.size().y), g, text);
             }
             let ctx = ui.ctx().clone();
             self.view_widgets(&ctx, rect);
@@ -1306,17 +1309,14 @@ impl App {
         // Shift+R: counter-clockwise. T / Shift+T: tilt about the horizontal axis facing you.
         let q = std::f32::consts::FRAC_PI_2;
         if fire(sc(Modifiers::SHIFT, Key::R)) {
-            self.rotate_selection(Vec3::Y, -q);
+            self.turn_selection(-q);
         } else if fire(sc(Modifiers::NONE, Key::R)) {
-            self.rotate_selection(Vec3::Y, q);
+            self.turn_selection(q);
         }
-        let d = self.cam.dir();
-        let right = Vec3::new(-d.z, 0.0, d.x);
-        let tilt = if right.x.abs() > right.z.abs() { Vec3::X * right.x.signum() } else { Vec3::Z * right.z.signum() };
         if fire(sc(Modifiers::SHIFT, Key::T)) {
-            self.rotate_selection(tilt, -q);
+            self.tip_selection(-q);
         } else if fire(sc(Modifiers::NONE, Key::T)) {
-            self.rotate_selection(tilt, q);
+            self.tip_selection(q);
         }
         if fire(sc(Modifiers::COMMAND, Key::D)) {
             self.clone_selected();
@@ -1586,7 +1586,7 @@ impl eframe::App for App {
                     ("Arrow keys", "move one stud (camera-relative)"),
                     ("Page Up / Page Down", "move one plate up / down (Shift: one brick)"),
                     ("R / Shift+R", "turn 90° clockwise / counter-clockwise seen from above"),
-                    ("T / Shift+T", "tilt 90° toward / away from you"),
+                    ("T / Shift+T", "tilt 90° toward / away from you; a beam, gear or wheel on a pin turns over on it"),
                     ("Ctrl+D", "clone the selection"),
                     ("Move tool: arrows", "move along the chosen axis by the typed offset"),
                     ("Hinge tool: arrows", "turn about the chosen axis 90° (Shift 45°)"),

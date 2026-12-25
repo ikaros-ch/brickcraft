@@ -998,12 +998,12 @@ impl App {
             ui.separator();
             let shift = ui.input(|i| i.modifiers.shift);
             let turn = self.tools.turn_angle.to_radians() * if shift { 0.5 } else { 1.0 };
-            if ui.button(crate::i18n::t("Rotate left")).on_hover_text("Counter-clockwise seen from above by the angle beside (Shift: half)").clicked() {
-                self.rotate_selection(Vec3::Y, -turn);
+            if ui.button(crate::i18n::t("Rotate left")).on_hover_text("Counter-clockwise seen from above by the angle beside (Shift: half). A beam, gear or wheel turns on its pin or axle").clicked() {
+                self.turn_selection(-turn);
             }
             ui.add(egui::DragValue::new(&mut self.tools.turn_angle).range(0.1..=360.0).speed(0.5).suffix("°")).on_hover_text("Any angle: type it or drag. Dragging a rotate arc on the part also turns it freely");
-            if ui.button(crate::i18n::t("Rotate right")).on_hover_text("Clockwise seen from above by the angle beside (Shift: half)").clicked() {
-                self.rotate_selection(Vec3::Y, turn);
+            if ui.button(crate::i18n::t("Rotate right")).on_hover_text("Clockwise seen from above by the angle beside (Shift: half). A beam, gear or wheel turns on its pin or axle").clicked() {
+                self.turn_selection(turn);
             }
             ui.separator();
             if ui.link("Find alternative bricks").on_hover_text("Shows parts with the same name pattern in the palette").clicked() {
@@ -1307,6 +1307,51 @@ impl crate::editor::Editor {
         let axis = axis.normalize_or_zero();
         let axis = if axis.dot(want) < 0.0 { -axis } else { axis };
         (axis != Vec3::ZERO).then_some((at, axis))
+    }
+
+    /// The hole of the selected beam, gear or wheel that a pin or an axle holds: its middle, from end to end
+    /// of the part, and its axis. None for anything built on studs.
+    fn held_on_shaft(&mut self) -> Option<(Vec3, Vec3)> {
+        let sel: HashSet<usize> = self.moving().into_iter().collect();
+        if sel.is_empty() || self.placing.is_some() {
+            return None;
+        }
+        let (mine, rest): (Vec<Instance>, Vec<Instance>) = self.visible_instances().into_iter().partition(|i| sel.contains(&i.line));
+        if mine.iter().any(|i| crate::spots::stays_upright(&self.lib.part(&i.name).conns)) {
+            return None;
+        }
+        let theirs: Vec<Conn> = rest.iter().flat_map(|i| world_conns(&mut self.lib, i)).filter(|c| matches!(c.kind, ConnKind::Pin | ConnKind::Axle)).collect();
+        let own: Vec<Conn> = mine.iter().flat_map(|i| world_conns(&mut self.lib, i)).filter(|c| matches!(c.kind, ConnKind::PinHole | ConnKind::AxleHole)).collect();
+        let hole = own.iter().find(|h| theirs.iter().any(|t| h.joins_axially(t) || t.joins_axially(h)))?;
+        // A hole is often described as two halves, and a frame has one in each side.
+        let (lo, hi) = own.iter().filter(|h| {
+            let off = h.pos - hole.pos;
+            h.axis.dot(hole.axis).abs() > 0.99 && (off - hole.axis * off.dot(hole.axis)).length() < 0.5
+        }).map(|h| h.span_along(hole.axis)).fold((f32::MAX, f32::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+        Some((hole.pos + hole.axis * ((lo + hi) * 0.5 - hole.pos.dot(hole.axis)), hole.axis))
+    }
+
+    /// Rotate left and right, and R: clockwise seen from above. What sits on a pin or an axle stays on it
+    /// and turns there, clockwise as you see it.
+    pub fn turn_selection(&mut self, angle: f32) {
+        let Some((at, axis)) = self.held_on_shaft() else { return self.rotate_selection(Vec3::Y, angle) };
+        let away = if axis.y.abs() > 0.99 { axis.y > 0.0 } else { axis.dot(self.cam.dir()) < 0.0 };
+        let r = Mat4::from_axis_angle(if away { axis } else { -axis }, angle);
+        self.transform_selection(Mat4::from_translation(at) * r * Mat4::from_translation(-at));
+        self.status = crate::i18n::t("Turned on its pin. T turns it over.").into();
+    }
+
+    /// T: tips the selection over, away from you. What sits on a pin or an axle stays on it with its other
+    /// side out.
+    pub fn tip_selection(&mut self, angle: f32) {
+        let d = self.cam.dir();
+        let right = Vec3::new(-d.z, 0.0, d.x);
+        let tilt = if right.x.abs() > right.z.abs() { Vec3::X * right.x.signum() } else { Vec3::Z * right.z.signum() };
+        let Some((at, axis)) = self.held_on_shaft() else { return self.rotate_selection(tilt, angle) };
+        let level = axis.cross(Vec3::Y);
+        let over = if level.length() > 0.1 { level.normalize() } else { tilt };
+        self.transform_selection(Mat4::from_translation(at) * Mat4::from_axis_angle(over, std::f32::consts::PI) * Mat4::from_translation(-at));
+        self.status = crate::i18n::t("Turned over on its pin. R turns it.").into();
     }
 
     pub fn move_along(&mut self, axis: usize, amount: f32) {
@@ -2923,6 +2968,51 @@ mod tests {
             let (mouse, _) = look(&mut ed, ("pin.dat", Mat4::from_translation(Vec3::Y * -100.0)), Vec3::new(10.0, -100.0, 0.0), view);
             let m = ed.snap("brick.dat", Mat4::IDENTITY, mouse, None, &[]).unwrap();
             assert!(m.y_axis.y > 0.999 && m.x_axis.x > 0.999, "the brick turned: {m}");
+        }
+    }
+
+    #[test]
+    fn a_beam_on_a_pin_turns_on_it_and_turns_over_on_it() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        let slab = |x: i32, y: [i32; 2], z: i32| format!("4 16 -{x} {0} -{z} {x} {0} -{z} {x} {0} {z} -{x} {0} {z}\n4 16 -{x} {1} -{z} {x} {1} -{z} {x} {1} {z} -{x} {1} {z}\n", y[0], y[1]);
+        ed.lib.put_virtual("pin.dat", b"0 pin\n3 16 -20 -2 0 20 -2 0 20 2 0\n0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n0 !BC_CONN Pin 0 0 0 -1 0 0 0 20\n".to_vec());
+        // Its hole is described as two halves, as many parts' are.
+        ed.lib.put_virtual("beam.dat", format!("0 beam\n{}0 !BC_CONN PinHole -20 10 0 0 1 0 0 10\n0 !BC_CONN PinHole -20 10 0 0 -1 0 0 10\n0 !BC_CONN PinHole 20 0 0 0 1 0 0 20\n", slab(30, [0, 20], 10)).into_bytes());
+        ed.lib.put_virtual("brick.dat", format!("0 brick\n{}0 !BC_CONN Stud 0 0 0 0 -1 0\n0 !BC_CONN AntiStud 0 24 0 0 1 0\n0 !BC_CONN PinHole 0 10 -10 0 0 1 0 20\n", slab(20, [0, 24], 10)).into_bytes());
+        // A pin from back to front, and the beam's left hole on the half that sticks out to the front (+z).
+        let pin = Mat4::from_translation(Vec3::Y * -100.0) * Mat4::from_rotation_y(FRAC_PI_2);
+        let on = Mat4::from_translation(Vec3::new(20.0, -100.0, 20.0)) * Mat4::from_rotation_x(-FRAC_PI_2);
+        for yaw in [0.3, 0.3 + std::f32::consts::PI] {
+            let start = |ed: &mut crate::editor::Editor, part: &str, m: Mat4| {
+                ed.set_doc(crate::ldraw::Document::new_empty("t"), None, None, "t".into());
+                ed.add_part("pin.dat", pin, 15);
+                ed.add_part(part, m, 14);
+                let line = ed.instances.last().unwrap().line;
+                ed.selection = [line].into_iter().collect();
+                (ed.cam.yaw, ed.cam.pitch) = (yaw, 0.3);
+                line
+            };
+            let line = start(&mut ed, "beam.dat", on);
+            assert!(ed.warnings.is_empty(), "{:?}", ed.warnings);
+            // R four times goes round once, clockwise: from the front (+z) the free end is on the left and goes up first.
+            for want in [Vec3::new(0.0, -140.0, 10.0), Vec3::new(-40.0, -100.0, 10.0), Vec3::new(0.0, -60.0, 10.0), Vec3::new(40.0, -100.0, 10.0)] {
+                ed.turn_selection(FRAC_PI_2);
+                let m = ed.doc.part(line).unwrap().m;
+                let free = m.transform_point3(Vec3::new(20.0, 10.0, 0.0));
+                let want = if yaw < 1.0 { want } else { Vec3::new(want.x, -200.0 - want.y, want.z) };
+                assert!(free.distance(want) < 0.01, "yaw {yaw}: the free end is at {free}, not {want}");
+                assert!(ed.warnings.is_empty(), "{:?}", ed.warnings);
+            }
+            // T: the other side out, still in the same place on the pin.
+            ed.tip_selection(FRAC_PI_2);
+            let m = ed.doc.part(line).unwrap().m;
+            assert!(m.y_axis.z > 0.99, "it isn't turned over: {m}");
+            assert!(m.transform_point3(Vec3::new(20.0, 10.0, 0.0)).distance(Vec3::new(40.0, -100.0, 10.0)) < 0.01, "{m}");
+            assert!(ed.warnings.is_empty(), "{:?}", ed.warnings);
+            // A brick on the same pin turns about the upright axis, as anywhere.
+            let line = start(&mut ed, "brick.dat", Mat4::from_translation(Vec3::new(0.0, -110.0, 10.0)));
+            ed.turn_selection(FRAC_PI_2);
+            assert!(ed.doc.part(line).unwrap().m.y_axis.y > 0.99, "a brick stays upright");
         }
     }
 

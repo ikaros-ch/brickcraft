@@ -13,9 +13,14 @@ pub const BAR: (f32, f32) = (4.0, 8.0);
 /// The two sides of a click hinge: the double finger, and the single one that goes between.
 const FINGERS: ConnKind = ConnKind::Joint(6, 26);
 const FINGER: ConnKind = ConnKind::Joint(6, 27);
-/// A ball of 8 units (its pieces are called "Joint-8") and its socket. Numbers of BrickCraft's own.
-const SOCKET_8: ConnKind = ConnKind::Joint(1, 900);
-const BALL_8: ConnKind = ConnKind::Joint(1, 901);
+/// A towball and its socket (LDraw calls their pieces "Joint-8"), and the larger ones of figures that
+/// are built like Technic. Studio's numbers.
+const SOCKET_8: ConnKind = ConnKind::Joint(1, 2);
+const BALL_8: ConnKind = ConnKind::Joint(1, 3);
+const BIG_SOCKET: ConnKind = ConnKind::Joint(1, 4);
+const BIG_BALL: ConnKind = ConnKind::Joint(1, 5);
+/// The peg a small wheel turns on. Its hole is found by `rounds::hub`.
+const WHEEL_PIN: ConnKind = ConnKind::Joint(6, 3);
 
 type At = (ConnKind, [f32; 3], [f32; 3], f32);
 
@@ -44,6 +49,11 @@ fn piece(name: &str) -> Option<At> {
         "clh5" | "clh14" => joint(FINGERS, [0.0, 0.0, 10.0]),
         // A minifig's arm, right or left, plain or printed: the mouth of its sleeve.
         "3818s01" => Some((ConnKind::Joint(6, 8), [-5.0, 18.9, -9.9], [0.0, S, -S], 0.0)),
+        // A wheel is 10 wide round its pin, between the pin's foot and the lip at 11.
+        "wpin" | "wpin2" | "wpin2a" | "wpin3" | "wpin5a" | "wpin5aq" | "wpin5e" => Some((WHEEL_PIN, [0.0, -5.0, 0.0], [0.0, -1.0, 0.0], 0.0)),
+        "wpin4" => Some((WHEEL_PIN, [0.0, -6.0, 0.0], [0.0, -1.0, 0.0], 0.0)),
+        "90617s01" | "90617s02" | "45749s02" | "53585s01" | "98577s02" | "98577s03" => Some((BIG_BALL, [0.0; 3], Y, 0.0)),
+        "90617s03" | "90617s04" | "90617s05" | "90640s02" | "90640s03" | "90640s04" | "90641s02" | "89650s01" | "89650s02" | "32475s01" | "41668s01" => Some((BIG_SOCKET, [0.0; 3], Y, 0.0)),
         "joint8ball" => Some((BALL_8, [0.0; 3], Z, 0.0)),
         "joint8socket1" | "joint8socket2" | "joint8socket3" => Some((SOCKET_8, [0.0; 3], Z, 0.0)),
         _ => None,
@@ -76,6 +86,33 @@ fn whole_part(name: &str) -> &'static [At] {
     }
 }
 
+/// Where a towball sits in the parts that have a socket for one and are not drawn with a piece that tells:
+/// measured on LDraw's drawings, as the place where a ball of 8 fits and is held from every side.
+fn towball_seats(name: &str) -> &'static [[f32; 3]] {
+    match name {
+        "2738" | "32195a" | "32195b" => &[[0.0, 0.0, -60.0]],
+        "2739a" | "4514" | "32005" => &[[0.0; 3], [0.0, 0.0, 100.0]],
+        "2851" | "2901" => &[[0.0; 3]],
+        "3183a" | "3183b" => &[[0.0, 4.0, -22.0]],
+        "3491" => &[[-52.0, 12.5, 0.0]],
+        "3613" => &[[0.0, 0.0, -24.0]],
+        "3730" => &[[0.0, 4.0, -33.0]],
+        "3779" => &[[20.0, -12.0, 0.0]],
+        "4844b" => &[[0.0, -148.0, 0.0]],
+        "5294" | "57515" => &[[0.0, 0.0, -100.0]],
+        "5996" => &[[0.0; 3], [0.0, 0.0, 140.0]],
+        "5997" => &[[0.0, 0.0, -40.0]],
+        "6075" => &[[0.0, -3.0, 50.0]],
+        "6571" => &[[0.0, -20.0, 0.0], [0.0, 20.0, 0.0]],
+        "6610" => &[[0.0; 3], [0.0, 0.0, 60.0]],
+        "15459" | "31794" => &[[0.0, 0.0, -80.0]],
+        "23922" => &[[0.0, -28.0, 20.0]],
+        "30396" | "51482" => &[[0.0, 0.0, 10.0]],
+        "32293" => &[[0.0; 3], [0.0, 0.0, 160.0]],
+        _ => &[],
+    }
+}
+
 fn placed((kind, at, axis, half): At, m: &Mat4) -> Conn {
     Conn { kind, pos: m.transform_point3(Vec3::from(at)), axis: m.transform_vector3(Vec3::from(axis)).normalize_or_zero(), lo: -half, hi: half }
 }
@@ -91,7 +128,9 @@ pub fn of_piece(file: &str, m: &Mat4) -> Option<Conn> {
 
 /// The connections of the part `file`, placed by `m`, that none of its pieces tell of.
 pub fn of_part(file: &str, m: Mat4) -> impl Iterator<Item = Conn> {
-    whole_part(file.trim_end_matches(".dat")).iter().map(move |p| placed(*p, &m))
+    let name = file.trim_end_matches(".dat");
+    let seats = towball_seats(name).iter().map(|at| (SOCKET_8, *at, [0.0, -1.0, 0.0], 0.0));
+    whole_part(name).iter().copied().chain(seats).map(move |p| placed(p, &m))
 }
 
 /// A wall of a bar's radius that goes only part of the way round, seen from inside, as the library piece
@@ -164,28 +203,23 @@ fn grips(g: &PartGeom, p: Vec3, axis: Vec3) -> bool {
     (0..RAYS).any(|k| (k..k + RAYS / 8).all(|n| free[n % RAYS] > OUT))
 }
 
-/// A round rod drawn by a full cylinder placed by `m`, when it is one that clips hold.
-pub fn rod(m: &Mat4) -> Option<Conn> {
-    let along = m.y_axis.truncate();
-    let round = [m.x_axis, m.z_axis].iter().all(|a| (a.truncate().length() - BAR.0).abs() < 0.1);
-    (round && along.length() >= BAR.1).then(|| Conn { kind: ConnKind::Bar, pos: m.w_axis.truncate(), axis: along.normalize(), lo: 0.0, hi: along.length() })
-}
-
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::ldraw::{bodies_cross, Library};
     use glam::Vec2;
     use std::sync::Arc;
 
     /// The part `body` draws, from a parts library of its own: nothing Studio knows, on any computer.
-    fn part(name: &str, body: &str, pieces: &[&str]) -> Arc<PartGeom> {
-        let dir = std::env::temp_dir().join(format!("brickcraft-shapes-{name}-{}", std::process::id()));
+    /// Its title is `name`, or "Test" and `name` when that is a small word.
+    pub fn part(name: &str, body: &str, pieces: &[&str]) -> Arc<PartGeom> {
+        let dir = std::env::temp_dir().join(format!("brickcraft-shapes-{}-{}", name.replace(' ', "-"), std::process::id()));
         for d in ["parts", "p"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        let file = format!("zz-{name}.dat");
-        std::fs::write(dir.join("parts").join(&file), format!("0 Test {name}\n{body}")).unwrap();
+        let file = format!("zz-{}.dat", name.to_lowercase().replace(' ', "-"));
+        let title = if name.starts_with(char::is_uppercase) { name.to_string() } else { format!("Test {name}") };
+        std::fs::write(dir.join("parts").join(&file), format!("0 {title}\n{body}")).unwrap();
         for p in pieces {
             let drawn = arc(p).unwrap_or("0 Piece\n4 16 -1 0 -1 1 0 -1 1 0 1 -1 0 1\n".into());
             let at = if p.starts_with("48729") { "parts" } else { "p" };
@@ -207,7 +241,7 @@ mod tests {
     }
 
     /// The six sides of a box.
-    fn block(a: [f32; 3], b: [f32; 3]) -> String {
+    pub fn block(a: [f32; 3], b: [f32; 3]) -> String {
         let p = |x: usize, y: usize, z: usize| format!("{} {} {}", [a, b][x][0], [a, b][y][1], [a, b][z][2]);
         let side = |c: [(usize, usize, usize); 4]| format!("4 16 {}\n", c.map(|(x, y, z)| p(x, y, z)).join(" "));
         [
@@ -336,7 +370,6 @@ mod tests {
             ("the outside of a rod", wall(false, "5-8cyli", 4.0, 0.0)),
             ("a rounded corner", wall(true, "1-4cyli", 4.0, 0.0)),
             ("half round, which holds nothing", wall(true, "2-4cyli", 4.0, 0.0)),
-            ("a bore", wall(true, "2-4cyli", 4.0, 0.0) + &wall(true, "2-4cyli", 4.0, 180.0)),
             ("too wide for a bar", wall(true, "5-8cyli", 6.0, 0.0)),
             ("short like a hinge's socket", wall(true, "5-8cyli", 4.0, 0.0).replace(" 0 8 0 ", " 0 4 0 ")),
             ("long like a groove", wall(true, "5-8cyli", 4.0, 0.0).replace(" 0 8 0 ", " 0 14 0 ")),

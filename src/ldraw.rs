@@ -1151,6 +1151,8 @@ pub struct PartGeom {
     pub drawn: Vec<Conn>,
     /// Where walls of a bar's radius go part of the way round, for `shapes::clips`; empty once that is done.
     pub walls: Vec<Conn>,
+    /// Its round pieces, for `rounds`; empty once that is done.
+    pub rounds: Vec<crate::rounds::Round>,
     /// Holes as long as Studio has them where `conns` has the drawing's, which may lack a rim: for `put_on`.
     pub holes: Vec<Conn>,
     pub bbox: Option<Aabb>,
@@ -1522,12 +1524,40 @@ impl Library {
         }
         let drawn: Vec<Conn> = std::mem::take(&mut g.drawn).into_iter().chain(known).collect();
         let walls = std::mem::take(&mut g.walls);
+        let rounds = std::mem::take(&mut g.rounds);
         let unlisted = side.is_none() && !g.missing && self.own_file(&n).is_none();
         derive_antistuds(&mut g, &tubes, unlisted);
         if unlisted {
-            g.conns.extend(drawn);
-            for c in crate::shapes::clips(&g, &walls) {
-                if !g.conns.iter().any(|k| k.kind == ConnKind::Clip && k.joins_axially(&Conn { kind: ConnKind::Bar, ..c })) {
+            for c in crate::sockets::below(&g.tris) {
+                // (the mouth of a pin hole takes a stud as it is)
+                if !g.conns.iter().any(|k| k.kind == ConnKind::AntiStud && k.pos.distance(c.pos) < 5.0 || k.holds(&c) || k.kind == ConnKind::AxleHole && k.covers(c.pos - c.axis * 2.0, c.axis)) {
+                    g.conns.push(c);
+                }
+            }
+            // (a socket is drawn with the same piece several times)
+            for c in drawn {
+                if !g.conns.iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 0.5) {
+                    g.conns.push(c);
+                }
+            }
+            for c in crate::rounds::hub(&g, &rounds) {
+                g.conns.push(c);
+            }
+            for c in crate::shapes::clips(&g, &walls).into_iter().chain(crate::rounds::bars(&g, &rounds)) {
+                let same = Conn { kind: if c.kind == ConnKind::Clip { ConnKind::Bar } else { ConnKind::Clip }, ..c };
+                // (a wheel pin is as thick as a bar)
+                let pin = |k: &Conn| k.kind == ConnKind::Joint(6, 3) && c.kind == ConnKind::Bar && c.covers(k.pos, k.axis);
+                if !g.conns.iter().any(|k| k.kind == c.kind && k.joins_axially(&same) || pin(k)) {
+                    g.conns.push(c);
+                }
+            }
+            for c in crate::figures::joints(&g) {
+                if !g.conns.iter().any(|k| k.kind == c.kind && k.pos.distance(c.pos) < 2.0) {
+                    g.conns.push(c);
+                }
+            }
+            for c in crate::rounds::balls(&rounds) {
+                if !g.conns.iter().any(|k| (k.kind == c.kind || k.kind.mates(c.kind)) && k.pos.distance(c.pos) < 2.0) {
                     g.conns.push(c);
                 }
             }
@@ -1689,8 +1719,10 @@ impl Library {
                         }
                     });
                     if !in_conn && !named {
-                        let rod = norm_name(&name).rsplit('/').next() == Some("4-4cyli.dat") && inside == Some(false);
-                        g.drawn.extend(crate::shapes::of_piece(&norm_name(&name), &cm).or_else(|| if rod { crate::shapes::rod(&cm) } else { None }));
+                        g.drawn.extend(crate::shapes::of_piece(&norm_name(&name), &cm));
+                        if let Some(inside) = inside.filter(|_| !in_stud) {
+                            g.rounds.extend(crate::rounds::of_piece(&norm_name(&name), &cm, inside));
+                        }
                         if inside == Some(true) && !in_stud {
                             g.walls.extend(crate::shapes::round_wall(&norm_name(&name), &cm));
                         }

@@ -1,0 +1,140 @@
+//! How minifigs and mini-dolls go together, for the parts of LDraw's library that Studio has no connection
+//! file for: always so on a computer without Studio. LDraw draws every torso, leg, arm or cape in one and
+//! the same place: a torso's neck stands on the origin, hips hang from it, a cape lies round the neck of the
+//! torso with the same origin. So the name tells what a part is, and its size where its joints are.
+
+use crate::ldraw::{Conn, ConnKind, PartGeom};
+use glam::Vec3;
+
+const UP: Vec3 = Vec3::NEG_Y;
+
+// Studio's numbers for the pairs, the upper or inner half first.
+const TORSO_HIPS: [ConnKind; 2] = [ConnKind::Joint(4, 138), ConnKind::Joint(4, 139)];
+const HIPS_LEG: [ConnKind; 2] = [ConnKind::Joint(6, 7), ConnKind::Joint(6, 6)];
+const TORSO_ARM: [ConnKind; 2] = [ConnKind::Joint(6, 10), ConnKind::Joint(6, 11)];
+const TORSO_CAPE: [ConnKind; 2] = [ConnKind::Joint(4, 3), ConnKind::Joint(4, 2)];
+const HIPS_TAIL: [ConnKind; 2] = [ConnKind::Joint(4, 1011), ConnKind::Joint(4, 1010)];
+const HEAD_BEARD: [ConnKind; 2] = [ConnKind::Joint(6, 290), ConnKind::Joint(6, 291)];
+const DOLL_WAIST: [ConnKind; 2] = [ConnKind::Joint(4, 9), ConnKind::Joint(4, 8)];
+const DOLL_ARM: [ConnKind; 2] = [ConnKind::Joint(6, -177), ConnKind::Joint(6, -178)];
+const DOLL_LEGS: [ConnKind; 2] = [ConnKind::Joint(6, -176), ConnKind::Joint(6, -175)];
+const DOLL_LEGS_THIN: [ConnKind; 2] = [ConnKind::Joint(6, -179), ConnKind::Joint(6, -180)];
+
+/// The joints of the figure part `g`, by its name and its size.
+pub fn joints(g: &PartGeom) -> Vec<Conn> {
+    let Some(b) = g.body else { return vec![] };
+    let mut out = Vec::new();
+    let mut add = |kind: ConnKind, pos: Vec3, axis: Vec3| out.push(Conn { kind, pos, axis, lo: 0.0, hi: 0.0 });
+    let v = Vec3::new;
+    let near = |a: f32, b: f32, by: f32| (a - b).abs() <= by;
+    let has = |w: &str| g.desc.contains(w);
+    let name = g.desc.trim_start_matches(['~', '=', '_', ' ']);
+    let is = |start: &str| name.starts_with(start);
+    if is("Minifig Torso") && near(b.min.y, -13.0, 2.0) {
+        // The neck a head is pushed on, and the ledges beside it that carry a cape or air tanks.
+        add(ConnKind::Stud, v(0.0, -8.0, 0.0), UP);
+        for side in [-1.0, 1.0] {
+            add(TORSO_CAPE[0], v(7.5 * side, 0.0, 0.0), UP);
+        }
+        // (arms that are drawn with it reach further out, and lower than a short torso)
+        let arms = has("Arm") || b.max.x > 24.0;
+        for side in [-1.0, 1.0] {
+            if !arms {
+                add(TORSO_ARM[0], v(14.6 * side, 9.0, 0.0), Vec3::X * -side);
+            }
+            let end = if arms && !has("Long") { 32.0 } else { b.max.y };
+            if near(end, 32.0, 2.5) || near(end, 48.0, 1.0) {
+                add(TORSO_HIPS[0], v(12.5 * side, end, 0.0), UP);
+            }
+        }
+    } else if is("Minifig Hips") && near(b.min.y, -11.0, 1.0) {
+        add(HIPS_TAIL[0], Vec3::ZERO, UP);
+        for side in [-1.0, 1.0] {
+            add(TORSO_HIPS[1], v(12.5 * side, 0.0, 0.0), UP);
+            // Without legs of their own they are 21 high below the torso.
+            if b.max.y < 22.0 {
+                add(HIPS_LEG[0], v(4.0 * side, 12.0, 0.0), Vec3::X * side);
+            }
+        }
+    } else if is("Minifig Leg ") && near(b.min.y, -8.8, 1.0) {
+        let side = b.center().x.signum();
+        add(HIPS_LEG[1], v(4.0 * side, 0.0, 0.0), Vec3::X * side);
+    } else if is("Minifig Arm ") && near(b.max.x.min(-b.min.x), 7.0, 0.6) {
+        // The shoulder's end is 7 from the origin, the hand further out on the other side.
+        let side = if b.max.x > -b.min.x { -1.0 } else { 1.0 };
+        add(TORSO_ARM[1], v(side, 0.0, 0.0), Vec3::X * side);
+    } else if is("Minifig Tail") || is("Minifig Skirt") || is("Minifig Utility Belt") {
+        add(HIPS_TAIL[1], Vec3::ZERO, UP);
+    } else if is("Minifig Head ") && g.conns.iter().any(|c| c.kind == ConnKind::PinHole && c.axis.y.abs() > 0.99 && c.covers(v(0.0, 22.0, 0.0), UP)) {
+        add(HEAD_BEARD[0], v(0.0, 22.5, 0.0), UP);
+    } else if is("Minifig") || is("Figure ") && !is("Figure Friends") {
+        // Whatever has a hole for the neck that is open above lies on the shoulders.
+        let hole = |c: &Conn| c.kind == ConnKind::AntiStud && c.pos.length() < 4.1 && c.pos.y.abs() > c.pos.length() - 0.1 || c.kind == ConnKind::PinHole && c.covers(Vec3::ZERO, UP);
+        if g.conns.iter().any(hole) && g.face_at(v(0.13, 1.0, 0.07), UP).is_none() {
+            for side in [-1.0, 1.0] {
+                add(TORSO_CAPE[1], v(7.5 * side, 0.0, 0.0), UP);
+            }
+            if ["Beard", "Moustache", "Bandana"].iter().any(|w| has(w)) {
+                add(HEAD_BEARD[1], v(0.0, -1.5, 0.0), UP);
+            }
+        }
+    } else if is("Figure Friends") {
+        let female = b.max.x < 12.0;
+        if has("Torso") {
+            // The socket at the waist is 4.3 deep; a torso with arms is drawn round it instead of its shoulders.
+            if has("Arm") || has("Limb") || b.max.x > 20.0 {
+                add(DOLL_WAIST[0], v(0.0, 0.7, 3.0), UP);
+            } else {
+                add(DOLL_WAIST[0], v(0.0, b.max.y - 4.3, -0.8), UP);
+                for side in [-1.0, 1.0] {
+                    add(DOLL_ARM[0], v(if female { 10.0 } else { 11.5 } * side, 0.0, 0.0), Vec3::X * -side);
+                }
+            }
+        } else if has(" Arm") {
+            let side = if b.max.x > -b.min.x { -1.0 } else { 1.0 };
+            add(DOLL_ARM[1], v(side, 0.0, 0.0), Vec3::X * side);
+        } else if has("Hips") || has("Skirt Long") {
+            // The peg at the waist: 4.3 from its top.
+            let top: Vec<Vec3> = g.tris.iter().flat_map(|t| t.0).filter(|p| p.y < b.min.y + 0.3).collect();
+            let z = top.iter().map(|p| p.z).sum::<f32>() / top.len().max(1) as f32;
+            add(DOLL_WAIST[1], v(0.0, b.min.y + 4.3, z), UP);
+            if b.max.y > 5.0 {
+                add(if has("Thin") { DOLL_LEGS_THIN } else { DOLL_LEGS }[0], Vec3::ZERO, Vec3::X);
+            }
+        } else if has("Legs") {
+            let (pair, y) = if has("Thin") { (DOLL_LEGS_THIN, -46.4) } else { (DOLL_LEGS, -47.5) };
+            add(pair[1], v(0.0, y, 2.7), Vec3::X);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapes::tests::{block, part};
+
+    /// Where `b` lies when its joint of one half of `pair` is on `a`'s of the other half, on the side `side`.
+    fn put(a: &PartGeom, b: &PartGeom, pair: [ConnKind; 2], side: f32) -> Vec3 {
+        let at = |g: &PartGeom, kind: ConnKind| g.conns.iter().find(|c| c.kind == kind && c.pos.x * side >= 0.0).unwrap_or_else(|| panic!("{kind:?} {}", g.desc)).pos;
+        at(a, pair[0]) - at(b, pair[1])
+    }
+
+    /// Boxes as large as LDraw's parts, with their names. Hips hang 32 below a torso's origin and legs 12
+    /// below theirs, as LDraw's own minifigs are put together.
+    #[test]
+    fn a_minifig_goes_together() {
+        let torso = part("Minifig Torso", &block([-19.0, -12.0, -10.0], [19.0, 32.0, 10.0]), &[]);
+        let hips = part("Minifig Hips", &block([-18.0, -11.0, -10.0], [18.0, 20.8, 10.0]), &[]);
+        let leg = part("Minifig Leg Right", &block([-19.2, -8.8, -11.2], [-1.2, 28.0, 8.8]), &[]);
+        let arm = part("Minifig Arm Right", &block([-10.1, -6.5, -13.4], [7.0, 22.4, 6.5]), &[]);
+        assert_eq!(put(&torso, &hips, TORSO_HIPS, 1.0), Vec3::new(0.0, 32.0, 0.0));
+        assert_eq!(put(&hips, &leg, HIPS_LEG, -1.0), Vec3::new(0.0, 12.0, 0.0));
+        let shoulder = |g: &PartGeom, kind: ConnKind| g.conns.iter().find(|c| c.kind == kind && c.axis.x > 0.0).unwrap().pos;
+        assert!((shoulder(&torso, TORSO_ARM[0]) - shoulder(&arm, TORSO_ARM[1])).distance(Vec3::new(-15.6, 9.0, 0.0)) < 0.1);
+        assert!(torso.conns.iter().any(|c| c.kind == ConnKind::Stud && c.pos.y == -8.0));
+        for p in [TORSO_HIPS, HIPS_LEG, TORSO_ARM, TORSO_CAPE, HIPS_TAIL, HEAD_BEARD, DOLL_WAIST, DOLL_ARM, DOLL_LEGS, DOLL_LEGS_THIN] {
+            assert!(p[0].mates(p[1]), "{p:?}");
+        }
+    }
+}

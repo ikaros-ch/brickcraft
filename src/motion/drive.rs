@@ -6,7 +6,7 @@
 //! Lengths in LDU (y down, the floor at y = 0), weights in grams, time in seconds.
 
 use super::hulls::solid;
-use super::things::{KERB_HIGH, Lump, Piece, Pressed, Place, Pushes, Thing, World, across, heap, on_floor, outside};
+use super::things::{Lump, Piece, Pressed, Place, Pushes, Thing, World, across, heap, on_floor, outside};
 use super::*;
 use crate::ldraw::Aabb;
 use glam::DMat3;
@@ -79,6 +79,8 @@ pub(super) struct Rigid {
     /// The points on it that could touch the floor, and how far the farthest is from its middle.
     corners: Vec<DVec3>,
     reach: f64,
+    /// Places all over its underside, which a hill can touch between those points.
+    belly: Vec<DVec3>,
 }
 
 impl Rigid {
@@ -540,6 +542,19 @@ pub fn outermost(points: &[Vec3], n: usize) -> Vec<Vec3> {
     out
 }
 
+/// Where lines from below meet a body, about one a stud.
+fn belly(solids: &[Piece], r: &Rigid) -> Vec<DVec3> {
+    let (low, high) = r.corners.iter().map(|c| *c - r.com).fold((DVec3::MAX, DVec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+    let wide = high - low;
+    if solids.is_empty() || wide.x < 30.0 && wide.z < 30.0 {
+        return vec![];
+    }
+    let count = |x: f64| ((x / 20.0).ceil() as usize).clamp(1, 12);
+    let (n, m) = (count(wide.x), count(wide.z));
+    let spots = (0..n * m).map(|k| [(k % n) as f64 + 0.5, (k / n) as f64 + 0.5]).map(|[x, z]| DVec3::new(low.x + x * wide.x / n as f64, high.y + 10.0, low.z + z * wide.z / m as f64));
+    spots.filter_map(|p| super::things::hit(solids, (DVec3::ZERO, DQuat::IDENTITY), p, DVec3::NEG_Y).map(|far| p - DVec3::Y * far + r.com)).collect()
+}
+
 /// What a part weighs, where its middle is and how it resists turning about that: as a box of its size does.
 pub fn lump(g: &crate::ldraw::PartGeom, m: &Mat4, grams: f64) -> Lump {
     let b = g.body();
@@ -605,7 +620,7 @@ impl Car {
                 None => made.push((mech.of[k], i.name.clone(), i.m, grams)),
             }
         }
-        let mut rigid = vec![Rigid { mass: 0.0, inertia: DMat3::ZERO, com: DVec3::ZERO, v: DVec3::ZERO, w: DVec3::ZERO, corners: vec![], reach: 0.0 }; n];
+        let mut rigid = vec![Rigid { mass: 0.0, inertia: DMat3::ZERO, com: DVec3::ZERO, v: DVec3::ZERO, w: DVec3::ZERO, corners: vec![], reach: 0.0, belly: vec![] }; n];
         let mut lumps: Vec<(usize, f64, DVec3, DMat3)> = Vec::new();
         let mut points: Vec<Vec<Vec3>> = vec![vec![]; n];
         let mut wheels: Vec<Wheel> = Vec::new();
@@ -664,6 +679,10 @@ impl Car {
             let reach = p.iter().map(|p| p.far()).fold(0.0, f64::max);
             solids.push((p, reach));
             treads.push(t);
+        }
+        for ((r, (p, _)), t) in rigid.iter_mut().zip(&solids).zip(&treads) {
+            let plain: Vec<Piece> = p.iter().zip(t).filter(|x| matches!(x.1, Tread::Plain)).map(|x| x.0.clone()).collect();
+            r.belly = belly(&plain, r);
         }
         let mut pairs: Vec<[usize; 2]> = mech.joints.iter().map(|j| [j.a, j.b]).chain(mech.meshes.iter().map(|m| m.body)).collect();
         pairs.extend(mech.differentials.iter().flat_map(|d| [[d.body[0], d.body[1]], [d.body[0], d.body[2]], [d.body[1], d.body[2]]]));
@@ -804,8 +823,11 @@ impl Car {
         let mid = self.weight().1;
         let mut shift = |s: DVec3| self.mech.bodies.iter_mut().for_each(|b| b.pos += s);
         shift(DVec3::new(at.x - mid.x, 0.0, at.z - mid.z));
-        let low = self.places().iter().map(|c| -c.gap).fold(f64::MIN, f64::max);
-        self.mech.bodies.iter_mut().for_each(|b| b.pos.y -= low + 0.2);
+        // (on a hill a point comes out of it sideways too: a few times until nothing is in it)
+        for _ in 0..if self.world.top() > 0.0 { 8 } else { 1 } {
+            let low = self.places().iter().map(|c| -c.gap).fold(f64::MIN, f64::max);
+            self.mech.bodies.iter_mut().for_each(|b| b.pos.y -= low + 0.2);
+        }
         for r in &mut self.rubs {
             (r.rest, r.pace) = (DQuat::IDENTITY, 0.0);
         }
@@ -1000,12 +1022,14 @@ impl Car {
     /// to its tread, `a` along its axle. On a kerb that may be ahead of its middle or behind.
     fn rolls_on(&self, mid: DVec3, d: DVec3, a: DVec3) -> (DVec3, (f64, DVec3)) {
         let level = (mid + d, (-(mid + d).y, DVec3::NEG_Y));
-        let Some(t) = self.world.turf.as_ref().filter(|_| level.1.0 < KERB_HIGH + 8.0) else { return level };
-        const N: usize = 9;
+        let Some(t) = self.world.turf.as_ref().filter(|t| level.1.0 < t.top + 8.0) else { return level };
+        const MOST: usize = 19;
         const TURN: f64 = 0.105;
+        // (on a hill it may touch farther round)
+        let n = if t.hilly() { MOST } else { 9 };
         let f = a.cross(d);
         let at = |k: f64| {
-            let (s, c) = ((k - (N / 2) as f64) * TURN).sin_cos();
+            let (s, c) = ((k - (n / 2) as f64) * TURN).sin_cos();
             d * c + f * s
         };
         let gap = |k: f64| {
@@ -1013,13 +1037,13 @@ impl Car {
             let high = t.rise(p).map(|x| x.0);
             (-p.y - high.unwrap_or(0.0), high.is_some())
         };
-        let gaps: [(f64, bool); N] = std::array::from_fn(|k| gap(k as f64));
+        let gaps: [(f64, bool); MOST] = std::array::from_fn(|k| if k < n { gap(k as f64) } else { (f64::MAX, false) });
         if !gaps.iter().any(|g| g.1) {
             return level;
         }
-        let k = (0..N).min_by(|x, y| gaps[*x].0.total_cmp(&gaps[*y].0)).unwrap();
+        let k = (0..n).min_by(|x, y| gaps[*x].0.total_cmp(&gaps[*y].0)).unwrap();
         // (between those looked at, as they curve)
-        let off = if k == 0 || k == N - 1 { 0.0 } else {
+        let off = if k == 0 || k == n - 1 { 0.0 } else {
             let [x, y, z] = [k - 1, k, k + 1].map(|k| gaps[k].0);
             (0.5 * (x - z) / (x - 2.0 * y + z).max(1e-9)).clamp(-0.5, 0.5)
         };
@@ -1070,7 +1094,7 @@ impl Car {
         let mut id = self.wheels.len() * 4 + self.balls.len();
         for (b, r) in self.rigid.iter().enumerate() {
             let com = self.com(b);
-            if com.y + r.reach + r.v.y.max(0.0) * h > -3.0 - if self.world.turf.is_some() { KERB_HIGH } else { 0.0 } {
+            if com.y + r.reach + r.v.y.max(0.0) * h > -3.0 - self.world.top() {
                 for (k, p) in r.corners.iter().enumerate() {
                     let at = self.mech.bodies[b].rot * (*p - r.com);
                     let (gap, n) = self.world.above(com + at);
@@ -1078,6 +1102,16 @@ impl Car {
                 }
             }
             id += r.corners.len();
+            if let Some(t) = self.world.turf.as_ref().filter(|t| t.hilly() && com.y + r.reach > -3.0 - t.top) {
+                for (k, p) in r.belly.iter().enumerate() {
+                    let at = self.mech.bodies[b].rot * (*p - r.com);
+                    let (gap, n) = self.world.above(com + at);
+                    if gap < 12.0 {
+                        out.push(Contact { body: b, wheel: None, hit: None, lines: on_floor(n), id: id + k, r: at, gap, grip: PLASTIC * t.grips(com + at), creep: 0.0 });
+                    }
+                }
+            }
+            id += r.belly.len();
         }
         out
     }

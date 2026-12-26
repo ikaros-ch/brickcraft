@@ -2,6 +2,7 @@
 //! shape besides, that it is as solid as, and that is drawn far away or when the parts library lacks a part.
 
 use super::floor::{Item, Kind};
+use super::land::{Made, Placed, Stuff};
 use super::track::{self, on, plan, unit, Grid, HALF, KERB};
 use crate::ldraw::{ColourTable, Instance, Library};
 use crate::motion::things::Thing;
@@ -111,7 +112,7 @@ impl Shape {
 /// Something built: its parts (colour, place, name) and its plain shape.
 #[derive(Default)]
 pub struct Kit {
-    parts: Vec<(u32, Mat4, &'static str)>,
+    parts: Vec<(u32, Mat4, String)>,
     pub plain: Shape,
     /// Boxes that are full: what of the parts is deep in them can't be seen.
     full: Vec<[Vec3; 2]>,
@@ -125,15 +126,15 @@ const FLAT: f64 = 8.0;
 
 impl Kit {
     /// A part whose own frame lies so far to the side, up and back, turned by so many quarters.
-    fn part(&mut self, name: &'static str, colour: u32, [x, up, z]: [f64; 3], quarters: i32) {
+    fn part(&mut self, name: &str, colour: u32, [x, up, z]: [f64; 3], quarters: i32) {
         let m = Mat4::from_translation(Vec3::new(x as f32, -up as f32, z as f32)) * Mat4::from_rotation_y(quarters as f32 * std::f32::consts::FRAC_PI_2);
-        self.parts.push((colour, m, name));
+        self.parts.push((colour, m, name.to_string()));
     }
 
     /// The same upside down.
-    fn over(&mut self, name: &'static str, colour: u32, [x, up, z]: [f64; 3]) {
+    fn over(&mut self, name: &str, colour: u32, [x, up, z]: [f64; 3]) {
         let m = Mat4::from_translation(Vec3::new(x as f32, -up as f32, z as f32)) * Mat4::from_rotation_x(std::f32::consts::PI);
-        self.parts.push((colour, m, name));
+        self.parts.push((colour, m, name.to_string()));
     }
 
     /// Its parts fill this box, which looks and is solid like that.
@@ -164,12 +165,20 @@ impl Kit {
         }
     }
 
+    /// The same the other way.
+    fn file(&mut self, [x, up, z]: [f64; 3], studs: usize, first: usize, colour: u32) {
+        let from = self.parts.len();
+        self.row([0.0, up, 0.0], studs, first, colour);
+        let to = Mat4::from_translation(Vec3::new(x as f32, 0.0, z as f32)) * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        self.parts[from..].iter_mut().for_each(|p| p.1 = to * p.1);
+    }
+
     pub fn mesh(&self, lib: &mut Library) -> Mesh {
         let plain = self.plain.mesh(&lib.colours);
-        if self.parts.iter().any(|p| lib.part(p.2).tris.is_empty()) {
+        if self.parts.is_empty() || self.parts.iter().any(|p| lib.part(&p.2).tris.is_empty()) {
             return plain;
         }
-        let of = |(line, p): (usize, &(u32, Mat4, &str))| Instance { line, step: 0, m: p.1, color: p.0, name: p.2.to_string(), glow: None, glue: None };
+        let of = |(line, p): (usize, &(u32, Mat4, String))| Instance { line, step: 0, m: p.1, color: p.0, name: p.2.clone(), glow: None, glue: None };
         let parts: Vec<_> = self.parts.iter().enumerate().map(of).map(|i| (i, crate::render::Look::Lit)).collect();
         let mut m = crate::render::build_mesh(lib, &parts, true);
         let deep = |v: &[Vertex]| {
@@ -296,8 +305,34 @@ pub enum What {
     Cypress,
     Pillar,
     Fence,
+    Stone,
+    Log,
+    Bush,
 }
 
+impl What {
+    /// Half as wide (along its own side) and deep as it is, in studs.
+    pub fn half(self, size: usize) -> [f64; 2] {
+        let size = size.min(2);
+        match self {
+            What::Tyres => [TYRES[size].0 / 20.0; 2],
+            What::Barrier => [BLOCKS[size] / 40.0, 1.0],
+            What::Gantry => [span(size) as f64 + 2.0, 1.0],
+            What::Mast => [1.0, 1.0],
+            What::Garage => [16.0, 8.0],
+            What::Tree | What::Cypress | What::Pillar => [2.0, 2.0],
+            What::Fence => [8.0, 0.4],
+            What::Stone => [[1.0, 2.0], [2.0, 2.0], [4.0, 3.0]][size],
+            What::Log => [LOGS[size].2 as f64 * 0.6, LOGS[size].1 / 20.0],
+            What::Bush => [2.4, 2.4],
+        }
+    }
+}
+
+/// The round bricks that a log is made of, their radius and how many.
+const LOGS: [(&str, f64, usize); 3] = [("3062b.dat", 10.0, 8), ("3941.dat", 20.0, 12), ("87081.dat", 40.0, 12)];
+
+/// Those that stand on the track.
 const ALL: [What; 9] = [What::Tyres, What::Barrier, What::Gantry, What::Mast, What::Garage, What::Tree, What::Cypress, What::Pillar, What::Fence];
 
 /// One of them: where it is in the frame of the track (LDU), and how it is turned.
@@ -312,21 +347,100 @@ const TYRES: [(f64, f64, usize); 3] = [(25.0, 28.0, 2), (54.0, 32.0, 3), (71.0, 
 /// How long the blocks between two stacks are.
 const BLOCKS: [f64; 3] = [240.0, 480.0, 480.0];
 
-/// What the letters of the gantry are laid from, five across and seven high.
-const LETTERS: [(char, [u8; 7]); 8] = [
+/// What letters are laid from, five across and seven high.
+const LETTERS: [(char, [u8; 7]); 57] = [
     ('A', [14, 17, 17, 31, 17, 17, 17]),
     ('B', [30, 17, 17, 30, 17, 17, 30]),
     ('C', [15, 16, 16, 16, 16, 16, 15]),
+    ('D', [30, 17, 17, 17, 17, 17, 30]),
+    ('E', [31, 16, 16, 30, 16, 16, 31]),
     ('F', [31, 16, 16, 30, 16, 16, 16]),
+    ('G', [15, 16, 16, 19, 17, 17, 15]),
+    ('H', [17, 17, 17, 31, 17, 17, 17]),
     ('I', [14, 4, 4, 4, 4, 4, 14]),
+    ('J', [7, 2, 2, 2, 2, 18, 12]),
     ('K', [17, 18, 20, 24, 20, 18, 17]),
+    ('L', [16, 16, 16, 16, 16, 16, 31]),
+    ('M', [17, 27, 21, 21, 17, 17, 17]),
+    ('N', [17, 25, 21, 19, 17, 17, 17]),
+    ('O', [14, 17, 17, 17, 17, 17, 14]),
+    ('P', [30, 17, 17, 30, 16, 16, 16]),
+    ('Q', [14, 17, 17, 17, 21, 18, 13]),
     ('R', [30, 17, 17, 30, 20, 18, 17]),
+    ('S', [15, 16, 16, 14, 1, 1, 30]),
     ('T', [31, 4, 4, 4, 4, 4, 4]),
+    ('U', [17, 17, 17, 17, 17, 17, 14]),
+    ('V', [17, 17, 17, 17, 17, 10, 4]),
+    ('W', [17, 17, 17, 21, 21, 21, 10]),
+    ('X', [17, 17, 10, 4, 10, 17, 17]),
+    ('Y', [17, 17, 10, 4, 4, 4, 4]),
+    ('Z', [31, 1, 2, 4, 8, 16, 31]),
+    ('0', [14, 17, 19, 21, 25, 17, 14]),
+    ('1', [4, 12, 4, 4, 4, 4, 14]),
+    ('2', [14, 17, 1, 2, 4, 8, 31]),
+    ('3', [30, 1, 1, 14, 1, 1, 30]),
+    ('4', [2, 6, 10, 18, 31, 2, 2]),
+    ('5', [31, 16, 30, 1, 1, 17, 14]),
+    ('6', [6, 8, 16, 30, 17, 17, 14]),
+    ('7', [31, 1, 2, 4, 8, 8, 8]),
+    ('8', [14, 17, 17, 14, 17, 17, 14]),
+    ('9', [14, 17, 17, 15, 1, 2, 12]),
+    ('Γ', [31, 16, 16, 16, 16, 16, 16]),
+    ('Δ', [4, 4, 10, 10, 17, 17, 31]),
+    ('Θ', [14, 17, 17, 31, 17, 17, 14]),
+    ('Λ', [4, 4, 10, 10, 17, 17, 17]),
+    ('Ξ', [31, 0, 0, 14, 0, 0, 31]),
+    ('Π', [31, 17, 17, 17, 17, 17, 17]),
+    ('Σ', [31, 16, 8, 4, 8, 16, 31]),
+    ('Φ', [4, 14, 21, 21, 21, 14, 4]),
+    ('Ψ', [21, 21, 21, 14, 4, 4, 4]),
+    ('Ω', [14, 17, 17, 17, 17, 10, 27]),
+    (' ', [0, 0, 0, 0, 0, 0, 0]),
+    ('.', [0, 0, 0, 0, 0, 12, 12]),
+    (',', [0, 0, 0, 0, 12, 4, 8]),
+    ('!', [4, 4, 4, 4, 4, 0, 4]),
+    ('?', [14, 17, 1, 2, 4, 0, 4]),
+    ('-', [0, 0, 0, 31, 0, 0, 0]),
+    ('+', [0, 4, 4, 31, 4, 4, 0]),
+    (':', [0, 12, 12, 0, 12, 12, 0]),
+    ('/', [1, 1, 2, 4, 8, 16, 16]),
+    ('&', [12, 18, 20, 8, 21, 18, 13]),
+    ('\'', [4, 4, 8, 0, 0, 0, 0]),
 ];
+
+/// The points of a letter. The Greek ones that look like Latin ones share theirs, with or without an accent.
+fn letter(c: char) -> Option<&'static [u8; 7]> {
+    const ALIKE: [(&str, char); 17] = [
+        ("ΑΆ", 'A'), ("Β", 'B'), ("ΕΈ", 'E'), ("Ζ", 'Z'), ("ΗΉ", 'H'), ("ΙΊΪ", 'I'), ("Κ", 'K'), ("Μ", 'M'), ("Ν", 'N'), ("ΟΌ", 'O'), ("Ρ", 'P'), ("Τ", 'T'), ("ΥΎΫ", 'Y'), ("Χ", 'X'), ("ΏΩ", 'Ω'), ("Σς", 'Σ'), ("_", '-'),
+    ];
+    let c = ALIKE.iter().find(|a| a.0.contains(c)).map_or(c, |a| a.1);
+    LETTERS.iter().find(|l| l.0 == c).map(|l| &l.1)
+}
+
+pub fn has_letter(c: char) -> bool {
+    letter(c).is_some()
+}
+
+/// How many studs a point of the letters has, and how wide the board is (studs): between the towers of a gate, or as
+/// wide as the text needs.
+fn board_of(text: &str, point: usize, gate: Option<usize>) -> (usize, usize) {
+    let across = |p: usize| (text.chars().count() * 6 - 1) * p;
+    match gate {
+        None => (point, across(point) + 4 * point),
+        Some(w) => {
+            let p = (1..=point).rev().find(|p| across(*p) + 2 <= w + 4).unwrap_or(1);
+            (p, (w + 4).max(across(p) + 2))
+        }
+    }
+}
+
+pub fn sign_studs(text: &str, point: usize) -> usize {
+    board_of(text, point, None).1
+}
 
 fn build(what: What, size: usize) -> Kit {
     let shortest = match what {
-        What::Tyres | What::Tree | What::Cypress => f32::MAX,
+        What::Tyres | What::Tree | What::Cypress | What::Bush => f32::MAX,
         What::Garage => 4.0,
         _ => 0.0,
     };
@@ -337,7 +451,7 @@ fn build(what: What, size: usize) -> Kit {
             let (name, mid) = [("6015.dat", 0.0), ("2696.dat", -8.0), ("55976.dat", 0.0)][size];
             for j in 0..n {
                 let m = Mat4::from_translation(Vec3::Y * -(up(j) + high / 2.0) as f32) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat4::from_translation(Vec3::Z * -mid as f32);
-                k.parts.push((0, m, name));
+                k.parts.push((0, m, name.to_string()));
                 k.plain.round([r * 0.93, up(j)], [r * 0.93, up(j + 1) - 3.0], 12, 0);
             }
             k.plain.post([r, 0.0], [r, up(n)]);
@@ -372,7 +486,7 @@ fn build(what: What, size: usize) -> Kit {
                 k.part("3003.dat", 0, [x, top + FLAT + BRICK, 0.0], 0);
                 for (side, z) in [(1.0, 20.0), (-1.0, -20.0)] {
                     let m = Mat4::from_translation(Vec3::new(x as f32, -(top + FLAT + 12.0) as f32, z)) * Mat4::from_rotation_x(side * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(Vec3::Y * -8.0);
-                    k.parts.push((15, m, "4740.dat"));
+                    k.parts.push((15, m, "4740.dat".to_string()));
                 }
             }
             k.plain.block([-80.0, top + FLAT, -26.0], [80.0, top + FLAT + BRICK, 26.0], 15);
@@ -448,7 +562,143 @@ fn build(what: What, size: usize) -> Kit {
             }
             k.solid([-160.0, 0.0, -8.0], [160.0, 48.0, 8.0]);
         }
+        What::Stone => {
+            // Slopes back to back, on bricks when it is bigger.
+            let ridge = |k: &mut Kit, c: u32, up: f64, x: f64| {
+                k.part("3039.dat", c, [x, up + BRICK, -10.0], 0);
+                k.part("3039.dat", c, [x, up + BRICK, 10.0], 2);
+            };
+            let roof = |up: f64| [[-40.0, up], [40.0, up], [40.0, up + 4.0], [20.0, up + BRICK], [-20.0, up + BRICK], [-40.0, up + 4.0]];
+            match size {
+                0 => {
+                    ridge(&mut k, 72, 0.0, 0.0);
+                    k.plain.along(&roof(0.0), 20.0, 72);
+                }
+                1 => {
+                    [-20.0, 20.0].iter().for_each(|z| k.part("3001.dat", 72, [0.0, BRICK, *z], 0));
+                    [(-20.0, 71), (20.0, 72)].iter().for_each(|(x, c)| ridge(&mut k, *c, BRICK, *x));
+                    k.fills([-40.0, 0.0, -40.0], [40.0, BRICK, 40.0], 72);
+                    k.plain.along(&roof(BRICK), 40.0, 72);
+                }
+                _ => {
+                    // (tall rocks with their backs together, and a low one at each side)
+                    k.part("47847.dat", 72, [0.0, 144.0, -20.0], 0);
+                    k.part("47847.dat", 72, [0.0, 144.0, 20.0], 2);
+                    k.plain.along(&[[-36.0, 0.0], [36.0, 0.0], [26.0, 90.0], [16.0, 144.0], [-16.0, 144.0], [-26.0, 90.0]], 34.0, 72);
+                    for s in [-1.0, 1.0] {
+                        ridge(&mut k, 71, 0.0, s * 60.0);
+                        let top = roof(0.0).map(|p| DVec3::new(s * 60.0, -p[1], p[0]));
+                        k.plain.solids.push(top.iter().flat_map(|p| [*p - DVec3::X * 20.0, *p + DVec3::X * 20.0]).collect());
+                    }
+                }
+            }
+        }
+        What::Log => {
+            let (name, r, n) = LOGS[size.min(2)];
+            let half = n as f64 * 12.0;
+            for j in 0..n {
+                // (its studs point to one side)
+                let x = -half + 24.0 * j as f64;
+                let m = Mat4::from_translation(Vec3::new((x + 24.0) as f32, -r as f32, 0.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+                k.parts.push((if j % 5 == 3 { 28 } else { 70 }, m, name.to_string()));
+            }
+            const SIDES: usize = 12;
+            let at = |x: f64, a: usize| {
+                let (s, c) = ((a as f64 + 0.5) / SIDES as f64 * TAU).sin_cos();
+                DVec3::new(x, -r + r * c, r * s)
+            };
+            for x in [-half, half] {
+                k.plain.faces.push(((0..SIDES).map(|a| at(x, a)).collect(), 28));
+            }
+            (0..SIDES).for_each(|a| k.plain.faces.push((vec![at(-half, a), at(half, a), at(half, a + 1), at(-half, a + 1)], 70)));
+            k.plain.solids.push((0..SIDES).flat_map(|a| [at(-half, a), at(half, a)]).collect());
+        }
+        What::Bush => {
+            k.part("6255.dat", 2, [0.0, 16.0, 0.0], 0);
+            k.plain.round([8.0, 0.0], [36.0, 34.0], 7, 2);
+            k.plain.post([10.0, 0.0], [10.0, 24.0]);
+        }
     }
+    k
+}
+
+/// What an AI assistant or a land of BrickCraft says is built there; a single part has no plain shape.
+fn built(s: &Stuff) -> Kit {
+    match s {
+        Stuff::What(w, size) => build(*w, *size),
+        Stuff::Block { size, rows, colours, top } => block(*size, *rows, colours, *top),
+        Stuff::Sign { text, point, colour, back, wide } => {
+            let mut k = Kit::default();
+            let (p, studs) = board_of(text, *point, *wide);
+            let mut foot = 0.0;
+            if wide.is_some() {
+                // (a driver who stands on a car must fit under it)
+                let towers = [2, 2, 3, 4][p.min(3)] + usize::from(studs > 90);
+                foot = 240.0 * towers as f64;
+                posts(&mut k, studs as f64 * 10.0 - 40.0, towers, towers > 2);
+            }
+            board(&mut k, text, [p, p], studs, foot, [*colour, *back]);
+            k
+        }
+        Stuff::Part { name, colour } => Kit { parts: vec![(*colour, Mat4::IDENTITY, name.clone())], ..Kit::default() },
+    }
+}
+
+/// A block of bricks: a ring of them, and on top what covers it.
+fn block([wide, deep]: [usize; 2], rows: usize, colours: &[u32], top: Option<u32>) -> Kit {
+    let mut k = Kit { shortest: 4.0, ..Kit::default() };
+    let (x, z) = (wide as f64 * 10.0, deep as f64 * 10.0);
+    let high = rows as f64 * BRICK;
+    // (what is too big for that is as smooth as its plain shape)
+    let many = (wide + deep) / 3 * rows + wide * deep / 5 > 2500;
+    for r in 0..rows {
+        let (c, up) = (colours[r % colours.len()], r as f64 * BRICK);
+        k.plain.block([-x, up, -z], [x, up + BRICK, z], c);
+        if many {
+            continue;
+        }
+        let first = [8, 4][r % 2];
+        // The corners belong to one side and then to the other.
+        let own = r % 2 == 0;
+        let (a, b) = if deep == 1 { (0, 0) } else if wide == 1 { (1, 0) } else if own { (0, 1) } else { (1, 0) };
+        if wide > 1 || deep == 1 {
+            for z in if deep > 1 { vec![-z + 10.0, z - 10.0] } else { vec![0.0] } {
+                k.row([-x + a as f64 * 20.0, up, z], wide - 2 * a, first, c);
+            }
+        }
+        if deep > 1 {
+            for x in if wide > 1 { vec![-x + 10.0, x - 10.0] } else { vec![0.0] } {
+                k.file([x, up, -z + b as f64 * 20.0], deep - 2 * b, first, c);
+            }
+        }
+    }
+    if !many {
+        const TILES: [([usize; 2], &str); 5] = [([4, 2], "87079.dat"), ([2, 2], "3068b.dat"), ([2, 1], "3069b.dat"), ([1, 2], "3069b.dat"), ([1, 1], "3070b.dat")];
+        const BRICKS: [([usize; 2], &str); 5] = [([4, 2], "3001.dat"), ([2, 2], "3003.dat"), ([2, 1], "3004.dat"), ([1, 2], "3004.dat"), ([1, 1], "3005.dat")];
+        // Tiles over all of it, or bricks in the hollow of the last row.
+        let (in_from, list, up, c) = match top {
+            Some(c) => (0, &TILES, high + FLAT, c),
+            None => (1, &BRICKS, high, colours[(rows - 1) % colours.len()]),
+        };
+        let mut done = vec![false; wide * deep];
+        for j in in_from..deep.saturating_sub(in_from) {
+            for i in in_from..wide.saturating_sub(in_from) {
+                let free = |[w, d]: [usize; 2]| i + w <= wide - in_from && j + d <= deep - in_from && (j..j + d).all(|j| (i..i + w).all(|i| !done[j * wide + i]));
+                let Some(([w, d], name)) = list.iter().find(|l| free(l.0)) else { continue };
+                k.part(name, c, [-x + (i as f64 + *w as f64 / 2.0) * 20.0, up, -z + (j as f64 + *d as f64 / 2.0) * 20.0], (*w < *d) as i32);
+                (j..j + d).for_each(|j| done[j * wide + i..j * wide + i + w].fill(true));
+            }
+        }
+    }
+    let high = match top {
+        Some(c) => {
+            k.plain.block([-x, high, -z], [x, high + FLAT, z], c);
+            high + FLAT
+        }
+        None => high,
+    };
+    k.solid([-x, 0.0, -z], [x, high, z]);
+    k.hides([-x, 0.0, -z], [x, high, z]);
     k
 }
 
@@ -459,25 +709,32 @@ fn span(size: usize) -> usize {
 
 /// Two towers with a wall of bricks between them that has the name on both sides.
 fn gantry(k: &mut Kit, size: usize) {
-    let (px, tall) = [(1, 1), (2, 2), (3, 3)][size];
     let towers = [1, 2, 3][size];
-    let far = span(size) as f64 * 20.0;
+    posts(k, span(size) as f64 * 20.0, towers, size > 0);
+    board(k, "BRICKCRAFT", [[1, 1], [2, 2], [3, 3]][size], 2 * span(size) + 4, 240.0 * towers as f64, [14, 0]);
+}
+
+/// The two towers, each `far` from the middle and so many parts high.
+fn posts(k: &mut Kit, far: f64, towers: usize, thick: bool) {
     let foot = 240.0 * towers as f64;
     for s in [-1.0, 1.0] {
-        for z in if size == 0 { vec![0.0] } else { vec![-40.0, 0.0, 40.0] } {
+        for z in if thick { vec![-40.0, 0.0, 40.0] } else { vec![0.0] } {
             (0..towers).for_each(|j| k.part("95347.dat", 71, [s * (far + 20.0), foot - 240.0 * j as f64, z], 0));
         }
-        let deep = if size == 0 { 20.0 } else { 60.0 };
+        let deep = if thick { 60.0 } else { 20.0 };
         let (a, b) = if s < 0.0 { (-far - 40.0, -far) } else { (far, far + 40.0) };
         k.plain.block([a, 0.0, -deep], [b, foot, deep], 71);
         k.solid([a, 0.0, -deep], [b, foot, deep]);
     }
+}
+
+/// A wall of bricks with letters on both sides, `foot` over the ground. A point of them is so many studs wide and bricks high.
+fn board(k: &mut Kit, text: &str, [px, tall]: [usize; 2], studs: usize, foot: f64, [front, back]: [u32; 2]) {
     // The picture, row by row from below: a border, the letters with one row round them, a border.
-    let studs = 2 * span(size) + 4;
-    let word: Vec<[u8; 7]> = "BRICKCRAFT".chars().map(|c| LETTERS.iter().find(|l| l.0 == c).unwrap().1).collect();
-    let across = (word.len() * 6 - 1) * px;
+    let word: Vec<&[u8; 7]> = text.chars().filter_map(letter).collect();
+    let across = (word.len() * 6).saturating_sub(1) * px;
     let rows = 9 * tall + 2;
-    let start = (studs - across) / 2;
+    let start = studs.saturating_sub(across) / 2;
     let colour = |row: usize, stud: usize| -> u32 {
         if row == 0 || row == rows - 1 {
             // (chequered along the edges)
@@ -485,10 +742,10 @@ fn gantry(k: &mut Kit, size: usize) {
         }
         let line = (row - 1) / tall;
         if !(1..8).contains(&line) || stud < start || stud >= start + across {
-            return 0;
+            return back;
         }
         let p = (stud - start) / px;
-        if p % 6 < 5 && word[p / 6][7 - line] >> (4 - p % 6) & 1 == 1 { 14 } else { 0 }
+        if p % 6 < 5 && word[p / 6][7 - line] >> (4 - p % 6) & 1 == 1 { front } else { back }
     };
     let half = studs as f64 * 10.0;
     for row in 0..rows {
@@ -507,13 +764,13 @@ fn gantry(k: &mut Kit, size: usize) {
         }
     }
     let top = foot + rows as f64 * BRICK;
-    k.plain.block([-half, foot, -19.0], [half, top, 19.0], 0);
+    k.plain.block([-half, foot, -19.0], [half, top, 19.0], back);
     k.hides([-half, foot, -20.0], [half, top, 20.0]);
     k.solid([-half, foot, -20.0], [half, top, 20.0]);
 }
 
 /// A number from 0 to 1 that is always the same for the same place.
-fn hash(x: i64, y: i64) -> f64 {
+pub(super) fn hash(x: i64, y: i64) -> f64 {
     let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     h = (h ^ h >> 29).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     ((h ^ h >> 32) & 0xffff) as f64 / 65535.0
@@ -585,9 +842,67 @@ pub fn solids(layout: usize, size: usize) -> Vec<Thing> {
     stands(layout, size).into_iter().map(one).collect()
 }
 
+/// Which ground it is.
+#[derive(Clone)]
+pub enum Of {
+    Track(usize, usize),
+    Land(Arc<Made>),
+}
+
+impl PartialEq for Of {
+    fn eq(&self, o: &Of) -> bool {
+        match (self, o) {
+            (Of::Track(a, b), Of::Track(c, d)) => (a, b) == (c, d),
+            (Of::Land(a), Of::Land(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// What of a land is solid, in its frame.
+pub fn land_solids(lib: &mut Library, weights: &crate::clutch::Weights, m: &Made) -> Vec<Thing> {
+    let kits: Vec<Kit> = m.stuff.iter().map(built).collect();
+    let one = |p: &Placed| {
+        let (q, at) = (glam::DQuat::from_rotation_y(p.yaw), DVec3::new(p.at.x * 20.0, -p.up, p.at.y * 20.0));
+        if let Stuff::Part { name, colour } = &m.stuff[p.of] {
+            let i = Instance { line: 0, step: 0, m: pose(p) * part_place(lib, name), color: *colour, name: name.clone(), glow: None, glue: None };
+            return crate::motion::drive::thing(lib, &[i], weights, true);
+        }
+        let hulls: Vec<Vec<DVec3>> = kits[p.of].plain.solids.iter().map(|h| h.iter().map(|p| q * *p + at).collect()).collect();
+        Thing::solid(&hulls, 1000.0, true)
+    };
+    m.placed.iter().map(one).collect()
+}
+
+fn pose(p: &Placed) -> Mat4 {
+    Mat4::from_translation(Vec3::new(p.at.x as f32 * 20.0, -p.up as f32, p.at.y as f32 * 20.0)) * Mat4::from_rotation_y(p.yaw as f32)
+}
+
+/// A single part stands with its middle where it was put.
+fn part_place(lib: &mut Library, name: &str) -> Mat4 {
+    let b = lib.part(name).body();
+    Mat4::from_translation(-Vec3::new((b.min.x + b.max.x) / 2.0, b.max.y, (b.min.z + b.max.z) / 2.0))
+}
+
+/// How a land looks.
+pub fn land_scenery(lib: &mut Library, m: &Arc<Made>) -> Scenery {
+    let colours = &lib.colours;
+    let ground = Mesh { hills: Some(Arc::new(m.hills(|c| colours.get(c).rgba))), ..Mesh::default() };
+    let mut meshes = vec![ground];
+    for s in &m.stuff {
+        let mut k = built(s);
+        if let Stuff::Part { name, .. } = s {
+            k.parts[0].1 = part_place(lib, name);
+        }
+        meshes.push(k.mesh(lib));
+    }
+    let low = Mat4::from_translation(Vec3::new(m.grid.low.x as f32 * 20.0, 0.0, m.grid.low.y as f32 * 20.0));
+    Scenery { of: Of::Land(m.clone()), meshes, at: std::iter::once((0, low)).chain(m.placed.iter().map(|p| (1 + p.of, pose(p)))).collect() }
+}
+
 /// How the track looks: what is on it, each once, and where each is in its frame; the first is its ground.
 pub struct Scenery {
-    pub of: (usize, usize),
+    pub of: Of,
     pub meshes: Vec<Mesh>,
     pub at: Vec<(usize, Mat4)>,
 }
@@ -603,13 +918,13 @@ pub fn scenery(lib: &mut Library, layout: usize, size: usize) -> Scenery {
         meshes.push(s.mesh(&lib.colours));
     }
     let place = |s: Stand| (1 + s.what as usize, Mat4::from_translation(Vec3::new(s.at.x as f32, 0.0, s.at.y as f32)) * Mat4::from_rotation_y(s.yaw as f32));
-    Scenery { of: (layout, size), meshes, at: std::iter::once((0, Mat4::IDENTITY)).chain(kerbs).chain(stands(layout, size).into_iter().map(place)).collect() }
+    Scenery { of: Of::Track(layout, size), meshes, at: std::iter::once((0, Mat4::IDENTITY)).chain(kerbs).chain(stands(layout, size).into_iter().map(place)).collect() }
 }
 
 // ---------------------------------------------------------------- what it is laid with
 
 /// Slow changes over the ground, from 0 to 1, about once in `wide` studs.
-fn cloud(x: i64, y: i64, wide: f64) -> f64 {
+pub(super) fn cloud(x: i64, y: i64, wide: f64) -> f64 {
     let (x, y) = (x as f64 / wide, y as f64 / wide);
     let (a, b) = (x.floor(), y.floor());
     let soft = |t: f64| t * t * (3.0 - 2.0 * t);
@@ -725,9 +1040,9 @@ mod tests {
             assert!(free > 2.0 * (HALF + KERB) * unit(size), "{size}: {free}");
             assert!(beam.iter().all(|p| p.y < -230.0));
             // The name is there, twice: as many yellow studs as its letters have points.
-            let points: u32 = "BRICKCRAFT".chars().map(|c| LETTERS.iter().find(|l| l.0 == c).unwrap().1.iter().map(|r| r.count_ones()).sum::<u32>()).sum();
+            let points: u32 = "BRICKCRAFT".chars().map(|c| letter(c).unwrap().iter().map(|r| r.count_ones()).sum::<u32>()).sum();
             let studs = |n: &str| [("3008.dat", 8), ("3009.dat", 6), ("3010.dat", 4), ("3622.dat", 3), ("3004.dat", 2), ("3005.dat", 1)].iter().find(|x| x.0 == n).unwrap().1;
-            let yellow: u32 = k.parts.iter().filter(|p| p.0 == 14).map(|p| studs(p.2)).sum();
+            let yellow: u32 = k.parts.iter().filter(|p| p.0 == 14).map(|p| studs(&p.2)).sum();
             assert_eq!(yellow, 2 * points * [1, 4, 9][size]);
         }
     }

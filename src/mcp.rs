@@ -123,7 +123,19 @@ pub fn tool_list() -> Vec<Value> {
         tool("cable_socket", "Your own sockets on a part (its file name, any part of the library or your own): where a cable plugs in. Every copy of the part has them, also in other models. action list: all its sockets, and which are your own. add: name (letters, digits, - and _; your cable's start and end ask for it), the place x y z and the way it opens ax ay az in the part's own LDraw coordinates (LDU, y down), turn: quarter turns that bring the plug's top up. remove: your own with that name, or only the one at x y z.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove"] }, "part": { "type": "string" }, "name": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "ax": { "type": "number" }, "ay": { "type": "number" }, "az": { "type": "number" }, "turn": { "type": "number" } }), &["action", "part"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, the gears sharing an axle, and each train's driver and overall ratio.", json!({}), &[]),
         tool("movement", "Movement tool as data: every motor and servo that turns something. For a servo the angles it knows (from, to) and the one it stands at as the model is built; `clear` is how far each can turn before another part is in its way, and `stops` those parts. Use it to choose a servo's angles for a program. `springs` are the shock absorbers that can move, with how far each can be squeezed (mm); with weight (grams on all wheels together) also how far each is squeezed then.", json!({ "weight": { "type": "number" } }), &[]),
-        tool("play", "The Play workspace as data: drives the model about on an endless floor, with its weight, tyre grip and the real strength of its motors. Drives on for `seconds` from where it is (0 only looks) with ahead / right (-1 to 1) or brake. Returns the speed (m/s), the place (studs from the start: ahead, right) and which way it looks (degrees to the right of the start), whether it stands on its wheels, grams on the front and rear wheels, what each motor does, and in `trouble` why it can't drive. Things can stand on the floor to climb, hit, push or lift (`things`, `playground`); `floor` lists them and which were knocked over or pushed away. A kart track with a lap clock can lie there too (`track`), and parts can break off in a crash (`break_off`). Use it to see whether a car works before it is built. No car yet: run_command bc:ExampleCar opens a small one. picture: true also gives a picture.", json!({ "seconds": { "type": "number", "description": "0 to 30" }, "ahead": { "type": "number" }, "right": { "type": "number" }, "brake": { "type": "boolean" }, "motors": { "type": "object", "description": "turns the other motors: their index and -1 to 1, e.g. {\"12\": 1}" }, "power": { "type": "number", "description": "how strong the motors are, 0.5 to 5; 1 as the real ones" }, "press": { "type": "object", "description": "drives with keys as they are bound, each pressed 0 to 1 all that time, e.g. {\"key:W\": 1, \"pad:lx+\": 0.5}" }, "controls": { "type": "object", "description": "binds keys and saves them in the model. For the whole car: {\"car\": {\"ahead\": [\"key:W\", \"pad:r2\"]}} (ahead, back, left, right, brake); for a motor by its index (a part with two: \"3 left\"): {\"12\": {\"one_way\": [\"key:I\"], \"other_way\": [\"key:K\"], \"own_keys\": true (it no longer drives the car), \"speed\": 0.05 to 1, \"turned\": true, \"let_go\": \"stays\", \"back\" (a servo; one on a stick, a trigger or the mouse then stands as far as that is pushed) or \"goes_on\", \"from\" / \"to\": degrees of a servo}}. Names: key:A, key:ArrowUp, key:Space; mouse:left, right, middle, wheel-up, x- x+ y- y+ (the mouse's place); pad:south east west north (A B X Y or cross circle square triangle), l1 r1 l2 r2 l3 r3, up down left right, lx- lx+ ly- ly+ rx- rx+ ry- ry+ (sticks)" }, "first_controls": { "type": "boolean", "description": "all keys as they were at first" }, "again": { "type": "string", "enum": ["start", "upright"], "description": "first put it back to the start, or on its wheels where it is" }, "turn_round": { "type": "boolean", "description": "its other end is the front" }, "things": { "type": "array", "description": "puts these on the floor as well, and saves them in the model: {\"kind\": \"ramp\" (it rises ahead), \"bumps\", \"stairs\", \"wall\", \"cone\", \"ball\", \"brick\", \"brick-wall\" (loose bricks) or \"model\", \"at\": [ahead, right] in studs from the start, \"turn\": degrees to the right, \"size\": 0, 1 or 2, \"colour\": a code; a model: \"file\": its path, \"loose\": true (the car can push it)}. Without `at` it goes to a free place ahead", "items": { "type": "object" } }, "playground": { "type": "boolean", "description": "puts some of everything ahead of the car" }, "clear_floor": { "type": "boolean", "description": "first takes away all that was put there" }, "track": { "description": "lays a kart track with a lap clock and takes away what else stood there (`things` of the same call are put on it), 0 small, 1 medium (a lap of about 106 m) or 2 large; false takes it away. The car begins at its start. `track` in the answer then tells the laps, the time now, the next checkpoint and the best time, and `line` is the middle of the road, [ahead, right] in studs from the start" }, "layout": { "type": "string", "enum": ["full", "fast", "outer", "inner", "short"], "description": "which way round the track, inner being the shortest" }, "break_off": { "type": "boolean", "description": "parts that are not held well fall off in a hard crash; `fell_off` lists their indices, and again puts the car together. The model never changes" }, "camera": { "type": "string", "enum": ["behind", "beside", "above", "minifig"], "description": "where the picture is taken from; minifig: with the eyes of the one that sits in the car" }, "far": { "type": "number", "description": "how far from the car, in studs" }, "look_at": { "type": "array", "items": { "type": "number" }, "description": "a picture of this place instead of the car: [ahead, right] in studs from the start" }, "look_turn": { "type": "number", "description": "which way that picture looks, degrees to the right" }, "picture": { "type": "boolean" }, "picture_size": { "type": "array", "items": { "type": "integer" }, "description": "[wide, high] in points, 900 by 600 if not given" } }), &[]),
+        tool("play", "The Play workspace as data: drives the model about on an endless floor, with its weight, tyre grip and the real strength of its motors. Drives on for `seconds` from where it is (0 only looks) with ahead / right (-1 to 1) or brake. Returns the speed (m/s), the place (studs from the start: ahead, right) and which way it looks (degrees to the right of the start), whether it stands on its wheels, grams on the front and rear wheels, what each motor does, and in `trouble` why it can't drive. Things can stand on the floor to climb, hit, push or lift (`things`, `playground`); `floor` lists them and which were knocked over or pushed away. A kart track with a lap clock can lie there too (`track`), and parts can break off in a crash (`break_off`). Use it to see whether a car works before it is built. No car yet: run_command bc:ExampleCar opens a small one. picture: true also gives a picture.", json!({ "seconds": { "type": "number", "description": "0 to 30" }, "ahead": { "type": "number" }, "right": { "type": "number" }, "brake": { "type": "boolean" }, "motors": { "type": "object", "description": "turns the other motors: their index and -1 to 1, e.g. {\"12\": 1}" }, "power": { "type": "number", "description": "how strong the motors are, 0.5 to 5; 1 as the real ones" }, "press": { "type": "object", "description": "drives with keys as they are bound, each pressed 0 to 1 all that time, e.g. {\"key:W\": 1, \"pad:lx+\": 0.5}" }, "controls": { "type": "object", "description": "binds keys and saves them in the model. For the whole car: {\"car\": {\"ahead\": [\"key:W\", \"pad:r2\"]}} (ahead, back, left, right, brake); for a motor by its index (a part with two: \"3 left\"): {\"12\": {\"one_way\": [\"key:I\"], \"other_way\": [\"key:K\"], \"own_keys\": true (it no longer drives the car), \"speed\": 0.05 to 1, \"turned\": true, \"let_go\": \"stays\", \"back\" (a servo; one on a stick, a trigger or the mouse then stands as far as that is pushed) or \"goes_on\", \"from\" / \"to\": degrees of a servo}}. Names: key:A, key:ArrowUp, key:Space; mouse:left, right, middle, wheel-up, x- x+ y- y+ (the mouse's place); pad:south east west north (A B X Y or cross circle square triangle), l1 r1 l2 r2 l3 r3, up down left right, lx- lx+ ly- ly+ rx- rx+ ry- ry+ (sticks)" }, "first_controls": { "type": "boolean", "description": "all keys as they were at first" }, "again": { "type": "string", "enum": ["start", "upright"], "description": "first put it back to the start, or on its wheels where it is" }, "turn_round": { "type": "boolean", "description": "its other end is the front" }, "things": { "type": "array", "description": "puts these on the floor as well, and saves them in the model: {\"kind\": \"ramp\" (it rises ahead), \"bumps\", \"stairs\", \"wall\", \"cone\", \"ball\", \"brick\", \"brick-wall\" (loose bricks) or \"model\", \"at\": [ahead, right] in studs from the start, \"turn\": degrees to the right, \"size\": 0, 1 or 2, \"colour\": a code; a model: \"file\": its path, \"loose\": true (the car can push it)}. Without `at` it goes to a free place ahead", "items": { "type": "object" } }, "playground": { "type": "boolean", "description": "puts some of everything ahead of the car" }, "clear_floor": { "type": "boolean", "description": "first takes away all that was put there" }, "track": { "description": "lays a kart track with a lap clock and takes away what else stood there (`things` of the same call are put on it), 0 small, 1 medium (a lap of about 106 m) or 2 large; false takes it away. The car begins at its start. `track` in the answer then tells the laps, the time now, the next checkpoint and the best time, and `line` is the middle of the road, [ahead, right] in studs from the start" }, "offroad": { "description": "the same with an off-road course: hills, washboard, stones, mud, a ford, logs and a jump on a lap of about 16 m. 0 small, 1 medium, 2 large, or false. make_playground makes others" }, "line": { "type": "boolean", "description": "tells the line of the lap again" }, "layout": { "type": "string", "enum": ["full", "fast", "outer", "inner", "short"], "description": "which way round the track, inner being the shortest" }, "break_off": { "type": "boolean", "description": "parts that are not held well fall off in a hard crash; `fell_off` lists their indices, and again puts the car together. The model never changes" }, "camera": { "type": "string", "enum": ["behind", "beside", "above", "minifig"], "description": "where the picture is taken from; minifig: with the eyes of the one that sits in the car" }, "far": { "type": "number", "description": "how far from the car, in studs" }, "look_at": { "type": "array", "items": { "type": "number" }, "description": "a picture of this place instead of the car: [ahead, right] in studs from the start" }, "look_turn": { "type": "number", "description": "which way that picture looks, degrees to the right" }, "picture": { "type": "boolean" }, "picture_size": { "type": "array", "items": { "type": "integer" }, "description": "[wide, high] in points, 900 by 600 if not given" } }), &[]),
+        tool("make_playground", "Makes a place for Play from a description: an off-road course, a race track with hills, a parkour, a showroom... Hills, roads, water, walls, signs, trees; cars feel all of it. Read playground_guide first. It needs a car in the open model (run_command bc:ExampleCar opens one). Without anything to lay it tells what lies there now. Returns its size, roads, `look_at_this` (what looks like a mistake), and pictures. It is kept in the model; `save` also puts it in the person's list in Play (More places).", json!({
+            "playground": { "type": "object", "description": "all of it: {\"name\", \"ground\": {...}, \"build\": [...], \"things\": [...]}" },
+            "example": { "type": "string", "enum": crate::play::land::OWN.iter().map(|o| o.0).collect::<Vec<_>>(), "description": "begins with one that BrickCraft has" },
+            "open": { "type": "string", "description": "begins with one that was saved: its name, or a file" },
+            "change": { "type": "object", "description": "changes what lies there, or what one of the others began with: {\"name\": \"...\", \"ground\": {only the keys that change}, \"replace\": {\"3\": {...}}, \"remove\": [5, 6], \"add\": [...], \"things\": [...]}. The numbers are places in `build`, from 0, as it was before" },
+            "describe": { "type": "boolean", "description": "gives its whole description too (always with `example`, `open` and without anything to lay)" },
+            "save": { "type": "boolean", "description": "saves it under its name, once it is done" },
+            "replace_saved": { "type": "boolean", "description": "saves it even if another one has that name" },
+            "picture": { "type": "boolean", "description": "a picture of all of it from above (true if not given)" },
+            "views": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "up to 6 more pictures of places on it: [ahead, right, which way it looks in degrees to the right, how far away in studs], e.g. [[0, 0, 30, 120]]" }
+        }), &[]),
+        tool("playground_guide", "Read this before make_playground: how to describe a playground, an off-road course or a showroom, what works well, and how to check it.", json!({}), &[]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
         tool("import_3d_model", "File > Import > 3D model (Studio's sculpture): turn an OBJ or STL file into bricks, one cell per 1x1 brick, beside the model in a new step. size = studs across the wider flat side; wall = brick thickness of the walls (0 = shell only); base = solid layers at the bottom; up = the file's up axis (default +Z for STL, +Y for OBJ). Colours come from the OBJ's texture or material colours, else white.", json!({ "path": { "type": "string" }, "size": { "type": "integer" }, "wall": { "type": "integer" }, "base": { "type": "integer" }, "up": { "type": "string", "enum": ["+X", "+Y", "+Z", "-X", "-Y", "-Z"] }, "merge": { "type": "boolean", "description": "Merge into bigger bricks (default true)" }, "bricks": { "type": "array", "items": { "type": "string" }, "description": "Bricks merging may use, e.g. [\"1x2\", \"2x4\"] (default all; 1x1 always)" }, "layer_colours": { "type": "boolean" }, "steps": { "type": "boolean", "description": "A step per layer (default true)" }, "submodel": { "type": "boolean" } }), &["path"]),
@@ -380,6 +392,8 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
         }
         "model_info" => model_info(ed),
         "instructions_guide" => Ok(vec![json!({ "type": "text", "text": INSTRUCTIONS_GUIDE })]),
+        "playground_guide" => Ok(vec![json!({ "type": "text", "text": PLAYGROUND_GUIDE })]),
+        "make_playground" => make_playground(ed, a),
         "list_parts" => {
             let l = ldu(a);
             let off = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1798,16 +1812,14 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     if let Some(w) = way {
         ed.floor(Do::Way(w))?;
     }
+    match a.get("offroad") {
+        Some(Value::Bool(false)) => ed.floor(Do::NoTrack)?,
+        Some(x) => ed.floor(Do::Put(Box::new(Item::new(Kind::Land, x.as_u64().ok_or("offroad: 0, 1 or 2 for its size, or false")? as usize))))?,
+        None => {}
+    }
     for x in a.get("things").and_then(Value::as_array).into_iter().flatten() {
-        let word = text(x, "kind").unwrap_or("");
-        let kind = Kind::of(word).ok_or_else(|| format!("things: kind is one of {}, not {word:?}", Kind::ALL.map(Kind::word).join(", ")))?;
-        let suits = ed.play().suits();
-        let mut item = match kind {
-            Kind::Model => ed.other_model(std::path::Path::new(text(x, "file").ok_or("things: a model needs its file")?))?,
-            _ => Item::new(kind, num(x, "size").map_or(suits, |s| s.clamp(0.0, 2.0) as usize)),
-        };
-        item.colour = num(x, "colour").map_or(item.colour, |c| c as u32);
-        item.loose = kind == Kind::Model && flag(x, "loose") == Some(true);
+        let mut item = ed.thing_of(x)?;
+        let kind = item.kind;
         let at: Option<Vec<f64>> = x.get("at").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).collect());
         let turn = num(x, "turn").unwrap_or(0.0) as f64;
         match at.as_deref() {
@@ -1898,14 +1910,14 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
                 json!({ "kind": kind, "at": [round(ahead / 20.0, 10.0), round(right / 20.0, 10.0)], "turn": round(turn, 1.0) % 360.0, "upset": p.upset(o) })
             })
             .collect();
-        if let (Some(c), Some(i)) = (&p.ground.course, p.ground.track()) {
+        if let (Some(c), Some(i)) = (&p.ground.course, p.ground.under()) {
             let place = |at: glam::DVec3| p.from_start([at.x, at.z], 0.0)[..2].iter().map(|x| round(x / 20.0, 10.0)).collect::<Vec<_>>();
             let hundredth = |x: f64| round(x, 100.0);
             out["track"] = json!({
-                "size": i.size, "layout": LAYOUTS[i.layout].0.to_lowercase(), "metres": round(c.long(), 10.0), "laps": p.race.laps.iter().map(|x| hundredth(*x)).collect::<Vec<_>>(),
+                "size": i.size, "layout": if i.kind == Kind::Track { LAYOUTS[i.layout].0.to_lowercase() } else { i.called() }, "metres": round(c.long(), 10.0), "laps": p.race.laps.iter().map(|x| hundredth(*x)).collect::<Vec<_>>(),
                 "now": p.race.now().map(hundredth), "checkpoint": p.race.next, "checkpoints": c.checks(), "missed": p.race.missed, "best": i.best(p.power),
             });
-            if a.get("track").is_some() || way.is_some() {
+            if flag(a, "line") == Some(true) || ["track", "layout", "offroad"].iter().any(|k| a.get(*k).is_some()) {
                 out["track"]["line"] = c.way(4).map(place).collect();
             }
         }
@@ -1918,7 +1930,8 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     }
     if let Some([ahead, right]) = a.get("look_at").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
         let (at, turn) = p.spot(ahead * 20.0, right * 20.0, num(a, "look_turn").unwrap_or(0.0) as f64);
-        p.glance = Some((glam::DVec3::new(at[0], -10.0, at[1]), turn.to_radians() as f32));
+        let at = glam::DVec3::new(at[0], -10.0, at[1]);
+        p.glance = Some((at - glam::DVec3::Y * p.ground.high(at), turn.to_radians() as f32));
     }
     if flag(a, "picture") == Some(true) && p.car.is_some() {
         let mut png = Vec::new();
@@ -1926,6 +1939,109 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         let size = if let Some([w, h]) = size.as_deref() { [w, h].map(|x| (*x).clamp(16, 4096) as u32) } else { [900, 600] };
         ed.play_picture(size)?.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
         r.push(json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }));
+    }
+    r.push(json!({ "type": "text", "text": out.to_string() }));
+    Ok(r)
+}
+
+/// Lays a place for Play as it is described, and tells and shows what came of it.
+fn make_playground(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
+    use crate::play::land::{self, Land};
+    let mut whole = flag(a, "describe") == Some(true);
+    let mut lay = true;
+    let mut v = if let Some(p) = a.get("playground").filter(|p| !p.is_null()) {
+        // (some send it as a text)
+        p.as_str().map_or(Ok(p.clone()), |s| serde_json::from_str(s).map_err(|e| format!("playground: {e}")))?
+    } else if let Some(e) = text(a, "example") {
+        whole = true;
+        let own = land::OWN.iter().find(|o| o.0 == e).ok_or_else(|| format!("example: {}", land::OWN.map(|o| o.0).join(" or ")))?;
+        serde_json::from_str(own.3).map_err(|e| e.to_string())?
+    } else if let Some(name) = text(a, "open") {
+        whole = true;
+        let all = land::folder().map(|f| land::kept(&f)).unwrap_or_default();
+        let file = all.iter().find(|k| k.0.eq_ignore_ascii_case(name)).map(|k| k.1.clone()).or_else(|| Some(PathBuf::from(name)).filter(|p| p.is_file()));
+        land::open(&file.ok_or_else(|| format!("open: there is no {name:?}. Saved are: {}", if all.is_empty() { "none".into() } else { all.iter().map(|k| k.0.as_str()).collect::<Vec<_>>().join(", ") }))?)?
+    } else {
+        lay = false;
+        whole |= a.get("change").is_none();
+        ed.playground().ok_or("No playground lies there yet. Describe one with `playground` (playground_guide tells how), or begin with an `example`.")?
+    };
+    if let Some(c) = a.get("change").and_then(Value::as_object) {
+        lay = true;
+        if let Some(k) = c.keys().find(|k| !["name", "ground", "replace", "remove", "add", "things"].contains(&k.as_str())) {
+            return Err(format!("change has no {k:?}: name, ground, replace, remove, add or things"));
+        }
+        let mut build: Vec<Option<Value>> = v["build"].as_array().cloned().unwrap_or_default().into_iter().map(Some).collect();
+        let n = build.len();
+        let there = |k: Option<usize>, said: &str| k.filter(|k| *k < n).ok_or_else(|| format!("change: there is no {said} in build; it has 0 to {}", n.saturating_sub(1)));
+        for (k, x) in c.get("replace").and_then(Value::as_object).into_iter().flatten() {
+            build[there(k.parse().ok(), k)?] = Some(x.clone());
+        }
+        for k in c.get("remove").and_then(Value::as_array).into_iter().flatten() {
+            build[there(k.as_u64().map(|k| k as usize), &k.to_string())?] = None;
+        }
+        build.extend(c.get("add").and_then(Value::as_array).into_iter().flatten().cloned().map(Some));
+        v["build"] = build.into_iter().flatten().collect();
+        for (k, x) in c.get("ground").and_then(Value::as_object).into_iter().flatten() {
+            v["ground"][k] = x.clone();
+        }
+        for k in ["name", "things"] {
+            if let Some(x) = c.get(k) {
+                v[k] = x.clone();
+            }
+        }
+    }
+    if lay {
+        ed.lay_playground(&v)?;
+        ed.keep_controls();
+    }
+    let made = std::sync::Arc::new(Land::read(&v)?);
+    let made = land::Made::of(&made, None);
+    let mut out = made.report();
+    out["name"] = v["name"].clone();
+    let mut look: Vec<Value> = out["look_at_this"].as_array().cloned().unwrap_or_default();
+    for p in made.parts() {
+        if ed.lib.part(p).missing {
+            look.push(format!("There is no part {p}.").into());
+        }
+    }
+    let p = ed.play();
+    if lay && p.car.as_ref().is_some_and(|c| c.in_the_way()) {
+        look.push("The car can't stand at its start: something is in its way there.".into());
+    }
+    out["look_at_this"] = look.into();
+    if whole {
+        out["description"] = v.clone();
+    }
+    if flag(a, "save") == Some(true) {
+        let folder = land::folder().ok_or("save: there is no folder for it here")?;
+        out["saved"] = json!(land::keep(&folder, &v, flag(a, "replace_saved") == Some(true))?.display().to_string());
+    }
+    let mut r = Vec::new();
+    // (its own places are from its middle, which lies in the middle of the floor)
+    let mut picture = |ed: &mut Editor, eye: &str, at: [f64; 2], turn: f64, far: f64, size: [u32; 2]| -> Result<(), String> {
+        let p = ed.play();
+        let before = p.seen_from();
+        p.see(eye, Some(far as f32 * 20.0)).ok_or("no such camera")?;
+        let at = glam::DVec3::new(-at[1] * 20.0, -10.0, -at[0] * 20.0);
+        p.glance = Some((at - glam::DVec3::Y * p.ground.high(at), turn.to_radians() as f32));
+        let mut png = Vec::new();
+        let made = ed.play_picture(size);
+        ed.play().look_again(before);
+        made?.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        r.push(json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }));
+        Ok(())
+    };
+    if flag(a, "picture") != Some(false) {
+        let (deep, wide) = (made.grid.deep as f64, made.grid.wide as f64);
+        let shape = (wide / deep).clamp(0.6, 1.7);
+        let size = [(900.0 * shape.sqrt()) as u32, (900.0 / shape.sqrt()) as u32];
+        picture(ed, "above", [0.0; 2], 0.0, (deep / 0.7).max(wide / 0.7 / shape), size)?;
+    }
+    for w in a.get("views").and_then(Value::as_array).into_iter().flatten().take(6) {
+        let n: Vec<f64> = w.as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+        let [ahead, right, turn, far] = n[..] else { return Err("views: each is [ahead, right, which way it looks, how far away]".into()) };
+        picture(ed, "behind", [ahead, right], turn, far.clamp(10.0, 2000.0), [900, 600])?;
     }
     r.push(json!({ "type": "text", "text": out.to_string() }));
     Ok(r)
@@ -2038,6 +2154,9 @@ pub(crate) fn tool_call(ed: &mut Editor, params: &Value) -> Value {
 /// `make_instructions` prompt and the `instructions_guide` tool (for clients without prompts).
 const INSTRUCTIONS_GUIDE: &str = include_str!("../assets/instructions-guide.md");
 const GUIDE_TITLE: &str = "How to make clear building instructions with BrickCraft: steps, views, pages, checks";
+/// How to make a place for Play: the `make_playground` prompt and the `playground_guide` tool.
+const PLAYGROUND_GUIDE: &str = include_str!("../assets/playground-guide.md");
+const PLAYGROUND_TITLE: &str = "How to make playgrounds, off-road courses and showrooms for BrickCraft's Play";
 
 pub fn handle(ed: &mut Editor, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -2052,9 +2171,10 @@ pub fn handle(ed: &mut Editor, msg: &Value) -> Option<Value> {
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_list() })),
         "tools/call" => Ok(tool_call(ed, &params)),
-        "prompts/list" => Ok(json!({ "prompts": [{ "name": "make_instructions", "description": GUIDE_TITLE }] })),
+        "prompts/list" => Ok(json!({ "prompts": [{ "name": "make_instructions", "description": GUIDE_TITLE }, { "name": "make_playground", "description": PLAYGROUND_TITLE }] })),
         "prompts/get" => match params.get("name").and_then(Value::as_str) {
             Some("make_instructions") => Ok(json!({ "description": GUIDE_TITLE, "messages": [{ "role": "user", "content": { "type": "text", "text": INSTRUCTIONS_GUIDE } }] })),
+            Some("make_playground") => Ok(json!({ "description": PLAYGROUND_TITLE, "messages": [{ "role": "user", "content": { "type": "text", "text": PLAYGROUND_GUIDE } }] })),
             other => Err((-32602, format!("no prompt named {}", other.unwrap_or("(none)")))),
         },
         m if msg.get("id").is_none() || m.starts_with("notifications/") => return None,

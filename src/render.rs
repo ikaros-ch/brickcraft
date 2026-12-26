@@ -24,6 +24,23 @@ pub struct Mesh {
     /// For `draw_driven`: what is seen of it from far away, and the plates and tiles that it lays on the floor.
     pub far: Option<Box<Mesh>>,
     pub mosaic: Option<std::sync::Arc<Mosaic>>,
+    /// Ground that isn't level.
+    pub hills: Option<std::sync::Arc<Hills>>,
+}
+
+/// Ground made of plates in steps: the pieces that lie on top, and the tops and sides of its steps, each as
+/// [x, z, wide, deep, high, low, side, 0] in studs and plates (`vs_hill`).
+pub struct Hills {
+    pub cells: std::sync::Arc<Mosaic>,
+    pub faces: Vec<[u16; 8]>,
+    pub lots: Vec<Lot>,
+}
+
+/// Some of its faces that are near each other, and the box round them (LDU).
+pub struct Lot {
+    pub faces: std::ops::Range<u32>,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
 }
 
 /// Plates and tiles that lie on the floor, one cell for each stud.
@@ -329,6 +346,8 @@ struct U {
     // For what is driven about on the endless floor: where the piece is, the view, the floor's colour, what it fades
     // into, and the eye (w: how far it sees the floor).
     at: mat4x4<f32>, view: mat4x4<f32>, floor: vec4<f32>, back: vec4<f32>, eye: vec4<f32>,
+    // Where the light sees something: near the car, and farther round it.
+    suns: array<mat4x4<f32>, 2>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 struct VIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col: vec4<f32> };
@@ -419,7 +438,10 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// One piece's numbers on the graphics card (`U` in the shader), and how far apart they lie.
-const PIECE: u64 = 256;
+const PIECE: u64 = 512;
+
+/// How many points the pictures of what the light sees have each way.
+const SUN: u32 = 2048;
 
 /// The endless floor (at y = 0) under what is driven, and how it is seen.
 #[derive(Clone, Copy)]
@@ -430,6 +452,9 @@ pub struct Floor {
     /// What it fades into far away, and how far that is.
     pub back: [f32; 3],
     pub far: f32,
+    /// Where shadows on hills are the sharpest, and how far round that.
+    pub mid: Vec3,
+    pub wide: f32,
 }
 
 struct Targets {
@@ -454,6 +479,11 @@ pub struct Gpu {
     mosaic: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
     cells: wgpu::BindGroupLayout,
+    /// Hills, and what the light sees for their shadows: near the car and farther round.
+    hill: wgpu::RenderPipeline,
+    cast: [wgpu::RenderPipeline; 2],
+    sun: wgpu::BindGroupLayout,
+    suns: Option<([wgpu::TextureView; 2], wgpu::BindGroup)>,
     /// The floor's square.
     square: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
@@ -476,6 +506,7 @@ struct Piece {
     near: Buffers,
     far: Option<Buffers>,
     mosaic: Option<Laid>,
+    hills: Option<Slopes>,
     /// A ball that all of it is in.
     mid: Vec3,
     reach: f32,
@@ -486,6 +517,24 @@ struct Laid {
     of: std::sync::Arc<Mosaic>,
     square: wgpu::Buffer,
     bind: wgpu::BindGroup,
+}
+
+/// Hills on the graphics card.
+struct Slopes {
+    of: std::sync::Arc<Hills>,
+    laid: Laid,
+    faces: wgpu::Buffer,
+}
+
+/// Something that `draw_driven` draws now.
+struct Shown<'a> {
+    piece: &'a Piece,
+    at: Mat4,
+    /// With its simpler look, and without its lines.
+    simple: bool,
+    small: bool,
+    seen: bool,
+    casts: [bool; 2],
 }
 
 /// Faces, lines and see-through faces on the graphics card, each in pieces with their numbers of corners.
@@ -585,9 +634,69 @@ impl Gpu {
         // The floor alone is there when plates are laid on it; a shadow is before everything, and they are shaded behind that.
         let mosaic = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_mosaic", "fs_mosaic", true, 0, wgpu::CompareFunction::Always);
         let shade = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_shade", "fs_shade", true, 0, wgpu::CompareFunction::Greater);
+        let sun = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
+            ],
+        });
+        let with_sun = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(&cells), Some(&sun)], immediate_size: 0 });
+        let depth = |bias: i32| wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState { constant: bias, slope_scale: if bias != 0 { 1.5 } else { 0.0 }, clamp: 0.0 },
+        };
+        let faces = wgpu::vertex_attr_array![0 => Uint16x4, 1 => Uint16x4];
+        let hill = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hills"),
+            layout: Some(&with_sun),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_hill"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &faces })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(depth(0)),
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_hill"),
+                compilation_options: Default::default(),
+                targets: &[Some(COLOR_FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let cast = ["vs_cast_near", "vs_cast_wide"].map(|vs| {
+            dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shadows on hills"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(depth(2)),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex { pos: [x, 0.0, z], nrm: [0.0; 3], col: [1.0; 4] });
         let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
-        Gpu { tri, tri_blend, line, floor, floor_depth, shadow, fading, mosaic, shade, cells, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
+        Gpu { tri, tri_blend, line, floor, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
     }
 
     /// Room for the numbers of `n` pieces.
@@ -613,7 +722,11 @@ impl Gpu {
 
     /// What `draw_driven` draws, each at its own place.
     pub fn upload_pieces(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, pieces: &[Mesh]) {
-        let mut before: Vec<Laid> = self.pieces.drain(..).filter_map(|p| p.mosaic).collect();
+        let (mut before, mut hills): (Vec<Laid>, Vec<Slopes>) = (vec![], vec![]);
+        for p in self.pieces.drain(..) {
+            before.extend(p.mosaic);
+            hills.extend(p.hills);
+        }
         self.pieces = pieces
             .iter()
             .map(|m| {
@@ -624,8 +737,16 @@ impl Gpu {
                     Some(n) => before.swap_remove(n),
                     None => self.lay(dev, queue, x),
                 });
-                let reach = if mosaic.is_some() { f32::MAX } else { (high - low).length() / 2.0 };
-                Piece { near: Self::buffers(dev, m), far: m.far.as_ref().map(|f| Self::buffers(dev, f)), mosaic, mid, reach }
+                let hills = m.hills.as_ref().map(|x| match hills.iter().position(|b| std::sync::Arc::ptr_eq(&b.of, x)) {
+                    Some(n) => hills.swap_remove(n),
+                    None => Slopes {
+                        laid: self.lay(dev, queue, &x.cells),
+                        faces: dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&x.faces), usage: wgpu::BufferUsages::VERTEX }),
+                        of: x.clone(),
+                    },
+                });
+                let reach = if mosaic.is_some() || hills.is_some() { f32::MAX } else { (high - low).length() / 2.0 };
+                Piece { near: Self::buffers(dev, m), far: m.far.as_ref().map(|f| Self::buffers(dev, f)), mosaic, hills, mid, reach }
             })
             .collect();
     }
@@ -795,27 +916,37 @@ impl Gpu {
         let zoom = row[1].truncate().length();
         // (points on the screen for a stud one LDU away)
         let stud = 10.0 * zoom * self.targets.as_ref().map_or(600.0, |t| t.size[1] as f32);
-        let mut seen: Vec<(&Piece, bool, bool, Mat4)> = Vec::new();
+        let hilly = at.iter().any(|(n, _)| self.pieces.get(*n).is_some_and(|p| p.hills.is_some()));
+        let light = Vec3::from(LIGHT).normalize();
+        let wide = [floor.wide, floor.wide * 9.0];
+        let mut seen: Vec<Shown> = Vec::new();
         for (n, m) in at {
             let Some(p) = self.pieces.get(*n) else { continue };
             let mid = m.transform_point3(p.mid);
             let far = mid.distance(floor.eye);
-            if p.mosaic.is_none() {
-                // (its shadow reaches a little farther than itself)
-                let reach = p.reach * 1.7;
-                if far - reach > 0.8 * floor.far || sides.iter().any(|s| s.truncate().dot(mid) + s.w < -reach * s.truncate().length()) {
-                    continue;
-                }
+            let flat = p.mosaic.is_some() || p.hills.is_some();
+            // (its shadow reaches a little farther than itself)
+            let reach = p.reach * 1.7;
+            let inside = flat || !(far - reach > 0.8 * floor.far || sides.iter().any(|s| s.truncate().dot(mid) + s.w < -reach * s.truncate().length()));
+            let off = mid - floor.mid;
+            let off = (off - light * off.dot(light)).length() - p.reach;
+            let casts = wide.map(|w| hilly && !flat && off < w * 1.42);
+            if !inside && casts == [false; 2] {
+                continue;
             }
             let far = (far - p.reach).max(1.0);
-            seen.push((p, p.far.is_some() && (p.reach * zoom < 0.045 * far || stud < 1.8 * far), stud < 4.5 * far, *m));
+            seen.push(Shown { piece: p, at: *m, simple: p.far.is_some() && (p.reach * zoom < 0.045 * far || stud < 1.8 * far), small: stud < 4.5 * far, seen: inside, casts });
         }
+        if hilly && self.suns.is_none() {
+            self.suns = Some(Self::sunlit(dev, &self.sun));
+        }
+        let suns = wide.map(|w| sun_view(light, floor.mid, w));
         if seen.len() + 1 > self.places {
             self.places = (seen.len() + 1).next_power_of_two();
             (self.ubuf, self.bind) = Self::numbers(dev, &self.layout, self.places as u64);
         }
         let mut u = vec![0f32; (seen.len() + 1) * PIECE as usize / 4];
-        for (m, to) in std::iter::once(&Mat4::IDENTITY).chain(seen.iter().map(|s| &s.3)).zip(u.chunks_mut(PIECE as usize / 4)) {
+        for (m, to) in std::iter::once(&Mat4::IDENTITY).chain(seen.iter().map(|s| &s.at)).zip(u.chunks_mut(PIECE as usize / 4)) {
             to[..16].copy_from_slice(&(floor.view * *m).to_cols_array());
             // (the light as the piece sees it)
             to[16..19].copy_from_slice(&m.inverse().transform_vector3(Vec3::from(LIGHT)).normalize_or(Vec3::NEG_Y).to_array());
@@ -825,17 +956,44 @@ impl Gpu {
             to[56..60].copy_from_slice(&rgb(floor.back));
             to[60..63].copy_from_slice(&floor.eye.to_array());
             to[63] = floor.far;
+            to[64..80].copy_from_slice(&suns[0].to_cols_array());
+            to[80..96].copy_from_slice(&suns[1].to_cols_array());
         }
         queue.write_buffer(&self.ubuf, 0, bytemuck::cast_slice(&u));
+        let place = |n: usize| [(n as u32 + 1) * PIECE as u32];
+        if let Some((views, _)) = self.suns.as_ref().filter(|_| hilly) {
+            let mut enc = dev.create_command_encoder(&Default::default());
+            for (k, view) in views.iter().enumerate() {
+                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                rp.set_pipeline(&self.cast[k]);
+                for (n, s) in seen.iter().enumerate().filter(|s| s.1.casts[k]) {
+                    // (what is far from the car has a shadow as simple as itself)
+                    let b = s.piece.far.as_ref().filter(|_| s.simple || k == 1).unwrap_or(&s.piece.near);
+                    rp.set_bind_group(0, &self.bind, &place(n));
+                    for (b, n) in &b[0] {
+                        rp.set_vertex_buffer(0, b.slice(..));
+                        rp.draw(0..*n, 0..1);
+                    }
+                }
+            }
+            queue.submit([enc.finish()]);
+        }
         self.pass(dev, queue, rgb(floor.back), |rp| {
             rp.set_pipeline(&self.floor);
             rp.set_bind_group(0, &self.bind, &[0]);
             rp.set_vertex_buffer(0, self.square.slice(..));
             rp.draw(0..6, 0..1);
             let lay = |rp: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline| {
-                for (n, l) in seen.iter().enumerate().filter_map(|(n, s)| Some((n, s.0.mosaic.as_ref()?))) {
+                for (n, l) in seen.iter().enumerate().filter_map(|(n, s)| Some((n, s.piece.mosaic.as_ref()?))) {
                     rp.set_pipeline(pipe);
-                    rp.set_bind_group(0, &self.bind, &[(n as u32 + 1) * PIECE as u32]);
+                    rp.set_bind_group(0, &self.bind, &place(n));
                     rp.set_bind_group(1, &l.bind, &[]);
                     rp.set_vertex_buffer(0, l.square.slice(..));
                     rp.draw(0..6, 0..1);
@@ -844,13 +1002,13 @@ impl Gpu {
             lay(rp, &self.mosaic);
             for (k, pipe) in [(0, &self.shadow), (0, &self.fading[0]), (1, &self.fading[1]), (2, &self.fading[2])] {
                 rp.set_pipeline(pipe);
-                for (n, (piece, simple, small, _)) in seen.iter().enumerate() {
-                    let b = piece.far.as_ref().filter(|_| *simple).unwrap_or(&piece.near);
+                for (n, s) in seen.iter().enumerate().filter(|s| s.1.seen) {
+                    let b = s.piece.far.as_ref().filter(|_| s.simple).unwrap_or(&s.piece.near);
                     // (so many lines so close together are only dark)
-                    if b[k].is_empty() || k == 1 && *small {
+                    if b[k].is_empty() || k == 1 && s.small {
                         continue;
                     }
-                    rp.set_bind_group(0, &self.bind, &[(n as u32 + 1) * PIECE as u32]);
+                    rp.set_bind_group(0, &self.bind, &place(n));
                     for (b, n) in &b[k] {
                         rp.set_vertex_buffer(0, b.slice(..));
                         rp.draw(0..*n, 0..1);
@@ -862,9 +1020,49 @@ impl Gpu {
                     rp.set_bind_group(0, &self.bind, &[0]);
                     rp.set_vertex_buffer(0, self.square.slice(..));
                     rp.draw(0..6, 0..1);
+                    for (n, h, at) in seen.iter().enumerate().filter_map(|(n, s)| Some((n, s.piece.hills.as_ref()?, s.at))) {
+                        rp.set_pipeline(&self.hill);
+                        rp.set_bind_group(0, &self.bind, &place(n));
+                        rp.set_bind_group(1, &h.laid.bind, &[]);
+                        rp.set_bind_group(2, &self.suns.as_ref().unwrap().1, &[]);
+                        rp.set_vertex_buffer(0, h.faces.slice(..));
+                        for l in &h.of.lots {
+                            let (low, high) = (Vec3::from(l.low), Vec3::from(l.high));
+                            let (mid, reach) = (at.transform_point3((low + high) / 2.0), low.distance(high) / 2.0);
+                            if mid.distance(floor.eye) - reach < 0.8 * floor.far && !sides.iter().any(|s| s.truncate().dot(mid) + s.w < -reach * s.truncate().length()) {
+                                rp.draw(0..6, l.faces.clone());
+                            }
+                        }
+                    }
                 }
             }
         });
+    }
+
+    /// The pictures of what the light sees, one near the car and one farther round it.
+    fn sunlit(dev: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> ([wgpu::TextureView; 2], wgpu::BindGroup) {
+        let t = dev.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: SUN, height: SUN, depth_or_array_layers: 2 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let one = |k| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: k, array_layer_count: Some(1), ..Default::default() });
+        let all = t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let soft = dev.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&all) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&soft) },
+            ],
+        });
+        ([one(0), one(1)], bind)
     }
 
     /// One picture into the offscreen textures over `bg`.
@@ -922,6 +1120,16 @@ impl Gpu {
         }
         Ok(img)
     }
+}
+
+/// How the light sees what is within `wide` round `mid`.
+fn sun_view(light: Vec3, mid: Vec3, wide: f32) -> Mat4 {
+    let deep = wide * 3.0 + 6000.0;
+    let v = glam::camera::rh::view::look_at_mat4(light, Vec3::ZERO, Vec3::X);
+    // (in steps of a point of its picture, so that the edges of shadows don't crawl)
+    let (m, step) = (v.transform_point3(mid), 2.0 * wide / SUN as f32);
+    let at = Vec3::new((m.x / step).round() * step, (m.y / step).round() * step, m.z);
+    glam::camera::rh::proj::directx::orthographic(-wide, wide, -wide, wide, -deep, deep) * Mat4::from_translation(-at) * v
 }
 
 /// The renderer on its own GPU device, with no window or surface (`--mcp`, `--headless`).
@@ -1041,7 +1249,7 @@ mod tests {
         for k in 0..60 {
             let at = Vec3::new(-700.0 + 73.7 * k as f32, 0.0, 311.3 + 41.9 * k as f32);
             let cam = Camera { target: at + Vec3::Y * -30.0, yaw: 0.37 * k as f32, pitch: 0.42, dist: 420.0, sees: 60_000.0, ..Default::default() };
-            let floor = Floor { view: cam.view_proj(1.5), eye: cam.eye(), colour: [0.5; 3], back: [0.3; 3], far: 60_000.0 };
+            let floor = Floor { view: cam.view_proj(1.5), eye: cam.eye(), colour: [0.5; 3], back: [0.3; 3], far: 60_000.0, mid: Vec3::ZERO, wide: 400.0 };
             // (its shadow falls where the middle of the picture is)
             let up = Vec3::new(-LIGHT[0], -LIGHT[1], -LIGHT[2]) * -120.0;
             let over = Mat4::from_translation(at + Vec3::new(up.x, -120.0, up.z));

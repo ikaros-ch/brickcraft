@@ -1,0 +1,26 @@
+{
+  "name": "Showroom",
+  "ground": { "size": [120, 160], "high": 2, "edge": "wall", "paint": { "colours": [15, 71], "laid": "checks", "every": 8 } },
+  "build": [
+    { "what": "paint", "at": [10, 0], "size": [76, 92], "paint": "black" },
+    { "what": "paint", "at": [10, 0], "size": [72, 88], "paint": "wood" },
+    { "what": "level", "at": [10, 0], "size": [48, 60], "round": true, "high": 5, "soft": 3, "paint": "marble" },
+    { "what": "paint", "at": [10, 0], "size": [40, 52], "round": true, "paint": { "colours": [1, 73], "laid": "tiles" } },
+    { "what": "paint", "at": [10, 0], "size": [36, 48], "round": true, "paint": "marble" },
+
+    { "what": "block", "at": [59, 0], "size": [2, 160], "high": 60, "colours": [72, 72, 72, 72, 72, 72, 72, 72, 72, 1], "top": 0 },
+    { "what": "block", "at": [0, -79], "size": [116, 2], "high": 60, "colours": [72, 72, 72, 72, 72, 72, 72, 72, 72, 1], "top": 0 },
+    { "what": "sign", "at": [57, 0], "text": "BRICKCRAFT", "scale": 1, "colour": 14, "back": 0, "up": 24 },
+
+    { "what": "row", "of": "pillar", "scale": 0, "through": [[52, -72], [52, 72]], "every": 36 },
+    { "what": "lamp", "at": [44, -66], "scale": 0 },
+    { "what": "lamp", "at": [44, 66], "scale": 0 },
+    { "what": "block", "at": [-40, -66], "size": [20, 8], "high": 6, "colour": 70, "top": 19 },
+    { "what": "block", "at": [-40, 66], "size": [20, 8], "high": 6, "colour": 70, "top": 19 },
+    { "what": "bush", "at": [-52, -74] },
+    { "what": "bush", "at": [-52, 74] },
+    { "what": "bush", "at": [46, -74] },
+    { "what": "bush", "at": [46, 74] },
+    { "what": "start", "at": [6, 0], "turn": 205 }
+  ]
+}

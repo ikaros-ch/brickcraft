@@ -68,6 +68,11 @@ pub fn right(way: DVec2) -> DVec2 {
 
 /// A smooth line through these points, with one every `EVERY`.
 fn smooth(p: &[DVec2], closed: bool) -> Vec<DVec2> {
+    smoothed(p, closed, EVERY)
+}
+
+/// The same with a point every `step`.
+pub fn smoothed(p: &[DVec2], closed: bool, step: f64) -> Vec<DVec2> {
     let n = p.len() as i64;
     let at = |i: i64| p[if closed { i.rem_euclid(n) } else { i.clamp(0, n - 1) } as usize];
     let mut fine: Vec<DVec2> = Vec::new();
@@ -77,7 +82,7 @@ fn smooth(p: &[DVec2], closed: bool) -> Vec<DVec2> {
     }
     fine.push(at(if closed { 0 } else { n - 1 }));
     let long: f64 = fine.windows(2).map(|w| w[0].distance(w[1])).sum();
-    let count = (long / EVERY).round().max(2.0) as usize;
+    let count = (long / step).round().max(2.0) as usize;
     let (mut out, mut k, mut gone) = (Vec::new(), 0, 0.0);
     for i in 0..if closed { count } else { count + 1 } {
         let want = long * i as f64 / count as f64;
@@ -85,8 +90,8 @@ fn smooth(p: &[DVec2], closed: bool) -> Vec<DVec2> {
             gone += fine[k].distance(fine[k + 1]);
             k += 1;
         }
-        let step = fine[k].distance(fine[k + 1]).max(1e-9);
-        out.push(fine[k].lerp(fine[k + 1], ((want - gone) / step).clamp(0.0, 1.0)));
+        let part = fine[k].distance(fine[k + 1]).max(1e-9);
+        out.push(fine[k].lerp(fine[k + 1], ((want - gone) / part).clamp(0.0, 1.0)));
     }
     out
 }
@@ -383,7 +388,7 @@ impl Plan {
         let (low, high) = self.extent();
         let low = (low * u).floor() - 1.0;
         let [wide, rows] = (high * u - low).ceil().to_array().map(|x| x as usize + 2);
-        let mut cells = vec![0u8; wide * rows];
+        let mut cells = vec![0u16; wide * rows];
         for s in self.slopes(size).iter().flatten() {
             let n = |a: DVec2, b: DVec2| (a.distance(b) * u * 2.0).ceil().max(1.0) as usize;
             let (long, across) = (n(s.low[1], s.high[1]), n(s.low[0], s.low[1]));
@@ -392,7 +397,7 @@ impl Plan {
                     let (p, h) = s.at(i as f64 / long as f64, j as f64 / across as f64);
                     let q = p * u - low;
                     let c = &mut cells[q.y as usize * wide + q.x as usize];
-                    *c = (*c).max((h * 16.0) as u8);
+                    *c = (*c).max((h * 16.0) as u16);
                 }
             }
         }
@@ -703,14 +708,18 @@ impl Grid {
 
 // ---------------------------------------------------------------- where it lies
 
-/// The track as it lies on the floor.
+/// The track as it lies on the floor, or the lap of a land.
 pub struct Course {
-    plan: &'static Plan,
+    /// The map that it was drawn from. A land is a map itself.
+    plan: Option<&'static Plan>,
     line: Vec<DVec2>,
     others: Vec<Vec<DVec2>>,
     /// The middle and the way of each; the first is the start.
     gates: Vec<(DVec2, DVec2)>,
+    /// What one of the map is here, half as wide as the road, and how far beside that a gate still counts (LDU).
     unit: f64,
+    half: f64,
+    beside: f64,
     zero: DVec2,
     back: DQuat,
     /// Where a car begins, and which way it looks there.
@@ -728,7 +737,9 @@ impl Course {
         let g = Grid::new(plan, i.size, 4.0);
         let cells = plan.raster(&g, |_, _, what, _| what.into_iter().map(|w| if w > on::GRASS { 2 } else { w }).collect());
         Course {
-            plan,
+            plan: Some(plan),
+            half: HALF * unit,
+            beside: BESIDE * unit,
             line: plan.main.at.iter().map(|p| put(*p)).collect(),
             others: plan.others.iter().map(|l| l.at.iter().map(|p| put(*p)).collect()).collect(),
             gates: plan.gates.iter().map(|g| (put(plan.main.at[*g]), way(plan.main.way[*g]))).collect(),
@@ -736,20 +747,39 @@ impl Course {
             zero: zero.xz(),
             back: q.inverse(),
             start: (zero, q * DVec3::NEG_Z),
-            turf: Arc::new(Turf { at: zero, turn: q.inverse(), cell: unit * g.cell, low: g.low / g.cell, wide: g.wide, cells: Arc::new(cells), kerbs: plan.felt(i.size) }),
+            turf: Arc::new(Turf { at: zero, turn: q.inverse(), cell: unit * g.cell, low: g.low / g.cell, wide: g.wide, cells: Arc::new(cells), kerbs: plan.felt(i.size), top: crate::motion::things::KERB_HIGH }),
         }
     }
 
-    /// Where a place is on the map that the track was drawn from (to the right, down).
+    /// The road of a land that is driven in laps, if it has one.
+    pub fn of_land(i: &Item, m: &super::land::Made, turf: &Arc<Turf>, start: (DVec3, DVec3)) -> Option<Course> {
+        let w = m.ways.iter().find(|w| w.lap)?;
+        let (q, zero) = (DQuat::from_rotation_y(i.turn.to_radians()), DVec2::new(i.at[0], i.at[1]));
+        let put = |p: DVec2| (q * DVec3::new(p.x, 0.0, p.y) * 20.0).xz() + zero;
+        let line: Vec<DVec2> = w.at.iter().map(|p| put(*p)).collect();
+        let n = line.len();
+        let long: f64 = (0..n).map(|k| line[k].distance(line[(k + 1) % n])).sum();
+        let half = w.half * 20.0;
+        let count = ((long / (half * GATES / HALF)).round() as usize).clamp(4, n.min(60));
+        let way = |k: usize| (line[(k + 1) % n] - line[(k + n - 1) % n]).normalize_or(DVec2::Y);
+        let gates = (0..count).map(|k| k * n / count).map(|k| (line[k], way(k))).collect();
+        let [a, b] = [m.grid.low, m.grid.low + DVec2::new(m.grid.wide as f64, m.grid.deep as f64)];
+        let edge = [a, DVec2::new(b.x, a.y), b, DVec2::new(a.x, b.y), a].map(put).to_vec();
+        let others = std::iter::once(edge).chain(m.ways.iter().filter(|w| !w.lap).map(|w| w.at.iter().map(|p| put(*p)).collect())).collect();
+        Some(Course { plan: None, line, others, gates, unit: 20.0, half, beside: half * BESIDE / HALF, zero, back: q.inverse(), start, turf: turf.clone() })
+    }
+
+    /// Where a place is on the map (to the right, down).
     fn on_map(&self, p: DVec2) -> DVec2 {
         let d = p - self.zero;
         let d = self.back * DVec3::new(d.x, 0.0, d.y) / self.unit;
-        self.plan.on_map(d.xz())
+        self.plan.map_or(DVec2::new(-d.x, d.z), |p| p.on_map(d.xz()))
     }
 
     /// How long a lap is (metres).
     pub fn long(&self) -> f64 {
-        self.line.len() as f64 * EVERY * self.unit / 2500.0
+        let n = self.line.len();
+        (0..n).map(|k| self.line[k].distance(self.line[(k + 1) % n])).sum::<f64>() / 2500.0
     }
 
     /// The way round: a point every so many of its own, from the start.
@@ -764,7 +794,7 @@ impl Course {
     /// The two ends of a gate, on the floor.
     pub fn gate(&self, k: usize) -> [DVec3; 2] {
         let (mid, way) = self.gates[k % self.gates.len()];
-        [-1.0, 1.0].map(|s| mid + right(way) * s * (HALF + BESIDE) * self.unit).map(|p| DVec3::new(p.x, 0.0, p.y))
+        [-1.0, 1.0].map(|s| mid + right(way) * s * (self.half + self.beside)).map(|p| DVec3::new(p.x, 0.0, p.y))
     }
 
     /// Whether going from one place to another leads through a gate the right way, and after how much of the way.
@@ -775,7 +805,7 @@ impl Course {
             return None;
         }
         let part = a / (a - b);
-        ((from.lerp(to, part) - mid).dot(right(way)).abs() < (HALF + BESIDE) * self.unit).then_some(part)
+        ((from.lerp(to, part) - mid).dot(right(way)).abs() < self.half + self.beside).then_some(part)
     }
 
     /// Whether something at `at` that goes `along` goes the wrong way round.
@@ -783,7 +813,7 @@ impl Course {
         let near = |l: &[DVec2]| l.iter().map(|q| q.distance_squared(at)).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
         let (k, far) = near(&self.line);
         let n = self.line.len();
-        far.sqrt() < HALF * self.unit && along.dot((self.line[(k + 1) % n] - self.line[k]).normalize_or_zero()) < -0.6
+        far.sqrt() < self.half && along.dot((self.line[(k + 1) % n] - self.line[k]).normalize_or_zero()) < -0.6
     }
 }
 
@@ -917,8 +947,9 @@ impl Item {
 pub fn draw(painter: &egui::Painter, view: Rect, tk: &look::Tokens, c: &Course, race: &Race, best: Option<f64>, power: f64, car: DVec3) {
     let flat = |l: &[DVec2]| l.iter().map(|p| c.on_map(*p)).collect::<Vec<_>>();
     let line = flat(&c.line);
-    // (all roads fit, whichever layout it is)
-    let (low, high) = line.iter().copied().chain(c.others.iter().take(8).flat_map(|l| flat(l))).fold((DVec2::MAX, DVec2::MIN), |(a, b), p| (a.min(p), b.max(p)));
+    // (all roads fit, whichever layout it is, but not the street and the small one)
+    let others = &c.others[..if c.plan.is_some() { 8 } else { c.others.len() }];
+    let (low, high) = line.iter().copied().chain(others.iter().flat_map(|l| flat(l))).fold((DVec2::MAX, DVec2::MIN), |(a, b), p| (a.min(p), b.max(p)));
     let k = 190.0 / (high.x - low.x).max((high.y - low.y) * 1.2);
     let map = Vec2::new(190.0, ((high.y - low.y) * k) as f32);
     let size = Vec2::new(214.0, map.y + 116.0);
@@ -928,18 +959,17 @@ pub fn draw(painter: &egui::Painter, view: Rect, tk: &look::Tokens, c: &Course, 
         let d = (p - (low + high) / 2.0) * k;
         Pos2::new(r.center().x + d.x as f32, r.top() + 14.0 + map.y / 2.0 + d.y as f32)
     };
-    // (but not the street and the small one)
-    for l in c.others.iter().take(8) {
+    for l in others {
         painter.add(egui::Shape::line(flat(l).into_iter().map(on).collect(), Stroke::new(2.0, tk.text_dim.gamma_multiply(0.45))));
     }
     painter.add(egui::Shape::closed_line(line.iter().map(|p| on(*p)).collect(), Stroke::new(4.5, tk.text_dim)));
-    let across = |k: usize, long: f64| {
-        let (mid, way) = c.gates[k];
-        [mid - right(way) * long * c.unit, mid + right(way) * long * c.unit].map(|p| on(c.on_map(p)))
+    let across = |k: usize| {
+        let ((mid, way), long) = (c.gates[k], (c.half + c.beside) * 1.08);
+        [mid - right(way) * long, mid + right(way) * long].map(|p| on(c.on_map(p)))
     };
-    painter.line_segment(across(0, 17.0), Stroke::new(2.5, tk.text));
+    painter.line_segment(across(0), Stroke::new(2.5, tk.text));
     if race.since.is_some() && race.next < c.gates.len() {
-        painter.line_segment(across(race.next, 17.0), Stroke::new(3.0, tk.accent));
+        painter.line_segment(across(race.next), Stroke::new(3.0, tk.accent));
     }
     let at = on(c.on_map(car.xz()));
     painter.circle_filled(at, 6.0, Color32::BLACK);
@@ -1008,7 +1038,7 @@ mod tests {
         use crate::motion::drive::{tests::model, Car, Order};
         for size in 0..3 {
             let c = Course::new(&Item { size, ..track(0) });
-            let (u, slopes) = (unit(size), c.plan.slopes(size));
+            let (u, slopes) = (unit(size), c.plan.unwrap().slopes(size));
             let high = |p: DVec2| c.turf.rise(DVec3::new(p.x * u, 0.0, p.y * u)).map_or(0.0, |r| r.0);
             assert!(slopes.iter().flatten().count() > 300 && c.line.iter().all(|p| c.turf.rise(DVec3::new(p.x, 0.0, p.y)).is_none()));
             let s = slopes.iter().max_by_key(|s| s.len()).unwrap();
@@ -1019,7 +1049,7 @@ mod tests {
         let c = Course::new(&track(0));
         let u = unit(1);
         let (lib, parts, weights) = &mut model(40);
-        let slopes = c.plan.slopes(1);
+        let slopes = c.plan.unwrap().slopes(1);
         // Along it either way, and across it from the grass.
         for turn in [0.0, 180.0f64, 90.0] {
             let some = slopes.iter().max_by_key(|s| s.len()).unwrap();

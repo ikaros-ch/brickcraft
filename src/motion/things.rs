@@ -400,7 +400,7 @@ pub struct Bump {
     pub spot: Spot,
 }
 
-/// What the floor is covered with somewhere, one cell for each square of `cell`: 1 grass, 2 a road.
+/// What the floor is covered with somewhere, one cell for each square of `cell` (see `GRIPS`).
 pub struct Turf {
     pub at: DVec3,
     /// From the floor's frame into its own.
@@ -411,15 +411,17 @@ pub struct Turf {
     pub wide: usize,
     pub cells: Arc<Vec<u8>>,
     pub kerbs: Kerbs,
+    /// Nothing of it is higher than this (LDU).
+    pub top: f64,
 }
 
-/// How high the floor is where there are kerbs, one cell for each stud.
+/// How high the floor is where it isn't level: kerbs, or hills. One cell for each stud.
 #[derive(Clone, Default)]
 pub struct Kerbs {
     pub low: glam::DVec2,
     pub wide: usize,
     /// In sixteenths of a LDU.
-    pub high: Arc<Vec<u8>>,
+    pub high: Arc<Vec<u16>>,
 }
 
 /// No kerb is higher.
@@ -431,8 +433,9 @@ pub fn on_floor(n: DVec3) -> [DVec3; 3] {
     [n, u, n.cross(u)]
 }
 
-/// How much less everything grips on grass.
-const SLIPPERY: f64 = 0.6;
+/// How well everything grips on nothing, grass, a road, loose ground (sand, gravel, snow), what is wet (mud, water)
+/// and ice.
+pub const GRIPS: [f64; 6] = [1.0, 0.6, 1.0, 0.75, 0.5, 0.2];
 
 impl Turf {
     /// What is under a point.
@@ -463,7 +466,41 @@ impl Turf {
     }
 
     pub fn grips(&self, p: DVec3) -> f64 {
-        if self.on(p) == 1 { SLIPPERY } else { 1.0 }
+        GRIPS.get(self.on(p) as usize).copied().unwrap_or(1.0)
+    }
+
+    /// How high it is at a place, level or not.
+    pub fn high(&self, p: DVec3) -> f64 {
+        self.rise(p).map_or(0.0, |x| x.0)
+    }
+
+    /// Whether it has more than kerbs.
+    pub fn hilly(&self) -> bool {
+        self.top > KERB_HIGH
+    }
+
+    /// Where a line from `from` that goes `way` (one long) meets the floor.
+    pub fn meets(&self, from: DVec3, way: DVec3) -> Option<DVec3> {
+        // (over its top there is nothing to look for)
+        let mut far = if from.y < -self.top { if way.y < 1e-6 { return None } else { (-self.top - from.y) / way.y } } else { 0.0 };
+        let below = |far: f64| {
+            let p = from + way * far;
+            -p.y <= self.high(p)
+        };
+        let end = if way.y > 1e-6 { -from.y / way.y } else { far + 60_000.0 };
+        if below(far) {
+            return Some(from + way * far);
+        }
+        while far < end {
+            let next = (far + 10.0 + far * 0.002).min(end);
+            if below(next) {
+                let (mut a, mut b) = (far, next);
+                (0..12).for_each(|_| if below((a + b) / 2.0) { b = (a + b) / 2.0 } else { a = (a + b) / 2.0 });
+                return Some(from + way * b);
+            }
+            far = next;
+        }
+        (way.y > 1e-6).then(|| from + way * end)
     }
 }
 
@@ -478,10 +515,15 @@ pub struct World {
 impl World {
     /// How far a point is above the floor (less than 0: in it), and which way the floor faces there.
     pub fn above(&self, p: DVec3) -> (f64, DVec3) {
-        match self.turf.as_ref().filter(|_| p.y > -KERB_HIGH - 8.0).and_then(|t| t.rise(p)) {
+        match self.turf.as_ref().filter(|t| p.y > -t.top - 8.0).and_then(|t| t.rise(p)) {
             Some((high, n)) => ((-p.y - high) * -n.y, n),
             None => (-p.y, DVec3::NEG_Y),
         }
+    }
+
+    /// How high anything of the floor is at most.
+    pub fn top(&self) -> f64 {
+        self.turf.as_ref().map_or(0.0, |t| t.top)
     }
 
     /// How fast something must come apart at a place, `gap` wide, where it comes closer at `speed`.
@@ -593,7 +635,7 @@ impl World {
                 movers = moving(self);
             }
             let t = &self.things[n];
-            if !t.moves() || t.at.0.y + t.reach + t.v.y.max(0.0) * h < -NEAR - KERB_HIGH {
+            if !t.moves() || t.at.0.y + t.reach + t.v.y.max(0.0) * h < -NEAR - self.top() {
                 continue;
             }
             let floor = |p: DVec3| {

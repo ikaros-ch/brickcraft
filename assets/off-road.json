@@ -1,0 +1,72 @@
+{
+  "name": "Off-road",
+  "ground": { "size": [620, 780], "high": 16, "paint": "grass", "rough": 14, "grain": 80, "seed": 4, "steep": "rock" },
+  "build": [
+    { "what": "hill", "at": [165, 215], "size": [260, 290], "high": 92, "flat": 0.12 },
+    { "what": "hill", "at": [215, -195], "size": [170, 230], "high": 44, "flat": 0.1 },
+    { "what": "hill", "at": [-175, -70], "size": [170, 230], "high": 44 },
+    { "what": "hill", "at": [20, 5], "size": [170, 190], "high": 46, "flat": 0.1 },
+    { "what": "hill", "at": [-205, 285], "size": [150, 150], "high": 58, "paint": "rock" },
+    { "what": "hill", "at": [-20, -190], "size": [90, 120], "high": 16 },
+
+    { "what": "road", "lap": true, "closed": true, "wide": 40, "soft": 30, "paint": "dirt", "edge": "dry",
+      "note": "from the start over the washboard, round the ridge, through the rocks, up the mountain, down to the mud and the stream, along the side slope, over the logs and the moguls, and over the jump home",
+      "through": [
+        [-60, -292, 14], [10, -294, 14], [90, -292, 14], [165, -270, 26], [210, -205, 50],
+        [192, -130, 44], [142, -85, 24], [120, -30, 18], [160, 20, 26], [215, 85, 46],
+        [230, 165, 74], [200, 235, 100], [140, 235, 98], [94, 178, 62], [62, 140, 45],
+        [20, 138, 29], [-8, 176, 18], [-14, 232, 12], [-50, 276, 9], [-98, 276, 9], [-128, 232, 12], [-126, 170, 16],
+        [-85, 105, 16], [-100, 40, 22], [-155, 5, 44], [-222, -45, 42], [-248, -125, 24],
+        [-236, -205, 14], [-190, -268, 14], [-125, -290, 14]
+      ] },
+    { "what": "road", "wide": 26, "soft": 18, "paint": "gravel",
+      "note": "the short way: steep, straight over the hill in the middle",
+      "through": [[120, -30, 18], [72, -8, 42], [15, 8, 62], [-38, 38, 40], [-85, 105, 16]] },
+
+    { "what": "waves", "at": [58, -293], "size": [108, 40], "high": 4, "every": 12 },
+
+    { "what": "rough", "at": [128, -52], "size": [90, 70], "high": 6, "grain": 7, "seed": 3 },
+    { "what": "paint", "at": [128, -50], "size": [84, 60], "round": true, "paint": "gravel" },
+
+    { "what": "rough", "at": [-12, 208], "size": [80, 90], "high": 4, "grain": 7, "seed": 9 },
+    { "what": "paint", "at": [-10, 208], "size": [70, 84], "round": true, "paint": "mud" },
+
+    { "what": "level", "at": [-80, 212], "size": [70, 64], "round": true, "high": 6, "soft": 18, "paint": "sand" },
+    { "what": "road", "wide": 24, "soft": 14, "paint": "water", "edge": "sand",
+      "note": "the stream, from the edge of the land through the ford into the pond",
+      "through": [[10, 388, 18], [-40, 345, 12], [-72, 290, 6], [-80, 225, 4]] },
+    { "what": "level", "at": [-80, 212], "size": [52, 48], "round": true, "high": 4, "soft": 8, "paint": "water" },
+
+    { "what": "ridge", "through": [[-62, 92, 0], [-74, 62, 14], [-104, 22, 14], [-134, -6, 0]], "wide": 56,
+      "note": "tilts the road to one side" },
+    { "what": "row", "of": "log", "scale": 0, "up": -1, "through": [[-108, 128], [-92, 160]] },
+    { "what": "row", "of": "log", "scale": 0, "up": -1, "through": [[-122, 138], [-106, 170]] },
+    { "what": "row", "of": "log", "scale": 0, "up": -1, "through": [[-134, 150], [-118, 180]] },
+
+    { "what": "hill", "at": [-172, -18], "size": [18, 18], "high": 7 },
+    { "what": "hill", "at": [-190, -8], "size": [18, 18], "high": 7 },
+    { "what": "hill", "at": [-196, -34], "size": [18, 18], "high": 7 },
+    { "what": "hill", "at": [-214, -24], "size": [18, 18], "high": 7 },
+    { "what": "hill", "at": [-216, -52], "size": [18, 18], "high": 7 },
+    { "what": "hill", "at": [-234, -44], "size": [18, 18], "high": 7 },
+
+    { "what": "jump", "at": [-240, -178], "size": [34, 30], "turn": 278, "high": 13, "paint": { "colours": [14, 14, 191], "laid": "studs" } },
+
+    { "what": "gate", "at": [-60, -292], "text": "OFF-ROAD", "wide": 48, "colour": 14, "back": 2 },
+    { "what": "sign", "at": [190, 284], "turn": 100, "text": "TOP", "scale": 2, "colour": 15, "back": 1 },
+    { "what": "row", "of": "tyres", "through": [[252, -226], [244, -184], [230, -142]] },
+    { "what": "row", "of": "tyres", "through": [[250, 222], [234, 262], [204, 280]] },
+    { "what": "row", "of": "tyres", "through": [[-280, -86], [-285, -130], [-272, -180]] },
+    { "what": "row", "of": "fence", "through": [[-90, -324], [130, -324]] },
+
+    { "what": "stone", "at": [150, -66], "scale": 1 },
+    { "what": "stone", "at": [106, -60], "scale": 0, "turn": 30 },
+    { "what": "stone", "at": [126, -40], "scale": 0, "turn": 75 },
+    { "what": "stone", "at": [140, -92], "scale": 0, "turn": 10 },
+    { "what": "scatter", "of": ["stone"], "scale": 2, "count": 22, "seed": 5, "at": [-205, 285], "size": [170, 170], "clear": 6 },
+    { "what": "scatter", "of": ["stone"], "scale": 1, "count": 36, "seed": 8, "clear": 5 },
+    { "what": "scatter", "of": ["tree", "tree", "cypress"], "scale": 2, "count": 110, "seed": 2, "clear": 9 },
+    { "what": "scatter", "of": ["tree", "cypress"], "scale": 1, "count": 60, "seed": 3, "clear": 8 },
+    { "what": "scatter", "of": ["bush"], "count": 90, "seed": 6, "clear": 4 }
+  ]
+}

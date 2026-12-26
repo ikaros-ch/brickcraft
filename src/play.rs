@@ -8,6 +8,7 @@ pub mod keys;
 pub mod pads;
 mod panel;
 pub mod bricks;
+pub mod land;
 pub mod track;
 
 use crate::editor::Editor;
@@ -212,8 +213,9 @@ pub struct Play {
     going: bool,
     /// How long nothing has moved.
     rest: f32,
-    /// What the mouse has turned the camera by.
+    /// What the mouse has turned the camera by, and how much steeper it looks down because of a hill.
     turn: Vec2,
+    lift: f32,
     dist: f32,
     /// Where the camera looks and which way.
     at: DVec3,
@@ -459,7 +461,7 @@ impl Play {
         self.rest = if asked || car.moves() || car.world.moves() { 0.0 } else { self.rest + dt as f32 };
         if let Some(c) = &self.ground.course {
             if let Some((seconds, power)) = self.race.go(c, car.weight().1, dt, self.power) {
-                let best = self.ground.items.iter_mut().find(|i| i.kind == floor::Kind::Track).is_some_and(|i| i.beaten(power, seconds));
+                let best = self.ground.items.iter_mut().find(|i| i.kind.ground()).is_some_and(|i| i.beaten(power, seconds));
                 self.race.tell(seconds, best);
             }
         }
@@ -522,7 +524,7 @@ impl Play {
         self.lay();
         self.race.stop();
         // On a track it stands behind the line and looks along it.
-        let start = self.ground.course.as_ref().map(|c| c.start);
+        let start = self.ground.begin;
         self.again(|c| match start {
             Some((at, way)) => c.put(at, way.x.atan2(way.z) - c.ahead.x.atan2(c.ahead.z)),
             None => c.put(DVec3::ZERO, 0.0),
@@ -562,6 +564,15 @@ impl Play {
         Some(())
     }
 
+    /// The camera as it is, to be given back after a picture from another one.
+    pub fn seen_from(&self) -> (Eye, Option<f32>) {
+        (self.eye, self.far)
+    }
+
+    pub fn look_again(&mut self, (eye, far): (Eye, Option<f32>)) {
+        (self.eye, self.far) = (eye, far);
+    }
+
     /// The minifig in the car, unless there is none or its head fell off.
     pub fn face(&self) -> Option<&Face> {
         let c = self.car.as_ref()?;
@@ -594,7 +605,7 @@ impl Play {
         let mut cam = Camera { fov: 40f32.to_radians(), dist: self.dist, ..Camera::default() };
         if let Some(car) = &self.car {
             let (mid, way) = (car.weight().1, car.heading());
-            let to = DVec3::new(mid.x, mid.y.max(-400.0), mid.z);
+            let to = DVec3::new(mid.x, mid.y.max(-400.0 - self.ground.high(mid)), mid.z);
             // (straight along with it, up and down more gently)
             self.at = DVec3::new(to.x, self.at.y + (to.y - self.at.y) * (dt as f64 * 6.0).min(1.0), to.z);
             if let Some(q) = self.nods() {
@@ -613,7 +624,19 @@ impl Play {
         };
         cam.yaw = self.yaw + yaw + self.turn.x;
         cam.pitch = (pitch + self.turn.y).clamp(0.03, 1.55);
+        let more = self.clear(&cam) - cam.pitch;
+        self.lift += (more - self.lift) * (dt * if more > self.lift { 6.0 } else { 1.5 }).min(1.0);
+        cam.pitch += self.lift;
         cam
+    }
+
+    /// How steeply it has to look down at least, so that no hill is between it and the car.
+    fn clear(&self, cam: &Camera) -> f32 {
+        let Some(t) = self.ground.turf.as_ref().filter(|t| t.hilly()) else { return cam.pitch };
+        let way = DVec3::new((cam.yaw as f64).sin(), 0.0, (cam.yaw as f64).cos());
+        let near = self.car.as_ref().map_or(100.0, |c| c.size() * 0.7);
+        let steep = (1..=48).map(|k| cam.dist as f64 * k as f64 / 48.0).filter(|s| *s > near).map(|s| ((t.high(self.at + way * s) + 40.0 + self.at.y) / s).atan() as f32);
+        steep.fold(cam.pitch, f32::max).min(1.5)
     }
 
     /// The camera at once where it belongs.
@@ -624,6 +647,7 @@ impl Play {
             let way = car.heading();
             self.yaw = (-way.x).atan2(-way.z) as f32 + if self.eye == Eye::Beside { 0.9 } else { 0.0 };
             self.at = car.weight().1;
+            self.lift = 0.0;
             self.dist = self.far.unwrap_or((car.size() as f32 * 4.6).clamp(150.0, 6000.0));
         }
     }
@@ -644,9 +668,9 @@ impl Play {
         let back = look::viewport_rgb(dark);
         let colour = if dark { [0.43, 0.46, 0.52] } else { [0.74, 0.76, 0.79] };
         // (a track is seen from farther away)
-        let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.course.is_some() { 160_000.0 } else { 24_000.0 });
+        let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.turf.is_some() { 160_000.0 } else { 24_000.0 });
         cam.sees = far;
-        let mut floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far };
+        let mut floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far, mid: cam.target, wide: self.car.as_ref().map_or(200.0, |c| c.size() as f32 * 2.0).clamp(200.0, 1500.0) };
         if let Some([eye, way, up]) = self.sees() {
             let (eye, way, up) = ((eye - base).as_vec3(), way.as_vec3(), up.as_vec3());
             let wide = glam::camera::rh::proj::directx::perspective(self.sight.to_radians(), aspect.max(0.01), 1.5, far);
@@ -834,6 +858,7 @@ impl Editor {
             going: false,
             rest: 0.0,
             turn: Vec2::ZERO,
+            lift: 0.0,
             dist: 600.0,
             at: DVec3::ZERO,
             yaw: 0.0,
@@ -919,6 +944,7 @@ impl Editor {
         if let Some((at, yaw)) = p.glance.take() {
             (p.at, cam.yaw, p.eye) = (at, yaw, Eye::Behind);
         }
+        cam.pitch = p.clear(&cam);
         let (at, floor) = p.scene(&mut cam, size[0] as f32 / size[1] as f32, true);
         p.eye = eye;
         match self.offscreen.get_or_insert_with(render::Headless::new) {
@@ -1108,22 +1134,24 @@ impl App {
         App::group_rule(ui, tk);
         let p = self.play();
         App::group_box(ui, "Camera", tk, |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let w = Eye::ALL.iter().map(|e| text_width(ui, &t(e.1), 12.0)).fold(80.0, f32::max) + 18.0;
-                for (eye, name) in Eye::ALL {
-                    let can = eye != Eye::Driver || p.face().is_some();
-                    let tip = if can { "C: the next one. Right-drag turns it, the wheel zooms." } else { "Put a minifig on the car, and you can drive with its eyes." };
-                    let r = small_button(ui, &t(name), w, can, &t(tip));
-                    if p.eye == eye {
-                        ui.painter().rect_stroke(r.rect.shrink(1.0), 5.0, Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
+            for three in Eye::ALL.chunks(3) {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let w = three.iter().map(|e| text_width(ui, &t(e.1), 12.0)).fold(80.0, f32::max) + 18.0;
+                    for &(eye, name) in three {
+                        let can = eye != Eye::Driver || p.face().is_some();
+                        let tip = if can { "C: the next one. Right-drag turns it, the wheel zooms." } else { "Put a minifig on the car, and you can drive with its eyes." };
+                        let r = small_button(ui, &t(name), w, can, &t(tip));
+                        if p.eye == eye {
+                            ui.painter().rect_stroke(r.rect.shrink(1.0), 5.0, Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
+                        }
+                        if r.clicked() {
+                            p.eye = eye;
+                            p.settle();
+                        }
                     }
-                    if r.clicked() {
-                        p.eye = eye;
-                        p.settle();
-                    }
-                }
-            });
+                });
+            }
         });
     }
 
@@ -1225,7 +1253,7 @@ impl App {
             p.sight = (p.sight * nearer).clamp(*SIGHTS.start(), *SIGHTS.end());
             p.turn = p.turn.clamp(Vec2::new(-2.6, -1.3), Vec2::new(2.6, 1.3));
         } else {
-            p.dist = (p.dist * nearer).clamp(60.0, if p.ground.course.is_some() { 60_000.0 } else { 12_000.0 });
+            p.dist = (p.dist * nearer).clamp(60.0, if p.ground.turf.is_some() { 60_000.0 } else { 12_000.0 });
         }
         let wish = p.wish(&now);
         p.before = now;
@@ -1269,7 +1297,10 @@ impl App {
         let before = |at: DVec3| (floor.view * (at - p.base()).as_vec3().extend(1.0)).w > 1.0;
         let drives = car.speed().abs() > 0.03;
         if let Some(o) = p.ground.picked.filter(|_| !drives || p.ground.held.is_some()) {
-            let round = p.outline(o);
+            let ends = p.outline(o);
+            // (along the ground, up and down)
+            let side = |k: usize| (0..12).map(move |j| (k, j as f64 / 12.0));
+            let round: Vec<DVec3> = (0..ends.len()).flat_map(side).map(|(k, t)| ends[k].lerp(ends[(k + 1) % ends.len()], t)).map(|at| at - DVec3::Y * p.ground.high(at)).collect();
             if round.iter().all(|at| before(*at)) {
                 let round: Vec<Pos2> = round.into_iter().map(seen).collect();
                 painter.add(egui::Shape::closed_line(round.clone(), Stroke::new(5.0, Color32::from_black_alpha(110))));
@@ -1282,14 +1313,14 @@ impl App {
         if let Some(c) = &p.ground.course {
             if p.race.missed {
                 let [a, b] = c.gate(p.race.next);
-                let line: Vec<DVec3> = (0..=40).map(|k| a.lerp(b, k as f64 / 40.0)).collect();
+                let line: Vec<DVec3> = (0..=40).map(|k| a.lerp(b, k as f64 / 40.0)).map(|at| at - DVec3::Y * p.ground.high(at)).collect();
                 for part in line.windows(2).filter(|w| w.iter().all(|g| before(*g))) {
                     let part = [seen(part[0]), seen(part[1])];
                     painter.line_segment(part, Stroke::new(7.0, Color32::from_black_alpha(110)));
                     painter.line_segment(part, Stroke::new(4.0, tk.accent));
                 }
             }
-            let best = p.ground.track().and_then(|i| i.best(p.power));
+            let best = p.ground.under().and_then(|i| i.best(p.power));
             track::draw(&painter, rect, &tk, c, &p.race, best, p.power, car.weight().1);
         }
         // Which motor it is that the panel speaks of.

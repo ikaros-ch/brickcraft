@@ -5,13 +5,14 @@
 //! model with its parts on the lines after it, so that it is there wherever the file is opened.
 
 use super::keys::{Input, Mouse, Now};
+use super::land::{self, Land, Made};
 use super::Play;
 use crate::App;
 use crate::editor::Editor;
 use crate::i18n::t;
 use crate::ldraw::{Document, Instance, Line, Places, SubModel};
 use crate::motion::drive;
-use crate::motion::things::Thing;
+use crate::motion::things::{Thing, Turf};
 use crate::look;
 use crate::render::Mesh;
 use crate::tools::Icon;
@@ -46,14 +47,16 @@ pub enum Kind {
     Model,
     /// The timed track (`track.rs`).
     Track,
+    /// Ground that isn't level (`land.rs`): the off-road course, the showroom, or one that was described.
+    Land,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [Kind::Ramp, Kind::Bumps, Kind::Stairs, Kind::Wall, Kind::Cone, Kind::Ball, Kind::Brick, Kind::Pile, Kind::Model, Kind::Track];
+    pub const ALL: [Kind; 11] = [Kind::Ramp, Kind::Bumps, Kind::Stairs, Kind::Wall, Kind::Cone, Kind::Ball, Kind::Brick, Kind::Pile, Kind::Model, Kind::Track, Kind::Land];
 
     /// As it is written in a file.
     pub fn word(self) -> &'static str {
-        ["ramp", "bumps", "stairs", "wall", "cone", "ball", "brick", "brick-wall", "model", "track"][self as usize]
+        ["ramp", "bumps", "stairs", "wall", "cone", "ball", "brick", "brick-wall", "model", "track", "land"][self as usize]
     }
 
     pub fn of(word: &str) -> Option<Kind> {
@@ -61,7 +64,7 @@ impl Kind {
     }
 
     pub fn name(self) -> &'static str {
-        ["Ramp", "Bumps", "Stairs", "Wall", "Cone", "Ball", "Brick", "Brick wall", "Model", "Track"][self as usize]
+        ["Ramp", "Bumps", "Stairs", "Wall", "Cone", "Ball", "Brick", "Brick wall", "Model", "Track", "Playground"][self as usize]
     }
 
     pub fn tip(self) -> &'static str {
@@ -76,15 +79,21 @@ impl Kind {
             "A wall of loose bricks to knock down.",
             "Another model of yours, from a file. It stands fast, or can be pushed.",
             "A kart track with a lap clock. The car begins at its start.",
+            "Ground with hills and roads of its own.",
         ][self as usize]
     }
 
     fn colour(self) -> u32 {
-        [14, 25, 1, 72, 25, 4, 4, 4, 16, 16][self as usize]
+        [14, 25, 1, 72, 25, 4, 4, 4, 16, 16, 16][self as usize]
     }
 
     fn fixed(self) -> bool {
-        matches!(self, Kind::Ramp | Kind::Bumps | Kind::Stairs | Kind::Wall | Kind::Model | Kind::Track)
+        matches!(self, Kind::Ramp | Kind::Bumps | Kind::Stairs | Kind::Wall | Kind::Model | Kind::Track | Kind::Land)
+    }
+
+    /// Whether everything else stands on it: there is only one.
+    pub fn ground(self) -> bool {
+        matches!(self, Kind::Track | Kind::Land)
     }
 }
 
@@ -94,7 +103,7 @@ pub struct Item {
     pub kind: Kind,
     pub size: usize,
     pub at: [f64; 2],
-    /// Degrees, to the left as seen from above.
+    /// Degrees, to the right as seen from above.
     pub turn: f64,
     pub colour: u32,
     /// Another model: whether it can be pushed, its name and its parts.
@@ -102,17 +111,42 @@ pub struct Item {
     pub name: String,
     pub parts: Arc<Vec<(u32, Mat4, String)>>,
     /// The track: which way round, and the best times, each with the layout, its size and how strong the motors were.
+    /// A land: which of `land::OWN`, or past those when it has its own description.
     pub layout: usize,
     pub best: Vec<[f64; 4]>,
+    pub land: Option<Arc<Land>>,
 }
 
 impl Item {
     pub fn new(kind: Kind, size: usize) -> Item {
-        Item { kind, size, at: [0.0; 2], turn: 0.0, colour: kind.colour(), loose: false, name: String::new(), parts: Default::default(), layout: 0, best: vec![] }
+        Item { kind, size, at: [0.0; 2], turn: 0.0, colour: kind.colour(), loose: false, name: String::new(), parts: Default::default(), layout: 0, best: vec![], land: None }
+    }
+
+    /// A land that was described.
+    pub fn land(l: Land) -> Item {
+        Item { name: l.name.clone(), layout: land::OWN.len(), land: Some(Arc::new(l)), ..Item::new(Kind::Land, 1) }
+    }
+
+    /// What a land is made of, and that made.
+    pub fn described(&self) -> Option<&Arc<Land>> {
+        (self.kind == Kind::Land).then(|| self.land.as_ref().unwrap_or_else(|| land::of(self.layout)))
+    }
+
+    pub fn made(&self) -> Option<Arc<Made>> {
+        self.described().map(|l| Made::of(l, self.land.is_none().then_some(self.size)))
+    }
+
+    /// Whether both are the same ground, as big or not.
+    fn same_ground(&self, o: &Item) -> bool {
+        self.kind == o.kind && (self.kind == Kind::Track || self.layout == o.layout && self.land.is_none() && o.land.is_none())
     }
 
     pub fn called(&self) -> String {
-        if self.kind == Kind::Model && !self.name.is_empty() { self.name.clone() } else { t(self.kind.name()).to_string() }
+        match self.kind {
+            Kind::Model | Kind::Land if !self.name.is_empty() => self.name.clone(),
+            Kind::Land if self.land.is_none() => t(land::OWN[self.layout.min(land::OWN.len() - 1)].1).to_string(),
+            k => t(k.name()).to_string(),
+        }
     }
 
     fn lines(&self) -> Vec<String> {
@@ -129,7 +163,9 @@ impl Item {
         if self.loose {
             s += " loose";
         }
-        if self.layout > 0 {
+        if self.kind == Kind::Land {
+            s += &land::OWN.get(self.layout).map(|o| format!(" of={}", o.0)).unwrap_or_default();
+        } else if self.layout > 0 {
             s += &format!(" way={}", self.layout);
         }
         if !self.best.is_empty() {
@@ -139,7 +175,7 @@ impl Item {
             s += &format!(" name={}", self.name);
         }
         let part = |p: &(u32, Mat4, String)| format!("{PART}{}", line(p.0, p.1, &p.2).text());
-        std::iter::once(s).chain(self.parts.iter().map(part)).collect()
+        std::iter::once(s).chain(self.parts.iter().map(part)).chain(self.land.iter().flat_map(|l| l.lines())).collect()
     }
 
     fn parse(s: &str) -> Option<Item> {
@@ -147,6 +183,9 @@ impl Item {
         let mut words = s.split_whitespace();
         let mut i = Item::new(Kind::of(words.next()?)?, 1);
         i.name = name.trim().to_string();
+        if i.kind == Kind::Land {
+            i.layout = land::OWN.len();
+        }
         let num = |v: &str| v.parse::<f64>().ok().filter(|x| x.is_finite() && x.abs() < 1e6);
         for w in words {
             match w.split_once('=') {
@@ -158,6 +197,7 @@ impl Item {
                 Some(("size", v)) => i.size = v.parse::<usize>().ok()?.min(SIZES.len() - 1),
                 Some(("colour", v)) => i.colour = v.parse().ok()?,
                 Some(("way", v)) => i.layout = v.parse::<usize>().ok()?.min(super::track::LAYOUTS.len() - 1),
+                Some(("of", v)) => i.layout = land::own(v)?,
                 Some(("best", v)) => {
                     let one = |b: &str| <[f64; 4]>::try_from(b.split('/').filter_map(num).collect::<Vec<_>>()).ok();
                     i.best = v.split(',').filter_map(one).filter(|b| b[3] > 0.0).take(100).collect();
@@ -188,17 +228,28 @@ impl Document {
     /// What stands on the floor of this model.
     pub fn floor(&self, sm: &SubModel) -> Vec<Item> {
         let mut out: Vec<Item> = Vec::new();
+        let mut said: Vec<Vec<serde_json::Value>> = Vec::new();
         for l in &self.lines[sm.start..sm.end] {
             let Line::Raw(r) = l else { continue };
             if let Some(p) = part_of(r) {
                 if let Some(i) = out.last_mut().filter(|i| i.kind == Kind::Model) {
                     Arc::make_mut(&mut i.parts).push((p.color, p.m, p.name));
                 }
+            } else if let Some(v) = r.strip_prefix(land::LINE) {
+                said.last_mut().into_iter().for_each(|s| s.extend(serde_json::from_str(v)));
             } else if let Some(i) = r.strip_prefix(FLOOR).and_then(Item::parse) {
                 out.push(i);
+                said.push(vec![]);
             }
         }
-        out.retain(|i| i.kind != Kind::Model || !i.parts.is_empty());
+        for (i, s) in out.iter_mut().zip(said).filter(|x| x.0.kind == Kind::Land && x.0.layout >= land::OWN.len()) {
+            i.land = Land::from_lines(&i.name, &s).map(Arc::new);
+        }
+        out.retain(|i| match i.kind {
+            Kind::Model => !i.parts.is_empty(),
+            Kind::Land => i.land.is_some() || i.layout < land::OWN.len(),
+            _ => true,
+        });
         out
     }
 
@@ -270,6 +321,14 @@ pub struct Ground {
     pub says: Option<(String, std::time::Instant)>,
     /// The track as it lies there, if there is one, what is solid on it, and how it looks once that was needed.
     pub course: Option<super::track::Course>,
+    /// The ground where it isn't the plain floor, where the car begins on it and which way it looks there.
+    pub turf: Option<Arc<Turf>>,
+    pub begin: Option<(DVec3, DVec3)>,
+    pub land: Option<Arc<Made>>,
+    /// The box round each item, in its own frame.
+    boxes: Vec<[DVec3; 2]>,
+    /// The items as the model has them.
+    kept: Vec<Item>,
     walls: Vec<Laid>,
     /// What fell off the car: the last things in its world.
     pub(super) fallen: Vec<Mesh>,
@@ -277,9 +336,30 @@ pub struct Ground {
 }
 
 impl Ground {
-    /// How many there are besides the track.
+    /// How many there are besides the ground they stand on.
     pub fn count(&self) -> usize {
-        self.items.iter().filter(|i| i.kind != Kind::Track).count()
+        self.items.iter().filter(|i| !i.kind.ground()).count()
+    }
+
+    /// The track or the land.
+    pub fn under(&self) -> Option<&Item> {
+        self.items.iter().find(|i| i.kind.ground())
+    }
+
+    /// How high the ground is there.
+    pub fn high(&self, p: DVec3) -> f64 {
+        self.turf.as_ref().map_or(0.0, |t| t.high(p))
+    }
+
+    /// How high something stands: what stands fast is as low as the ground under it, all else on top of it.
+    fn level(&self, [low, high]: [DVec3; 2], at: DVec3, yaw: f64, fixed: bool) -> f64 {
+        let Some(t) = self.turf.as_ref().filter(|t| t.hilly()) else { return 0.0 };
+        let (q, size) = (glam::DQuat::from_rotation_y(yaw), high - low);
+        let n = |x: f64| (x / 20.0).ceil().clamp(1.0, 24.0) as i32;
+        let (a, b) = (n(size.x), n(size.z));
+        let all = (0..=a).flat_map(|i| (0..=b).map(move |j| DVec3::new(low.x + size.x * i as f64 / a as f64, 0.0, low.z + size.z * j as f64 / b as f64)));
+        let all = all.map(|p| t.high(at + q * p));
+        if fixed { all.fold(f64::MAX, f64::min) } else { all.fold(0.0, f64::max) }
     }
 
     pub fn track(&self) -> Option<&Item> {
@@ -290,10 +370,17 @@ impl Ground {
     fn start(&self, l: &Laid) -> (DVec3, f64) {
         match l.owner {
             Owner::Item(i) => {
-                let (at, yaw) = (self.items[i].at, self.items[i].turn.to_radians());
-                (DVec3::new(at[0], 0.0, at[1]) + glam::DQuat::from_rotation_y(yaw) * l.off, yaw)
+                let (it, yaw) = (&self.items[i], self.items[i].turn.to_radians());
+                let at = DVec3::new(it.at[0], 0.0, it.at[1]);
+                let up = if it.kind.ground() { 0.0 } else { self.level(self.boxes[i], at, yaw, it.kind.fixed() && !it.loose) };
+                (at - DVec3::Y * up + glam::DQuat::from_rotation_y(yaw) * l.off, yaw)
             }
-            Owner::Apart(g) => (self.apart[g].at, self.apart[g].turn.to_radians()),
+            Owner::Apart(g) => {
+                let (at, yaw) = (self.apart[g].at, self.apart[g].turn.to_radians());
+                let mut t = l.thing.clone();
+                t.put(DVec3::ZERO, 0.0);
+                (at - DVec3::Y * self.level(t.bounds().into(), at, yaw, false), yaw)
+            }
         }
     }
 
@@ -317,7 +404,7 @@ impl Ground {
     pub fn poses(&self, things: &[Thing], base: DVec3) -> Vec<(usize, Mat4)> {
         let n = self.apart_laid.len() + self.meshes.len();
         let mut out: Vec<(usize, Mat4)> = things.iter().take(n).map(|t| t.pose(base)).enumerate().collect();
-        if let (Some(s), Some(i)) = (&self.scenery, self.track()) {
+        if let (Some(s), Some(i)) = (&self.scenery, self.under()) {
             let to = Mat4::from_translation((DVec3::new(i.at[0], 0.0, i.at[1]) - base).as_vec3()) * Mat4::from_rotation_y(i.turn.to_radians() as f32);
             out.extend(s.at.iter().map(|(k, m)| (n + k, to * *m)));
         }
@@ -352,7 +439,7 @@ impl Play {
         if let Some(c) = &mut self.car {
             c.world = Default::default();
             c.world.things = things;
-            c.world.turf = self.ground.course.as_ref().map(|c| c.turf.clone());
+            c.world.turf = self.ground.turf.clone();
         }
         self.rest = 0.0;
     }
@@ -443,7 +530,7 @@ impl Play {
         let hits = c.world.things.iter().enumerate().filter_map(|(n, t)| Some((t.hit(from, way)?, n)));
         let (far, n) = hits.min_by(|a, b| a.0.total_cmp(&b.0))?;
         // (nor what belongs to the track: that lies where the car begins)
-        let track = |o: &Owner| matches!(o, Owner::Item(i) if self.ground.items[*i].kind == Kind::Track);
+        let track = |o: &Owner| matches!(o, Owner::Item(i) if self.ground.items[*i].kind.ground());
         if c.hit(from, way).is_some_and(|x| x < far) { None } else { self.ground.owner(n).filter(|o| !track(o)) }
     }
 
@@ -480,14 +567,14 @@ impl Play {
     pub fn spot(&self, ahead: f64, right: f64, turn: f64) -> ([f64; 2], f64) {
         let (at, way) = self.first;
         let p = at + way * ahead + way.cross(DVec3::NEG_Y) * right;
-        ([p.x, p.z], ((-way.x).atan2(-way.z).to_degrees() - turn).rem_euclid(360.0))
+        ([p.x, p.z], ((-way.x).atan2(-way.z).to_degrees() + turn).rem_euclid(360.0))
     }
 
     /// And back.
     pub fn from_start(&self, at: [f64; 2], turn: f64) -> [f64; 3] {
         let (first, way) = self.first;
         let d = DVec3::new(at[0] - first.x, 0.0, at[1] - first.z);
-        [d.dot(way), d.dot(way.cross(DVec3::NEG_Y)), ((-way.x).atan2(-way.z).to_degrees() - turn).rem_euclid(360.0)]
+        [d.dot(way), d.dot(way.cross(DVec3::NEG_Y)), (turn - (-way.x).atan2(-way.z).to_degrees()).rem_euclid(360.0)]
     }
 
     /// Whether something that was put there fell over or was pushed away.
@@ -517,11 +604,12 @@ pub enum Do {
     Loose(bool),
     Copy,
     Remove,
-    /// Everything but the track.
+    /// Everything but the ground it stands on.
     Clear,
     /// The track, as big as this, and this way round.
     Track(usize),
     Way(usize),
+    /// Neither a track nor a land.
     NoTrack,
 }
 
@@ -533,7 +621,7 @@ impl Editor {
         let inst = self.instances.clone();
         let weights = self.part_weights();
         let Some(own) = self.play.as_ref().and_then(|p| p.car.as_ref()).map(|c| (c.parts.clone(), c.shift)) else { return };
-        let mut ground = Ground { items, ..Default::default() };
+        let mut ground = Ground { kept: items.clone(), items, ..Default::default() };
         let mut left = 0;
         for g in drive::apart(&mut self.lib, &inst, &own.0) {
             let parts: Vec<Instance> = g.iter().map(|k| inst[*k].clone()).collect();
@@ -566,11 +654,16 @@ impl Editor {
     fn make_things(&mut self) {
         let items = self.play.as_ref().map_or(vec![], |p| p.ground.items.clone());
         let weights = self.part_weights();
-        let (mut laid, mut meshes, mut walls) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut laid, mut meshes, mut walls, mut under) = (Vec::new(), Vec::new(), Vec::new(), None);
         for (n, i) in items.iter().enumerate() {
             let owner = Owner::Item(n);
-            if i.kind == Kind::Track {
-                walls = super::bricks::solids(i.layout, i.size).into_iter().map(|thing| Laid { owner, thing, off: DVec3::ZERO }).collect();
+            if i.kind.ground() {
+                under = i.made();
+                let all = match &under {
+                    Some(m) => super::bricks::land_solids(&mut self.lib, &weights, m),
+                    None => super::bricks::solids(i.layout, i.size),
+                };
+                walls = all.into_iter().map(|thing| Laid { owner, thing, off: DVec3::ZERO }).collect();
                 continue;
             }
             if let Some((k, grams, ball)) = super::bricks::kit(i) {
@@ -590,16 +683,44 @@ impl Editor {
         }
         let Some(p) = &mut self.play else { return };
         (p.ground.laid, p.ground.meshes, p.ground.walls) = (laid, meshes, walls);
+        p.ground.boxes = vec![[DVec3::ZERO; 2]; p.ground.items.len()];
+        let mut seen = vec![false; p.ground.items.len()];
+        for l in &p.ground.laid {
+            let Owner::Item(n) = l.owner else { continue };
+            let mut t = l.thing.clone();
+            t.put(l.off, 0.0);
+            let ((low, high), b) = (t.bounds(), &mut p.ground.boxes[n]);
+            *b = if seen[n] { [b[0].min(low), b[1].max(high)] } else { [low, high] };
+            seen[n] = true;
+        }
         p.ground.course = p.ground.track().map(super::track::Course::new);
+        (p.ground.turf, p.ground.begin) = p.ground.course.as_ref().map(|c| (c.turf.clone(), c.start)).unzip();
+        p.ground.land = under;
+        if let (Some(m), Some(i)) = (&p.ground.land, p.ground.under()) {
+            let (at, yaw) = (DVec3::new(i.at[0], 0.0, i.at[1]), i.turn.to_radians());
+            let turf = Arc::new(m.turf(at, yaw));
+            let ((from, way), q) = (land::begin(m), glam::DQuat::from_rotation_y(yaw));
+            let begin = (at + q * DVec3::new(from.x, 0.0, from.y) * 20.0, q * DVec3::new(way.x, 0.0, way.y));
+            p.ground.course = super::track::Course::of_land(i, m, &turf, begin);
+            (p.ground.turf, p.ground.begin) = (Some(turf), Some(begin));
+        }
         p.made += 1;
         p.lay();
     }
 
     /// Makes what the track looks like, unless that is there: only where it is seen.
     pub(super) fn dress_track(&mut self) {
-        let want = self.play().ground.track().map(|i| (i.layout, i.size));
-        if self.play().ground.scenery.as_ref().map(|s| s.of) != want {
-            let made = want.map(|(layout, size)| super::bricks::scenery(&mut self.lib, layout, size));
+        use super::bricks::Of;
+        let g = &self.play().ground;
+        let want = match (&g.land, g.track()) {
+            (Some(m), _) => Some(Of::Land(m.clone())),
+            (None, i) => i.map(|i| Of::Track(i.layout, i.size)),
+        };
+        if g.scenery.as_ref().map(|s| &s.of) != want.as_ref() {
+            let made = want.map(|w| match w {
+                Of::Track(layout, size) => super::bricks::scenery(&mut self.lib, layout, size),
+                Of::Land(m) => super::bricks::land_scenery(&mut self.lib, &m),
+            });
             self.play().ground.scenery = made;
         }
     }
@@ -627,6 +748,69 @@ impl Editor {
                 (vec![of(n, COLOURS[(k + row * 2) % 5], at, name)], DVec3::new(x, -(size.y as f64 + 0.02) * row as f64, 0.0), false)
             })
             .collect()
+    }
+
+    /// Something for the floor as it is told to an AI assistant and kept in a playground's file, but for where it stands.
+    pub fn thing_of(&mut self, x: &serde_json::Value) -> Result<Item, String> {
+        let get = |k: &str| x.get(k);
+        let word = get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let few: Vec<&str> = Kind::ALL.iter().filter(|k| !k.ground()).map(|k| k.word()).collect();
+        let kind = Kind::of(word).filter(|k| !k.ground() || get("at").is_none()).ok_or_else(|| format!("things: kind is one of {}, not {word:?}", few.join(", ")))?;
+        let suits = self.play().suits();
+        let mut item = match (kind, get("parts").and_then(|v| v.as_array()), get("file").and_then(|v| v.as_str())) {
+            (Kind::Model, Some(lines), _) => {
+                let parts: Vec<_> = lines.iter().filter_map(|l| part_of(&format!("{PART}{}", l.as_str()?))).map(|p| (p.color, p.m, p.name)).collect();
+                if parts.is_empty() {
+                    return Err("things: parts of a model are lines of an LDraw file, e.g. \"1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\"".into());
+                }
+                Item { parts: Arc::new(parts), name: get("name").and_then(|v| v.as_str()).unwrap_or("").into(), ..Item::new(kind, 1) }
+            }
+            (Kind::Model, None, Some(f)) => self.other_model(std::path::Path::new(f))?,
+            (Kind::Model, ..) => return Err("things: a model needs its file".into()),
+            _ => Item::new(kind, get("size").and_then(|v| v.as_f64()).map_or(suits, |s| s.clamp(0.0, 2.0) as usize)),
+        };
+        item.colour = get("colour").and_then(|v| v.as_u64()).map_or(item.colour, |c| c as u32);
+        item.loose = kind == Kind::Model && get("loose").and_then(|v| v.as_bool()) == Some(true);
+        Ok(item)
+    }
+
+    /// Lays a playground as it is described, with the car at its start and its loose things on it.
+    pub fn lay_playground(&mut self, v: &serde_json::Value) -> Result<(), String> {
+        let new = Item::land(Land::read(v)?);
+        let mut things = vec![];
+        for x in v.get("things").and_then(|t| t.as_array()).into_iter().flatten() {
+            let at: Vec<f64> = x.get("at").and_then(|a| a.as_array()).into_iter().flatten().filter_map(|n| n.as_f64()).collect();
+            let [ahead, right] = at[..] else { return Err(format!("things: at is missing: [ahead, right] in studs from the middle, in {x}")) };
+            let turn = x.get("turn").and_then(|t| t.as_f64()).unwrap_or(0.0).rem_euclid(360.0);
+            things.push(Item { at: [-right * 20.0, -ahead * 20.0], turn, ..self.thing_of(x)? });
+        }
+        self.floor(Do::Put(Box::new(new)))?;
+        for (n, i) in things.into_iter().enumerate() {
+            self.floor(Do::Put(Box::new(i))).map_err(|e| format!("things[{n}]: {e}"))?;
+        }
+        self.play().ground.picked = None;
+        Ok(())
+    }
+
+    /// The playground that lies there now, with the loose things on it.
+    pub fn playground(&mut self) -> Option<serde_json::Value> {
+        let g = &self.play().ground;
+        let l = g.under()?;
+        let mut v = l.described()?.json();
+        // (one of BrickCraft's own can be of another size, and its things lie as that has it)
+        let things = g.items.iter().filter(|i| !i.kind.ground()).map(|i| {
+            let mut x = serde_json::json!({ "kind": i.kind.word(), "at": [-i.at[1] / 20.0, -i.at[0] / 20.0], "turn": i.turn, "size": i.size, "colour": i.colour });
+            if i.kind == Kind::Model {
+                let line = |p: &(u32, Mat4, String)| line(p.0, p.1, &p.2).text();
+                x = serde_json::json!({ "kind": "model", "name": i.name, "at": x["at"], "turn": i.turn, "loose": i.loose, "parts": i.parts.iter().map(line).collect::<Vec<_>>() });
+            }
+            x
+        });
+        let things: Vec<_> = things.collect();
+        if !things.is_empty() {
+            v["things"] = things.into();
+        }
+        Some(v)
     }
 
     /// The parts of the model in a file, for the floor.
@@ -666,20 +850,17 @@ impl Editor {
     /// Does something with the things on the floor, or with the one that is picked.
     pub fn floor(&mut self, what: Do) -> Result<(), String> {
         let suits = self.play().suits();
-        let track = match &what {
-            Do::Add(Kind::Track) => Some(suits),
-            Do::Put(i) if i.kind == Kind::Track => Some(i.size),
-            Do::Track(size) => Some(*size),
-            Do::Way(_) => Some(self.play().ground.track().map_or(suits, |i| i.size)),
+        let track = self.play().ground.track().cloned().unwrap_or_else(|| Item::new(Kind::Track, suits));
+        let under = match &what {
+            Do::Add(k) if k.ground() => Some(Some(if track.kind == *k { track } else { Item::new(*k, suits) })),
+            Do::Put(i) if i.kind.ground() => Some(Some((**i).clone())),
+            Do::Track(size) => Some(Some(Item { size: *size, ..track })),
+            Do::Way(n) => Some(Some(Item { layout: (*n).min(super::track::LAYOUTS.len() - 1), ..track })),
+            Do::NoTrack => Some(None),
             _ => None,
         };
-        let layout = match &what {
-            Do::Put(i) => Some(i.layout),
-            Do::Way(n) => Some((*n).min(super::track::LAYOUTS.len() - 1)),
-            _ => None,
-        };
-        if track.is_some() || what == Do::NoTrack {
-            return self.lay_track(track.map(|s| s.min(SIZES.len() - 1)), layout);
+        if let Some(i) = under {
+            return self.lay_ground(i.map(|i| Item { size: i.size.min(SIZES.len() - 1), ..i }));
         }
         let new: Vec<Item> = match &what {
             Do::Add(kind) => vec![Item::new(*kind, suits)],
@@ -699,7 +880,7 @@ impl Editor {
         if !new.is_empty() {
             let bricks = |i: &Item| match i.kind {
                 Kind::Pile => 15,
-                Kind::Track => 0,
+                Kind::Track | Kind::Land => 0,
                 _ => 1,
             };
             if p.ground.items.iter().chain(&new).map(bricks).sum::<usize>() > MOST {
@@ -761,7 +942,7 @@ impl Editor {
         }
         let p = self.play();
         if what == Do::Clear {
-            p.ground.items.retain(|i| i.kind == Kind::Track);
+            p.ground.items.retain(|i| i.kind.ground());
             p.ground.picked = None;
             self.make_things();
             return Ok(());
@@ -828,19 +1009,22 @@ impl Editor {
         Ok(())
     }
 
-    /// Lays the track under the car, as big as this and this way round (or as it was), or takes it away. There is only
-    /// one, and nothing that stood there before is left on it.
-    fn lay_track(&mut self, size: Option<usize>, layout: Option<usize>) -> Result<(), String> {
+    /// Lays a track or a land under the car, or takes away what is there. There is only one, and nothing that stood
+    /// there before is left on it, unless it is only as big as before no longer.
+    fn lay_ground(&mut self, new: Option<Item>) -> Result<(), String> {
         let p = self.play();
         if p.car.is_none() {
             return Err(t("There is nothing to drive yet. Build a car or open one.").into());
         }
         let way = p.first.1;
         p.ground.picked = None;
-        match (size, p.ground.items.iter_mut().find(|i| i.kind == Kind::Track)) {
-            (Some(s), Some(i)) => (i.size, i.layout) = (s, layout.unwrap_or(i.layout)),
-            (Some(s), None) => p.ground.items = vec![Item { layout: layout.unwrap_or(0), turn: (-way.x).atan2(-way.z).to_degrees().rem_euclid(360.0), ..Item::new(Kind::Track, s) }],
-            (None, _) => p.ground.items.retain(|i| i.kind != Kind::Track),
+        match (new, p.ground.items.iter_mut().find(|i| i.kind.ground())) {
+            (Some(new), Some(i)) if new.same_ground(i) => (i.size, i.layout) = (new.size, new.layout),
+            (Some(new), _) => {
+                let turn = if new.kind == Kind::Track { (-way.x).atan2(-way.z).to_degrees().rem_euclid(360.0) } else { 0.0 };
+                p.ground.items = vec![Item { at: [0.0; 2], turn, ..new }];
+            }
+            (None, _) => p.ground.items.retain(|i| !i.kind.ground()),
         }
         self.make_things();
         let p = self.play();
@@ -855,6 +1039,13 @@ impl Editor {
         let sm = self.sm();
         let Some(p) = self.play.as_ref() else { return false };
         let new: Vec<Item> = p.ground.items.iter().map(|i| Item { at: i.at.map(f64::round), turn: i.turn.round(), ..i.clone() }).collect();
+        // (this is asked for every picture: what is big is only the same one)
+        let light = |i: &Item| Item { parts: Default::default(), land: None, ..i.clone() };
+        let same = |a: &Item, b: &Item| Arc::ptr_eq(&a.parts, &b.parts) && a.land.as_ref().map(Arc::as_ptr) == b.land.as_ref().map(Arc::as_ptr) && light(a) == light(b);
+        if new.len() == p.ground.kept.len() && new.iter().zip(&p.ground.kept).all(|(a, b)| same(a, b)) {
+            return false;
+        }
+        self.play.as_mut().unwrap().ground.kept = new.clone();
         // (as it is read back)
         let lines = |all: &[Item]| all.iter().flat_map(Item::lines).collect::<Vec<_>>();
         let old = self.doc.floor(&sm);
@@ -912,8 +1103,8 @@ impl App {
     }
 
     pub(super) fn floor_ribbon(&mut self, ui: &mut egui::Ui, tk: &look::Tokens) {
-        use crate::ribbon::{big_button, small_button, text_width};
-        let mut wants = None;
+        use crate::ribbon::{big_button, small_button, small_menu_button, text_width};
+        let (mut wants, mut other) = (None, None);
         App::group_box(ui, "On the floor", tk, |ui| {
             if big_button(ui, Icon::Ramp, &t("Playground"), false, true, &t("Puts some of everything before the car: a hill, bumps, stairs, cones, bricks and a ball")).clicked() {
                 wants = Some(Do::Playground);
@@ -922,6 +1113,37 @@ impl App {
             if big_button(ui, Icon::Track, &t("Track"), there, true, &t("Lays a kart track with a lap clock on the floor, with the car at its start. What else stands there is taken away.")).clicked() {
                 wants = Some(if there { Do::NoTrack } else { Do::Add(Kind::Track) });
             }
+            let under = self.play().ground.under().filter(|i| i.kind == Kind::Land).map(|i| i.layout);
+            if big_button(ui, Icon::Hills, &t("Off-road"), under == Some(0), true, &t("Lays an off-road course under the car: hills, ruts, mud, water, stones and logs, with a lap clock. What else stands there is taken away.")).clicked() {
+                wants = Some(if under == Some(0) { Do::NoTrack } else { Do::Add(Kind::Land) });
+            }
+            ui.vertical(|ui| {
+                let label = t("More places");
+                let r = small_menu_button(ui, label, text_width(ui, label, 12.0) + 32.0, &t("The showroom, and the playgrounds that you keep"));
+                egui::Popup::menu(&r).show(|ui| {
+                    for (n, o) in land::OWN.iter().enumerate().skip(1) {
+                        if ui.selectable_label(under == Some(n), t(o.1)).on_hover_text(t(o.2)).clicked() {
+                            wants = Some(Do::Put(Box::new(Item { layout: n, ..Item::new(Kind::Land, 1) })));
+                        }
+                    }
+                    ui.separator();
+                    let all = land::folder().map(|f| land::kept(&f)).unwrap_or_default();
+                    if all.is_empty() {
+                        ui.add(egui::Label::new(egui::RichText::new(t("Your own come here. An AI assistant can make you one: ask it for a playground or a showroom.")).small().color(tk.text_dim)).wrap());
+                    }
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for (name, file) in all {
+                            if ui.selectable_label(false, name).clicked() {
+                                other = Some(Some(file));
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.button(t("From a file...")).clicked() {
+                        other = Some(None);
+                    }
+                });
+            });
             for three in Kind::ALL[..9].chunks(3) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -935,6 +1157,13 @@ impl App {
                 });
             }
         });
+        if let Some(file) = other {
+            let file = file.or_else(|| rfd::FileDialog::new().add_filter(t("Playgrounds"), &["json"]).pick_file());
+            if let Some(f) = file {
+                let done = land::open(&f).and_then(|v| self.lay_playground(&v));
+                self.play().ground.says = done.err().map(|e| (e, std::time::Instant::now()));
+            }
+        }
         match wants {
             Some(Do::Add(Kind::Model)) => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Models", &["io", "ldr", "mpd", "dat"]).pick_file() {
@@ -960,7 +1189,11 @@ impl App {
         };
         let ground = |m: egui::Pos2| {
             let (from, way) = line(m);
-            (way.y > 0.01).then(|| from + way * (-from.y / way.y)).map(|p| [p.x, p.z])
+            match &p.ground.turf {
+                Some(t) => t.meets(from, way),
+                None => (way.y > 0.01).then(|| from + way * (-from.y / way.y)),
+            }
+            .map(|p| [p.x, p.z])
         };
         if let Some(m) = mouse.filter(|_| pressed && over && p.asks.is_none()) {
             let (from, way) = line(m);
@@ -1002,7 +1235,7 @@ impl App {
         let turns = |ui: &mut egui::Ui, wants: &mut Option<Do>| {
             ui.horizontal(|ui| {
                 ui.label(dim(t("Turn").to_string()));
-                for (k, by) in [("←", TURN), ("→", -TURN)] {
+                for (k, by) in [("←", -TURN), ("→", TURN)] {
                     if ui.button(k).on_hover_text(t("Turns it. While you hold it with the mouse, the wheel does too.")).clicked() {
                         *wants = Some(Do::Turn(by));
                     }
@@ -1084,6 +1317,48 @@ impl App {
                     }
                 });
             });
+        }
+        let mut keep = false;
+        if let Some(i) = g.under().filter(|i| i.kind == Kind::Land) {
+            ui.add(egui::Label::new(egui::RichText::new(i.called()).strong().color(tk.text)).truncate());
+            if i.land.is_none() {
+                ui.horizontal(|ui| {
+                    ui.label(dim(t("Size").to_string()));
+                    for (k, name) in ["Small", "Medium", "Large"].into_iter().enumerate() {
+                        if ui.selectable_label(i.size == k, t(name)).clicked() && i.size != k {
+                            wants = Some(Do::Put(Box::new(Item { size: k, best: vec![], ..i.clone() })));
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if let Some(c) = &g.course {
+                    ui.label(dim(format!("{} {:.0} {}", t("A lap is"), c.long(), t("m long."))));
+                } else if i.land.is_some() {
+                    keep |= ui.button(t("Keep it")).on_hover_text(t("Puts it under More places, for your other cars.")).clicked();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(t("Remove")).clicked() {
+                        wants = Some(Do::NoTrack);
+                    }
+                    if g.course.is_some() && i.land.is_some() {
+                        keep |= ui.button(t("Keep it")).on_hover_text(t("Puts it under More places, for your other cars.")).clicked();
+                    }
+                });
+            });
+        }
+        if keep {
+            let done = self.playground().zip(land::folder()).ok_or_else(String::new).and_then(|(mut v, f)| {
+                if v["name"].as_str().is_none_or(str::is_empty) {
+                    v["name"] = t("Playground").into();
+                }
+                land::keep(&f, &v, false)
+            });
+            let says = match done {
+                Ok(_) => t("It is under More places now.").to_string(),
+                Err(e) => e,
+            };
+            self.play().ground.says = Some((says, std::time::Instant::now()));
         }
         if let Some(w) = wants {
             self.do_floor(w);

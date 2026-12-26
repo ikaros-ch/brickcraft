@@ -55,6 +55,7 @@ p { margin: 0 0 18px; max-width: 34em; }
 .bar nav { display: flex; gap: 22px; margin-inline: auto; }
 .bar nav a, .repo, .lang { color: var(--text); font-size: 1rem; text-decoration: none; white-space: nowrap; }
 .bar nav a:hover, .repo:hover, .lang:hover { color: var(--white); text-decoration: underline; }
+.menu, .bar.has-menu nav .extra { display: none; }
 
 /* The wordmark is a strip of nine renders, one per course of bricks, played once. */
 .hero { padding-top: clamp(24px, 5vw, 64px); }
@@ -161,13 +162,23 @@ footer p { max-width: 60em; }
 .grid img { width: 100%; aspect-ratio: 1; background: #eef1f6; border-radius: 6px; margin-bottom: 8px; }
 .grid b { display: block; color: var(--white); }
 
-/* Seven tabs, in Greek too, need about 1040px for one row. */
+/* All the links, in Greek too, need about 1190px for one row. */
 @media (max-width: 1190px) {
-  /* No room for one row: the tabs get their own, which scrolls sideways. */
-  html { scroll-padding-top: 116px; }
-  .bar-in { flex-wrap: wrap; gap: 0 16px; }
-  .brand { margin-right: auto; min-height: 60px; }
-  .bar nav { order: 1; flex-basis: 100%; margin: 0; gap: 20px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none; }
+  .brand { margin-right: auto; }
+  /* (without scripts there is no button: they wrap) */
+  .bar-in { flex-wrap: wrap; gap: 0 20px; }
+  .bar nav { order: 1; flex-basis: 100%; flex-wrap: wrap; margin: 0; gap: 4px 20px; padding-bottom: 10px; }
+  .has-menu .bar-in { flex-wrap: nowrap; }
+  .menu { display: flex; align-items: center; gap: 10px; min-height: 44px; font: inherit; font-size: 1rem; font-weight: 600; color: var(--white); background: none; border: 2px solid #6a6a6a; border-radius: 4px; padding: 0 14px; cursor: pointer; }
+  .menu:hover { border-color: var(--white); }
+  .menu::before { content: ""; width: 18px; height: 12px; background: linear-gradient(currentColor 0 0) 0 0 / 100% 2px no-repeat, linear-gradient(currentColor 0 0) 0 50% / 100% 2px no-repeat, linear-gradient(currentColor 0 0) 0 100% / 100% 2px no-repeat; }
+  .has-menu nav { display: none; }
+  .open nav {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); gap: 0 20px;
+    position: absolute; inset: 100% 0 auto; max-height: calc(100vh - 65px); max-height: calc(100dvh - 65px); overflow-y: auto;
+    padding: 8px max(20px, (100% - 1200px) / 2) 20px; background: var(--black); border-bottom: 1px solid #6a6a6a;
+  }
+  .open nav a { display: flex; align-items: center; min-height: 48px; font-size: 1.125rem; line-height: 1.15; white-space: normal; color: var(--white); border-bottom: 1px solid var(--line); }
 }
 
 @media (max-width: 900px) {
@@ -184,9 +195,13 @@ footer p { max-width: 60em; }
   .pair { grid-template-columns: 1fr; }
 }
 
+@media (max-width: 620px) {
+  .has-menu .repo, .has-menu .btn { display: none; }
+  .bar.open nav .extra { display: flex; }
+}
+
 @media (max-width: 420px) {
-  .repo { display: none; }
-  .bar-in { column-gap: 12px; }
+  .bar-in { column-gap: 14px; }
   .brand { font-size: 1.2rem; }
   .brand img { width: 28px; height: 28px; }
   .bar .btn-small { padding-inline: 10px; }

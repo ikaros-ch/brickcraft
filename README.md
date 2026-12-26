@@ -69,6 +69,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.3.0
+
+- **Rewind in Play:** hold R, or Triangle or Y on a controller, and the car goes back the way it came, faster the
+  longer you hold it, through up to two minutes of driving. Let go, and it stands there on its wheels, whole. A short
+  press still puts it on its wheels where it is.
+- **A crash is undone too:** parts that broke off are on the car again, and the things it pushed go back with it. What
+  you moved by hand stays where you put it. On a track the lap clock runs on, so going back is no way to a better
+  time.
+- **For AI assistants:** the `play` tool has `rewind`, in seconds of driving.
+
 ## What's new in 7.2.0
 
 - **Sound in Play:** the motors whine as fast and as hard as they work, the tyres roll, squeal when they slide and crunch on

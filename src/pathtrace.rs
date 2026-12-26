@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 mod gpu;
 pub mod anim;
 pub mod env;
+pub mod plates;
 pub mod window;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +83,8 @@ pub struct Settings {
     /// how bright the lights are (1 = the preset's own).
     pub light_turn: f32,
     pub light_strength: f32,
+    /// Where the sun or the moon stands (a direction), whichever way the camera looks.
+    pub sun: Option<Vec3>,
     /// Live preview: report pictures often.
     pub preview: bool,
     /// Fall to the ground: the model drops onto the floor and tips over until it rests the way
@@ -93,7 +96,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, preview: false, settle: false, cables_fall: false }
+        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, sun: None, preview: false, settle: false, cables_fall: false }
     }
 }
 
@@ -204,6 +207,8 @@ pub struct Scene {
     env_mat: u32,
     /// The endless studded or Technic plate under everything (env.rs), if any.
     ground: Option<env::Ground>,
+    /// The track or the land of Play that lies on it.
+    plates: Option<plates::Plates>,
     /// The lit faces (those with `Material::cast`), to aim rays at: each one's number and the running
     /// sum of area times light.
     lamps: Vec<(u32, f32)>,
@@ -250,19 +255,76 @@ pub fn scene_with(lib: &mut Library, insts: &[Instance], surround: &dyn Fn(Vec3,
         mats.push(m);
         tris.push(Tri { v, n: [n.normalize(); 3], mat: (mats.len() - 1) as u32 });
     }
-    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground: built.ground, lamps: Vec::new() };
+    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground: built.ground, plates: None, lamps: Vec::new() };
     s.build();
-    // After that: it puts the faces in another order.
-    let mut sum = 0.0;
-    for (i, t) in s.tris.iter().enumerate() {
-        let m = &s.mats[t.mat as usize];
-        let light = t.across().length() * 0.5 * m.cast * m.emit.element_sum();
-        if light > 0.0 {
-            sum += light;
-            s.lamps.push((i as u32, sum));
-        }
-    }
     s
+}
+
+/// Makes a scene of pieces that each have a place of their own, some of them many times (Play's).
+#[derive(Default)]
+pub struct Pieces {
+    tris: Vec<Tri>,
+    mats: Vec<Material>,
+    mat_of: std::collections::HashMap<MatKey, u32>,
+}
+
+/// One of them, in its own frame.
+pub struct Piece(Vec<Tri>);
+
+impl Piece {
+    pub fn triangles(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The box round it, there.
+    pub fn bounds(&self, at: &glam::Mat4) -> [Vec3; 2] {
+        self.0.iter().flat_map(|t| t.v).map(|v| at.transform_point3(v)).fold([Vec3::MAX, Vec3::MIN], |[a, b], p| [a.min(p), b.max(p)])
+    }
+}
+
+impl Pieces {
+    /// Parts that belong together.
+    pub fn parts(&mut self, lib: &mut Library, parts: &[Instance]) -> Piece {
+        let mut tris = Vec::new();
+        parts.iter().for_each(|i| add_part(lib, i, &mut tris, &mut self.mats, &mut self.mat_of));
+        smooth(&mut tris);
+        Piece(tris)
+    }
+
+    /// What is only known as it is drawn: plastic in the colours of its faces.
+    pub fn mesh(&mut self, m: &crate::render::Mesh) -> Piece {
+        let mut tris = Vec::new();
+        for f in m.opaque.chunks_exact(3).chain(m.trans.chunks_exact(3)) {
+            let v = [0, 1, 2].map(|k| Vec3::from(f[k].pos));
+            let n = (v[1] - v[0]).cross(v[2] - v[0]);
+            if n.length_squared() < 1e-12 {
+                continue;
+            }
+            let c = f[0].col.map(|x| (x * 255.0).round().clamp(0.0, 255.0) as u8);
+            let mat = *self.mat_of.entry(MatKey::Seen(c)).or_insert_with(|| {
+                self.mats.push(material("", c));
+                (self.mats.len() - 1) as u32
+            });
+            tris.push(Tri { v, n: [n.normalize(); 3], mat });
+        }
+        smooth(&mut tris);
+        Piece(tris)
+    }
+
+    pub fn put(&mut self, p: &Piece, at: &glam::Mat4) {
+        self.tris.extend(p.0.iter().map(|t| Tri { v: t.v.map(|v| at.transform_point3(v)), n: t.n.map(|n| at.transform_vector3(n).normalize_or(UP)), mat: t.mat }));
+    }
+
+    pub fn count(&self) -> usize {
+        self.tris.len()
+    }
+
+    /// The scene, on this ground. `around`: what it is all about.
+    pub fn done(self, [lo, hi]: [Vec3; 2], ground: Option<env::Ground>, plates: Option<plates::Plates>) -> Scene {
+        let mut s = Scene { env_mat: self.mats.len() as u32, tris: self.tris, mats: self.mats, nodes: Vec::new(), hi, lo, ground, plates, lamps: Vec::new() };
+        s.build();
+        s
+    }
 }
 
 /// What a part's faces share a material by.
@@ -272,6 +334,8 @@ enum MatKey {
     Face(u32, Option<([u8; 3], u32)>, bool),
     /// A lit spot: its colour, how far it is turned up, and its strength.
     Lamp([u8; 3], u8, u32),
+    /// A face that is known by its look only.
+    Seen([u8; 4]),
 }
 
 /// One part's triangles with its materials.
@@ -369,7 +433,12 @@ fn smooth(tris: &mut [Tri]) {
 impl Scene {
     /// How far along a ray the first surface is (focus picking).
     pub fn pick(&self, o: Vec3, d: Vec3) -> Option<f32> {
-        self.hit(o, d, f32::MAX).map(|h| h.0)
+        let on = |t: Option<f32>| t.unwrap_or(f32::MAX);
+        let model = on(self.hit(o, d, f32::MAX).map(|h| h.0));
+        // (on the ground too)
+        let plate = on(self.ground.and_then(|g| g.hit(o, d, model)).map(|h| h.0));
+        let t = model.min(plate).min(on(self.plates.as_ref().and_then(|p| p.hit(o, d, model)).map(|m| m.t)));
+        (t < f32::MAX).then_some(t)
     }
 
     /// The model's bounds (without its surroundings).
@@ -471,6 +540,16 @@ impl Scene {
         let old = std::mem::take(&mut self.tris);
         let mut slots: Vec<Option<Tri>> = old.into_iter().map(Some).collect();
         self.tris = idx.iter().map(|&i| slots[i as usize].take().unwrap()).collect();
+        // The lit faces, now that the order stays.
+        let mut sum = 0.0;
+        for (i, t) in self.tris.iter().enumerate() {
+            let m = &self.mats[t.mat as usize];
+            let light = t.across().length() * 0.5 * m.cast * m.emit.element_sum();
+            if light > 0.0 {
+                sum += light;
+                self.lamps.push((i as u32, sum));
+            }
+        }
     }
 
     /// Nearest hit: (distance, triangle, barycentric u, v).
@@ -535,8 +614,11 @@ impl Scene {
         }
     }
 
-    /// Whether a shadow ray meets the model; the surroundings let it pass.
+    /// Whether a shadow ray meets the model or the ground it is on; the surroundings let it pass.
     fn blocked(&self, o: Vec3, d: Vec3, tmax: f32) -> bool {
+        if self.plates.as_ref().is_some_and(|p| p.hit(o, d, tmax).is_some()) {
+            return true;
+        }
         let mut met = false;
         self.walk(o, d, tmax, |(_, i, ..)| {
             met |= self.tris[i].mat < self.env_mat;
@@ -687,15 +769,16 @@ fn lights(set: &Settings, view_dir: Vec3) -> Vec<Light> {
     let right = view_dir.cross(UP).normalize_or(Vec3::X);
     let key = turn * (UP * 1.3 - view_dir * 0.6 + right * 0.7).normalize();
     let k = set.light_strength.max(0.0);
+    let high = |follows: Vec3| turn * set.sun.unwrap_or(follows).normalize();
     let mut ls = match set.lighting {
         Lighting::Studio => vec![Light { dir: key, cos_max: 12f32.to_radians().cos(), radiance: Vec3::splat(17.0) }],
-        Lighting::Daylight => vec![Light { dir: turn * (UP * 1.6 + right * 0.9 - view_dir * 0.3).normalize(), cos_max: 0.6f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.93, 0.82) * 4200.0 }],
+        Lighting::Daylight => vec![Light { dir: high(UP * 1.6 + right * 0.9 - view_dir * 0.3), cos_max: 0.6f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.93, 0.82) * 4200.0 }],
         Lighting::Dark => vec![
             Light { dir: key, cos_max: 8f32.to_radians().cos(), radiance: Vec3::splat(11.0) },
             Light { dir: turn * (UP * 0.6 + view_dir * 1.0 - right * 0.5).normalize(), cos_max: 10f32.to_radians().cos(), radiance: Vec3::new(0.7, 0.8, 1.0) * 4.0 },
         ],
         // The moon: cool, soft, from the side and a little behind.
-        Lighting::Night => vec![Light { dir: turn * (UP * 0.8 + right * 0.9 + view_dir * 0.25).normalize(), cos_max: 1.2f32.to_radians().cos(), radiance: Vec3::new(0.62, 0.72, 1.0) * 650.0 }],
+        Lighting::Night => vec![Light { dir: high(UP * 0.8 + right * 0.9 + view_dir * 0.25), cos_max: 1.2f32.to_radians().cos(), radiance: Vec3::new(0.62, 0.72, 1.0) * 650.0 }],
         Lighting::Black => Vec::new(),
     };
     for l in &mut ls {
@@ -707,6 +790,9 @@ fn lights(set: &Settings, view_dir: Vec3) -> Vec<Light> {
 fn solid_angle(cos_max: f32) -> f32 {
     std::f32::consts::TAU * (1.0 - cos_max)
 }
+
+/// How rough Play's plates are and how much they shine: plates that many feet and tyres have been on.
+const PLATES: (f32, f32) = (0.42, 0.035);
 
 struct Ctx<'a> {
     scene: &'a Scene,
@@ -733,6 +819,11 @@ impl Ctx<'_> {
         if let Some((_, (t, _, _))) = ground {
             tmax = t;
         }
+        // (the lowest plates lie as high as the floor, and are what is seen there)
+        let plates = self.scene.plates.as_ref().and_then(|p| p.hit(o, d, tmax * 1.00001 + 0.01));
+        if let Some(m) = &plates {
+            tmax = m.t;
+        }
         if let Some((t, i, u, v)) = self.scene.hit(o, d, tmax) {
             let tri = &self.scene.tris[i];
             let mut n = tri.normal(u, v);
@@ -741,6 +832,9 @@ impl Ctx<'_> {
                 n = -n;
             }
             return Some(Surf { p: o + d * t, n, mat: self.scene.mats[tri.mat as usize], floor: false, tri: i as u32 });
+        }
+        if let Some(m) = plates {
+            return Some(Surf { p: o + d * m.t, n: m.n, mat: Material::surround(m.albedo.into(), PLATES.0, PLATES.1, [0.0; 3]), floor: false, tri: 0 });
         }
         if let Some((albedo, (t, n, shade))) = ground {
             return Some(Surf { p: o + d * t, n, mat: Material::surround((albedo * shade).into(), 0.5, 0.03, [0.0; 3]), floor: false, tri: 0 });
@@ -767,7 +861,7 @@ impl Ctx<'_> {
         // Just short of the light's own face.
         let far = p.distance(s.p) * 0.9999 - 0.01;
         let under = self.set.floor && (p.y < self.floor_y) != (s.p.y < self.floor_y);
-        if cos <= 0.0 || under || self.scene.ground.is_some_and(|g| g.hit(p, d, far).is_some()) {
+        if cos <= 0.0 || under || self.scene.ground.is_some_and(|g| g.hit(p, d, far).is_some()) || self.scene.plates.as_ref().is_some_and(|x| x.hit(p, d, far).is_some()) {
             return Vec3::ZERO;
         }
         self.scene.way(p, d, far) * s.mat.emit * (0.3 + 0.7 * s.n.dot(d).abs()) * self.cast_times(&s, p, d, cos)
@@ -1378,8 +1472,9 @@ pub struct PhotoUi {
     /// Animation frame width (the shape follows the picture's) and samples per frame; 0 = the defaults (480, 16).
     pub anim_width: u32,
     pub anim_samples: u32,
-    /// The render window (window.rs).
+    /// The render window (window.rs), and as it is in the other workspace: Build and Play each keep their own.
     pub ui: window::RenderUi,
+    pub other: window::RenderUi,
 }
 
 impl crate::App {

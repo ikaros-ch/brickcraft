@@ -1164,7 +1164,17 @@ impl Headless {
 impl Headless {
     /// The pieces on the endless floor, each `at` its place.
     pub fn driven(&mut self, pieces: &[Mesh], at: &[(usize, Mat4)], floor: &Floor, size: [u32; 2]) -> Result<image::RgbaImage, String> {
+        self.keep_pieces(pieces);
+        self.kept(at, floor, size)
+    }
+
+    /// Sends pieces to the card for the pictures that follow.
+    pub fn keep_pieces(&mut self, pieces: &[Mesh]) {
         self.gpu.upload_pieces(&self.dev, &self.queue, pieces);
+    }
+
+    /// `driven`, of the pieces that were sent last.
+    pub fn kept(&mut self, at: &[(usize, Mat4)], floor: &Floor, size: [u32; 2]) -> Result<image::RgbaImage, String> {
         self.gpu.ensure_targets(&self.dev, size);
         self.gpu.draw_driven(&self.dev, &self.queue, at, floor);
         self.gpu.read_rgba(&self.dev, &self.queue)

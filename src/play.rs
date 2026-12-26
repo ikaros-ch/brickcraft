@@ -7,6 +7,7 @@ mod hid;
 pub mod keys;
 pub mod pads;
 mod panel;
+pub mod photo;
 pub mod bricks;
 pub mod land;
 pub mod track;
@@ -16,7 +17,7 @@ use crate::i18n::t;
 use crate::look;
 use crate::motion::breaks::{Crash, Web};
 use crate::motion::drive::{AHEAD, Car, Job, Order, ROUND, TRIAL};
-use crate::render::{self, Camera, Floor, Gpu, Look};
+use crate::render::{self, Camera, Floor, Gpu};
 use crate::tools::Icon;
 use crate::{App, Mode};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
@@ -671,7 +672,7 @@ impl Play {
     }
 
     /// The point that everything is drawn from: near the car, where the floor's pattern begins anew.
-    fn base(&self) -> DVec3 {
+    pub fn base(&self) -> DVec3 {
         DVec3::new((self.at.x / 640.0).round() * 640.0, 0.0, (self.at.z / 640.0).round() * 640.0)
     }
 
@@ -694,16 +695,21 @@ impl Play {
             let wide = glam::camera::rh::proj::directx::perspective(self.sight.to_radians(), aspect.max(0.01), 1.5, far);
             (floor.view, floor.eye) = (wide * glam::camera::rh::view::look_at_mat4(eye, eye + way, up), eye);
         }
-        let Some(c) = &self.car else { return (vec![], floor) };
+        (self.poses(base, self.drives_itself()), floor)
+    }
+
+    /// Where each piece is. `headless`: without the head of the minifig that drives.
+    fn poses(&self, base: DVec3, headless: bool) -> Vec<(usize, glam::Mat4)> {
+        let Some(c) = &self.car else { return vec![] };
         let mut at: Vec<(usize, glam::Mat4)> = c.poses(base).into_iter().enumerate().collect();
         // The minifig's own head is the last piece, one for each it goes with. It doesn't see that itself.
         let worn = c.with(self.worn());
         let n = at.len() + worn.len();
-        if !self.drives_itself() {
+        if !headless {
             at.extend(worn.iter().enumerate().map(|(k, b)| (n - worn.len() + k, at[*b].1)).collect::<Vec<_>>());
         }
         at.extend(self.ground.poses(&c.world.things, base).into_iter().map(|(k, m)| (n + k, m)));
-        (at, floor)
+        at
     }
 }
 
@@ -752,7 +758,7 @@ impl Editor {
         for l in loose {
             world.things.push(l.thing);
             p.lost.extend(l.of);
-            p.ground.fallen.push(render::build_mesh(&mut self.lib, &l.parts.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true));
+            p.ground.fallen.push((floor::seen(&mut self.lib, &l.parts), l.parts));
         }
         (p.web, p.fell) = (None, Some(std::time::Instant::now()));
         (p.open, p.pointed, p.asks) = (None, None, None);
@@ -976,7 +982,7 @@ impl Editor {
         self.dress_track();
         let p = self.play();
         let pieces = p.car.as_ref().map_or(vec![], |c| c.pieces(p.worn()));
-        let car: Vec<render::Mesh> = pieces.into_iter().map(|p| render::build_mesh(&mut self.lib, &p.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true)).collect();
+        let car: Vec<render::Mesh> = pieces.iter().map(|p| floor::seen(&mut self.lib, p)).collect();
         car.into_iter().chain(self.play().ground.meshes().cloned()).collect()
     }
 }
@@ -1089,6 +1095,9 @@ impl App {
         if ctrl(Key::O) {
             self.open_dialog();
         }
+        if self.play_poses() {
+            return;
+        }
         let p = self.play();
         // (a motor may have been given one of them)
         let hit = |p: &Play, k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt) && !p.uses(Input::Key(k));
@@ -1151,8 +1160,11 @@ impl App {
         App::group_rule(ui, tk);
         self.floor_ribbon(ui, tk);
         App::group_rule(ui, tk);
-        let p = self.play();
+        let mut render = false;
+        let shows = self.photo.ui.open;
         App::group_box(ui, "Camera", tk, |ui| {
+            render = big_button(ui, Icon::Render, &t("Render"), shows, true, &t("A photo-real picture of the car as it stands now, with all that is around it")).clicked();
+            let p = self.play();
             for three in Eye::ALL.chunks(3) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1172,6 +1184,9 @@ impl App {
                 });
             }
         });
+        if render {
+            self.open_render_window();
+        }
     }
 
     pub(crate) fn play_bar(&mut self, ui: &mut egui::Ui) {
@@ -1229,7 +1244,9 @@ impl App {
         let tk = look::current(&ctx);
         let dark = self.dark;
         let over = resp.contains_pointer();
-        let mut now = self.play_pressed(&ctx, rect, over);
+        // (while a picture is made of this moment, nothing is pressed and nothing moves)
+        let poses = self.play_poses();
+        let mut now = if poses { Now::default() } else { self.play_pressed(&ctx, rect, over) };
         self.play_asks(&ctx, &now);
         let kind = self.pad_kind();
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
@@ -1278,7 +1295,7 @@ impl App {
         }
         let wish = p.wish(&now);
         p.before = now;
-        let goes = !p.paused && self.drive_on(dt as f64, &wish);
+        let goes = !p.paused && !poses && self.drive_on(dt as f64, &wish);
         let p = self.play();
         let (yaw, high) = (p.yaw, p.at.y);
         let mut cam = p.look(dt);
@@ -1365,6 +1382,8 @@ impl App {
         painter.galley(Pos2::new(r.left() + 100.0, r.center().y - small.size().y / 2.0), small, tk.text);
         let say = if p.asks.is_some() {
             Some(t("Press a key, click here with a mouse button, or press something on the controller. Esc: leave it as it is. Delete: none.").to_string())
+        } else if poses {
+            Some(t("The time stands still while the Render window is open.").to_string())
         } else if p.paused {
             Some(t("Paused. Press P to go on.").to_string())
         } else if let Some((s, _)) = p.ground.says.as_ref().filter(|s| s.1.elapsed().as_secs_f32() < 6.0) {

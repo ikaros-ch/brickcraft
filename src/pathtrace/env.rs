@@ -59,7 +59,7 @@ impl Surround {
             _ => return None,
         };
         let (ox, oz) = grid(lo, hi);
-        Some(Ground { holes, y: hi.y, ox, oz, albedo: Vec3::new(lin(c[0]), lin(c[1]), lin(c[2])) })
+        Some(Ground::plain(holes, hi.y, [ox, oz], c))
     }
 
     /// The LEGO trees standing in these surroundings.
@@ -118,6 +118,11 @@ const HOLE_D: f32 = 16.0;
 const STEPS: i32 = 48;
 
 impl Ground {
+    /// A plate in this colour (sRGB) with its top at `y`, a stud or hole at (ox, oz).
+    pub fn plain(holes: bool, y: f32, [ox, oz]: [f32; 2], c: [u8; 3]) -> Ground {
+        Ground { holes, y, ox, oz, albedo: Vec3::new(lin(c[0]), lin(c[1]), lin(c[2])) }
+    }
+
     fn cell(&self, x: f32, z: f32) -> (f32, f32) {
         (self.ox + ((x - self.ox) / 20.0).round() * 20.0, self.oz + ((z - self.oz) / 20.0).round() * 20.0)
     }

@@ -99,6 +99,24 @@ pub struct RenderUi {
     pub error: Option<String>,
     /// The graphics cards found, looked up when the Device section first needs them.
     cards: Option<Vec<String>>,
+    /// It shows Play as it stands at this moment.
+    pub play: bool,
+    /// The light that suited Play when it was last opened, and the point that the camera's place was told from.
+    suits: Option<Lighting>,
+    base: glam::DVec3,
+    /// Play's pieces on the graphics card, for the quick view.
+    sent: Option<(crate::render::Headless, u64)>,
+}
+
+impl RenderUi {
+    /// What takes much room is made anew the next time.
+    fn let_go(&mut self) {
+        self.open = false;
+        if self.play {
+            (self.sent, self.scene, self.tex) = (None, None, None);
+            self.preview_key.clear();
+        }
+    }
 }
 
 impl Extra {
@@ -142,22 +160,57 @@ impl Extra {
 impl crate::App {
     /// Opens the render window on the current view.
     pub fn open_render_window(&mut self) {
+        self.render_side();
         let r = &mut self.photo.ui;
         r.open = true;
-        if r.cam.is_none() {
-            r.preset = 2;
+        let first = r.cam.is_none();
+        if first {
+            r.preset = if r.play { 12 } else { 2 };
             r.quality = 0;
             r.set.samples = QUALITIES[0].1;
             r.env_size = 1.0;
             r.surround = Some(Surround::None);
-            self.take_build_cam();
+        }
+        if self.photo.ui.play {
+            let light = self.ed.play().light();
+            let r = &mut self.photo.ui;
+            if r.suits != Some(light) {
+                (r.suits, r.set.lighting) = (Some(light), light);
+            }
+            r.set.focus = None;
+        }
+        // (the car has driven on since)
+        if first || self.photo.ui.play {
+            self.take_view_cam();
         }
     }
 
-    /// The picture shows what the build view does.
-    fn take_build_cam(&mut self) {
+    /// The window as this workspace has it.
+    fn render_side(&mut self) {
+        let play = self.mode == crate::Mode::Play;
+        let p = &mut self.photo;
+        if p.ui.play != play {
+            std::mem::swap(&mut p.ui, &mut p.other);
+            p.ui.play = play;
+            p.other.let_go();
+        }
+    }
+
+    /// Whether the time stands still in Play, so that the picture is of this moment.
+    pub fn play_poses(&self) -> bool {
+        self.photo.ui.play && self.photo.ui.open
+    }
+
+    /// The picture shows what the view does.
+    fn take_view_cam(&mut self) {
         let (w, h) = self.render_size();
-        self.photo.ui.cam = Some(self.ed.cam_for(w as f32 / h.max(1) as f32));
+        let aspect = w as f32 / h.max(1) as f32;
+        if self.photo.ui.play {
+            self.photo.ui.cam = Some(self.ed.play_camera(aspect));
+            self.photo.ui.base = self.ed.play().base();
+        } else {
+            self.photo.ui.cam = Some(self.ed.cam_for(aspect));
+        }
     }
 
     /// The parts the render shows: this model's visible parts and the other models in the scene
@@ -174,6 +227,9 @@ impl crate::App {
     /// What the scene holds: changes when the model, the other models or the surroundings do.
     fn scene_key(&self) -> String {
         let r = &self.photo.ui;
+        if r.play {
+            return format!("{}|play|{:?}", crate::render::seams_on(), self.ed.play.as_ref().map(|p| p.stand()));
+        }
         format!(
             "{}|{}|{:?}|{}",
             crate::render::seams_on(),
@@ -233,6 +289,12 @@ impl crate::App {
     /// The quick view from `cam`, `w` x `h` pixels, over the chosen background: on the graphics
     /// card, in software when there is none.
     fn quick_view(&mut self, cam: Camera, w: u32, h: u32) -> image::RgbaImage {
+        if self.photo.ui.play {
+            let r = &mut self.photo.ui;
+            let seen = self.ed.play_quick(&cam, &r.set, [w, h], &mut r.sent);
+            r.error = seen.as_ref().err().cloned();
+            return seen.unwrap_or_else(|_| image::RgbaImage::new(w, h));
+        }
         self.view_mesh_now(true);
         let bg: [u8; 4] = match self.photo.ui.set.background {
             Background::Colour(c) => [c[0], c[1], c[2], 255],
@@ -261,11 +323,21 @@ impl crate::App {
 
     /// The render scene (path tracer), made again only when the scene changes.
     fn render_scene_now(&mut self) -> Arc<Scene> {
-        let key = self.scene_key();
+        let mut key = self.scene_key();
+        let (size, cam) = (self.render_size(), self.photo.ui.cam.unwrap_or(self.ed.cam));
+        if self.photo.ui.play {
+            // (how finely each thing is built depends on how large it is seen)
+            key += &format!("|{size:?}|{:?}", (cam.target, cam.yaw, cam.pitch, cam.dist, cam.fov, cam.ortho));
+        }
         if let Some((k, s)) = &self.photo.ui.scene {
             if *k == key {
                 return s.clone();
             }
+        }
+        if self.photo.ui.play {
+            let sc = Arc::new(self.ed.play_scene(&cam, size.into()));
+            self.photo.ui.scene = Some((key, sc.clone()));
+            return sc;
         }
         let parts = self.render_parts();
         let surround = self.photo.ui.surround.clone().unwrap_or(Surround::None);
@@ -294,13 +366,26 @@ impl crate::App {
     fn render_settings(&self) -> Settings {
         let r = &self.photo.ui;
         let (w, h) = self.render_size();
-        let floor = r.set.floor && matches!(r.surround, Some(Surround::None) | None);
-        Settings { width: w, height: h, floor, aperture: if r.dof { r.set.aperture } else { 0.0 }, focus: if r.dof { r.set.focus } else { None }, preview: false, ..r.set }
+        let floor = r.set.floor && !r.play && matches!(r.surround, Some(Surround::None) | None);
+        let set = Settings { width: w, height: h, floor, aperture: if r.dof { r.set.aperture } else { 0.0 }, focus: if r.dof { r.set.focus } else { None }, preview: false, ..r.set };
+        if r.play { crate::play::photo::outside(set) } else { set }
     }
 
     pub fn render_window(&mut self, ctx: &egui::Context) {
         if !self.photo.ui.open {
             return;
+        }
+        if self.photo.ui.play != (self.mode == crate::Mode::Play) {
+            self.open_render_window();
+        }
+        let play = self.photo.ui.play;
+        if play {
+            // The camera stays where it is when the floor is drawn from another point.
+            let base = self.ed.play().base();
+            let r = &mut self.photo.ui;
+            if let Some(c) = &mut r.cam {
+                c.target += (std::mem::replace(&mut r.base, base) - base).as_vec3();
+            }
         }
         let mut open = true;
         let mut start_final = false;
@@ -318,11 +403,12 @@ impl crate::App {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width(right_w);
-                    ui.horizontal(|ui| {
+                    // (in Play there is one kind of picture)
+                    (!play).then(|| ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.photo.ui.tab, 0, egui::RichText::new(crate::i18n::t("PHOTOREAL")).strong());
                         ui.selectable_value(&mut self.photo.ui.tab, 1, egui::RichText::new(crate::i18n::t("ANIMATION")).strong());
                         ui.selectable_value(&mut self.photo.ui.tab, 2, egui::RichText::new(crate::i18n::t("CARTOON")).strong());
-                    });
+                    }));
                     ui.separator();
                     egui::ScrollArea::vertical().id_salt("render-settings").max_height(ui.available_height() - 44.0).show(ui, |ui| {
                         if self.photo.ui.tab == 1 {
@@ -386,7 +472,7 @@ impl crate::App {
             self.start_animation_from_window(ctx, path);
         }
         if !open {
-            self.photo.ui.open = false;
+            self.photo.ui.let_go();
         }
     }
 
@@ -396,9 +482,11 @@ impl crate::App {
             ui.label(egui::RichText::new(crate::i18n::t("PREVIEW")).strong());
             let m = &mut self.photo.ui.mode;
             ui.selectable_value(m, Mode::Camera, crate::i18n::t("Camera")).on_hover_text("Drag to turn, right-drag to pan, wheel to zoom");
-            ui.add_enabled_ui(!self.photo.ui.models.is_empty(), |ui| {
-                ui.selectable_value(m, Mode::MoveModel, crate::i18n::t("Move model")).on_hover_text("Drag the chosen model on the floor; right-drag turns it; hold Shift to move the camera instead");
-            });
+            if !self.photo.ui.play {
+                ui.add_enabled_ui(!self.photo.ui.models.is_empty(), |ui| {
+                    ui.selectable_value(m, Mode::MoveModel, crate::i18n::t("Move model")).on_hover_text("Drag the chosen model on the floor; right-drag turns it; hold Shift to move the camera instead");
+                });
+            }
             ui.selectable_value(m, Mode::Focus, crate::i18n::t("Pick focus")).on_hover_text("Click the point that should be sharp (depth of field)");
         });
         let (w, h) = self.render_size();
@@ -421,7 +509,7 @@ impl crate::App {
         let (sw, sh) = ((pw * ui.ctx().pixels_per_point()).round().clamp(64.0, 1600.0) as u32, (ph * ui.ctx().pixels_per_point()).round().clamp(48.0, 1200.0) as u32);
         let cam = self.photo.ui.cam.unwrap_or(self.ed.cam);
         let cartoon = self.photo.ui.tab == 2;
-        let key = format!("{}|{:?}|{sw}x{sh}|{:?}|{}", self.scene_key(), (cam.target, cam.yaw, cam.pitch, cam.dist, cam.fov, cam.ortho), self.photo.ui.set.background, if cartoon { format!("{:?}", self.photo.ui.cartoon) } else { String::new() });
+        let key = format!("{}|{:?}|{sw}x{sh}|{:?}|{}", self.scene_key() + &if self.photo.ui.play { format!("|{:?}", self.photo.ui.set.lighting) } else { String::new() }, (cam.target, cam.yaw, cam.pitch, cam.dist, cam.fov, cam.ortho), self.photo.ui.set.background, if cartoon { format!("{:?}", self.photo.ui.cartoon) } else { String::new() });
         if key != self.photo.ui.preview_key {
             let img = if cartoon { self.cartoon_view(cam, sw, sh, 1) } else { self.quick_view(cam, sw, sh) };
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
@@ -551,11 +639,15 @@ impl crate::App {
                 }
             }
         }
+        if self.photo.ui.play {
+            self.ed.play().over_ground(&mut cam);
+        }
         self.photo.ui.cam = Some(cam);
     }
 
     /// The PHOTOREAL settings.
     fn photo_settings(&mut self, ui: &mut egui::Ui) {
+        let play = self.photo.ui.play;
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("RENDER QUALITY")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             ui.horizontal(|ui| {
@@ -629,9 +721,11 @@ impl crate::App {
                     }
                 });
             }
-            ui.checkbox(&mut r.set.floor, crate::i18n::t("Floor shadow"));
-            ui.checkbox(&mut r.set.settle, crate::i18n::t("Fall to the ground")).on_hover_text(crate::i18n::t("The model drops onto the floor and tips over until it rests the way it would really land"));
-            ui.checkbox(&mut r.set.cables_fall, crate::i18n::t("Cables fall to the ground")).on_hover_text(crate::i18n::t("In the picture only: cables, hoses and strings hang down and lie on the ground, still connected"));
+            if !play {
+                ui.checkbox(&mut r.set.floor, crate::i18n::t("Floor shadow"));
+                ui.checkbox(&mut r.set.settle, crate::i18n::t("Fall to the ground")).on_hover_text(crate::i18n::t("The model drops onto the floor and tips over until it rests the way it would really land"));
+                ui.checkbox(&mut r.set.cables_fall, crate::i18n::t("Cables fall to the ground")).on_hover_text(crate::i18n::t("In the picture only: cables, hoses and strings hang down and lie on the ground, still connected"));
+            }
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::t("Lighting"));
                 egui::ComboBox::from_id_salt("light-kind").selected_text(crate::i18n::t(r.set.lighting.label())).show_ui(ui, |ui| {
@@ -639,6 +733,10 @@ impl crate::App {
                         ui.selectable_value(&mut r.set.lighting, l, crate::i18n::t(l.label()));
                     }
                 });
+                // (the sun in Play stands where it stands)
+                if play && matches!(r.set.lighting, Lighting::Daylight | Lighting::Night) {
+                    return;
+                }
                 let dir = LIGHT_DIRS.iter().find(|d| (d.1 - r.set.light_turn).abs() < 0.5).map(|d| d.0).unwrap_or("Custom");
                 egui::ComboBox::from_id_salt("light-dir").selected_text(crate::i18n::t(dir)).show_ui(ui, |ui| {
                     for (n, t) in LIGHT_DIRS {
@@ -646,11 +744,22 @@ impl crate::App {
                     }
                 });
             });
-            ui.weak(crate::i18n::t("The lights follow the camera."));
+            if !play {
+                ui.weak(crate::i18n::t("The lights follow the camera."));
+            }
             ui.add(egui::Slider::new(&mut r.set.light_turn, -180.0..=180.0).suffix("°").text(crate::i18n::t("Rotation")));
             ui.add(egui::Slider::new(&mut r.set.light_strength, 0.0..=3.0).text(crate::i18n::t("Intensity")));
             ui.add(egui::Slider::new(&mut r.set.exposure, 0.3..=3.0).text(crate::i18n::t("Exposure")));
         });
+        // (what is around the car in Play is what was put there)
+        if !play {
+            self.scene_settings(ui);
+        }
+        self.camera_settings(ui);
+    }
+
+    /// What is around the model in the picture, and the other models there.
+    fn scene_settings(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("SURROUNDINGS")).strong()).default_open(true).show(ui, |ui| {
             let r = &mut self.photo.ui;
             let cur = r.surround.clone().unwrap_or(Surround::None);
@@ -766,6 +875,9 @@ impl crate::App {
                 ui.weak(crate::i18n::t("Or drag it in the preview (Move model); right-drag turns it."));
             }
         });
+    }
+
+    fn camera_settings(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("CAMERA SETUP")).strong()).default_open(true).show(ui, |ui| {
             let mut cam = self.photo.ui.cam.unwrap_or(self.ed.cam);
             ui.horizontal(|ui| {
@@ -774,7 +886,13 @@ impl crate::App {
             });
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::t("Rotation"));
-                for (name, yaw, pitch) in [("Iso", 0.6, 0.5), ("Back", 3.74, 0.5), ("Front", 0.0, 0.0), ("Side", 1.5708, 0.0), ("Top", 0.0, 1.55)] {
+                // (in Play those of the car, whichever way it stands)
+                let back = if self.photo.ui.play { Some(self.ed.play().behind()) } else { None };
+                let sides = match back {
+                    Some(b) => [("Iso", b + 3.74, 0.3), ("Back", b, 0.2), ("Front", b + 3.1416, 0.12), ("Side", b + 1.5708, 0.12), ("Top", b, 1.55)],
+                    None => [("Iso", 0.6, 0.5), ("Back", 3.74, 0.5), ("Front", 0.0, 0.0), ("Side", 1.5708, 0.0), ("Top", 0.0, 1.55)],
+                };
+                for (name, yaw, pitch) in sides {
                     if ui.small_button(name).clicked() {
                         (cam.yaw, cam.pitch) = (yaw, pitch);
                     }
@@ -803,8 +921,9 @@ impl crate::App {
                 }
             });
             self.photo.ui.cam = Some(cam);
-            if ui.button(crate::i18n::t("Use the build view's camera")).clicked() {
-                self.take_build_cam();
+            let take = if self.photo.ui.play { "Use Play's camera" } else { "Use the build view's camera" };
+            if ui.button(crate::i18n::t(take)).clicked() {
+                self.take_view_cam();
             }
         });
         egui::CollapsingHeader::new(egui::RichText::new(crate::i18n::t("DEPTH OF FIELD")).strong()).default_open(true).show(ui, |ui| {

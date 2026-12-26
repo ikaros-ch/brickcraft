@@ -100,7 +100,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
     let (w, h) = (set.width.clamp(16, 8192), set.height.clamp(16, 8192));
     let n = (w * h) as usize;
     let max_bind = lim.max_storage_buffer_binding_size as u64;
-    let tri_bytes = (scene.tris.len() * 96) as u64;
+    let tri_bytes = (scene.tris.len() * 96).max(scene.plates.as_ref().map_or(0, |p| p.data.len() * 4)) as u64;
     if tri_bytes > max_bind || (n * 16) as u64 > max_bind {
         return Err(format!("the scene or picture is too big for the card ({} MB allowed)", max_bind >> 20));
     }
@@ -120,6 +120,8 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
     lamps.resize(lamps.len().max(1), [0.0; 4]);
     let (tri_buf, node_buf, mat_buf, lamp_buf) = (storage("tris", &tris), storage("nodes", &nodes), storage("mats", &mats), storage("lamps", &lamps));
     let out = |label: &str| dev.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (n * 16) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+    let laid = scene.plates.as_ref().map_or(&[0u32][..], |p| &p.data);
+    let laid_buf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("plates"), contents: bytemuck::cast_slice(laid), usage: wgpu::BufferUsages::STORAGE });
     let (acc_buf, alb_buf, nrm_buf) = (out("acc"), out("albedo"), out("normal"));
 
     let aspect = w as f32 / h as f32;
@@ -165,13 +167,17 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         let (gp, ga) = g.map(|g| ([g.y, g.ox, g.oz, 0.0], v4(g.albedo, 0.0))).unwrap_or(([0.0; 4], [0.0; 4]));
         b.extend_from_slice(bytemuck::cast_slice(&gp));
         b.extend_from_slice(bytemuck::cast_slice(&ga));
+        let (n, at) = scene.plates.as_ref().map_or(([0u32; 4], [1.0f32, 0.0, 0.0, 0.0]), |p| ([p.wide, p.deep, p.most, 0], [p.turn[0], p.turn[1], p.low[0], p.low[1]]));
+        b.extend_from_slice(bytemuck::cast_slice(&n));
+        b.extend_from_slice(bytemuck::cast_slice(&at));
+        b.extend_from_slice(bytemuck::cast_slice(&[PLATES.0, PLATES.1, 0.0, 0.0]));
         b
     };
     let ubuf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("u"), size: uniforms(0).len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(include_str!("trace.wgsl").into()) });
     let pipeline = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
     let layout = pipeline.get_bind_group_layout(0);
-    let entries: Vec<wgpu::BindGroupEntry> = [&ubuf, &tri_buf, &node_buf, &mat_buf, &acc_buf, &alb_buf, &nrm_buf, &lamp_buf].iter().enumerate().map(|(k, b)| wgpu::BindGroupEntry { binding: k as u32, resource: b.as_entire_binding() }).collect();
+    let entries: Vec<wgpu::BindGroupEntry> = [&ubuf, &tri_buf, &node_buf, &mat_buf, &acc_buf, &alb_buf, &nrm_buf, &lamp_buf, &laid_buf].iter().enumerate().map(|(k, b)| wgpu::BindGroupEntry { binding: k as u32, resource: b.as_entire_binding() }).collect();
     let group = dev.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trace"), layout: &layout, entries: &entries });
 
     let passes = set.samples.max(1);

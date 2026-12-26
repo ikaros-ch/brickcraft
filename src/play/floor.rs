@@ -313,8 +313,10 @@ pub struct Ground {
     pub items: Vec<Item>,
     laid: Vec<Laid>,
     meshes: Vec<Mesh>,
+    /// The parts of each of them; none for what is only built for its look (`bricks::Kit`).
+    parts: Vec<Vec<Instance>>,
     pub apart: Vec<Apart>,
-    apart_laid: Vec<(Laid, Mesh)>,
+    apart_laid: Vec<(Laid, Mesh, Vec<Instance>)>,
     pub picked: Option<Owner>,
     pub held: Option<Held>,
     /// Why something could not be put there, and since when that is shown.
@@ -331,7 +333,7 @@ pub struct Ground {
     kept: Vec<Item>,
     walls: Vec<Laid>,
     /// What fell off the car: the last things in its world.
-    pub(super) fallen: Vec<Mesh>,
+    pub(super) fallen: Vec<(Mesh, Vec<Instance>)>,
     scenery: Option<super::bricks::Scenery>,
 }
 
@@ -397,7 +399,13 @@ impl Ground {
 
     /// One for each thing but the walls of the track, then those of the track, and what fell off the car.
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
-        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(&self.fallen)
+        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(self.fallen.iter().map(|x| &x.0))
+    }
+
+    /// The parts that each of the `meshes` is built of, where that is known.
+    pub fn parts(&self) -> impl Iterator<Item = &[Instance]> {
+        let none = self.scenery.iter().flat_map(|s| s.meshes.iter().map(|_| &[][..]));
+        self.apart_laid.iter().map(|x| &x.2[..]).chain(self.parts.iter().map(|p| &p[..])).chain(none).chain(self.fallen.iter().map(|x| &x.1[..]))
     }
 
     /// Where each thing and all of the track is, seen from `base`, and which of the meshes it has.
@@ -613,6 +621,11 @@ pub enum Do {
     NoTrack,
 }
 
+/// Parts as they are drawn in Play.
+pub(super) fn seen(lib: &mut crate::ldraw::Library, parts: &[Instance]) -> Mesh {
+    crate::render::build_mesh(lib, &parts.iter().map(|i| (i.clone(), crate::render::Look::Lit)).collect::<Vec<_>>(), true)
+}
+
 impl Editor {
     /// What stands on the floor, made from what the model says (after `make_play`), and put there.
     pub(super) fn furnish(&mut self) {
@@ -638,8 +651,8 @@ impl Editor {
                 left += g.len();
                 continue;
             }
-            let mesh = crate::render::build_mesh(&mut self.lib, &parts.into_iter().map(|i| (i, crate::render::Look::Lit)).collect::<Vec<_>>(), true);
-            ground.apart_laid.push((Laid { owner: Owner::Apart(ground.apart.len()), thing: t, off: DVec3::ZERO }, mesh));
+            let mesh = seen(&mut self.lib, &parts);
+            ground.apart_laid.push((Laid { owner: Owner::Apart(ground.apart.len()), thing: t, off: DVec3::ZERO }, mesh, parts));
             ground.apart.push(Apart { parts: g.len(), at, turn: 0.0 });
         }
         let p = self.play.as_mut().unwrap();
@@ -654,7 +667,7 @@ impl Editor {
     fn make_things(&mut self) {
         let items = self.play.as_ref().map_or(vec![], |p| p.ground.items.clone());
         let weights = self.part_weights();
-        let (mut laid, mut meshes, mut walls, mut under) = (Vec::new(), Vec::new(), Vec::new(), None);
+        let (mut laid, mut meshes, mut made_of, mut walls, mut under) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
         for (n, i) in items.iter().enumerate() {
             let owner = Owner::Item(n);
             if i.kind.ground() {
@@ -670,6 +683,7 @@ impl Editor {
                 let thing = if let Some(r) = ball { Thing::ball(r, grams) } else { Thing::solid(&k.plain.solids, grams, i.kind.fixed()) };
                 laid.push(Laid { owner, thing, off: DVec3::ZERO });
                 meshes.push(k.mesh(&mut self.lib));
+                made_of.push(vec![]);
                 continue;
             }
             for (parts, off, fixed) in self.built(i) {
@@ -678,11 +692,12 @@ impl Editor {
                 thing.put(DVec3::ZERO, 0.0);
                 let off = off - DVec3::Y * thing.depth();
                 laid.push(Laid { owner, thing, off });
-                meshes.push(crate::render::build_mesh(&mut self.lib, &parts.into_iter().map(|i| (i, crate::render::Look::Lit)).collect::<Vec<_>>(), true));
+                meshes.push(seen(&mut self.lib, &parts));
+                made_of.push(parts);
             }
         }
         let Some(p) = &mut self.play else { return };
-        (p.ground.laid, p.ground.meshes, p.ground.walls) = (laid, meshes, walls);
+        (p.ground.laid, p.ground.meshes, p.ground.parts, p.ground.walls) = (laid, meshes, made_of, walls);
         p.ground.boxes = vec![[DVec3::ZERO; 2]; p.ground.items.len()];
         let mut seen = vec![false; p.ground.items.len()];
         for l in &p.ground.laid {

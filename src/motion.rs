@@ -1023,6 +1023,18 @@ impl Mechanism {
         x.what.drawn(i, &by, slid as f32, &x.coils)
     }
 
+    /// The same, but of a robot that stands still only its wheels, or (`turning` is false) all but these.
+    fn drawn_if(&self, k: usize, i: &Instance, turning: bool) -> Vec<Instance> {
+        let robot = self.of[k] == 0 && self.inside.iter().any(|x| x.part == k && x.what.driven());
+        let mut own = self.drawn(k, i);
+        match (robot, turning) {
+            (true, true) => own.drain(1..).collect(),
+            (true, false) => own.drain(..1).collect(),
+            (false, true) => own,
+            (false, false) => vec![],
+        }
+    }
+
     /// How far a joint inside a part has gone from how it is built (LDU or radians).
     fn gone(&self, s: &Spring) -> f64 {
         let j = &self.joints[s.joint];
@@ -1690,9 +1702,10 @@ impl crate::editor::Editor {
         self.mesh_dirty = true;
     }
 
-    /// Whether part `k` moves in the Movement tool.
-    pub fn in_motion(&self, k: usize) -> bool {
-        self.tools.tool == crate::tools::Tool::Motion && self.tools.motion.as_ref().and_then(|m| m.mech.as_ref()).is_some_and(|m| m.moves(k))
+    /// What part `k` is drawn as where nothing moves: itself, or what of it stands still in the Movement tool.
+    pub fn drawn_still(&self, k: usize, i: &Instance) -> Vec<Instance> {
+        let mech = self.tools.motion.as_ref().and_then(|m| m.mech.as_ref()).filter(|m| self.tools.tool == crate::tools::Tool::Motion && m.moves(k));
+        mech.map_or_else(|| vec![i.clone()], |m| m.drawn_if(k, i, false))
     }
 
     /// Lets the model move on by `dt` seconds if it is playing. Returns its moving parts where they are now
@@ -1719,7 +1732,7 @@ impl crate::editor::Editor {
             return None;
         }
         let mech = self.tools.motion.as_ref()?.mech.as_ref();
-        let at = |(k, i): (usize, &Instance)| mech.filter(|m| m.moves(k) && self.visible(i)).map(|m| m.drawn(k, i));
+        let at = |(k, i): (usize, &Instance)| mech.filter(|m| m.moves(k) && self.visible(i)).map(|m| m.drawn_if(k, i, true));
         Some(self.instances.iter().enumerate().filter_map(at).flatten().collect())
     }
 

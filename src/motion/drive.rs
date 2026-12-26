@@ -1234,12 +1234,12 @@ pub mod tests {
         let i = [at("bot", 0.0, 0.0, 0.0, 0.0), at("brick", 0.0, -244.0, 0.0, 0.0)];
         let mut c = Car::new(&mut l, &i, &Default::default()).unwrap();
         let sides: Vec<_> = c.motors().iter().map(|m| m.wheel).collect();
-        assert_eq!((c.bodies(), c.wheels(), &sides[..]), (3, 2, &[Some(Side::Right), Some(Side::Left)][..]), "{}", c.about(&mut l));
+        assert_eq!((c.bodies(), c.wheels(), &sides[..]), (3, 2, &[Some(Side::Left), Some(Side::Right)][..]), "{}", c.about(&mut l));
         assert!(c.ahead.x > 0.99, "{}", c.ahead);
         assert!((c.weight().0 - 380.0 - c.weight().0.min(2.0)).abs() < 3.0, "{}", c.weight().0);
         let jobs = c.jobs();
         let [Job::Drives { ahead: a, right: r }, Job::Drives { ahead: b, right: s }] = jobs[..] else { panic!("{jobs:?}") };
-        assert!(a > AHEAD && b > AHEAD && r < -ROUND && s > ROUND, "{jobs:?}");
+        assert!(a > AHEAD && b > AHEAD && r > ROUND && s < -ROUND, "{jobs:?}");
         c.settle();
         let [front, rear, drags] = c.balance();
         assert!(front > 60.0 && rear > 200.0 && drags < 1.0, "{front} {rear} {drags}");
@@ -1248,7 +1248,7 @@ pub mod tests {
         let from = c.weight().1;
         assert!((0.45..0.55).contains(&c.speed()) && from.x > 3000.0 && from.z.abs() < 200.0, "{} m/s, {from}", c.speed());
         c.put(DVec3::ZERO, 0.0);
-        c.run(0.4, &[Order { to: -0.5, hold: false }, Order { to: 0.5, hold: false }]);
+        c.run(0.4, &[Order { to: 0.5, hold: false }, Order { to: -0.5, hold: false }]);
         assert!(c.heading().z < -0.3 || c.heading().z > 0.3, "it turns on the spot: {}", c.heading());
         assert!(c.heading().dot(c.ahead.cross(DVec3::NEG_Y)) > 0.3, "to the right with the left wheel ahead: {}", c.heading());
         // Drawn in pieces: all but the wheels, and each of these where it has turned to.
@@ -1272,8 +1272,10 @@ pub mod tests {
         let d = m.drawn(0, &i[0]);
         let to = |k: usize| d[k].m.transform_vector3(Vec3::Y);
         assert_eq!((d.len(), to(0), to(2)), (3, Vec3::Y, Vec3::Y));
+        assert_eq!((m.drawn_if(0, &i[0], true).len(), m.drawn_if(0, &i[0], false)[0].m), (2, i[0].m), "only its wheels are drawn anew");
         assert!(to(1).distance(Vec3::NEG_X) < 0.01, "a quarter turn about its axle, clockwise: {}", to(1));
-        assert!(d[1].m.transform_point3(Vec3::new(-58.6, -77.0, -135.1)).distance(Vec3::new(-58.6, -77.0, -135.1)) < 0.1);
+        let middle = Vec3::new(-58.9, -77.0, 135.1);
+        assert!(d[1].m.transform_point3(middle).distance(middle) < 0.1);
     }
 
     fn car(high: i32) -> Car {

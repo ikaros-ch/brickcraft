@@ -654,8 +654,8 @@ conn RTC Clock Module = Clip -60 -27 -20  0 1 0  0 7.5
 conn RTC Clock Module = Clip -60 -27 20  0 1 0  0 7.5
 # The robots drive by themselves: two wheels with a motor each, and something that rolls along in front. In ELECFREAKS'
 # own program both go up to 50 cm a second; how strong their motors are is a guess. The weights are with the battery.
-wheel TPBOT = -58.6 -77 -135.1  0 0 1  80 48  165 8
 wheel TPBOT = -58.9 -77 135.1  0 0 1  80 48  165 8
+wheel TPBOT = -58.6 -77 -135.1  0 0 1  80 48  165 8
 ball TPBOT = 65.5 -17.4 -0.3  17.5
 grams TPBOT = 380
 wheel Cutebot Pro = -115.8 -64.7 -65.1  -1 0 0  66 52  200 5

@@ -3024,8 +3024,9 @@ impl crate::editor::Editor {
             .instances
             .iter()
             .enumerate()
-            .filter(|(k, i)| self.visible(i) && !self.in_motion(*k))
-            .map(|(k, i)| {
+            .filter(|(_, i)| self.visible(i))
+            .flat_map(|(k, i)| self.drawn_still(k, i).into_iter().map(move |own| (k, i, own)))
+            .map(|(k, i, own)| {
                 let look = match self.look_at(k, &sel, &colliding) {
                     Look::Normal => Look::Lit,
                     l => l,
@@ -3034,7 +3035,7 @@ impl crate::editor::Editor {
                     (Some(gp), Look::Lit) => gp.get(&i.line).map(|c| Look::Paint(*c)).unwrap_or(Look::Ghost),
                     (_, l) => l,
                 };
-                (i.clone(), look)
+                (own, look)
             })
             .collect();
         if let (Some(name), Some(m)) = (&self.placing, self.ghost) {

@@ -125,7 +125,8 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   A part with more than 8 lights, such as a display, is shown as a picture to draw on. Write its lines row by row, from
   the top left dot to the bottom right one, with names such as `x0 y0`.
 - **`turn`**: what turns in a part, for the *Movement* tool. `motor` and `servo` turn the axle that is pushed into them:
-  `x y z` is a point on that axle's line and `ax ay az` its direction. A `servo` goes to and fro, a `motor` round and
+  `x y z` is a point on that axle's line and `ax ay az` its direction. With an axle hole on that line in either side of
+  the part, what is in the one turns together with what is in the other. A `servo` goes to and fro, a `motor` round and
   round. `from` and `to` are the first and the last angle a servo knows, such as `0 360`, and `built` is the one it
   stands at in the model as it is built (the middle one when it isn't there); without them 0 is how the model is
   built. A BrickCraft that doesn't know these numbers yet reads the servo from its name. `<gear>` is `spur`, `double` (double bevel), `bevel`, `crown`, `knob`, `worm`, `rack` or `internal`, then come

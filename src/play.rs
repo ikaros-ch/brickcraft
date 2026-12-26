@@ -25,6 +25,7 @@ use crate::tools::Icon;
 use crate::{App, Mode};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{DMat3, DQuat, DVec3, Vec3};
+use std::sync::Arc;
 use keys::{Axis, Drive, Input, Kind, LetGo, Mouse, Now, Own, PadIn, Stick};
 
 /// The workspace's name. (The Play of Movement and of the steps is another word in Greek.)
@@ -474,7 +475,7 @@ impl Play {
         let Some(car) = &self.car else { return false };
         if let Some(c) = &self.ground.course {
             if let Some((seconds, power)) = self.race.go(c, car.weight().1, dt, self.power) {
-                let best = self.ground.items.iter_mut().find(|i| i.kind.ground()).is_some_and(|i| i.beaten(power, seconds));
+                let best = !self.race.again && self.ground.items.iter_mut().find(|i| i.kind.ground()).is_some_and(|i| i.beaten(power, seconds));
                 self.race.tell(seconds, best);
             }
         }
@@ -509,20 +510,24 @@ impl Play {
         let Some((mut car, mut controls)) = self.whole.take() else { return };
         if let Some(now) = self.car.take() {
             car.world = now.world.clone();
-            car.world.things.truncate(car.world.things.len() - self.ground.fallen.len());
+            // (what came off other things stays)
+            let first = car.world.things.len() - self.ground.fallen.len();
+            let mut own = self.ground.fallen.iter().map(|f| f.of.is_none());
+            let mut k = 0;
+            car.world.things.retain(|_| {
+                k += 1;
+                k <= first || !own.next().unwrap()
+            });
             let way = now.heading();
             car.put(now.weight().1, way.x.atan2(way.z) - car.ahead.x.atan2(car.ahead.z));
         }
         // (keys may have been chosen since)
-        for c in &mut controls {
-            if let Some(n) = self.controls.iter().find(|n| (n.part, n.side) == (c.part, c.side)) {
-                (c.own, c.by, c.line) = (n.own.clone(), n.by.clone(), n.line);
-            }
-        }
+        rewind::keep_keys(&self.controls, &mut controls);
         (self.car, self.controls, self.web, self.fell) = (Some(car), controls, None, None);
         (self.open, self.pointed, self.asks) = (None, None, None);
         self.lost.clear();
-        self.ground.fallen.clear();
+        self.ground.fallen.retain(|f| f.of.is_some());
+        self.trail.shape = 0;
         self.made += 1;
     }
 
@@ -765,13 +770,13 @@ impl Editor {
         let was = p.car.replace(rest).unwrap();
         p.whole.get_or_insert((was, before));
         p.heard.get_or_insert_default().snaps += loose.iter().map(|l| l.of.len()).sum::<usize>();
-        let world = &mut p.car.as_mut().unwrap().world;
-        world.stir();
+        p.car.as_mut().unwrap().world.stir();
         for l in loose {
-            world.things.push(l.thing);
             p.lost.extend(l.of);
-            p.ground.fallen.push((floor::seen(&mut self.lib, &l.parts), l.parts));
+            let look = Arc::new(floor::seen(&mut self.lib, &l.parts));
+            p.fell_off(None, floor::Look::Own(look), l.parts.into(), l.thing);
         }
+        p.reshaped();
         (p.web, p.fell) = (None, Some(std::time::Instant::now()));
         (p.open, p.pointed, p.asks) = (None, None, None);
         p.made += 1;
@@ -1347,7 +1352,7 @@ impl App {
         let wish = p.wish(&now);
         p.before = now;
         let back = p.hold_back(held, dt as f64);
-        let goes = back || !p.paused && !poses && self.drive_on(dt as f64, &wish) || held;
+        let goes = back || !p.paused && !poses && self.drive_on(dt as f64, &wish);
         let p = self.play();
         let (heard, ring, still) = (p.heard.take(), p.race.ring.take(), p.paused || poses || back);
         match heard {
@@ -1446,7 +1451,7 @@ impl App {
         } else if let Some(left) = p.trail.left() {
             Some(match left {
                 0.0 => t("There is no way farther back. Let go to drive on from here.").to_string(),
-                _ => format!("{} {:.0} {}", t("Back the way it came:"), left.ceil(), t("s left. Let go to drive on from there.")),
+                _ => format!("{} {:.0} {}", t("Back in time:"), left.ceil(), t("s left. Let go to drive on from there.")),
             })
         } else if p.paused {
             Some(t("Paused. Press P to go on.").to_string())
@@ -1461,6 +1466,7 @@ impl App {
         } else if let Some(s) = p.race.says() {
             Some(match s {
                 track::Say::Lap(x, best) => format!("{} {}{}", t("Lap:"), track::clock(x), if best { format!(". {}", t("Your best time!")) } else { String::new() }),
+                track::Say::Again(x) => format!("{} {}. {}", t("Lap:"), track::clock(x), t("You went back in time, so it can't be your best.")),
                 track::Say::Missed => t("That lap doesn't count: a checkpoint was missed. A new lap begins.").to_string(),
                 track::Say::Wrong => t("This is the wrong way round.").to_string(),
             })

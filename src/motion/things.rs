@@ -212,6 +212,8 @@ pub struct Thing {
     reach: f64,
     /// It stands fast.
     pub fixed: bool,
+    /// It is broken: what is left of it are other things.
+    pub gone: bool,
     pub at: Place,
     pub v: DVec3,
     pub w: DVec3,
@@ -269,7 +271,7 @@ impl Thing {
         let corners: Vec<DVec3> = out.into_iter().map(|p| p.as_dvec3() - com).collect();
         let reach = corners.iter().map(|c| c.length()).fold(0.0, f64::max);
         let pieces: Vec<Piece> = pieces.into_iter().map(|p| p.moved(-com)).collect();
-        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO };
+        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, gone: false, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO };
         t.weigh();
         t
     }
@@ -331,11 +333,11 @@ impl Thing {
     /// How far along a line from `from` that goes `way` (one long) it is hit.
     pub fn hit(&self, from: DVec3, way: DVec3) -> Option<f64> {
         let d = self.at.0 - from;
-        if (d - way * d.dot(way)).length() > self.reach { None } else { hit(&self.pieces, self.at, from, way) }
+        if self.gone || (d - way * d.dot(way)).length() > self.reach { None } else { hit(&self.pieces, self.at, from, way) }
     }
 
     pub fn moves(&self) -> bool {
-        !self.fixed && !self.asleep
+        !self.fixed && !self.asleep && !self.gone
     }
 
     fn wake(&mut self) {
@@ -578,7 +580,7 @@ impl World {
     /// Where the car's bodies touch things. Those lie still no longer if it `stirs`.
     pub fn bumps(&mut self, solids: &[(Vec<Piece>, f64)], at: &[Place], v: &[(DVec3, DVec3)], h: f64, stirs: bool) -> Vec<Bump> {
         let mut out = Vec::new();
-        for (n, t) in self.things.iter_mut().enumerate() {
+        for (n, t) in self.things.iter_mut().enumerate().filter(|t| !t.1.gone) {
             for (b, (pieces, reach)) in solids.iter().enumerate() {
                 let far = NEAR + (v[b].0 - t.v).length() * h * 1.5;
                 if pieces.is_empty() || at[b].0.distance(t.at.0) > reach + t.reach + far {
@@ -599,14 +601,14 @@ impl World {
 
     /// Whether anything of the car is in a thing.
     pub fn in_the_way(&self, solids: &[(Vec<Piece>, f64)], at: &[Place]) -> bool {
-        self.things.iter().any(|t| solids.iter().zip(at).any(|((pieces, reach), p)| p.0.distance(t.at.0) < reach + t.reach && into(pieces, *p, t)))
+        self.things.iter().filter(|t| !t.gone).any(|t| solids.iter().zip(at).any(|((pieces, reach), p)| p.0.distance(t.at.0) < reach + t.reach && into(pieces, *p, t)))
     }
 
     /// Lifts thing `n` until it is in no other.
     pub fn clear(&mut self, n: usize) {
         for _ in 0..400 {
             let t = &self.things[n];
-            if !self.things.iter().enumerate().any(|(k, o)| k != n && o.at.0.distance(t.at.0) < o.reach + t.reach && into(&t.pieces, t.at, o)) {
+            if !self.things.iter().enumerate().any(|(k, o)| k != n && !o.gone && o.at.0.distance(t.at.0) < o.reach + t.reach && into(&t.pieces, t.at, o)) {
                 break;
             }
             self.things[n].at.0.y -= 4.0;
@@ -629,6 +631,9 @@ impl World {
             for j in 0..if all { count - n - 1 } else { movers.len() - first } {
                 let k = if all { n + 1 + j } else { movers[first + j] };
                 let (a, b) = (&self.things[n], &self.things[k]);
+                if a.gone || b.gone {
+                    continue;
+                }
                 let far = NEAR + (a.v - b.v).length() * h * 1.5;
                 if a.at.0.distance(b.at.0) > a.reach + b.reach + far {
                     continue;

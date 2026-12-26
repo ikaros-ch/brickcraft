@@ -825,6 +825,8 @@ impl Course {
 pub enum Say {
     /// A lap took this long, and whether that is the best yet.
     Lap(f64, bool),
+    /// The same for a lap in which the car went back in time.
+    Again(f64),
     Missed,
     Wrong,
 }
@@ -845,11 +847,14 @@ pub struct Race {
     said: Option<(Say, f64)>,
     /// What is to be heard of that.
     pub ring: Option<Ring>,
+    /// The car went back in time in this lap.
+    pub again: bool,
 }
 
 /// How far a lap had come at some moment.
 #[derive(Clone, Copy)]
 pub struct Lap {
+    time: f64,
     since: Option<f64>,
     next: usize,
     missed: bool,
@@ -859,12 +864,14 @@ pub struct Lap {
 
 impl Race {
     pub fn lap(&self) -> Lap {
-        Lap { since: self.since, next: self.next, missed: self.missed, laps: self.laps.len(), power: self.power }
+        Lap { time: self.time, since: self.since, next: self.next, missed: self.missed, laps: self.laps.len(), power: self.power }
     }
 
-    /// The car is back where it was then. The clock isn't: the time that went by since counts.
+    /// It is that moment again. A lap in which that was done can't be the best one.
     pub fn back(&mut self, l: &Lap) {
         self.laps.truncate(l.laps);
+        (self.time, self.again) = (l.time, l.since.is_some());
+        self.said = self.said.filter(|s| s.1 <= l.time);
         (self.since, self.next, self.missed, self.power) = (l.since, l.next, l.missed, self.power.max(l.power));
         (self.was, self.wrong) = (None, 0.0);
     }
@@ -915,6 +922,7 @@ impl Race {
                 _ => self.ring = Some(Ring::Start),
             }
             (self.since, self.next, self.missed, self.power) = (Some(when), 1, false, power);
+            self.again &= done.is_some();
         } else if self.since.is_some() {
             for k in 1..c.gates.len() {
                 if c.through(k, from, to).is_none() {
@@ -932,7 +940,7 @@ impl Race {
 
     /// Says how long the lap was.
     pub fn tell(&mut self, seconds: f64, best: bool) {
-        self.said = Some((Say::Lap(seconds, best), self.time));
+        self.said = Some((if std::mem::take(&mut self.again) { Say::Again(seconds) } else { Say::Lap(seconds, best) }, self.time));
         self.ring = Some(if best { Ring::Best } else { Ring::Lap });
     }
 }

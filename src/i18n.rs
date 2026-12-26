@@ -1042,7 +1042,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("m/s", "μ./δευτ."),
     ("nothing is in it that it could turn.", "δεν έχει τίποτα μέσα του για να γυρίσει."),
     ("on its wheels (held: back)", "στους τροχούς του (κράτημα: πίσω)"),
-    ("Back the way it came:", "Πίσω από εκεί που ήρθε:"),
+    ("Back in time:", "Πίσω στον χρόνο:"),
     ("s left. Let go to drive on from there.", "δευτ. ακόμα. Άφησέ το για να συνεχίσεις από εκεί."),
     ("There is no way farther back. Let go to drive on from here.", "Πιο πίσω δεν έχει. Άφησέ το για να συνεχίσεις από εδώ."),
     ("pause", "παύση"),

@@ -308,6 +308,29 @@ pub struct Held {
     moved: bool,
 }
 
+/// How something that came off looks: as only it does, or like one of the pieces that the things here can break into.
+#[derive(Clone)]
+pub enum Look {
+    Own(Arc<Mesh>),
+    #[allow(dead_code)]
+    Shard(usize),
+}
+
+/// Something that came off the car, or off one of the things: which of them that was.
+#[derive(Clone)]
+pub struct Fallen {
+    pub id: u32,
+    pub of: Option<usize>,
+    pub look: Look,
+    pub parts: Arc<Vec<Instance>>,
+}
+
+impl Fallen {
+    pub fn own(&self) -> bool {
+        matches!(self.look, Look::Own(_))
+    }
+}
+
 #[derive(Default)]
 pub struct Ground {
     pub items: Vec<Item>,
@@ -332,8 +355,10 @@ pub struct Ground {
     /// The items as the model has them.
     kept: Vec<Item>,
     walls: Vec<Laid>,
-    /// What fell off the car: the last things in its world.
-    pub(super) fallen: Vec<(Mesh, Vec<Instance>)>,
+    /// What fell off the car and what broke off the things: the last things in its world.
+    pub(super) fallen: Vec<Fallen>,
+    /// How many ever did.
+    count: u32,
     scenery: Option<super::bricks::Scenery>,
 }
 
@@ -399,26 +424,27 @@ impl Ground {
 
     /// One for each thing but the walls of the track, then those of the track, and what fell off the car.
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
-        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(self.fallen.iter().map(|x| &x.0))
+        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(self.fallen.iter().filter_map(|f| if let Look::Own(m) = &f.look { Some(&**m) } else { None }))
     }
 
     /// The parts that each of the `meshes` is built of, where that is known.
     pub fn parts(&self) -> impl Iterator<Item = &[Instance]> {
         let none = self.scenery.iter().flat_map(|s| s.meshes.iter().map(|_| &[][..]));
-        self.apart_laid.iter().map(|x| &x.2[..]).chain(self.parts.iter().map(|p| &p[..])).chain(none).chain(self.fallen.iter().map(|x| &x.1[..]))
+        self.apart_laid.iter().map(|x| &x.2[..]).chain(self.parts.iter().map(|p| &p[..])).chain(none).chain(self.fallen.iter().filter(|f| f.own()).map(|f| &f.parts[..]))
     }
 
     /// Where each thing and all of the track is, seen from `base`, and which of the meshes it has.
     pub fn poses(&self, things: &[Thing], base: DVec3) -> Vec<(usize, Mat4)> {
         let n = self.apart_laid.len() + self.meshes.len();
-        let mut out: Vec<(usize, Mat4)> = things.iter().take(n).map(|t| t.pose(base)).enumerate().collect();
+        let mut out: Vec<(usize, Mat4)> = things.iter().take(n).enumerate().filter(|t| !t.1.gone).map(|(k, t)| (k, t.pose(base))).collect();
         if let (Some(s), Some(i)) = (&self.scenery, self.under()) {
             let to = Mat4::from_translation((DVec3::new(i.at[0], 0.0, i.at[1]) - base).as_vec3()) * Mat4::from_rotation_y(i.turn.to_radians() as f32);
             out.extend(s.at.iter().map(|(k, m)| (n + k, to * *m)));
         }
         let m = n + self.scenery.as_ref().map_or(0, |s| s.meshes.len());
         let first = things.len().saturating_sub(self.fallen.len());
-        out.extend(things[first..].iter().enumerate().map(|(k, t)| (m + k, t.pose(base))));
+        let mut own = m..;
+        out.extend(things[first..].iter().zip(&self.fallen).map(|(t, f)| (if let Look::Shard(k) = f.look { n + k } else { own.next().unwrap() }, t.pose(base))));
         out
     }
 
@@ -433,9 +459,19 @@ impl Ground {
 }
 
 impl Play {
+    /// Something came off the car, or off thing `of`, and is a thing of its own now.
+    pub(super) fn fell_off(&mut self, of: Option<usize>, look: Look, parts: Arc<Vec<Instance>>, thing: Thing) {
+        self.ground.count += 1;
+        let f = Fallen { id: self.ground.count, of, look, parts };
+        self.came_off(&f, &thing);
+        self.ground.fallen.push(f);
+        self.car.iter_mut().for_each(|c| c.world.things.push(thing.clone()));
+    }
+
     /// Puts everything where it is at the start.
     pub fn lay(&mut self) {
         self.mend();
+        self.ground.fallen.clear();
         self.trail.laid();
         let things: Vec<Thing> = (self.ground.all())
             .map(|l| {

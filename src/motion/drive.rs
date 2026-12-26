@@ -29,6 +29,9 @@ const ROLLS: f64 = 0.03;
 /// A wheel that rolls creeps a little under what it pushes with: at this share of its speed it pushes as hard as it can.
 /// (That lets a car round a bend whose axle turns both wheels alike.)
 const CREEP: f64 = 0.15;
+/// How far its share of the weight presses a tyre in, and what drags on the floor. Without it four wheels would stand as a
+/// stiff table does: on three legs, or on whichever they like.
+const SINKS: f64 = 0.05;
 /// What it takes to turn an axle in its hole, a pin with friction that something moves, and one that nothing moves.
 const AXLE: f64 = 0.08 * NCM;
 const ROUGH: f64 = 0.4 * NCM;
@@ -76,6 +79,18 @@ pub(super) struct Rigid {
     /// The points on it that could touch the floor, and how far the farthest is from its middle.
     corners: Vec<DVec3>,
     reach: f64,
+}
+
+impl Rigid {
+    /// How it turns on by itself: its swing stays, so what spins fast holds against being tipped. (Worked out with how it
+    /// ends, as the solver does: whatever spins, that never makes it faster.)
+    fn free(&self, rot: DQuat, h: f64) -> DVec3 {
+        let cross = |v: DVec3| DMat3::from_cols(DVec3::new(0.0, v.z, -v.y), DVec3::new(-v.z, 0.0, v.x), DVec3::new(v.y, -v.x, 0.0));
+        let w = rot.inverse() * self.w;
+        let swing = self.inertia * w;
+        let by = (self.inertia + (cross(w) * self.inertia - cross(swing)) * h).inverse() * (w.cross(swing) * h);
+        if by.is_finite() { rot * (w - by) } else { self.w }
+    }
 }
 
 /// A round part that rolls: its middle and axis in the frame of its body.
@@ -1012,10 +1027,14 @@ impl Car {
             let com = self.com(w.body);
             let turns = self.rigid[w.body].w.dot(a).abs() * w.radius;
             let creep = CREEP * turns / (w.grip * w.load.max(2.0) * FALL * self.step);
+            // Each edge of its tread gives way by what it carries.
+            let edge = |k: usize| self.pressed.get(&(n * 4 + k)).map_or(0.0, |p| p[0]);
+            let all = (0..4).map(edge).sum::<f64>();
+            let creep = |k: usize| if all > 0.0 { creep / (edge(k) / all).max(0.1) } else { creep * 2.0 };
             let down = DVec3::Y - a * a.y;
             let mut touch = |k: usize, p: DVec3, (gap, n_): (f64, DVec3)| {
                 let grip = w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 } * self.world.turf.as_ref().map_or(1.0, |t| t.grips(p));
-                out.push(Contact { body: w.body, wheel: Some(n), hit: None, lines: on_floor(n_), id: n * 4 + k, r: p - com, gap, grip, creep });
+                out.push(Contact { body: w.body, wheel: Some(n), hit: None, lines: on_floor(n_), id: n * 4 + k, r: p - com, gap, grip, creep: creep(k) });
             };
             if down.length() > 0.3 {
                 let d = down.normalize() * w.radius;
@@ -1064,7 +1083,7 @@ impl Car {
             let k = a.row[b];
             let rot = DMat3::from_quat(bodies[b].rot);
             let turn = rot * r.inertia * rot.transpose() * (1.0 / (ARM * ARM));
-            let (v, w) = (r.v * (1.0 - 0.05 * h) + self.fall * h, r.w * (1.0 - 0.3 * h) * ARM);
+            let (v, w) = (r.v * (1.0 - 0.05 * h) + self.fall * h, r.free(bodies[b].rot, h) * (1.0 - 0.3 * h) * ARM);
             let spin = turn * w;
             for i in 0..3 {
                 a.data[k][i * 7] += r.mass;
@@ -1210,11 +1229,13 @@ impl Car {
                     world.things[x.thing].push(x.r, touch[n].lines[e] * -by);
                 }
             };
+            let spring = 2.0 * self.wheels.len().max(1) as f64 * SINKS / (self.rigid.iter().map(|r| r.mass).sum::<f64>() * FALL * h * h);
+            let sinks: Vec<f64> = touch.iter().map(|c| if c.hit.is_none() { spring } else { 0.0 }).collect();
             let want: Vec<f64> = (touch.iter().enumerate())
                 .map(|(n, c)| match c.hit {
                     Some(_) => World::wanted(c.gap, theirs(&self.world, n, 0) - now[n * 3], bounce[n], h),
-                    None if c.gap > 0.0 => -c.gap / h,
-                    None => ((-c.gap - 0.05).max(0.0) * MEND / h).min(300.0),
+                    // (what is pressed in deep comes up again no faster than so)
+                    None => (-c.gap / h).min(300.0 + sinks[n] * self.pressed.get(&c.id).map_or(0.0, |p| p[0])),
                 })
                 .collect();
             for (n, (c, p)) in touch.iter().zip(push.chunks_mut(3)).enumerate() {
@@ -1234,7 +1255,7 @@ impl Car {
                 for n in 0..touch.len() {
                     let speed = |push: &[f64], i: usize| now[i] + (0..k).map(|j| w[i * k + j] * push[j]).sum::<f64>();
                     let i = n * 3;
-                    let up = (push[i] + (want[n] - speed(&push, i) + theirs(&self.world, n, 0)) / ((w[i * k + i] + soft[n][0]) * 1.0001)).max(0.0);
+                    let up = (push[i] + (want[n] - sinks[n] * push[i] - speed(&push, i) + theirs(&self.world, n, 0)) / ((w[i * k + i] + soft[n][0] + sinks[n]) * 1.0001)).max(0.0);
                     let by = up - push[i];
                     most = most.max(by.abs());
                     push[i] = up;
@@ -1303,10 +1324,10 @@ impl Car {
                 e => w.dot(self.mech.bodies[j.a].rot * e.unwrap_or(j.axis[0])).abs(),
             };
         }
+        let turns = self.mech.turned_by(&v, h);
         for (b, (body, r)) in self.mech.bodies.iter_mut().zip(&mut self.rigid).enumerate() {
             (r.v, r.w) = v[b];
-            let turn = DQuat::from_scaled_axis(r.w * h);
-            body.rot = (turn * body.rot).normalize();
+            body.rot = (turns[b] * body.rot).normalize();
             body.pos = com[b] + r.v * h - body.rot * r.com;
         }
         for r in &mut self.rubs {
@@ -1676,6 +1697,74 @@ pub mod tests {
         fast.boost = 2.0;
         on_a_slope(&mut fast, 0.0, DVec3::ZERO, go, 2.0);
         assert!((fast.speed() - 0.5).abs() < 0.04, "{}", fast.speed());
+    }
+
+    #[test]
+    fn a_car_alike_on_both_sides_goes_straight() {
+        for ahead in [1.0, -1.0] {
+            let mut c = car(20);
+            c.settle();
+            let (way, shares) = (c.heading(), |c: &Car| c.wheels.iter().map(|w| (w.at.z > 0.0, w.load)).fold([0.0; 2], |mut s, (k, x)| (s[k as usize] += x, s).1));
+            let stands = shares(&c);
+            c.run(0.25, &[Order { to: ahead, hold: true }]);
+            for _ in 0..12 {
+                c.run(0.25, &[Order { to: ahead, hold: true }]);
+            }
+            let rolls = shares(&c);
+            assert!((stands[0] - stands[1]).abs() < 0.03 * stands[0] && (rolls[0] - rolls[1]).abs() < 0.05 * rolls[0], "{stands:?} {rolls:?}");
+            let turned = way.cross(c.heading()).y.asin().to_degrees();
+            assert!(turned.abs() < 0.3, "{turned} degrees");
+        }
+    }
+
+    #[test]
+    fn its_axles_stay_in_line_when_it_turns() {
+        // A motor at 600 turns a minute in a car that turns by 4 radians a second: its axle lies as the frame does.
+        let mut c = car(20);
+        c.fall = DVec3::ZERO;
+        c.mech.bodies.iter_mut().for_each(|b| b.pos.y -= 2000.0);
+        let middle = c.weight().1;
+        for b in 0..c.rigid.len() {
+            let w = DVec3::Y * 4.0;
+            (c.rigid[b].v, c.rigid[b].w) = (w.cross(c.com(b) - middle), w);
+        }
+        c.boost = 4.0;
+        for _ in 0..60 {
+            c.run(1.0 / 60.0, &[Order { to: 1.0, hold: true }]);
+            let up = c.mech.bodies[0].rot * DVec3::Y;
+            for w in &c.wheels {
+                let off = (c.mech.bodies[w.body].rot * w.axis).dot(up).asin().to_degrees();
+                assert!(off.abs() < 0.02, "{off} degrees");
+            }
+        }
+    }
+
+    #[test]
+    fn it_spins_on_in_the_air_as_it_was_thrown() {
+        // Turning about the upright while its motor runs: nothing outside tips it, so its whole swing stays upright (and
+        // the air takes a quarter of it in a second).
+        let mut c = car(20);
+        c.fall = DVec3::ZERO;
+        let middle = c.weight().1;
+        for b in 0..c.rigid.len() {
+            let w = DVec3::Y * 4.0;
+            (c.rigid[b].v, c.rigid[b].w) = (w.cross(c.com(b) - middle), w);
+        }
+        c.mech.bodies.iter_mut().for_each(|b| b.pos.y -= 2000.0);
+        let swing = |c: &Car| {
+            let (m, at) = (c.rigid.iter().map(|r| r.mass).sum::<f64>(), c.weight().1);
+            let v = c.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>() / m;
+            (0..c.rigid.len())
+                .map(|b| {
+                    let (r, rot) = (&c.rigid[b], DMat3::from_quat(c.mech.bodies[b].rot));
+                    rot * r.inertia * rot.transpose() * r.w + (c.com(b) - at).cross(r.v - v) * r.mass
+                })
+                .sum::<DVec3>()
+        };
+        let was = swing(&c);
+        (0..60).for_each(|_| c.run(1.0 / 60.0, &[Order { to: 1.0, hold: true }]));
+        let now = swing(&c) / was.y;
+        assert!((0.70..0.80).contains(&now.y) && now.x.hypot(now.z) < 0.03, "{now}");
     }
 
     #[test]

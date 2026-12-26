@@ -968,6 +968,27 @@ pub fn run_tools(app: &mut App, st: &mut SelfTest) {
         format!("{gone:.1} studs in two seconds, at {speed:.2} m/s; with the brake {after:.3} m/s; put back at {start:.1}; its red frame in the picture: {seen:?} pixels; {trouble}"),
     );
 
+    // --- The example car drives straight on, and turns the way it is steered
+    if app.lib.root.is_some() {
+        app.load_car();
+        app.mode = crate::Mode::Play;
+        let go = |app: &mut App, right: f64| {
+            app.play().restart();
+            for _ in 0..if right == 0.0 { 120 } else { 60 } {
+                app.play().run(1.0 / 60.0, &crate::play::Wish { ahead: 1.0, right, ..Default::default() });
+            }
+            app.play().gone()
+        };
+        let [straight, right, left] = [0.0, 1.0, -1.0].map(|r| go(app, r));
+        let (parts, steps, trouble) = (app.instances.len(), app.step_count(), app.play().trouble.join(" "));
+        app.mode = crate::Mode::Build;
+        st.add(
+            "example_car",
+            parts == 62 && steps == 12 && straight[0] > 1000.0 && straight[1].abs() < 20.0 && straight[2].abs() < 1.0 && right[2] > 20.0 && (left[2] + right[2]).abs() < 3.0 && trouble.is_empty(),
+            format!("{parts} parts, {steps} steps; straight on {straight:.1?}; to the right {right:.1?}; to the left {left:.1?}; {trouble}"),
+        );
+    }
+
     // --- Clutch power: a tower held by one stud is marked, the brick on top is clear; a
     //     brick seated on four studs holds
     fresh(app);

@@ -167,18 +167,19 @@ impl App {
                     egui::Frame::NONE.inner_margin(egui::Margin { left: 40, right: 40, top: 30, bottom: 30 }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
                         ui.label(egui::RichText::new(tr("Start")).size(28.0).strong().color(t.text));
-                        ui.label(egui::RichText::new(tr("Create a model, open a recent file, or try the example.")).size(13.5).color(t.text));
+                        ui.label(egui::RichText::new(tr("Create a model, open a recent file, or try an example.")).size(13.5).color(t.text));
                         ui.add_space(14.0);
                         ui.label(egui::RichText::new(tr("New")).size(16.0).strong().color(t.text));
                         ui.horizontal_wrapped(|ui| {
-                            let cards: [(&str, &str, &str, Icon); 4] = [
+                            let cards: [(&str, &str, &str, Icon); 5] = [
                                 ("New model", "An empty build", "new", Icon::Cube),
                                 ("Open…", "An .io, .ldr or .mpd model (Ctrl+O)", "open", Icon::Save),
                                 ("Medieval House", "A 420-part model to explore", "example", Icon::Home),
+                                ("Example Car", "A small car to drive in Play", "car", Icon::Drive),
                                 ("Brick Creator", "Design your own part", "creator", Icon::Measure),
                             ];
                             for (title, sub, what, icon) in cards {
-                                let (r, resp) = card(ui, &t, Vec2::new(250.0, 82.0), "");
+                                let (r, resp) = card(ui, &t, Vec2::new(240.0, 82.0), "");
                                 let ic = Rect::from_center_size(Pos2::new(r.left() + 36.0, r.center().y), Vec2::splat(34.0));
                                 if what == "open" {
                                     paint_folder(ui.painter(), ic, t.text);
@@ -242,25 +243,20 @@ impl App {
         });
 
         if let Some(p) = pick {
-            self.open(&p);
+            self.go_to(ctx, crate::Next::Open(p));
             close = true;
         }
         match action {
-            Some("new") => {
-                self.ed.exec("HandleNew");
-                close = true;
-            }
-            Some("example") => {
-                self.ed.load_example();
-                close = true;
-            }
             Some("creator") => {
                 self.mode = crate::Mode::Creator;
                 close = true;
             }
             Some(what) => {
                 let cmd = match what {
+                    "new" => "HandleNew",
                     "open" => "HandleOpen",
+                    "example" => "bc:OpenExample",
+                    "car" => "bc:ExampleCar",
                     "save" => "HandleSaveModel",
                     "save-as" => "HandleSaveAsModel",
                     "render" => "HandleRenderImage_Eyesight",

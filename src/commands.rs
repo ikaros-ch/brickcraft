@@ -4,7 +4,7 @@
 //! greyed out with the reason, so nothing is silently missing.
 
 use crate::ldraw::*;
-use crate::{load_settings, save_settings, spawn_scan, apply_theme, App, Mode};
+use crate::{load_settings, save_settings, spawn_scan, apply_theme, App, Mode, Next};
 use eframe::egui;
 use glam::{Mat4, Vec3};
 use std::collections::{BTreeMap, HashSet};
@@ -245,6 +245,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("Help", "Welcome to BrickCraft", "HandleWelcomeToStudio", "", Done, "New, open, the example and recent files with their pictures and part counts"),
     c("Help", "Start Tutorial", "HandleStartTutorial", "", Done, "A guided tour: camera, picking, turning, placing, search, several parts at once, colour and the Hinge tool while building a small snail; your model is put aside and comes back"),
     c("Help", "Open Example Model", "bc:OpenExample", "", Done, "The example house"),
+    c("Help", "Open Example Car", "bc:ExampleCar", "", Done, "A small car with a motor, to drive in Play"),
     c("Help", "Controls", "HandleHelp", "", Partial, "The keys and mouse controls; there is no online help"),
     sep("Help"),
     c("AI Assist", "AI Assistant Chat…", "bc:Chat", "", Done, "Chat with an AI found on this computer (Claude Code, Ollama, LM Studio); it uses BrickCraft's tools to build and edit"),
@@ -436,7 +437,7 @@ impl App {
                 }
                 for p in recent {
                     if ui.button(p.display().to_string()).clicked() {
-                        self.open(&p);
+                        self.go_to(&ui.ctx().clone(), Next::Open(p));
                     }
                 }
             });
@@ -499,7 +500,10 @@ impl App {
 
     pub fn run_command(&mut self, ctx: &egui::Context, h: &str) {
         match h {
-            "HandleOpen" | "HandleOpenIO" | "HandleOpenLDraw" => self.open_dialog(),
+            "HandleOpen" | "HandleOpenIO" | "HandleOpenLDraw" => self.go_to(ctx, Next::Pick),
+            "HandleNew" => self.go_to(ctx, Next::New),
+            "bc:OpenExample" => self.go_to(ctx, Next::House),
+            "bc:ExampleCar" => self.go_to(ctx, Next::Car),
             "HandleSaveModel" => self.save(false),
             "HandleSaveAsModel" => self.save(true),
             "HandleImportModel" => {
@@ -564,7 +568,7 @@ impl App {
             "HandleWelcomeToStudio" => self.welcome.open = true,
             "HandleOpenLDD" => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("LDD model", &["lxf", "lxfml"]).pick_file() {
-                    self.open(&p);
+                    self.go_to(ctx, Next::Open(p));
                 }
             }
             "HandleExportAsLxf" => {
@@ -1603,6 +1607,7 @@ impl crate::editor::Editor {
         match h {
             "HandleNew" => self.set_doc(Document::new_empty("Untitled"), None, None, "Untitled".into()),
             "bc:OpenExample" => self.load_example(),
+            "bc:ExampleCar" => self.load_car(),
             "HandleUndo" => self.undo(),
             "HandleRedo" => self.redo(),
             "HandleCut" => {

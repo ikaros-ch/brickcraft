@@ -289,6 +289,10 @@ impl App {
                     });
                 }
             }
+            if !p.drives && ui.button(t("Try the example car")).clicked() {
+                return self.go_to(&ui.ctx().clone(), crate::Next::Car);
+            }
+            let p = self.play();
             if p.controls.iter().any(|c| c.good != Job::Nothing) {
                 head(ui, "Controls");
                 let now = p.before.clone();

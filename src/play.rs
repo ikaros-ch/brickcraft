@@ -656,7 +656,7 @@ impl Editor {
         if let Some(c) = &car {
             let loose = c.loose_wheels;
             if jobs.is_empty() {
-                trouble.push(t("It has no motor. Add one and put the axle of a wheel in it.").to_string());
+                trouble.push(t("It has no motor. In Build, search for \"Power Functions motor\", add one and put the axle of a wheel in it.").to_string());
             }
             if c.wheels() == 0 {
                 trouble.push(t("It has no wheels.").to_string());

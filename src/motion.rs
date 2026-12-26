@@ -1447,6 +1447,29 @@ impl Mechanism {
         (!on.is_empty()).then(|| on.iter().sum::<f64>() / on.len() as f64)
     }
 
+    /// How each body turns in `h` seconds that goes at such speeds: with the one it is joined to, and then in their joint.
+    /// (Both at once would tip an axle that spins in a car that turns.)
+    fn turned_by(&self, v: &[(DVec3, DVec3)], h: f64) -> Vec<DQuat> {
+        let mut out: Vec<Option<DQuat>> = vec![None; self.bodies.len()];
+        let mut next = Vec::new();
+        for first in 0..out.len() {
+            if out[first].is_none() {
+                out[first] = Some(DQuat::from_scaled_axis(v[first].1 * h));
+                next.push(first);
+            }
+            while let Some(b) = next.pop() {
+                for j in &self.joints {
+                    let other = if j.a == b { j.b } else if j.b == b { j.a } else { continue };
+                    if out[other].is_none() {
+                        out[other] = Some(out[b].unwrap() * DQuat::from_scaled_axis((v[other].1 - v[b].1) * h));
+                        next.push(other);
+                    }
+                }
+            }
+        }
+        out.into_iter().flatten().collect()
+    }
+
     /// What two rings that mesh ask of their bodies: that both rims go alike where they meet. `mid`: the point of each
     /// body whose speed counts.
     fn teeth(&self, m: &Mesh, mid: &[DVec3]) -> Option<[(usize, DVec3, DVec3); 2]> {
@@ -1463,7 +1486,7 @@ impl Mechanism {
             let to = c[w] - c[g];
             let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[w].1 * to.dot(r[w].1)).normalize_or_zero() * r[g].2;
             let lead = 1.25;
-            return Some([(m.body[g], r[w].1, rim.cross(r[w].1)), (m.body[w], -r[w].1, r[w].1 * lead - r[w].0.cross(r[w].1))]);
+            return Some([(m.body[g], r[w].1, rim.cross(r[w].1)), (m.body[w], -r[w].1, r[w].1 * lead - (mid[m.body[g]] + rim - mid[m.body[w]]).cross(r[w].1))]);
         }
         if let Some(k) = kinds.iter().position(|k| *k == Kind::Rack) {
             let g = 1 - k;
@@ -1472,15 +1495,28 @@ impl Mechanism {
             let at = mid[m.body[g]] + rim - mid[m.body[k]];
             return Some([(m.body[g], r[k].1, rim.cross(r[k].1)), (m.body[k], -r[k].1, -at.cross(r[k].1))]);
         }
-        // Where the pitch circles touch both rims move alike.
+        // Where the pitch circles touch both rims move alike. Gears that sit a little off their places touch at one point
+        // too: as far from either axis as goes with its teeth, and as near as can be to both circles.
         let across = |k: usize| {
             let to = c[1 - k] - c[k];
             (to - r[k].1 * to.dot(r[k].1)).normalize_or_zero()
         };
         let side = [if kinds[1] == Kind::Internal { -1.0 } else { 1.0 }, if kinds[0] == Kind::Internal { -1.0 } else { 1.0 }];
         let t = r[0].1.cross(across(0)).normalize_or_zero();
-        let rim = [0, 1].map(|k| r[k].0 + across(k) * r[k].2 * side[k]);
-        (t != DVec3::ZERO).then(|| [(m.body[0], t, rim[0].cross(t)), (m.body[1], -t, -rim[1].cross(t))])
+        let u = [across(0), across(1)];
+        let far = [r[0].2 * side[0], r[1].2 * side[1]];
+        let mut at = (c[0] + u[0] * far[0] + c[1] + u[1] * far[1]) / 2.0;
+        let is = [0, 1].map(|k| (at - c[k]).dot(u[k]));
+        let q = u[0].dot(u[1]);
+        at += if q.abs() > 0.99 {
+            // (side by side)
+            u[0] * (far[0] * (is[0] - q * is[1]) / (far[0] - q * far[1]) - is[0])
+        } else {
+            let more = (is[0] / far[0] + is[1] / far[1]) / 2.0;
+            let by = [0, 1].map(|k| more * far[k] - is[k]);
+            (u[0] * (by[0] - q * by[1]) + u[1] * (by[1] - q * by[0])) / (1.0 - q * q)
+        };
+        (t != DVec3::ZERO).then(|| [(m.body[0], t, (at - mid[m.body[0]]).cross(t)), (m.body[1], -t, -(at - mid[m.body[1]]).cross(t))])
     }
 
     /// The motion (each body's speed and turning) that comes nearest to what the motors want while every
@@ -2392,6 +2428,8 @@ pub mod tests {
         let i: Vec<Instance> = start.iter().cloned().chain([at("4716", 0.0, 0.0, -30.0, 0.0), at("block", 0.0, 0.0, 0.0, 0.0), up("axle"), up("g24")]).collect();
         let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
         assert_eq!(m.moving(), 2);
+        // (the slope of the thread is left out)
+        pushes_alike(&m, 1.25);
         m.motors[0].speed = 60.0;
         run(&mut m, 2.0);
         let d = m.placed(6, &i[6].m) * i[6].m.inverse();
@@ -2418,6 +2456,26 @@ pub mod tests {
         assert_eq!(drive::own(&mut l, &i).0, [0, 1, 2, 3, 4], "it is part of the car, unlike the other");
     }
 
+    /// Two gears push each other at one and the same place, or the two would turn what they are in out of nothing.
+    fn pushes_alike(m: &Mechanism, but: f64) {
+        let mid: Vec<DVec3> = m.bodies.iter().map(|b| b.pos + DVec3::new(3.0, -5.0, 8.0)).collect();
+        assert!(!m.meshes.is_empty());
+        // (nor when one sits a little off its place on its axle)
+        for (mesh, off) in m.meshes.iter().flat_map(|x| [(x, 0.0), (x, 3.0), (x, -3.0)]) {
+            let mut mesh = mesh.clone();
+            let along = mesh.ring[0].axis;
+            mesh.ring[0].at += along * off;
+            let r = m.teeth(&mesh, &mid).unwrap();
+            let turn: DVec3 = r.iter().map(|(b, v, w)| mid[*b].cross(*v) + *w).sum();
+            assert!((r[0].1 + r[1].1).length() < 1e-9 && turn.length() < but + 1e-6, "{turn}");
+            // And their speeds go by their teeth all the same.
+            let speed = [0, 1].map(|k| r[k].2 - (m.bodies[r[k].0].pos + m.bodies[r[k].0].rot * mesh.ring[k].at.as_dvec3() - mid[r[k].0]).cross(r[k].1));
+            let speed = [0, 1].map(|k| speed[k].dot(m.bodies[r[k].0].rot * mesh.ring[k].axis.as_dvec3()).abs());
+            let teeth = [0, 1].map(|k| mesh.ring[k].radius as f64);
+            assert!(but > 0.0 || (speed[0] * teeth[1] - speed[1] * teeth[0]).abs() < 1e-3 * speed[0], "{speed:?} {teeth:?}");
+        }
+    }
+
     #[test]
     fn bevel_gears_turn_the_corner_and_a_servo_goes_to_and_fro() {
         let mut l = kit();
@@ -2427,6 +2485,7 @@ pub mod tests {
         let side = |name: &str, x: f32| Instance { m: Mat4::from_translation(Vec3::new(x, 0.0, -45.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), ..at(name, 0.0, 0.0, 0.0, 0.0) };
         let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("servo", 0.0, 0.0, 0.0, 0.0), at("block", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, 10.0, 0.0), at("b12", 0.0, 0.0, -30.0, 0.0), side("axle", 45.0), side("b12", 15.0)];
         let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        pushes_alike(&m, 0.0);
         (m.motors[0].speed, m.motors[0].from, m.motors[0].to) = (60.0, -40.0, 40.0);
         let (mut most, mut least) = (0f32, 0f32);
         for _ in 0..240 {

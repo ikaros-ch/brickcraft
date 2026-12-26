@@ -89,6 +89,18 @@ pub const ORBIT_RAD_PER_PX: f32 = 0.008;
 pub const ZOOM_PER_SCROLL: f32 = 0.0015;
 pub const UNDO_LIMIT: usize = 200;
 
+/// Another model to go on to, or out.
+#[derive(Clone)]
+pub(crate) enum Next {
+    Close,
+    New,
+    House,
+    Car,
+    /// One that is picked in the dialog.
+    Pick,
+    Open(PathBuf),
+}
+
 #[derive(PartialEq, Clone, Copy)]
 pub enum Mode {
     Build,
@@ -144,7 +156,8 @@ pub struct App {
     shot_sent: bool,
     pub selftest: Option<selftest::SelfTest>,
     pub hud: HudSeen,
-    confirm_close: bool,
+    /// Where to go once it is said what becomes of changes that aren't saved.
+    asks: Option<Next>,
     allow_close: bool,
     show_help: bool,
     show_about: bool,
@@ -393,29 +406,41 @@ fn scan_library(root: PathBuf) -> Vec<Entry> {
             }
         }
     }
-    let mut out = Vec::new();
+    let mut files = Vec::new();
     let mut seen = HashSet::new();
     for dir in &dirs {
         let Ok(rd) = std::fs::read_dir(dir) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
-            if !name.ends_with(".dat") || !seen.insert(name.clone()) {
-                continue;
+            if name.ends_with(".dat") && seen.insert(name.clone()) {
+                files.push((name, e.path()));
             }
+        }
+    }
+    // Opening a file takes long where a virus scanner looks at each, so many are opened at a time.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        let mut found = Vec::new();
+        while let Some((name, path)) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
             // Only the header is needed; some custom parts are megabytes long.
             let mut head = Vec::new();
-            if let Ok(f) = std::fs::File::open(e.path()) {
+            if let Ok(f) = std::fs::File::open(path) {
                 use std::io::Read;
                 let _ = f.take(8192).read_to_end(&mut head);
             }
-            let (desc, cat) = part_header(&String::from_utf8_lossy(&head), &name);
-            if desc.starts_with('~') || desc.starts_with('=') || desc.starts_with('_') || desc.starts_with("Moved") {
-                continue;
+            let (desc, cat) = part_header(&String::from_utf8_lossy(&head), name);
+            if !(desc.starts_with('~') || desc.starts_with('=') || desc.starts_with('_') || desc.starts_with("Moved")) {
+                found.push((name.clone(), desc, cat));
             }
-            out.push((name, desc, cat));
         }
-    }
-    out.sort_by(|a, b| a.1.cmp(&b.1));
+        found
+    };
+    let hands = (std::thread::available_parallelism().map_or(4, |n| n.get()) * 2).clamp(4, 32);
+    let mut out: Vec<Entry> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..hands).map(|_| s.spawn(read)).collect();
+        all.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    out.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
     if let Some(p) = index {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
         let _ = std::fs::write(p, serde_json::to_vec(&serde_json::json!({"stamp": stamp, "parts": out})).unwrap_or_default());
@@ -529,7 +554,7 @@ impl App {
             shot_sent: false,
             selftest: selftest.map(selftest::SelfTest::new),
             hud: HudSeen::default(),
-            confirm_close: false,
+            asks: None,
             allow_close: false,
             show_help: false,
             show_about: false,
@@ -647,6 +672,33 @@ impl App {
                 }
                 Err(e) => format!("Could not save: {e}"),
             };
+        }
+    }
+
+    /// On to another model, or out of the program: at once, or when it is said what becomes of changes that aren't saved.
+    pub(crate) fn go_to(&mut self, ctx: &egui::Context, next: Next) {
+        let stays = matches!(&next, Next::Open(p) if is_brick(p));
+        if self.dirty && !stays && self.selftest.is_none() {
+            self.asks = Some(next);
+        } else {
+            self.go(ctx, next);
+        }
+    }
+
+    fn go(&mut self, ctx: &egui::Context, next: Next) {
+        match next {
+            Next::Close => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Next::New => drop(self.ed.exec("HandleNew")),
+            Next::House => self.ed.load_example(),
+            Next::Car => {
+                self.ed.load_car();
+                self.mode = Mode::Play;
+            }
+            Next::Pick => self.open_dialog(),
+            Next::Open(p) => self.open(&p),
         }
     }
 
@@ -1516,26 +1568,26 @@ impl eframe::App for App {
         // Unsaved-changes guard on close.
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.allow_close && self.shot.is_none() && self.selftest.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_close = true;
+            self.asks = Some(Next::Close);
         }
-        if self.confirm_close {
-            egui::Window::new("Unsaved changes").collapsible(false).resizable(true).show(&ctx, |ui| {
-                ui.label(format!("Save changes to \"{}\" before closing?", self.title));
+        if let Some(next) = self.asks.clone() {
+            use crate::i18n::t;
+            egui::Window::new(t("Unsaved changes")).id(egui::Id::new("unsaved")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0; 2]).order(egui::Order::Foreground).show(&ctx, |ui| {
+                ui.label(format!("{} \"{}\"?", t("Save the changes to"), self.title));
                 ui.horizontal(|ui| {
-                    if ui.button(crate::i18n::t("Save")).clicked() {
+                    if ui.button(t("Save")).clicked() {
+                        self.asks = None;
                         self.save(false);
                         if !self.dirty {
-                            self.allow_close = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            self.go(&ctx, next.clone());
                         }
-                        self.confirm_close = false;
                     }
-                    if ui.button(crate::i18n::t("Don't save")).clicked() {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if ui.button(t("Don't save")).clicked() {
+                        self.asks = None;
+                        self.go(&ctx, next.clone());
                     }
-                    if ui.button(crate::i18n::t("Cancel")).clicked() {
-                        self.confirm_close = false;
+                    if ui.button(t("Cancel")).clicked() {
+                        self.asks = None;
                     }
                 });
             });
@@ -2070,6 +2122,11 @@ impl crate::editor::Editor {
 
     pub fn step_count(&self) -> usize {
         self.doc.step_count(&self.sm())
+    }
+
+    /// The small car to drive in Play: a motor for the wheels at the back, a servo that steers those in front.
+    pub fn load_car(&mut self) {
+        self.set_doc(Document::parse(include_bytes!("../assets/example-car.ldr")), None, None, crate::i18n::t("Example Car").into());
     }
 
     pub fn set_doc(&mut self, doc: Document, path: Option<PathBuf>, io: Option<IoFile>, title: String) {

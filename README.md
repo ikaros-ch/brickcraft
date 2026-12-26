@@ -67,6 +67,17 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.2.0
+
+- **Sound in Play:** the motors whine as fast and as hard as they work, the tyres roll, squeal when they slide and crunch on
+  sand, and bricks clatter when something crashes. Bells tell the start of a lap, its end and a new best time. *Sound* and its
+  volume are next to *Power*; M switches it off and on. BrickCraft makes all of it itself while you drive.
+- **Render in Play:** the *Render* button makes a photo-real picture of the car as it stands, on the track, the off-road course,
+  a showroom or the floor, with everything that lies there.
+- **Things on the track are solid:** in 7.1.0 and 7.1.1, a car drove through whatever you had just put on the kart track or
+  the off-road course, until you went back to the start. Now it hits them right away.
+- **For AI assistants:** the `play` tool can make these pictures too, and save the sound of a drive as a WAV file.
+
 ## What's new in 7.1.1
 
 - **Paste text from other programs:** up to 7.1.0, BrickCraft could only paste what was copied in BrickCraft itself. Ctrl+V now

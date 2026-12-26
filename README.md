@@ -65,10 +65,10 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in the next version
+## What's new in 7.1.0
 
-- **Controllers work on every Windows:** Xbox, DualShock, DualSense and generic ones are now read from Windows directly.
-  Before, they stayed silent on computers where Windows' *GameInput* service is off.
+- **Controllers no longer stay silent:** in 7.0.0 Xbox, DualShock, DualSense and generic controllers did nothing on
+  computers where Windows' *GameInput* service is off. BrickCraft doesn't need that service any more.
 - **Sticks, triggers and the mouse by degrees:** choose a stick, a trigger or the mouse for any motor or servo. Half
   pushed is half the power, and a servo turns as far as the stick is moved.
 - **Through the eyes of the minifig:** if a minifig sits in the car, the camera *As the minifig sees it* shows what it sees.
@@ -78,7 +78,7 @@ or only the library: `brickcraft --download-library <folder>`.
 - **More places:** a showroom for any model, places from a file, and the ones you keep.
 - **The track lies on an empty floor:** *Track* and *Off-road* clear away the ramps and loose things that were there. *Undo*
   brings them back.
-- **Things turn the right way:** turning something on the floor to the right turned it to the left.
+- **Things turn the right way:** in 7.0.0, turning something on the floor to the right turned it to the left.
 - **For AI assistants:** ask the *AI Assistant Chat*, or an assistant connected over MCP, for a playground or a showroom, for
   example "make me a volcano to drive on". It builds it, looks at it, drives through it and saves it under *More places*
   (`make_playground` and `playground_guide`; `skills/brickcraft-playgrounds` is the same as a skill for Claude).

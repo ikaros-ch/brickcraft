@@ -720,7 +720,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Weight on the wheels", "Βάρος στους τροχούς"),
     (" g", " γρ."),
     ("Presses the model down on its wheels, so that its springs give way.", "Πιέζει το μοντέλο πάνω στους τροχούς του, ώστε να υποχωρούν τα ελατήριά του."),
-    ("Drag a wheel or an arm with the mouse and its spring gives way.", "Σύρε έναν τροχό ή έναν βραχίονα με το ποντίκι και το ελατήριό του υποχωρεί."),
+    ("Click a gear or a wheel to turn it by hand. Drag a wheel to squeeze its spring.", "Κάνε κλικ σε γρανάζι ή τροχό για να το γυρίσεις με το χέρι. Σύρε έναν τροχό για να πιέσεις το ελατήριό του."),
     ("On: what moves stops where another part is in its way. Off: moving parts go through others.", "Ναι: ό,τι κινείται σταματά όπου το εμποδίζει άλλο κομμάτι. Όχι: τα κομμάτια περνούν το ένα μέσα από το άλλο."),
     ("free from", "ελεύθερο από"),
     ("to", "έως"),

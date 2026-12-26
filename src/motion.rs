@@ -1835,10 +1835,10 @@ impl crate::editor::Editor {
                 }
             }
             ui.separator();
-            ui.weak(t("Click a gear, a wheel or an axle to turn it by hand."));
-            if mech.sprung() {
-                ui.weak(t("Drag a wheel or an arm with the mouse and its spring gives way."));
-            }
+            ui.weak(match mech.sprung() {
+                true => t("Click a gear or a wheel to turn it by hand. Drag a wheel to squeeze its spring."),
+                false => t("Click a gear, a wheel or an axle to turn it by hand."),
+            });
         });
         if stop != self.tools.stop_at_parts {
             self.tools.stop_at_parts = stop;

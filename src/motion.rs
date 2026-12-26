@@ -462,6 +462,15 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
             found.push(Link { parts, how, at: m.transform_point3(w.at), axis: m.transform_vector3(w.axis).normalize(), loose: false, holds: breaks::FAST, tips: 0.0 });
         }
     }
+    // An output that is open on both sides of a motor is one shaft: what sits in it at either end turns as one.
+    let ends: Vec<(usize, usize)> = found.iter().filter_map(|l| if let How::Driven(m) = l.how { Some((m, l.parts[1])) } else { None }).collect();
+    let mut shaft: HashMap<usize, usize> = HashMap::new();
+    for (m, part) in ends {
+        let first = *shaft.entry(m).or_insert(part);
+        if first != part {
+            found.push(Link { parts: [first, part], how: How::Fast, at: out[m].2.at, axis: out[m].2.axis, loose: false, holds: breaks::FAST, tips: 0.0 });
+        }
+    }
     // The cross of a universal joint that is put together from its pieces, and the fork on either side.
     let of = |names: &[&str]| -> Vec<usize> { (0..inst.len()).filter(|k| names.contains(&number(&inst[*k].name).as_str())).collect() };
     let forks = of(FORKS);
@@ -2713,6 +2722,100 @@ pub mod tests {
             let m = Mechanism::new(&mut l, &i, &[]).unwrap();
             assert_eq!(m.motors[0].servo, servo, "{:?}", i.iter().map(|i| &i.name).collect::<Vec<_>>());
         }
+    }
+
+    /// A motor or servo with its output on either side: an axle through the frame with a gear on it is in the one, an
+    /// axle with another gear in the other, beyond the motor.
+    fn both_sides(what: &str) -> (Library, Vec<Instance>) {
+        let mut l = kit();
+        l.put_virtual("both.dat", format!("0 {what}\n3 16 0 0 10 1 0 10 0 1 70\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20\n0 !BC_CONN AxleHole 0 0 70 0 0 -1 0 20\n").into_bytes());
+        (l, vec![at("frame", 0.0, 0.0, 0.0, 0.0), at("both", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("g8", 0.0, 0.0, -20.0, 0.0), at("axle", 0.0, 0.0, 90.0, 0.0), at("g24", 0.0, 0.0, 100.0, 0.0)])
+    }
+
+    /// The outputs on both sides of a motor are the ends of one shaft: whichever is turned, the other goes along.
+    #[test]
+    fn both_sides_of_a_motor_turn_as_one() {
+        for what in ["Test Motor", "Test Servo", "Test Continuous Servo"] {
+            let (mut l, i) = both_sides(what);
+            let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+            assert_eq!(m.motors.len(), 1, "{what}");
+            m.motors[0].speed = 60.0;
+            let mut most = 0f32;
+            for _ in 0..60 {
+                m.step(1.0 / 60.0);
+                assert!((turned(&m, &i, 3) - turned(&m, &i, 5)).abs() < 1e-4, "{what}: {} {}", turned(&m, &i, 3), turned(&m, &i, 5));
+                most = most.max(turned(&m, &i, 3).abs());
+            }
+            assert!(most > 0.5, "{what} turns: {most}");
+            // By hand, with the motor off and running, and dragged with the mouse, at either side.
+            for (near, far) in [(3, 5), (5, 3)] {
+                for on in [false, true] {
+                    let mut m = Mechanism::new(&mut l, &i, &[near]).unwrap();
+                    m.motors[0].on = on;
+                    run(&mut m, 0.5);
+                    let turn = [near, far].map(|k| turned(&m, &i, k).abs().to_degrees());
+                    assert!(turn.iter().all(|t| (t - 90.0).abs() < 2.0), "{what}, part {near} by hand: {turn:?}");
+                }
+                let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+                m.motors[0].on = false;
+                let z = i[near].m.w_axis.z;
+                assert!(m.grab(near, 0, Vec3::new(30.0, 0.0, z)));
+                m.pull(Vec3::new(0.0, 30.0, z));
+                (0..90).for_each(|_| m.give(1.0 / 60.0));
+                let turn = [near, far].map(|k| turned(&m, &i, k).to_degrees());
+                assert!(turn.iter().all(|t| (t - 90.0).abs() < 5.0), "{what}, part {near} dragged: {turn:?}");
+            }
+        }
+    }
+
+    /// The red, grey and green Geekservos under the names of the bundle, and Stud.io's own, each with its output where
+    /// its data says and an axle in either side: the far one goes along with what is done to the near one.
+    #[test]
+    fn a_geekservo_has_one_shaft() {
+        let mut l = kit();
+        l.put_virtual("nezha-servo.dat", b"0 Nezha Servo\n3 16 0 0 0 1 0 0 0 1 0\n".to_vec());
+        let shared = rings(&mut l, "nezha-servo.dat")[0];
+        for (n, desc) in [("nezha-dc-motor", "Nezha DC Motor"), ("nezha-servo", "Nezha Servo"), ("geekservo-continuous-green", "Geekservo Continuous Servo, Green"), ("geekservo2", "Electric Servo Motor  5 x  3 x  3")] {
+            let part = |holes: &str| format!("0 {desc}\n4 16 -50 -50 0 50 -50 0 50 50 0 -50 50 0\n{holes}").into_bytes();
+            l.put_virtual(&format!("{n}.dat"), part(""));
+            let r = rings(&mut l, &format!("{n}.dat")).first().copied().unwrap_or(shared);
+            let mid = r.at - r.axis * r.at.dot(r.axis);
+            let hole = |d: Vec3| {
+                let p = mid + d * 30.0;
+                format!("0 !BC_CONN AxleHole {} {} {} {} {} {} 0 20\n", p.x, p.y, p.z, -d.x, -d.y, -d.z)
+            };
+            l.put_virtual(&format!("{n}.dat"), part(&(hole(r.axis) + &hole(-r.axis))));
+            let axle = |d: Vec3| Instance { m: Mat4::from_translation(mid + d * 50.0) * Mat4::from_quat(glam::Quat::from_rotation_arc(Vec3::Z, r.axis)), ..at("axle", 0.0, 0.0, 0.0, 0.0) };
+            let i = [at(n, 0.0, 0.0, 0.0, 0.0), axle(r.axis), axle(-r.axis)];
+            let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+            assert_eq!(m.motors.len(), 1, "{n}");
+            m.motors[0].on = false;
+            let side = r.axis.any_orthonormal_vector() * 30.0;
+            let end = i[1].m.w_axis.truncate();
+            assert!(m.grab(1, 0, end + side), "{n}");
+            m.pull(end + r.axis.cross(side));
+            (0..90).for_each(|_| m.give(1.0 / 60.0));
+            let turn = [1, 2].map(|k| glam::Quat::from_mat4(&(m.placed(k, &i[k].m) * i[k].m.inverse())));
+            assert!(turn[0].angle_between(glam::Quat::IDENTITY) > 1.0 && turn[0].angle_between(turn[1]) < 0.01, "{n}: {turn:?}");
+        }
+    }
+
+    /// What holds one side of a motor holds the other too, but not another output of the same part.
+    #[test]
+    fn a_motor_held_on_one_side_stands_still_on_the_other() {
+        let (mut l, mut i) = both_sides("Test Motor");
+        l.put_virtual("holds.dat", b"0 Block\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN AxleHole 0 0 -50 0 0 1 0 20\n0 !BC_CONN Stud 0 0 10 0 0 -1\n".to_vec());
+        i.push(at("holds", 0.0, 0.0, 0.0, 0.0));
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        run(&mut m, 0.5);
+        assert!(m.motors[0].stalled && turned(&m, &i, 5).abs() < 1e-3, "{}", turned(&m, &i, 5));
+        l.put_virtual("twin.dat", b"0 Test Motor\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20\n0 !BC_CONN AxleHole 40 0 10 0 0 1 0 20\n".to_vec());
+        let i = [at("frame", 0.0, 0.0, 0.0, 0.0), at("twin", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("axle", 40.0, 0.0, -10.0, 0.0)];
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        m.motors[1].on = false;
+        run(&mut m, 0.5);
+        let turn = [2, 3].map(|k| turned(&m, &i, k).to_degrees());
+        assert!((turn[0] - 90.0).abs() < 0.5 && turn[1].abs() < 0.5, "{turn:?}");
     }
 
     /// Two machines and a baseplate that nothing is on: each machine stands on its own frame.

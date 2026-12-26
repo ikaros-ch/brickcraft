@@ -1684,6 +1684,15 @@ pub mod tests {
             on_a_slope(&mut c, degrees, back, go, 2.0);
             assert_eq!(c.speed() > 0.005, climbs, "{degrees} degrees: {} m/s", c.speed());
         }
+        // So it does with an axle in the other side of the motor, which has the same shaft.
+        let (mut lib, mut parts, weights) = model(40);
+        lib.put_virtual("motor.dat", b"0 Test Motor\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20\n0 !BC_CONN AxleHole 0 0 100 0 0 -1 0 20\n".to_vec());
+        parts.push(at("half", 80.0, 0.0, 70.0, 0.0));
+        let mut c = Car::new(&mut lib, &parts, &weights).unwrap();
+        c.boost = 0.2;
+        on_a_slope(&mut c, 17.0, back, go, 2.0);
+        let turn = [5, 8].map(|k| c.mech.bodies[c.mech.of[k]].rot);
+        assert!(c.speed() > 0.005 && turn[0].angle_between(turn[1]) < 1e-3, "{} m/s, {turn:?}", c.speed());
         // Its brake holds it there, and lets it go where that is too steep for the motor.
         for (degrees, holds) in [(12.0, true), (27.0, true)] {
             let mut c = c.clone();

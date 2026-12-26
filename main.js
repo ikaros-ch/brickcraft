@@ -99,12 +99,12 @@ slider.addEventListener('input', () => {
 
 show(last);
 
-// The gears turn while the button says Pause.
-const gears = byId('gears');
-const turn = byId('turn');
-turn.addEventListener('click', () => (gears.paused ? gears.play() : gears.pause()));
-gears.addEventListener('play', () => (turn.textContent = say.pause));
-gears.addEventListener('pause', () => (turn.textContent = say.play));
+// The gears turn, and the car drives, while the button says Pause.
+for (const [film, button] of [['gears', 'turn'], ['drive', 'go']].map((pair) => pair.map(byId))) {
+  button.addEventListener('click', () => (film.paused ? film.play() : film.pause()));
+  film.addEventListener('play', () => (button.textContent = say.pause));
+  film.addEventListener('pause', () => (button.textContent = say.play));
+}
 
 // Fetch every step's pictures when the player comes near, so dragging doesn't flicker.
 let loaded = false;

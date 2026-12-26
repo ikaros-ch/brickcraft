@@ -31,6 +31,7 @@
       <a href="viewer.html">3D viewer</a>
       <a href="studio-parts.html">Stud.io parts</a>
       <a href="#steps">Steps</a>
+      <a href="#driving">Play</a>
       <a href="#instructions">Instructions</a>
       <a href="#parts">Parts</a>
       <a href="#bundles">Bundles</a>
@@ -100,6 +101,7 @@
     <h2 id="movement-title">Press Play and it moves</h2>
     <p>The Movement tool finds the motors in your model and turns everything they drive: axles, gears, wheels with their tyres, cranks and claws. Set the speed of each motor, or let it go to and fro. A servo turns from one angle to another, such as from -90° to 0°, and you see how far it can go before something is in its way.</p>
     <p>Parts stop where another part blocks them, as they would in your hands. One click lets them pass through each other instead.</p>
+    <p>Springs squeeze when you press on a wheel, and differentials, bevel gears and universal joints pass the turning on.</p>
     <p>No motor? Click a gear, a wheel or an axle and turn it by hand.</p>
   </div>
   <div class="split-media">
@@ -108,6 +110,28 @@
       <button type="button" class="btn" id="turn">Play</button>
     </div>
   </div>
+</section>
+
+<section id="driving" class="wrap" aria-labelledby="driving-title">
+  <div class="render-head">
+    <h2 id="driving-title">Take it for a drive</h2>
+    <p>Open your car in the Play workspace and drive it with W, A, S and D, or with an Xbox, DualShock or DualSense controller. Its weight, the grip of its tyres, its springs and the real strength of each motor decide how it goes. A slider makes the motors up to five times as strong.</p>
+  </div>
+  <video class="screen drive" id="drive" src="img/drive.mp4" poster="img/drive.webp" width="1120" height="630" preload="none" loop muted playsinline aria-label="A small red car driving along a kart track made of plates and tiles"></video>
+  <div class="controls">
+    <button type="button" class="btn" id="go">Play</button>
+  </div>
+  <div class="pair">
+    <figure>
+      <img class="screen" src="img/playground.webp" width="1000" height="667" loading="lazy" alt="The red car in front of a yellow ramp, a ball, cones, bumps, stairs and a wall of loose bricks">
+      <figcaption>Ramps, bumps, stairs, cones and balls, or models of your own</figcaption>
+    </figure>
+    <figure>
+      <img class="screen" src="img/crash.webp" width="1000" height="667" loading="lazy" alt="The red car driving through a wall of loose bricks, which fly in all directions">
+      <figcaption>Loose bricks fly, and parts of your car can break off too</figcaption>
+    </figure>
+  </div>
+  <p class="after">The kart track has a pit lane, five layouts and a lap clock that keeps your best times. Give every motor and servo keys of its own, for example to lift a fork. No car yet? The start page has a small one to try.</p>
 </section>
 
 <section id="instructions" class="split wrap" aria-labelledby="instructions-title">

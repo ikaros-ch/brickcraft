@@ -113,6 +113,8 @@ input[type="range"]::-moz-range-thumb {
 .night { width: 100%; max-height: 84vh; object-fit: cover; object-position: 50% 68%; margin-top: 24px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 40px; }
 .pair img { width: 100%; }
+.drive { margin-top: 32px; }
+.after { margin: 32px 0 0; }
 figcaption { text-align: center; margin-top: 8px; font-size: 1rem; }
 
 .more ul { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 56px; }
@@ -160,7 +162,7 @@ footer p { max-width: 60em; }
 .grid b { display: block; color: var(--white); }
 
 /* Seven tabs, in Greek too, need about 1040px for one row. */
-@media (max-width: 1080px) {
+@media (max-width: 1190px) {
   /* No room for one row: the tabs get their own, which scrolls sideways. */
   html { scroll-padding-top: 116px; }
   .bar-in { flex-wrap: wrap; gap: 0 16px; }

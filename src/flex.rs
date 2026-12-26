@@ -815,7 +815,7 @@ pub fn part_file_on(s: &FlexSpec, way: Option<&[Vec3]>, ground: f32) -> (String,
         }
         for (color, m, name) in shape.parts {
             let m = Mat4::from_translation(-s.a) * m;
-            body.push_str(&crate::ldraw::PartLine { color, m, name: name.into(), orig: None, hidden: false, glow: None, glue: None }.text());
+            body.push_str(&crate::ldraw::PartLine { color, m, name: name.into(), orig: None, hidden: false, glow: None, glue: None, play: None }.text());
             body.push('\n');
         }
         for (m, text) in shape.plugs {
@@ -1179,7 +1179,7 @@ mod tests {
             let Line::Part(seat) = parse_line(&format!("1 16 {seat} {file}")) else { panic!() };
             for (i, inner) in [Mat4::IDENTITY, on_end, turned].into_iter().enumerate() {
                 let hub = format!("hub{i}.dat");
-                let line = PartLine { color: 16, m: inner, name: piece.into(), orig: None, hidden: false, glow: None, glue: None }.text();
+                let line = PartLine { color: 16, m: inner, name: piece.into(), orig: None, hidden: false, glow: None, glue: None, play: None }.text();
                 lib.put_virtual(&hub, format!("0 Hub\n{line}\n").into_bytes());
                 let conns = lib.part(&hub).conns.clone();
                 let c = *conns.iter().find(|c| c.kind.wire_end() == kind.lego_ends().map(|e| e.1)).expect(piece);

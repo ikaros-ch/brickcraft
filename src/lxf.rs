@@ -156,7 +156,7 @@ pub fn import(text: &str, title: &str, map: &Mapping) -> Result<(Document, usize
         let t = map.turn(design);
         let mat = p.get("materials").and_then(|m| m.split([',', ':']).next()).and_then(|m| m.parse::<u32>().ok()).unwrap_or(194);
         let colour = map.to_ldraw_colour.get(&mat).copied().unwrap_or(7);
-        let line = PartLine { color: colour, m: to_ldraw(&b, &t), name: t.ldraw.clone(), orig: None, hidden: false, glow: None, glue: None };
+        let line = PartLine { color: colour, m: to_ldraw(&b, &t), name: t.ldraw.clone(), orig: None, hidden: false, glow: None, glue: None, play: None };
         out.push_str(&line.text());
         out.push_str("\r\n");
     }

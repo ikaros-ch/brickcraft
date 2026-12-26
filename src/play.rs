@@ -1,5 +1,9 @@
 //! The Play workspace: the model as something to drive about on an endless floor (`motion/drive.rs` is how it moves).
-//! Its motors get keys by themselves, as a trial run shows what each is good for.
+//! Its motors get keys by themselves, as a trial run shows what each is good for; the driver can choose others.
+
+pub mod keys;
+pub mod pads;
+mod panel;
 
 use crate::editor::Editor;
 use crate::i18n::t;
@@ -10,6 +14,7 @@ use crate::tools::Icon;
 use crate::{App, Mode};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{DVec3, Vec3};
+use keys::{Drive, Input, Kind, LetGo, Mouse, Now, Own, PadIn, Stick};
 
 /// The workspace's name. (The Play of Movement and of the steps is another word in Greek.)
 pub fn title() -> &'static str {
@@ -20,8 +25,10 @@ pub fn title() -> &'static str {
 pub const POWER: std::ops::RangeInclusive<f64> = 0.5..=5.0;
 /// How fast a motor on each side turns the car, both together (degrees a second): a small one would spin like a top.
 const SPIN: f64 = 160.0;
-/// The keys of motors that neither drive nor steer: one way and the other.
-const SPARE: [[Key; 2]; 5] = [[Key::I, Key::K], [Key::U, Key::J], [Key::O, Key::L], [Key::Y, Key::H], [Key::T, Key::G]];
+/// The keys of motors that neither drive nor steer, and what they have on a controller: one way and the other.
+const SPARE: [[&str; 2]; 5] = [["key:I,pad:up", "key:K,pad:down"], ["key:U,pad:r1", "key:J,pad:l1"], ["key:O,pad:right", "key:L,pad:left"], ["key:Y", "key:H"], ["key:T", "key:G"]];
+/// How fast a servo turns while its key is held (radians a second), and at most when it goes somewhere by itself.
+const SERVO: [f64; 2] = [1.5, 6.0];
 
 /// Where the camera is while driving.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -51,11 +58,87 @@ pub struct Control {
     /// Its part among all of the model.
     pub part: usize,
     pub name: String,
-    pub job: Job,
-    /// Its own keys, when it neither drives nor steers.
-    pub keys: Option<[Key; 2]>,
+    /// What it is good for.
+    pub good: Job,
+    pub servo: bool,
+    /// What the driver chose for it.
+    pub own: Own,
+    /// Its own keys, when it has any.
+    pub by: [Vec<Input>; 2],
+    /// Its line in the model, and which wheel of its part it turns.
+    line: Option<usize>,
+    side: Option<&'static str>,
+    /// The middle of its part as it is built.
+    place: DVec3,
     /// Where a servo with its own keys is told to go (radians from how it is built).
     to: f64,
+    /// Which way it was sent by a key that need not be held, and which keys were down before.
+    on: f64,
+    was: [bool; 2],
+}
+
+impl Control {
+    /// What it does.
+    pub fn job(&self) -> Job {
+        if self.own.own && self.good != Job::Nothing { Job::Other } else { self.good }
+    }
+
+    /// Which wheel of its part it turns, if it is inside one.
+    pub fn side(&self) -> Option<&'static str> {
+        self.side
+    }
+
+    /// From where to where a servo with its own keys turns (degrees on its dial).
+    pub fn reach(&self, m: &crate::motion::Motor) -> [f64; 2] {
+        let (low, high) = m.knows();
+        let far = if m.dial.is_none() && self.own.let_go != LetGo::Stays { [m.built - 90.0, m.built + 90.0] } else { [low, high] };
+        let from = self.own.from.unwrap_or(far[0]).clamp(low, high);
+        [from, self.own.to.unwrap_or(far[1]).clamp(from, high)]
+    }
+
+    /// Which way its keys, pushed that far, tell it to go.
+    fn asked(&mut self, far: [f64; 2]) -> f64 {
+        let down = far.map(|x| x > 0.5);
+        for (k, way) in [1.0, -1.0].into_iter().enumerate() {
+            if down[k] && !self.was[k] {
+                self.on = if self.on == way { 0.0 } else { way };
+            }
+        }
+        self.was = down;
+        if self.own.let_go == LetGo::GoesOn { self.on } else { far[0] - far[1] }
+    }
+}
+
+/// What can have a key.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slot {
+    /// Ahead, back, left, right and the brake, as in `Drive`.
+    Car(usize),
+    /// One way and the other of a motor.
+    Motor(usize, usize),
+}
+
+/// What the car is called to do besides: with these keys, and these buttons of a controller.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Act {
+    Upright,
+    Restart,
+    Eye,
+    Pause,
+}
+
+const ACTS: [(Act, Key, PadIn, &str); 4] = [
+    (Act::Upright, Key::R, PadIn::North, "on its wheels"),
+    (Act::Restart, Key::Backspace, PadIn::Select, "to the start"),
+    (Act::Eye, Key::C, PadIn::West, "camera"),
+    (Act::Pause, Key::P, PadIn::Start, "pause"),
+];
+
+/// A key is being chosen.
+struct Ask {
+    slot: Slot,
+    /// What has been down since before: that doesn't count.
+    held: Now,
 }
 
 pub struct Play {
@@ -63,6 +146,15 @@ pub struct Play {
     key: String,
     pub car: Option<Car>,
     pub controls: Vec<Control>,
+    pub drive: Drive,
+    asks: Option<Ask>,
+    /// The key just chosen, until it is let go.
+    quiet: Option<Input>,
+    /// What was pressed a moment ago.
+    before: Now,
+    /// The motor whose choices are open in the panel, and the one pointed at there.
+    open: Option<usize>,
+    pointed: Option<usize>,
     /// Why it can't drive, or what is not as it should be.
     pub trouble: Vec<String>,
     /// Whether anything makes it drive.
@@ -81,6 +173,8 @@ pub struct Play {
     wheel: f64,
     /// Whether the driver has found the keys.
     driven: bool,
+    /// A servo is on its way to where it was told to go.
+    going: bool,
     /// How long nothing has moved.
     rest: f32,
     /// What the mouse has turned the camera by.
@@ -97,19 +191,117 @@ impl Play {
     /// Whether two motors turn it like a tank: one on each side.
     fn tank(&self) -> bool {
         // (which way each turns the car when it brings it ahead)
-        let to = |side: f64| self.controls.iter().any(|c| matches!(c.job, Job::Drives { ahead, right } if right * ahead.signum() * side > ROUND));
-        to(1.0) && to(-1.0) && !self.controls.iter().any(|c| matches!(c.job, Job::Steers { .. }))
+        let to = |side: f64| self.controls.iter().any(|c| matches!(c.job(), Job::Drives { ahead, right } if right * ahead.signum() * side > ROUND));
+        to(1.0) && to(-1.0) && !self.controls.iter().any(|c| matches!(c.job(), Job::Steers { .. }))
     }
 
     pub fn steers(&self) -> bool {
-        self.tank() || self.controls.iter().any(|c| matches!(c.job, Job::Steers { .. }))
+        self.tank() || self.controls.iter().any(|c| matches!(c.job(), Job::Steers { .. }))
+    }
+
+    /// Whether any motor is there to drive the car ahead with.
+    pub fn goes(&self) -> bool {
+        self.drives && self.controls.iter().any(|c| matches!(c.job(), Job::Drives { .. }))
+    }
+
+    /// Every motor with keys of its own has some: the first pairs that nothing else uses.
+    pub fn assign(&mut self) {
+        let mut used: Vec<Input> = self.drive.by.iter().flatten().copied().collect();
+        used.extend(self.controls.iter().filter(|c| c.job() == Job::Other).flat_map(|c| c.own.by.iter().flatten().flatten().copied()));
+        let mut spare = SPARE.map(|p| p.map(keys::list)).into_iter().filter(|p| !p.iter().flatten().any(|i| !i.pad() && used.contains(i))).collect::<Vec<_>>().into_iter();
+        for c in &mut self.controls {
+            c.by = Default::default();
+            if c.job() != Job::Other {
+                continue;
+            }
+            let first = if c.own.by.iter().any(Option::is_none) { spare.next() } else { None };
+            // (what was taken for something else on a controller isn't offered again)
+            let first = first.unwrap_or_default().map(|v| v.into_iter().filter(|i| !used.contains(i)).collect::<Vec<_>>());
+            c.by = std::array::from_fn(|k| c.own.by[k].clone().unwrap_or_else(|| first[k].clone()));
+        }
+    }
+
+    pub fn by(&self, s: Slot) -> &[Input] {
+        match s {
+            Slot::Car(k) => &self.drive.by[k],
+            Slot::Motor(k, way) => &self.controls[k].by[way],
+        }
+    }
+
+    fn set_by(&mut self, s: Slot, v: Vec<Input>) {
+        match s {
+            Slot::Car(k) => self.drive.by[k] = v,
+            Slot::Motor(k, way) => {
+                // (its other key stays what it is)
+                let c = &mut self.controls[k];
+                c.own.by = std::array::from_fn(|w| Some(if w == way { v.clone() } else { c.by[w].clone() }));
+            }
+        }
+        self.assign();
+    }
+
+    /// Everything that listens to a key now.
+    pub fn slots(&self) -> Vec<Slot> {
+        let car = (0..5).filter(|k| if matches!(k, 2 | 3) { self.steers() } else { self.goes() }).map(Slot::Car);
+        let own = self.controls.iter().enumerate().filter(|c| c.1.job() == Job::Other).flat_map(|(k, _)| [Slot::Motor(k, 0), Slot::Motor(k, 1)]);
+        car.chain(own).collect()
+    }
+
+    pub fn uses(&self, i: Input) -> bool {
+        self.slots().iter().any(|s| self.by(*s).contains(&i))
+    }
+
+    /// Gives it this key instead of the one it had on the same thing: the keyboard and the mouse, or a controller of
+    /// this kind. A stick comes with its other way for the other way round.
+    pub fn give(&mut self, s: Slot, i: Input, kind: Kind) {
+        let other = match s {
+            Slot::Car(k @ 0..4) => Some(Slot::Car(k ^ 1)),
+            Slot::Car(_) => None,
+            Slot::Motor(k, way) => Some(Slot::Motor(k, 1 - way)),
+        };
+        self.take(s, i.pad().then_some(kind));
+        self.set_by(s, [vec![i], self.by(s).to_vec()].concat());
+        if let (Some(o), Some(back)) = (other, i.opposite()) {
+            self.take(o, i.pad().then_some(kind));
+            self.set_by(o, [vec![back], self.by(o).to_vec()].concat());
+        }
+    }
+
+    /// Takes away its keys, or what it has on a controller of this kind.
+    pub fn take(&mut self, s: Slot, kind: Option<Kind>) {
+        let left = self.by(s).iter().filter(|i| kind.map_or(i.pad(), |k| !i.on(k))).copied().collect();
+        self.set_by(s, left);
+    }
+
+    /// What the driver asks for with what is pressed now.
+    pub fn wish(&mut self, now: &Now) -> Wish {
+        let [ahead, back, left, right, brake] = self.drive.by.each_ref().map(|b| now.of(b));
+        let own = self.controls.iter_mut().enumerate().filter(|c| c.1.job() == Job::Other);
+        let other = own.map(|(k, c)| (k, c.asked([now.of(&c.by[0]), now.of(&c.by[1])]))).collect();
+        Wish { ahead: ahead - back, right: right - left, brake: brake > 0.5, other }
+    }
+
+    fn act(&mut self, a: Act) {
+        match a {
+            Act::Upright => self.upright(),
+            Act::Restart => {
+                self.restart();
+                self.settle();
+            }
+            Act::Eye => {
+                let at = Eye::ALL.iter().position(|e| e.0 == self.eye).unwrap_or(0);
+                self.eye = Eye::ALL[(at + 1) % 3].0;
+                self.settle();
+            }
+            Act::Pause => self.paused = !self.paused,
+        }
     }
 
     /// What each motor is told.
     fn orders(&mut self, w: &Wish, dt: f64) -> Vec<Order> {
         let tank = self.tank();
         // How much of the motors goes into turning it.
-        let fast = self.controls.iter().filter_map(|c| match c.job {
+        let fast = self.controls.iter().filter_map(|c| match c.job() {
             Job::Drives { right, .. } => Some(right.abs() / TRIAL),
             _ => None,
         });
@@ -117,29 +309,40 @@ impl Play {
         let Some(car) = &self.car else { return vec![] };
         let motors = car.motors();
         let mut out = Vec::new();
+        self.going = false;
         for (k, c) in self.controls.iter_mut().enumerate() {
             let m = &motors[k];
-            out.push(match c.job {
+            let much_of = c.own.speed;
+            out.push(match c.job() {
                 Job::Drives { ahead, right } => {
                     // (one that only turns the car round has no part in going ahead)
                     let go = if ahead.abs() > AHEAD { self.pedal * ahead.signum() } else { 0.0 };
                     let turn = if tank { much * self.wheel * right.signum() } else { 0.0 };
-                    Order { to: (go + turn).clamp(-1.0, 1.0), hold: w.brake || tank && self.wheel != 0.0 }
+                    Order { to: much_of * (go + turn).clamp(-1.0, 1.0), hold: w.brake || tank && self.wheel != 0.0 }
                 }
                 Job::Steers { right, left } => {
-                    let to = if self.wheel > 0.0 { right * self.wheel } else { left * -self.wheel };
+                    let to = much_of * if self.wheel > 0.0 { right * self.wheel } else { left * -self.wheel };
                     // A motor that isn't a servo goes there and stops.
                     let run = ((to - m.angle) * 6.0).clamp(-1.0, 1.0);
                     if m.servo { Order { to, hold: true } } else { Order { to: if run.abs() < 0.05 { 0.0 } else { run }, hold: true } }
                 }
                 Job::Other => {
-                    let x = w.other.iter().find(|o| o.0 == k).map_or(0.0, |o| o.1);
+                    let x = w.other.iter().find(|o| o.0 == k).map_or(0.0, |o| o.1) * if c.own.turned { -1.0 } else { 1.0 };
                     if m.servo {
-                        let (low, high) = m.knows();
-                        c.to = (c.to + x * 1.5 * dt).clamp((low - m.built).to_radians(), (high - m.built).to_radians());
+                        let [low, high] = c.reach(m).map(|x| (x - m.built).to_radians());
+                        let was = c.to;
+                        c.to = if c.own.let_go == LetGo::Stays {
+                            c.to + x * SERVO[0] * much_of * dt
+                        } else {
+                            let rest = 0f64.clamp(low, high);
+                            let goal = rest + x.abs() * (if x > 0.0 { high } else { low } - rest);
+                            c.to + (goal - c.to).clamp(-SERVO[1] * much_of * dt, SERVO[1] * much_of * dt)
+                        };
+                        c.to = c.to.clamp(low, high);
+                        self.going |= c.to != was;
                         Order { to: c.to, hold: true }
                     } else {
-                        Order { to: x, hold: true }
+                        Order { to: x * much_of, hold: true }
                     }
                 }
                 Job::Nothing => Order::default(),
@@ -157,6 +360,7 @@ impl Play {
         let asked = self.pedal != 0.0 || self.wheel != 0.0 || w.other.iter().any(|o| o.1 != 0.0);
         self.driven |= asked;
         let orders = self.orders(w, dt);
+        let asked = asked || self.going;
         let Some(car) = &mut self.car else { return false };
         car.boost = self.power;
         if !asked && self.rest > 0.5 {
@@ -178,7 +382,7 @@ impl Play {
         car.ahead = -car.ahead;
         self.first.1 = -self.first.1;
         for c in &mut self.controls {
-            match &mut c.job {
+            match &mut c.good {
                 Job::Drives { ahead, .. } => *ahead = -*ahead,
                 Job::Steers { right, left } => std::mem::swap(right, left),
                 _ => {}
@@ -203,7 +407,7 @@ impl Play {
             how(c);
             c.settle();
         }
-        self.controls.iter_mut().for_each(|c| c.to = 0.0);
+        self.controls.iter_mut().for_each(|c| (c.to, c.on) = (0.0, 0.0));
         (self.pedal, self.wheel, self.rest) = (0.0, 0.0, 0.0);
     }
 
@@ -287,11 +491,16 @@ impl Editor {
             // (what moves it a little without a wheel on an axle turns something else)
             jobs.iter_mut().filter(|j| matches!(j, Job::Drives { .. })).for_each(|j| *j = Job::Other);
         }
+        // (a model that is not in a file has no lines)
+        let sm = self.sm();
+        let lines = Some(crate::ldraw::own_lines(&self.doc, &sm)).filter(|l| l.len() == inst.len());
+        let drive = self.doc.drive(&sm);
         let mut called = |k: usize| crate::ldraw::shown_name(&inst[k].name, &self.lib.description(&inst[k].name));
         let parts: Vec<usize> = car.iter().flat_map(|c| c.motors().iter().map(|m| c.parts[m.part])).collect();
+        let sides: Vec<Option<&'static str>> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.wheel.map(|w| if w == crate::motion::Side::Left { "left" } else { "right" }))).collect();
+        let servos: Vec<bool> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.servo)).collect();
         let which: Vec<Option<&str>> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.which())).collect();
         let names: Vec<String> = parts.iter().zip(which).map(|(k, w)| (called(*k), w)).map(|(n, w)| w.map_or(n.clone(), |w| format!("{n} ({w})"))).collect();
-        let mut spare = SPARE.into_iter();
         let controls: Vec<Control> = jobs
             .iter()
             .enumerate()
@@ -299,7 +508,11 @@ impl Editor {
                 let alike = names.iter().filter(|n| **n == names[k]).count();
                 let nth = names[..=k].iter().filter(|n| **n == names[k]).count();
                 let name = if alike > 1 { format!("{} ({nth})", names[k]) } else { names[k].clone() };
-                Control { part: parts[k], name, job: *job, keys: if *job == Job::Other { spare.next() } else { None }, to: 0.0 }
+                let i = &inst[parts[k]];
+                let b = self.lib.part(&i.name).bbox();
+                let line = lines.as_ref().map(|l| l[parts[k]]);
+                let own = Own::read(line.and_then(|l| self.doc.part(l)).and_then(|p| p.play.as_deref()), sides[k]);
+                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), to: 0.0, on: 0.0, was: [false; 2] }
             })
             .collect();
         let mut trouble = Vec::new();
@@ -314,7 +527,7 @@ impl Editor {
             if loose > 0 {
                 trouble.push(format!("{} {loose}. {}", t("Wheels that are not on an axle:"), t("In Build, use Connect to push each onto its axle.")));
             }
-            for (k, c) in controls.iter().enumerate().filter(|c| c.1.job == Job::Nothing) {
+            for (k, c) in controls.iter().enumerate().filter(|c| c.1.good == Job::Nothing) {
                 let held = car.as_ref().is_some_and(|x| x.motors()[k].stalled);
                 trouble.push(format!("{}: {}", c.name, if held { t("the parts on it hold it fast.") } else { t("nothing is in it that it could turn.") }));
             }
@@ -329,11 +542,18 @@ impl Editor {
             trouble.push(t("There is nothing to drive yet. Build a car or open one.").to_string());
         }
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
-        let (power, eye, flipped, middle) = before.map_or((1.0, Eye::Behind, false, true), |b| (b.power, b.eye, b.flipped, b.show_middle));
+        let (power, eye, middle, open) = before.map_or((1.0, Eye::Behind, true, None), |b| (b.power, b.eye, b.show_middle, b.open));
+        let flipped = drive.turned;
         let mut p = Play {
             key,
             car,
+            open: open.filter(|k| *k < controls.len()),
             controls,
+            drive,
+            asks: None,
+            quiet: None,
+            before: Now::default(),
+            pointed: None,
             trouble,
             drives,
             guessed: weights.source.is_none(),
@@ -346,6 +566,7 @@ impl Editor {
             pedal: 0.0,
             wheel: 0.0,
             driven: false,
+            going: false,
             rest: 0.0,
             turn: Vec2::ZERO,
             dist: 600.0,
@@ -356,9 +577,51 @@ impl Editor {
         if flipped {
             p.turn_round();
         }
+        p.assign();
         p.restart();
         p.settle();
         self.play = Some(p);
+    }
+
+    /// Writes into the model what its motors are driven by, once that was changed. It is the same car still.
+    pub fn keep_controls(&mut self) {
+        let key = self.model_key();
+        let Some(p) = self.play.as_ref().filter(|p| p.key == key) else { return };
+        let sm = self.sm();
+        let said = |c: &Control| c.line.and_then(|l| self.doc.part(l)).map(|q| Own::read(q.play.as_deref(), c.side));
+        let new: Vec<(usize, Option<String>)> = (p.controls.iter())
+            .filter(|c| said(c).is_some_and(|was| was != c.own))
+            .map(|c| (c.line.unwrap(), Own::write(&p.controls.iter().filter(|x| x.part == c.part).map(|x| (x.side, &x.own)).collect::<Vec<_>>())))
+            .collect();
+        let drive = Drive { turned: p.flipped, ..p.drive.clone() };
+        // (what is only in memory has nowhere to be written)
+        if new.is_empty() && (self.doc.drive(&sm) == drive || p.controls.iter().all(|c| c.line.is_none())) {
+            return;
+        }
+        self.push_undo();
+        for (l, note) in new {
+            if let crate::ldraw::Line::Part(q) = &mut self.doc.lines[l] {
+                q.play = note;
+            }
+        }
+        let count = self.doc.lines.len();
+        self.doc.set_drive(&sm, &drive);
+        self.dirty = true;
+        self.edits += 1;
+        if self.doc.lines.len() != count {
+            self.selection.clear();
+            self.refresh();
+        }
+        let (key, sm) = (self.model_key(), self.sm());
+        let lines = crate::ldraw::own_lines(&self.doc, &sm);
+        let Some(p) = &mut self.play else { return };
+        p.key = key;
+        // As it is written, and the same for every copy of a submodel.
+        for c in &mut p.controls {
+            c.line = lines.get(c.part).copied();
+            c.own = Own::read(c.line.and_then(|l| self.doc.part(l)).and_then(|q| q.play.as_deref()), c.side);
+        }
+        p.assign();
     }
 
     /// A picture of the car as it is now, from the camera that follows it.
@@ -383,6 +646,14 @@ impl Editor {
 
 // ---------------------------------------------------------------- the window
 
+const BUTTONS: [(egui::PointerButton, Mouse); 5] = [
+    (egui::PointerButton::Primary, Mouse::Left),
+    (egui::PointerButton::Secondary, Mouse::Right),
+    (egui::PointerButton::Middle, Mouse::Middle),
+    (egui::PointerButton::Extra1, Mouse::Back),
+    (egui::PointerButton::Extra2, Mouse::Forward),
+];
+
 /// Play's picture on the graphics card, and which car is in it.
 #[derive(Default)]
 pub struct Stage {
@@ -390,66 +661,109 @@ pub struct Stage {
     made: u64,
 }
 
-fn key_names(k: [Key; 2]) -> String {
-    format!("{} / {}", k[0].name(), k[1].name())
-}
-
 impl App {
-    /// What the keys that are down ask for.
-    fn play_wish(&mut self, ctx: &egui::Context) -> Wish {
-        if ctx.egui_wants_keyboard_input() {
-            return Wish::default();
-        }
-        let own: Vec<(usize, [Key; 2])> = self.play.iter().flat_map(|p| p.controls.iter().enumerate().filter_map(|(k, c)| Some((k, c.keys?)))).collect();
+    /// All that is pressed now: on the keyboard, with the mouse over the picture and on the controllers.
+    fn play_pressed(&mut self, ctx: &egui::Context, view: Rect, over: bool) -> Now {
+        let pads = self.pads.get_or_insert_with(|| pads::Pads::watch(ctx.clone())).all();
+        let mut now = Now::default();
+        let typing = ctx.text_edit_focused();
         ctx.input(|i| {
-            if i.modifiers.command || i.modifiers.alt {
-                return Wish::default();
+            // (a window that others lie before hears nothing of its keys being let go)
+            if !i.focused {
+                return;
             }
-            let down = |k: &[Key]| k.iter().any(|k| i.key_down(*k)) as i32 as f64;
-            Wish {
-                ahead: down(&[Key::W, Key::ArrowUp]) - down(&[Key::S, Key::ArrowDown]),
-                right: down(&[Key::D, Key::ArrowRight]) - down(&[Key::A, Key::ArrowLeft]),
-                brake: i.key_down(Key::Space),
-                other: own.iter().map(|(k, key)| (*k, down(&key[..1]) - down(&key[1..]))).collect(),
+            pads.iter().for_each(|p| p.now(&mut now));
+            if !typing && !i.modifiers.command && !i.modifiers.alt {
+                i.keys_down.iter().for_each(|k| now.add(Input::Key(*k), 1.0));
             }
-        })
+            if i.pointer.press_origin().is_some_and(|p| view.contains(p)) {
+                for (b, m) in BUTTONS {
+                    now.add(Input::Mouse(m), i.pointer.button_down(b) as i32 as f64);
+                }
+            }
+            if let Some(at) = i.pointer.hover_pos().filter(|_| over) {
+                let y = i.smooth_scroll_delta.y;
+                now.add(Input::Mouse(if y > 0.0 { Mouse::WheelUp } else { Mouse::WheelDown }), (y.abs() > 0.5) as i32 as f64);
+                // From the middle, where a little doesn't count, to near the edge.
+                let d = (at - view.center()) / (view.size() * 0.4);
+                for (d, less, more) in [(d.x, Mouse::ToLeft, Mouse::ToRight), (d.y, Mouse::ToTop, Mouse::ToBottom)] {
+                    now.add(Input::Mouse(if d < 0.0 { less } else { more }), ((d.abs() - 0.12) / 0.88) as f64);
+                }
+            }
+        });
+        now
+    }
+
+    /// The kind of controller whose names are shown, if there is one.
+    fn pad_kind(&self) -> Option<Kind> {
+        self.pads.as_ref()?.all().first().map(|p| p.kind)
+    }
+
+    /// While a key is being chosen: takes what is pressed next.
+    fn play_asks(&mut self, ctx: &egui::Context, now: &Now) {
+        let view = self.view_rect;
+        let kind = self.pad_kind().unwrap_or(Kind::Xbox);
+        let p = self.play();
+        let Some(ask) = &mut p.asks else { return };
+        let mut got = now.new_since(&ask.held).filter(Input::pad);
+        // (what was held and is let go counts the next time)
+        ask.held.0.iter_mut().for_each(|(i, x)| *x = x.min(now.of(&[*i])));
+        let slot = ask.slot;
+        let (mut none, mut leave) = (None, false);
+        ctx.input_mut(|i| {
+            for e in &i.raw.events {
+                match e {
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => leave = true,
+                    egui::Event::Key { key: Key::Delete, pressed: true, .. } => none = Some(()),
+                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if !modifiers.command && !modifiers.alt => got = Some(Input::Key(*key)),
+                    egui::Event::PointerButton { pos, button, pressed: true, .. } => match BUTTONS.iter().find(|b| b.0 == *button && view.contains(*pos)) {
+                        Some(b) => got = Some(Input::Mouse(b.1)),
+                        None => leave = true,
+                    },
+                    egui::Event::MouseWheel { delta, .. } if i.pointer.hover_pos().is_some_and(|p| view.contains(p)) && delta.y != 0.0 => {
+                        got = Some(Input::Mouse(if delta.y > 0.0 { Mouse::WheelUp } else { Mouse::WheelDown }))
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if leave {
+            p.asks = None;
+        } else if none.is_some() {
+            p.take(slot, None);
+            p.take(slot, Some(kind));
+            p.asks = None;
+        } else if let Some(i) = got {
+            p.give(slot, i, kind);
+            (p.asks, p.quiet) = (None, Some(i));
+        }
     }
 
     /// The keys that do something once.
     pub(crate) fn play_keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.text_edit_focused() || self.play().asks.is_some() {
             return;
         }
-        let hit = |k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt);
         let ctrl = |k: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
         if ctrl(Key::S) {
+            self.keep_controls();
             self.save(false);
         }
         if ctrl(Key::O) {
             self.open_dialog();
         }
-        if hit(Key::R) {
-            self.play().upright();
+        let p = self.play();
+        // (a motor may have been given one of them)
+        let hit = |p: &Play, k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt) && !p.uses(Input::Key(k));
+        for (a, key, ..) in ACTS {
+            if hit(p, key) {
+                p.act(a);
+            }
         }
-        if hit(Key::Backspace) {
-            let p = self.play();
-            p.restart();
+        if hit(p, Key::F) {
             p.settle();
         }
-        if hit(Key::P) {
-            let p = self.play();
-            p.paused = !p.paused;
-        }
-        if hit(Key::C) {
-            let p = self.play();
-            let at = Eye::ALL.iter().position(|e| e.0 == p.eye).unwrap_or(0);
-            p.eye = Eye::ALL[(at + 1) % 3].0;
-            p.settle();
-        }
-        if hit(Key::F) {
-            self.play().settle();
-        }
-        if hit(Key::Escape) {
+        if hit(p, Key::Escape) {
             self.mode = Mode::Build;
             self.mesh_dirty = true;
         }
@@ -467,8 +781,7 @@ impl App {
                 p.upright();
             }
             if big_button(ui, Icon::Home, &t("To the start"), false, true, &t("Put the car back where it began (Backspace)")).clicked() {
-                p.restart();
-                p.settle();
+                p.act(Act::Restart);
             }
             if big_button(ui, Icon::Flip, &t("Turn round"), p.flipped, true, &t("When the other end of the car is its front: turns the controls round")).clicked() {
                 p.flip();
@@ -506,16 +819,30 @@ impl App {
 
     pub(crate) fn play_bar(&mut self, ui: &mut egui::Ui) {
         let tk = look::current(ui.ctx());
-        let grams = self.play().car.as_ref().map(|c| c.weight().0);
+        let kind = self.pad_kind();
+        let p = self.play();
+        let grams = p.car.as_ref().map(|c| c.weight().0);
+        let named = |i: Input| (!p.uses(i)).then(|| i.name(kind.unwrap_or(Kind::Xbox)));
+        let brake = p.goes().then(|| p.by(Slot::Car(4)).iter().find(|i| !i.pad()).map(|i| (i.name(Kind::Xbox), "brake"))).flatten();
+        // On a controller too, when there is one.
+        let keys = |with_pad: bool| -> Vec<(String, &str)> {
+            let acts = ACTS.iter().filter_map(|(_, key, pad, what)| {
+                let on = kind.filter(|k| with_pad && Input::Pad(*pad).on(*k)).and_then(|_| named(Input::Pad(*pad)));
+                Some(([named(Input::Key(*key)), on].into_iter().flatten().collect::<Vec<_>>().join(" / "), *what)).filter(|a| !a.0.is_empty())
+            });
+            brake.clone().into_iter().chain(acts).chain([("Esc".to_string(), "back to Build")]).collect()
+        };
+        // Those of the controller only where there is room for them.
+        let wide = |ui: &egui::Ui, k: &[(String, &str)]| -> f32 { k.iter().map(|(k, what)| crate::ribbon::text_width(ui, k, 14.0) + crate::ribbon::text_width(ui, &t(what), 14.0) + 26.0).sum() };
+        let keys = [keys(true), keys(false)].into_iter().find(|k| wide(ui, k) < ui.available_width() - 20.0).unwrap_or(keys(false));
         egui::Panel::bottom("play-bar")
             .frame(egui::Frame::NONE.fill(tk.toolbar).stroke(Stroke::new(1.0, tk.border)).inner_margin(egui::Margin::symmetric(10, 6)))
             .show_separator_line(false)
             .show(ui, |ui| {
                 self.hud.status_bar = true;
                 ui.horizontal(|ui| {
-                    let keys = [("Space", "brake"), ("R", "on its wheels"), ("Backspace", "to the start"), ("C", "camera"), ("P", "pause"), ("Esc", "back to Build")];
                     for (k, what) in keys {
-                        ui.label(egui::RichText::new(k).strong().color(tk.text));
+                        ui.label(egui::RichText::new(&k).strong().color(tk.text));
                         ui.label(egui::RichText::new(t(what)).color(tk.text_dim));
                         ui.add_space(6.0);
                     }
@@ -524,94 +851,12 @@ impl App {
                         if let Some(g) = grams {
                             text += &format!(", {g:.0}{}", t(" g"));
                         }
-                        ui.label(egui::RichText::new(text).color(tk.text_dim));
+                        if crate::ribbon::text_width(ui, &text, 14.0) + 12.0 < ui.available_width() {
+                            ui.label(egui::RichText::new(text).color(tk.text_dim));
+                        }
                     });
                 });
             });
-    }
-
-    pub(crate) fn play_side(&mut self, ui: &mut egui::Ui) {
-        let tk = look::current(ui.ctx());
-        let p = self.play();
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let head = |ui: &mut egui::Ui, s: &str| {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(t(s)).strong().size(14.0).color(tk.text));
-            };
-            if !p.trouble.is_empty() {
-                head(ui, if p.drives { "Good to know" } else { "Why it doesn't drive" });
-                for s in &p.trouble {
-                    ui.horizontal_top(|ui| {
-                        ui.colored_label(if p.drives { tk.text_dim } else { tk.warning }, "•");
-                        ui.add(egui::Label::new(egui::RichText::new(s).color(tk.text)).wrap());
-                    });
-                }
-            }
-            if !p.controls.is_empty() {
-                head(ui, "Controls");
-                let steers = p.steers();
-                let row = |ui: &mut egui::Ui, keys: &str, what: &str, who: &str| {
-                    ui.horizontal_top(|ui| {
-                        let g = ui.painter().layout_no_wrap(keys.to_string(), FontId::proportional(13.0), tk.text);
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(62.0, 22.0), Sense::hover());
-                        ui.painter().rect_filled(r, 5.0, tk.panel_header);
-                        ui.painter().rect_stroke(r, 5.0, Stroke::new(1.0, tk.border), egui::StrokeKind::Inside);
-                        ui.painter().galley(r.center() - g.size() / 2.0, g, tk.text);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(egui::RichText::new(t(what)).color(tk.text));
-                            if !who.is_empty() {
-                                ui.add(egui::Label::new(egui::RichText::new(who).small().color(tk.text_dim)).wrap());
-                            }
-                        });
-                    });
-                };
-                let named = |on: &dyn Fn(&Job) -> bool| p.controls.iter().filter(|c| on(&c.job)).map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
-                if p.drives {
-                    row(ui, "W / S", "Ahead and back", &named(&|j| matches!(j, Job::Drives { .. })));
-                }
-                if steers {
-                    let who = named(&|j| matches!(j, Job::Steers { .. }));
-                    let who = if who.is_empty() { t("One side faster than the other, like a tank").to_string() } else { who };
-                    row(ui, "A / D", "Left and right", &who);
-                } else if p.drives {
-                    ui.add(egui::Label::new(egui::RichText::new(t("No motor steers it, so it only goes straight.")).color(tk.text_dim)).wrap());
-                }
-                for c in p.controls.iter().filter(|c| c.job == Job::Other) {
-                    if let Some(k) = c.keys {
-                        row(ui, &key_names(k), "One way and the other", &c.name);
-                    }
-                }
-            }
-            if let Some(car) = &p.car {
-                head(ui, "Weight");
-                draw_feet(ui, car, &tk);
-                let [front, rear, body] = car.balance();
-                let all = (front + rear + body).max(1.0);
-                let line = |ui: &mut egui::Ui, what: &str, g: f64| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(t(what)).color(tk.text_dim));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(format!("{:.0} %   {g:.0}{}", 100.0 * g / all, t(" g"))).color(tk.text));
-                        });
-                    });
-                };
-                if rear > 0.5 && front > 0.5 {
-                    line(ui, "On the front wheels", front);
-                    line(ui, "On the rear wheels", rear);
-                } else if front + rear > 0.5 {
-                    line(ui, "On the wheels", front + rear);
-                }
-                if body > 0.01 * all {
-                    line(ui, "On parts that drag on the floor", body);
-                }
-                ui.checkbox(&mut p.show_middle, t("Show the middle of the weight")).on_hover_text(t("A black and white mark in the car. The higher it is, the sooner the car tips over."));
-                if p.guessed {
-                    ui.add(egui::Label::new(egui::RichText::new(t("Without Stud.io the weights are worked out from the size of the parts.")).small().color(tk.text_dim)).wrap());
-                }
-            }
-        });
     }
 
     /// The car on the endless floor.
@@ -623,7 +868,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let tk = look::current(&ctx);
         let dark = self.dark;
-        let wish = self.play_wish(&ctx);
+        let over = resp.contains_pointer();
+        let mut now = self.play_pressed(&ctx, rect, over);
+        self.play_asks(&ctx, &now);
+        let kind = self.pad_kind();
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         let scroll = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         if resp.clicked() || resp.drag_started() {
@@ -631,15 +879,38 @@ impl App {
             ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
         }
         let p = self.play();
-        if resp.dragged_by(egui::PointerButton::Secondary) {
-            p.turn += resp.drag_delta() * crate::ORBIT_RAD_PER_PX;
-            p.turn.y = p.turn.y.clamp(-1.5, 1.5);
+        if p.asks.is_some() {
+            now = Now::default();
         }
-        p.dist = (p.dist * (1.0 - scroll * crate::ZOOM_PER_SCROLL)).clamp(60.0, 12000.0);
+        // The key just chosen drives only once it is pressed again.
+        if let Some(q) = p.quiet {
+            if now.of(&[q]) > 0.1 { drop(now.0.remove(&q)) } else { p.quiet = None }
+        }
+        let free = |p: &Play, m: Mouse| !p.uses(Input::Mouse(m));
+        let turns = resp.dragged_by(egui::PointerButton::Secondary) && free(p, Mouse::Right) || resp.dragged_by(egui::PointerButton::Middle) && free(p, Mouse::Middle);
+        if turns {
+            p.turn += resp.drag_delta() * crate::ORBIT_RAD_PER_PX;
+        }
+        // A controller's other stick turns the camera too, and some of its buttons are for the car.
+        let look = |p: &Play, s: Stick| [true, false].map(|way| Input::Pad(PadIn::Stick(s, way))).map(|i| if p.uses(i) { 0.0 } else { now.of(&[i]) as f32 });
+        let ([right, left], [up, down]) = (look(p, Stick::RightX), look(p, Stick::RightY));
+        let stick = Vec2::new(right - left, down - up) * dt * 2.5;
+        p.turn += stick;
+        p.turn.y = p.turn.y.clamp(-1.5, 1.5);
+        for (a, _, pad, _) in ACTS {
+            let i = [Input::Pad(pad)];
+            if now.of(&i) > 0.6 && p.before.of(&i) <= 0.6 && !p.uses(i[0]) {
+                p.act(a);
+            }
+        }
+        let wheel = free(p, Mouse::WheelUp) && free(p, Mouse::WheelDown);
+        p.dist = (p.dist * (1.0 - if wheel { scroll } else { 0.0 } * crate::ZOOM_PER_SCROLL)).clamp(60.0, 12000.0);
+        let wish = p.wish(&now);
+        p.before = now;
         let goes = !p.paused && p.run(dt as f64, &wish);
         let (yaw, high) = (p.yaw, p.at.y);
         let mut cam = p.look(dt);
-        if goes || (p.yaw - yaw).abs() > 1e-4 || (p.at.y - high).abs() > 0.01 {
+        if goes || stick != Vec2::ZERO || (p.yaw - yaw).abs() > 1e-4 || (p.at.y - high).abs() > 0.01 {
             ctx.request_repaint();
         }
         let aspect = rect.width() / rect.height().max(1.0);
@@ -662,10 +933,22 @@ impl App {
             painter.text(rect.center(), Align2::CENTER_CENTER, t("There is nothing to drive yet. Build a car or open one."), FontId::proportional(18.0), tk.text);
             return;
         };
+        let seen = |at: DVec3| {
+            let q = floor.view.project_point3((at - p.base()).as_vec3());
+            Pos2::new(rect.left() + (q.x + 1.0) / 2.0 * rect.width(), rect.top() + (1.0 - q.y) / 2.0 * rect.height())
+        };
         if p.show_middle {
-            let q = floor.view.project_point3((car.weight().1 - p.base()).as_vec3());
-            let c = Pos2::new(rect.left() + (q.x + 1.0) / 2.0 * rect.width(), rect.top() + (1.0 - q.y) / 2.0 * rect.height());
-            draw_middle(&painter, c, 9.0);
+            draw_middle(&painter, seen(car.weight().1), 9.0);
+        }
+        // Which motor it is that the panel speaks of.
+        if let Some(c) = p.pointed.and_then(|k| p.controls.get(k)) {
+            let at = seen(car.now_at(c.part, c.place));
+            painter.circle_stroke(at, 17.0, Stroke::new(5.0, Color32::from_black_alpha(150)));
+            painter.circle_stroke(at, 17.0, Stroke::new(2.5, tk.accent));
+            let g = painter.layout_no_wrap(c.name.clone(), FontId::proportional(13.0), tk.text);
+            let r = Rect::from_min_size(at + Vec2::new(24.0, -g.size().y / 2.0), g.size());
+            painter.rect_filled(r.expand2(Vec2::new(8.0, 4.0)), 6.0, tk.panel.gamma_multiply(0.94));
+            painter.galley(r.min, g, tk.text);
         }
         // How fast it goes.
         let v = car.speed().abs();
@@ -676,22 +959,28 @@ impl App {
         painter.rect_filled(r, 10.0, tk.panel.gamma_multiply(0.94));
         painter.galley(Pos2::new(r.left() + 92.0 - big.size().x, r.center().y - big.size().y / 2.0), big, tk.text);
         painter.galley(Pos2::new(r.left() + 100.0, r.center().y - small.size().y / 2.0), small, tk.text);
-        let say = if p.paused {
-            Some(t("Paused. Press P to go on."))
+        let say = if p.asks.is_some() {
+            Some(t("Press a key, click here with a mouse button, or press something on the controller. Esc: leave it as it is. Delete: none.").to_string())
+        } else if p.paused {
+            Some(t("Paused. Press P to go on.").to_string())
         } else if !car.stands() {
-            Some(t("Press R to put it back on its wheels."))
+            Some(t("Press R to put it back on its wheels.").to_string())
         } else if !p.drives {
-            Some(t("It can't drive yet: see on the right what is missing."))
+            Some(t("It can't drive yet: see on the right what is missing.").to_string())
         } else if !p.driven {
-            Some(if p.steers() { t("Drive with W, A, S and D or the arrows.") } else { t("Drive with W and S or the arrows.") })
+            Some(p.how_to_drive(kind))
         } else {
             None
         };
         if let Some(s) = say {
-            let g = painter.layout_no_wrap(s.to_string(), FontId::proportional(15.0), tk.text);
+            let g = painter.layout(s, FontId::proportional(15.0), tk.text, rect.width() - 60.0);
             let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 34.0), g.size() + Vec2::new(28.0, 14.0));
             painter.rect_filled(r, 10.0, tk.panel.gamma_multiply(0.94));
             painter.galley(r.center() - g.size() / 2.0, g, tk.text);
+        }
+        // (not while something is still being dragged)
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.keep_controls();
         }
     }
 }
@@ -705,32 +994,6 @@ fn draw_middle(p: &egui::Painter, c: Pos2, r: f32) {
         pts.extend((0..=8).map(|k| from + std::f32::consts::FRAC_PI_2 * k as f32 / 8.0).map(|a| c + Vec2::new(a.cos(), a.sin()) * r));
         p.add(egui::Shape::convex_polygon(pts, Color32::BLACK, Stroke::NONE));
     }
-}
-
-/// The car from above: its wheels with what each carries, and the middle of its weight.
-fn draw_feet(ui: &mut egui::Ui, car: &Car, tk: &look::Tokens) {
-    let feet = car.feet();
-    if feet.is_empty() {
-        return;
-    }
-    let reach = |k: usize, own: usize| feet.iter().map(|f| f[k].abs() + f[own]).fold(40.0, f64::max) as f32;
-    let (long, wide) = (reach(0, 2), reach(1, 3));
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), Sense::hover());
-    let p = ui.painter_at(r);
-    p.rect_filled(r, 8.0, tk.panel_header);
-    let k = ((r.height() - 34.0) / 2.0 / long).min((r.width() - 90.0) / 2.0 / wide);
-    let c = r.center() + Vec2::new(0.0, 5.0);
-    p.text(Pos2::new(c.x, r.top() + 9.0), Align2::CENTER_CENTER, t("Front"), FontId::proportional(10.5), tk.text_dim);
-    let most = feet.iter().map(|f| f[4]).fold(1.0, f64::max);
-    for f in &feet {
-        let at = c + Vec2::new(f[1] as f32, -f[0] as f32) * k;
-        let w = Rect::from_center_size(at, Vec2::new((2.0 * f[3] as f32 * k).max(7.0), 2.0 * f[2] as f32 * k));
-        p.rect_filled(w, 3.0, tk.accent.gamma_multiply(0.15 + 0.85 * (f[4] / most) as f32));
-        p.rect_stroke(w, 3.0, Stroke::new(1.0, tk.border), egui::StrokeKind::Inside);
-        let (x, side) = if f[1] < 0.0 { (w.left() - 5.0, Align2::RIGHT_CENTER) } else { (w.right() + 5.0, Align2::LEFT_CENTER) };
-        p.text(Pos2::new(x, at.y), side, format!("{:.0}{}", f[4], t(" g")), FontId::proportional(11.5), tk.text);
-    }
-    draw_middle(&p, c, 6.0);
 }
 
 #[cfg(test)]
@@ -785,7 +1048,7 @@ mod tests {
     fn a_motor_on_each_side_steers_like_a_tank() {
         let mut ed = playing(robot());
         let p = ed.play();
-        assert!(p.drives && p.steers(), "{:?}", p.controls.iter().map(|c| c.job).collect::<Vec<_>>());
+        assert!(p.drives && p.steers(), "{:?}", p.controls.iter().map(|c| c.good).collect::<Vec<_>>());
         let [ahead, _, turned] = drive(p, &Wish { ahead: 1.0, ..Wish::default() }, 1.5);
         assert!(ahead > 400.0 && turned.abs() < 5.0, "{ahead} {turned}");
         // The way it is told, on the spot, ahead and back alike, and not like a top.
@@ -798,6 +1061,133 @@ mod tests {
         p.restart();
         let c = p.car.as_ref().unwrap();
         assert!((c.balance().iter().sum::<f64>() - c.weight().0).abs() < 0.05 * c.weight().0, "{:?} of {}", c.balance(), c.weight().0);
+    }
+
+    fn now(what: &str) -> Now {
+        let mut n = Now::default();
+        what.split_whitespace().for_each(|w| n.add(Input::parse(w).unwrap(), 1.0));
+        n
+    }
+
+    /// The robot in a file, as it is opened.
+    fn opened() -> Editor {
+        let (lib, parts, weights) = robot();
+        let mut ed = Editor::headless();
+        ed.lib = lib;
+        ed.clutch_weights = Some(std::sync::Arc::new(weights));
+        parts.iter().for_each(|i| drop(ed.add_part(&i.name, i.m, 4)));
+        ed
+    }
+
+    #[test]
+    fn keys_and_controllers_drive_it_and_others_can_be_chosen() {
+        let mut ed = opened();
+        let p = ed.play();
+        let go = |p: &mut Play, what: &str| {
+            let w = p.wish(&now(what));
+            (w.ahead, w.right, w.brake)
+        };
+        assert_eq!((go(p, "key:W"), go(p, "pad:l2 key:A"), go(p, "pad:lx+ key:ArrowUp"), go(p, "pad:south")), ((1.0, 0.0, false), (-1.0, -1.0, false), (1.0, 1.0, false), (0.0, 0.0, true)));
+        // Another key: the old one does nothing any more, the controller stays as it was.
+        p.give(Slot::Car(0), Input::Key(Key::T), Kind::Xbox);
+        assert_eq!((go(p, "key:W").0, go(p, "key:T").0, go(p, "pad:r2").0, go(p, "key:S").0), (0.0, 1.0, 1.0, -1.0));
+        // A stick brings its other way along.
+        p.give(Slot::Car(3), Input::parse("pad:rx+").unwrap(), Kind::DualSense);
+        assert_eq!((go(p, "pad:rx-").1, go(p, "pad:rx+").1, go(p, "pad:lx-").1, go(p, "key:D").1), (-1.0, 1.0, 0.0, 1.0));
+        // On a controller that isn't known, what the others have stays.
+        p.give(Slot::Car(0), Input::parse("pad:b5").unwrap(), Kind::Unknown);
+        assert_eq!((go(p, "pad:b5").0, go(p, "pad:r2").0), (1.0, 1.0));
+        p.take(Slot::Car(4), None);
+        assert_eq!((go(p, "key:Space").2, go(p, "pad:south").2), (false, true));
+    }
+
+    #[test]
+    fn a_motor_can_have_keys_of_its_own_and_the_model_keeps_them() {
+        let mut ed = opened();
+        let plain = ed.doc.serialize();
+        ed.keep_controls();
+        ed.play();
+        ed.keep_controls();
+        assert!(ed.doc.serialize() == plain && ed.undo.len() == ed.instances.len(), "nothing was chosen, nothing is written");
+        let p = ed.play();
+        let made = p.made;
+        p.controls[0].own = Own { own: true, speed: 0.5, turned: true, ..Own::default() };
+        p.assign();
+        assert!(!p.steers() && p.goes() && p.by(Slot::Motor(0, 0)) == keys::list("key:I,pad:up"));
+        p.give(Slot::Motor(0, 1), Input::Key(Key::Z), Kind::Xbox);
+        p.give(Slot::Car(4), Input::Key(Key::B), Kind::Xbox);
+        p.flip();
+        ed.keep_controls();
+        let text = String::from_utf8(ed.doc.serialize()).unwrap();
+        assert!(text.contains("0 !BRICKCRAFT PLAY own one=key:I,pad:up other=key:Z,pad:down speed=0.50 turned"), "{text}");
+        assert!(text.contains("0 !BRICKCRAFT DRIVE brake=key:B,pad:south turned"), "{text}");
+        assert_eq!(ed.play().made, made, "the car isn't made anew for that");
+        let steps = ed.undo.len();
+        ed.keep_controls();
+        assert_eq!(ed.undo.len(), steps, "written once");
+        // Opened again, and taken back.
+        let part = ed.doc.clone();
+        ed.undo();
+        assert!(ed.doc.serialize() == plain && !ed.play().controls[0].own.own && !ed.play().flipped);
+        ed.set_doc(part, None, None, "Again".into());
+        let p = ed.play();
+        assert!(p.controls[0].own.own && p.flipped && p.by(Slot::Motor(0, 1)) == keys::list("key:Z,pad:down") && p.by(Slot::Car(4))[0] == Input::Key(Key::B));
+        // It turns with its own key only, half as fast and the other way round.
+        let w = p.wish(&now("key:W key:I"));
+        let o = p.orders(&w, 0.02);
+        assert!(w.other == [(0, 1.0)] && o[0].to == -0.5, "{w:?} {}", o[0].to);
+        // A copy of the motor has the same keys.
+        let line = p.controls[0].line.unwrap();
+        assert_eq!(ed.doc.part(line).unwrap().clone().play.as_deref(), Some("own one=key:I,pad:up other=key:Z,pad:down speed=0.50 turned"));
+    }
+
+    #[test]
+    fn a_motor_runs_on_until_its_key_is_pressed_again() {
+        let mut ed = opened();
+        let p = ed.play();
+        p.controls[0].own = Own { own: true, let_go: LetGo::GoesOn, ..Own::default() };
+        p.assign();
+        let mut press = |what: &str| p.wish(&now(what)).other[0].1;
+        let all = ["key:I", "key:I", "", "", "key:K", "", "key:K", "", "key:I"].map(&mut press);
+        assert_eq!(all, [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 1.0]);
+        p.restart();
+        assert_eq!(p.wish(&now("key:I")).other[0].1, 0.0, "back at the start it rests, though the key is still down");
+    }
+
+    #[test]
+    fn a_servo_stays_goes_back_or_goes_on_to_its_end() {
+        let (lib, parts) = crate::motion::tests::arm_between_posts();
+        let mut ed = Editor::headless();
+        (ed.lib, ed.instances) = (lib, parts);
+        let p = ed.play();
+        assert!(p.controls.len() == 1 && p.controls[0].servo && p.controls[0].job() == Job::Other, "{:?}", p.controls[0].good);
+        let mut hold = |p: &mut Play, what: &str, seconds: f64| {
+            for _ in 0..(seconds * 60.0) as i32 {
+                let w = p.wish(&now(what));
+                p.run(1.0 / 60.0, &w);
+            }
+            p.controls[0].to.to_degrees()
+        };
+        // It turns while its key is held and stays there.
+        let at = hold(p, "key:I", 0.2);
+        assert!((at - 17.2).abs() < 2.0 && hold(p, "", 0.5) == at, "{at}");
+        // It goes to its end while the key is held, and back.
+        p.restart();
+        let m = p.car.as_ref().unwrap().motors()[0].clone();
+        p.controls[0].own = Own { let_go: LetGo::Back, from: Some(m.built - 20.0), to: Some(m.built + 30.0), ..Own::default() };
+        assert!((hold(p, "key:I", 0.5) - 30.0).abs() < 0.01 && hold(p, "", 0.5).abs() < 0.01 && (hold(p, "key:K", 0.5) + 20.0).abs() < 0.01);
+        // Half a trigger, half the way.
+        let mut half = Now::default();
+        half.add(Input::parse("pad:up").unwrap(), 0.5);
+        for _ in 0..60 {
+            let w = p.wish(&half);
+            p.run(1.0 / 60.0, &w);
+        }
+        assert!((p.controls[0].to.to_degrees() - 15.0).abs() < 0.01);
+        // With one press it goes all the way, with the next one back.
+        p.restart();
+        p.controls[0].own.let_go = LetGo::GoesOn;
+        assert!((hold(p, "key:I", 0.1), hold(p, "", 0.6)).1 > 29.9 && (hold(p, "key:I", 0.1), hold(p, "", 0.6)).1.abs() < 0.01);
     }
 
     #[test]

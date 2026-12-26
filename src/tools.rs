@@ -2087,7 +2087,7 @@ impl crate::editor::Editor {
         }
         let (x0, z0) = if bb.is_empty() { (0.0, 0.0) } else { (((bb.max.x + 40.0) / STUD).ceil() * STUD, (bb.min.z / STUD).floor() * STUD) };
         let part = if tiles { "3070b.dat" } else { "3024.dat" };
-        let plate = |name: &str, color: u32, pos: Vec3| PartLine { color, m: Mat4::from_translation(pos), name: name.into(), orig: None, hidden: false, glow: None, glue: None };
+        let plate = |name: &str, color: u32, pos: Vec3| PartLine { color, m: Mat4::from_translation(pos), name: name.into(), orig: None, hidden: false, glow: None, glue: None, play: None };
         // Two backing layers of 2x2 plates hold the pixels together like a real build: the
         // upper one under the pixels, the lower one shifted a stud to bridge its seams.
         let mut lines: Vec<PartLine> = Vec::new();
@@ -3144,7 +3144,7 @@ mod tests {
         }
         // With parts there the view keeps looking at the same spot.
         let mut doc = Document::new_empty("t");
-        doc.lines.push(Line::Part(crate::ldraw::PartLine { color: 4, m: Mat4::IDENTITY, name: "small.dat".into(), orig: None, hidden: false, glow: None, glue: None }));
+        doc.lines.push(Line::Part(crate::ldraw::PartLine { color: 4, m: Mat4::IDENTITY, name: "small.dat".into(), orig: None, hidden: false, glow: None, glue: None, play: None }));
         ed.set_doc(doc, None, None, "t".into());
         ed.fit_view();
         let near = ed.cam;

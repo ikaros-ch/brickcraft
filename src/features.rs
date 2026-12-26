@@ -468,7 +468,7 @@ impl crate::editor::Editor {
         self.doc.lines.extend(moved.into_iter().map(Line::Part));
         self.doc.lines.push(Line::Raw("0 NOFILE".into()));
         let sm = self.sm();
-        let (idx, _) = self.doc.insert_part(&sm, step, PartLine { color: 16, m: Mat4::from_translation(origin), name: name.to_string(), orig: None, hidden: false, glow: None, glue });
+        let (idx, _) = self.doc.insert_part(&sm, step, PartLine { color: 16, m: Mat4::from_translation(origin), name: name.to_string(), orig: None, hidden: false, glow: None, glue, play: None });
         self.selection = vec![idx];
         self.changed();
         Some(idx)

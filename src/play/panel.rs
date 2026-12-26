@@ -1,0 +1,353 @@
+//! Play's panel: why it doesn't drive, the keys of the car and of each motor, and its weight.
+
+use super::keys::{Input, Kind, LetGo, Now, Own, SLOWEST};
+use super::{Ask, Play, Slot, draw_middle};
+use crate::App;
+use crate::i18n::t;
+use crate::look;
+use crate::motion::drive::{Car, Job};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+
+/// How wide the boxes of the keys and of a controller are, when there is one.
+const BOXES: [f32; 2] = [54.0, 90.0];
+/// How wide those of the keys are when there is none.
+const ALONE: f32 = 86.0;
+
+const CAR: [&str; 5] = ["Ahead", "Back", "Left", "Right", "Brake"];
+
+/// What a controller is called in the panel.
+fn called(kind: Kind, name: &str) -> String {
+    match kind {
+        Kind::Xbox => t("Xbox controller").to_string(),
+        Kind::DualShock => "DualShock".to_string(),
+        Kind::DualSense => "DualSense".to_string(),
+        _ => name.to_string(),
+    }
+}
+
+fn wrapped(ui: &mut egui::Ui, s: egui::RichText) {
+    ui.add(egui::Label::new(s).wrap());
+}
+
+impl Play {
+    fn slot_name(&self, s: Slot) -> String {
+        match s {
+            Slot::Car(k) => t(CAR[k]).to_string(),
+            Slot::Motor(k, _) => self.controls[k].name.clone(),
+        }
+    }
+
+    /// What drives it, in words, as long as nobody has.
+    pub(super) fn how_to_drive(&self, kind: Option<Kind>) -> String {
+        let steers = self.steers();
+        let ways: &[usize] = if steers { &[0, 2, 1, 3] } else { &[0, 1] };
+        let plain = super::Drive::default();
+        let keys = |b: &[Input]| b.iter().filter(|i| !i.pad()).copied().collect::<Vec<_>>();
+        let mut s = if ways.iter().all(|k| keys(&self.drive.by[*k]) == keys(&plain.by[*k])) {
+            t(if steers { "Drive with W, A, S and D or the arrows." } else { "Drive with W and S or the arrows." }).to_string()
+        } else {
+            let own: Vec<String> = ways.iter().filter_map(|k| keys(&self.drive.by[*k]).first().map(|i| i.name(Kind::Xbox))).collect();
+            if own.is_empty() { String::new() } else { format!("{} {}.", t("Drive with"), own.join(", ")) }
+        };
+        if let Some(k) = kind {
+            let first = |w: usize| self.drive.by[w].iter().find(|i| i.on(k)).map(|i| i.name(k));
+            let own: Vec<String> = ways.iter().filter_map(|w| first(*w)).collect();
+            if !own.is_empty() {
+                s = format!("{s}\n{} {}.", t("On the controller:"), own.join(", ")).trim().to_string();
+            }
+        }
+        s
+    }
+
+    /// A box with the key of `slot`: on the keyboard and the mouse, or on a controller of that kind. A click asks for another.
+    fn key_box(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, slot: Slot, kind: Option<Kind>, width: f32, now: &Now) {
+        let own: Vec<Input> = self.by(slot).iter().filter(|i| kind.map_or(!i.pad(), |k| i.on(k))).copied().collect();
+        let named = |i: &Input| i.name(kind.unwrap_or(Kind::Xbox));
+        let asks = self.asks.as_ref().is_some_and(|a| a.slot == slot);
+        // Who else listens to it.
+        let also: Vec<String> = self.slots().into_iter().filter(|s| *s != slot && self.by(*s).iter().any(|i| own.contains(i))).map(|s| self.slot_name(s)).collect();
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+        let far = now.of(&own) as f32;
+        let fill = if asks { tk.accent_soft } else if resp.hovered() { tk.hover } else { tk.panel_header };
+        let edge = if asks || far > 0.0 { tk.accent } else if also.is_empty() { tk.border } else { tk.warning };
+        let p = ui.painter();
+        p.rect_filled(r, 5.0, fill);
+        if far > 0.0 && !asks {
+            // How far it is pressed.
+            p.rect_filled(Rect::from_min_size(r.min, Vec2::new(r.width() * far, r.height())), 5.0, tk.accent.gamma_multiply(0.45));
+        }
+        p.rect_stroke(r, 5.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        let text = if asks { "...".to_string() } else { own.first().map_or("-".into(), named) };
+        // A long name is written smaller.
+        let size = [13.0, 11.5, 10.0].into_iter().find(|s| crate::ribbon::text_width(ui, &text, *s) <= r.width() - 6.0).unwrap_or(10.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(size), if own.is_empty() && !asks { tk.text_dim } else { tk.text });
+        job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 5.0);
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(r.center() - g.size() / 2.0, g, tk.text);
+        let mut tip = if own.is_empty() { String::new() } else { format!("{}. ", own.iter().map(named).collect::<Vec<_>>().join(", ")) };
+        if !also.is_empty() {
+            tip += &format!("{} {}. ", t("The same key also does this:"), also.join(", "));
+        }
+        tip += t("Click to choose another.");
+        if resp.on_hover_text(tip).clicked() {
+            self.asks = if asks { None } else { Some(Ask { slot, held: now.clone() }) };
+        }
+    }
+
+    /// One line of the panel: what is done, and the keys that do it.
+    fn key_row(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, what: &str, slot: Slot, kind: Option<Kind>, now: &Now) {
+        ui.horizontal(|ui| {
+            let keys = if kind.is_some() { BOXES[0] } else { ALONE };
+            let boxes = keys + kind.map_or(0.0, |_| BOXES[1] + ui.spacing().item_spacing.x);
+            let w = ui.available_width() - boxes - ui.spacing().item_spacing.x;
+            ui.allocate_ui_with_layout(Vec2::new(w.max(40.0), 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(w.max(40.0));
+                ui.add(egui::Label::new(egui::RichText::new(t(what)).color(tk.text)).truncate());
+            });
+            self.key_box(ui, tk, slot, None, keys, now);
+            if kind.is_some() {
+                self.key_box(ui, tk, slot, kind, BOXES[1], now);
+            }
+        });
+    }
+
+    /// What can be chosen for one motor.
+    fn motor_choices(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, k: usize, kind: Option<Kind>, now: &Now) {
+        let Some(m) = self.car.as_ref().and_then(|c| c.motors().get(k)).cloned() else { return };
+        let (servo, good) = (m.servo, self.controls[k].good);
+        if matches!(good, Job::Drives { .. } | Job::Steers { .. }) {
+            let mut own = self.controls[k].own.own;
+            if ui.checkbox(&mut own, t("Keys of its own")).on_hover_text(t("It no longer drives or steers the car, but turns with keys of its own.")).changed() {
+                self.controls[k].own.own = own;
+                self.assign();
+            }
+        }
+        let other = self.controls[k].job() == Job::Other;
+        if other {
+            self.key_row(ui, tk, "One way", Slot::Motor(k, 0), kind, now);
+            self.key_row(ui, tk, "Other way", Slot::Motor(k, 1), kind, now);
+        }
+        let reach = self.controls[k].reach(&m);
+        let own = &mut self.controls[k].own;
+        let line = |ui: &mut egui::Ui, what: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t(what)).color(tk.text_dim));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add(ui));
+            });
+        };
+        let steers = !other && matches!(good, Job::Steers { .. });
+        line(ui, if steers { "How far it steers" } else { "Speed" }, &mut |ui| {
+            let mut x = own.speed * 100.0;
+            ui.spacing_mut().slider_width = 90.0;
+            if ui.add(egui::Slider::new(&mut x, SLOWEST * 100.0..=100.0).step_by(5.0).fixed_decimals(0).suffix(" %")).changed() {
+                own.speed = x / 100.0;
+            }
+        });
+        if !other {
+            return;
+        }
+        line(ui, "When let go", &mut |ui| {
+            let all: &[(LetGo, &str)] = if servo {
+                &[(LetGo::Stays, "It stays there"), (LetGo::Back, "It goes back"), (LetGo::GoesOn, "It goes on to the end")]
+            } else {
+                &[(LetGo::Stays, "It stops"), (LetGo::GoesOn, "It runs on")]
+            };
+            let named = all.iter().find(|a| a.0 == own.let_go).unwrap_or(&all[0]).1;
+            egui::ComboBox::from_id_salt(("let-go", k)).selected_text(t(named)).width(130.0).show_ui(ui, |ui| {
+                for (l, name) in all {
+                    ui.selectable_value(&mut own.let_go, *l, t(name));
+                }
+            });
+        });
+        if own.let_go == LetGo::GoesOn {
+            wrapped(ui, egui::RichText::new(t("Press the key once, and once more to stop or to go back.")).small().color(tk.text_dim));
+        }
+        if servo {
+            let (low, high) = m.knows();
+            line(ui, "Turns from", &mut |ui| {
+                let [mut from, mut to] = reach;
+                fn drag(x: &mut f64, range: std::ops::RangeInclusive<f64>) -> egui::DragValue<'_> {
+                    egui::DragValue::new(x).range(range).speed(1.0).fixed_decimals(0).suffix("°")
+                }
+                // (laid out from the right)
+                if ui.add(drag(&mut to, from..=high)).changed() {
+                    own.to = Some(to.round());
+                }
+                ui.label(egui::RichText::new(t("to")).color(tk.text_dim));
+                if ui.add(drag(&mut from, low..=to)).changed() {
+                    own.from = Some(from.round());
+                }
+            });
+        }
+        ui.checkbox(&mut own.turned, t("Turn it the other way round"));
+    }
+
+    fn controls_panel(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, pad: Option<(Kind, String)>, now: &Now) {
+        let kind = pad.as_ref().map(|p| p.0);
+        match &pad {
+            Some((k, name)) => {
+                wrapped(ui, egui::RichText::new(format!("{} {}", t("Connected:"), called(*k, name))).color(tk.accent));
+                if *k == Kind::Unknown {
+                    wrapped(ui, egui::RichText::new(t("BrickCraft doesn't know this controller: click a box and press what you want there.")).small().color(tk.text_dim));
+                }
+            }
+            None => wrapped(ui, egui::RichText::new(t("A controller works too: connect it by cable or Bluetooth.")).small().color(tk.text_dim)),
+        }
+        for s in self.slots().into_iter().filter(|s| matches!(s, Slot::Car(_))) {
+            let Slot::Car(k) = s else { continue };
+            self.key_row(ui, tk, CAR[k], s, kind, now);
+        }
+        if self.drives && !self.goes() {
+            wrapped(ui, egui::RichText::new(t("All of its motors have keys of their own.")).color(tk.text_dim));
+        } else if self.drives && !self.steers() {
+            wrapped(ui, egui::RichText::new(t("No motor steers it, so it only goes straight.")).color(tk.text_dim));
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(t("Motors")).strong().size(14.0).color(tk.text));
+        self.pointed = None;
+        for k in 0..self.controls.len() {
+            if self.controls[k].good == Job::Nothing {
+                continue;
+            }
+            let c = &self.controls[k];
+            let does = match c.job() {
+                Job::Drives { .. } => "drives",
+                Job::Steers { .. } => "steers",
+                _ => "",
+            };
+            let (name, open) = (c.name.clone(), self.open == Some(k));
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+            let p = ui.painter();
+            if resp.hovered() || open {
+                p.rect_filled(r, 5.0, if resp.hovered() { tk.hover } else { tk.panel_header });
+            }
+            let at = r.left_center() + Vec2::new(9.0, 0.0);
+            let tip = if open { [Vec2::new(-4.0, -2.5), Vec2::new(4.0, -2.5), Vec2::new(0.0, 3.5)] } else { [Vec2::new(-2.5, -4.0), Vec2::new(3.5, 0.0), Vec2::new(-2.5, 4.0)] };
+            p.add(egui::Shape::convex_polygon(tip.map(|v| at + v).to_vec(), tk.text_dim, Stroke::NONE));
+            let right = p.text(r.right_center() - Vec2::new(6.0, 0.0), Align2::RIGHT_CENTER, t(does), FontId::proportional(12.0), tk.text_dim);
+            // A long name is cut short before its number or its side, which tell it from the others.
+            let (name, last) = match name.rfind(" (") {
+                Some(at) if name.ends_with(')') => name.split_at(at),
+                _ => (name.as_str(), ""),
+            };
+            let last = ui.painter().layout_no_wrap(last.to_string(), FontId::proportional(13.0), tk.text);
+            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(13.0), tk.text);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(right.left() - r.left() - 26.0 - last.size().x);
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let at = Pos2::new(r.left() + 20.0, r.center().y - g.size().y / 2.0);
+            let end = at + Vec2::new(g.size().x, 0.0);
+            ui.painter().galley(at, g, tk.text);
+            ui.painter().galley(end, last, tk.text);
+            if resp.hovered() || open {
+                self.pointed = Some(k);
+            }
+            if resp.on_hover_text(t("Its keys, how fast it turns and which way")).clicked() {
+                self.open = if open { None } else { Some(k) };
+            }
+            if open {
+                ui.indent(("motor", k), |ui| self.motor_choices(ui, tk, k, kind, now));
+            } else if self.controls[k].job() == Job::Other {
+                ui.indent(("keys", k), |ui| {
+                    self.key_row(ui, tk, "One way", Slot::Motor(k, 0), kind, now);
+                    self.key_row(ui, tk, "Other way", Slot::Motor(k, 1), kind, now);
+                });
+            }
+        }
+        let changed = self.drive.by != super::Drive::default().by || self.controls.iter().any(|c| c.own != Own::default());
+        if changed && ui.button(t("As they were at first")).on_hover_text(t("Gives all motors the keys and settings they had at first.")).clicked() {
+            self.drive.by = super::Drive::default().by;
+            self.controls.iter_mut().for_each(|c| c.own = Own::default());
+            self.assign();
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn play_side(&mut self, ui: &mut egui::Ui) {
+        let tk = look::current(ui.ctx());
+        let pad = self.pads.as_ref().and_then(|p| p.all().into_iter().next()).map(|p| (p.kind, p.name));
+        let p = self.play();
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            // (beside the bar that comes up when it is longer than the window)
+            ui.set_max_width(ui.available_width() - 6.0);
+            let head = |ui: &mut egui::Ui, s: &str| {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(t(s)).strong().size(14.0).color(tk.text));
+            };
+            if !p.trouble.is_empty() {
+                head(ui, if p.drives { "Good to know" } else { "Why it doesn't drive" });
+                for s in &p.trouble {
+                    ui.horizontal_top(|ui| {
+                        ui.colored_label(if p.drives { tk.text_dim } else { tk.warning }, "•");
+                        ui.add(egui::Label::new(egui::RichText::new(s).color(tk.text)).wrap());
+                    });
+                }
+            }
+            if p.controls.iter().any(|c| c.good != Job::Nothing) {
+                head(ui, "Controls");
+                let now = p.before.clone();
+                p.controls_panel(ui, &tk, pad, &now);
+            }
+            if let Some(car) = &p.car {
+                head(ui, "Weight");
+                draw_feet(ui, car, &tk);
+                let [front, rear, body] = car.balance();
+                let all = (front + rear + body).max(1.0);
+                let line = |ui: &mut egui::Ui, what: &str, g: f64| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(t(what)).color(tk.text_dim));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(format!("{:.0} %   {g:.0}{}", 100.0 * g / all, t(" g"))).color(tk.text));
+                        });
+                    });
+                };
+                if rear > 0.5 && front > 0.5 {
+                    line(ui, "On the front wheels", front);
+                    line(ui, "On the rear wheels", rear);
+                } else if front + rear > 0.5 {
+                    line(ui, "On the wheels", front + rear);
+                }
+                if body > 0.01 * all {
+                    line(ui, "On parts that drag on the floor", body);
+                }
+                ui.checkbox(&mut p.show_middle, t("Show the middle of the weight")).on_hover_text(t("A black and white mark in the car. The higher it is, the sooner the car tips over."));
+                if p.guessed {
+                    ui.add(egui::Label::new(egui::RichText::new(t("Without Stud.io the weights are worked out from the size of the parts.")).small().color(tk.text_dim)).wrap());
+                }
+            }
+        });
+        // A box or a slider just clicked doesn't take the keys that drive.
+        let ctx = ui.ctx();
+        if !ctx.text_edit_focused() {
+            ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
+        }
+    }
+}
+
+/// The car from above: its wheels with what each carries, and the middle of its weight.
+fn draw_feet(ui: &mut egui::Ui, car: &Car, tk: &look::Tokens) {
+    let feet = car.feet();
+    if feet.is_empty() {
+        return;
+    }
+    let reach = |k: usize, own: usize| feet.iter().map(|f| f[k].abs() + f[own]).fold(40.0, f64::max) as f32;
+    let (long, wide) = (reach(0, 2), reach(1, 3));
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 8.0, tk.panel_header);
+    let k = ((r.height() - 34.0) / 2.0 / long).min((r.width() - 90.0) / 2.0 / wide);
+    let c = r.center() + Vec2::new(0.0, 5.0);
+    p.text(Pos2::new(c.x, r.top() + 9.0), Align2::CENTER_CENTER, t("Front"), FontId::proportional(10.5), tk.text_dim);
+    let most = feet.iter().map(|f| f[4]).fold(1.0, f64::max);
+    for f in &feet {
+        let at = c + Vec2::new(f[1] as f32, -f[0] as f32) * k;
+        let w = Rect::from_center_size(at, Vec2::new((2.0 * f[3] as f32 * k).max(7.0), 2.0 * f[2] as f32 * k));
+        p.rect_filled(w, 3.0, tk.accent.gamma_multiply(0.15 + 0.85 * (f[4] / most) as f32));
+        p.rect_stroke(w, 3.0, Stroke::new(1.0, tk.border), egui::StrokeKind::Inside);
+        let (x, side) = if f[1] < 0.0 { (w.left() - 5.0, Align2::RIGHT_CENTER) } else { (w.right() + 5.0, Align2::LEFT_CENTER) };
+        p.text(Pos2::new(x, at.y), side, format!("{:.0}{}", f[4], t(" g")), FontId::proportional(11.5), tk.text);
+    }
+    draw_middle(&p, c, 6.0);
+}
+

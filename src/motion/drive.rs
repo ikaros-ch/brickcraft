@@ -758,6 +758,13 @@ impl Car {
         self.wheels.iter().map(|w| foot(w.body, w.at, w.radius, w.half.max(4.0), w.load)).chain(balls).collect()
     }
 
+    /// Where a point of a part (as the model is built) is now.
+    pub fn now_at(&self, part: usize, at: DVec3) -> DVec3 {
+        let own = self.parts.iter().position(|p| *p == part).map_or(0, |k| self.mech.of[k]);
+        let b = &self.mech.bodies[own];
+        b.pos + b.rot * (at - b.from)
+    }
+
     pub fn motors(&self) -> &[Motor] {
         &self.mech.motors
     }

@@ -291,7 +291,7 @@ impl Editor {
             let k = units_of.len();
             self.doc.lines.remove(line);
             for (n, (unit, m)) in units_of.into_iter().enumerate() {
-                self.doc.lines.insert(line + n, Line::Part(PartLine { color, m, name: unit, orig: None, hidden, glow: None, glue }));
+                self.doc.lines.insert(line + n, Line::Part(PartLine { color, m, name: unit, orig: None, hidden, glow: None, glue, play: None }));
             }
             for s in made.iter_mut().chain(rest.iter_mut()) {
                 if *s > line {

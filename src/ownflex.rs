@@ -104,7 +104,7 @@ fn plug_of_part(lib: &mut Library, part: &str, color: u32, side: Vec3, turn: f32
     let depth = depth.unwrap_or(long * 0.5).clamp(0.0, long);
     let c = b.center();
     let m = Mat4::from_translation(Vec3::new(-c.x, -c.y, -depth - b.min.z)) * Mat4::from_mat3(r);
-    let line = crate::ldraw::PartLine { color, m, name, orig: None, hidden: false, glow: None, glue: None }.text();
+    let line = crate::ldraw::PartLine { color, m, name, orig: None, hidden: false, glow: None, glue: None, play: None }.text();
     Ok((format!("0 Plug\n{line}\n"), long - depth))
 }
 

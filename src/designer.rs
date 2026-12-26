@@ -387,7 +387,7 @@ impl crate::editor::Editor {
             self.doc.lines.remove(l);
         }
         let sm = self.sm();
-        let (idx, _) = self.doc.insert_part(&sm, step, PartLine { color: 16, m: Mat4::from_translation(origin), name: name.clone(), orig: None, hidden: false, glow: None, glue: None });
+        let (idx, _) = self.doc.insert_part(&sm, step, PartLine { color: 16, m: Mat4::from_translation(origin), name: name.clone(), orig: None, hidden: false, glow: None, glue: None, play: None });
         self.selection = vec![idx];
         self.status = format!("Combined {} parts into {name}", sel.len());
         self.changed();

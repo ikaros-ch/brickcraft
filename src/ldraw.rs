@@ -26,6 +26,8 @@ pub struct PartLine {
     pub glow: Option<Arc<Lights>>,
     /// Which parts of the same model it is glued to: those with the same number (`glue.rs`).
     pub glue: Option<u32>,
+    /// What drives its motors in Play, as it is written there (`play/keys.rs`).
+    pub play: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,7 +121,7 @@ pub fn parse_line(s: &str) -> Line {
         let probe = format!("1 16 {} x.dat\n", toks[2..14].join(" "));
         if let (Some(color), Ok(cmds)) = (parse_color(toks[1]), weldr::parse_raw(probe.as_bytes())) {
             if let Some(weldr::Command::SubFileRef(r)) = cmds.first() {
-                return Line::Part(PartLine { color, m: mat_from_weldr(r), name, orig: Some(s.to_string()), hidden: false, glow: None, glue: None });
+                return Line::Part(PartLine { color, m: mat_from_weldr(r), name, orig: Some(s.to_string()), hidden: false, glow: None, glue: None, play: None });
             }
         }
     }
@@ -201,13 +203,24 @@ impl Document {
         if final_eol {
             parts.pop();
         }
-        // Light lines belong to the part right after them, and so does a glue line, which comes first.
+        // Light lines belong to the part right after them, and so do a glue line before these and first of all
+        // the note on what drives a motor (`play/keys.rs`).
         let mut held: Vec<&str> = Vec::new();
+        fn note<'a>(held: &[&'a str]) -> Option<&'a str> {
+            held.first().and_then(|l| l.strip_prefix(crate::play::keys::MOTOR))
+        }
         let plain = |held: &mut Vec<&str>, lines: &mut Vec<Line>| lines.extend(held.drain(..).map(|l| Line::Raw(l.to_string())));
         for l in parts {
             let l = if crlf { l.strip_suffix('\r').unwrap_or(l) } else { l };
-            if crate::glue::parse(l).is_some() {
+            if l.starts_with(crate::play::keys::MOTOR) {
                 plain(&mut held, &mut lines);
+                held.push(l);
+                continue;
+            }
+            if crate::glue::parse(l).is_some() {
+                if held.len() > note(&held).is_some() as usize {
+                    plain(&mut held, &mut lines);
+                }
                 held.push(l);
                 continue;
             }
@@ -223,6 +236,8 @@ impl Document {
             let mut line = parse_line(l);
             match &mut line {
                 Line::Part(p) => {
+                    p.play = note(&held).map(str::to_string);
+                    held.drain(..p.play.is_some() as usize);
                     p.glue = held.first().and_then(|h| crate::glue::parse(h));
                     p.glow = Lights::read(&held.split_off(p.glue.is_some() as usize));
                     held.clear();
@@ -244,7 +259,8 @@ impl Document {
             }
             match l {
                 Line::Part(p) => {
-                    for l in p.glue.map(crate::glue::meta).into_iter().chain(p.glow.iter().flat_map(|g| g.lines())) {
+                    let note = p.play.as_ref().map(|n| format!("{}{n}", crate::play::keys::MOTOR));
+                    for l in note.into_iter().chain(p.glue.map(crate::glue::meta)).chain(p.glow.iter().flat_map(|g| g.lines())) {
                         s.push_str(&l);
                         s.push_str(eol);
                     }
@@ -2322,6 +2338,15 @@ pub struct Instance {
 }
 
 pub fn collect_instances(doc: &Document, sm: &SubModel) -> Vec<Instance> {
+    collect(doc, sm).into_iter().map(|i| i.1).collect()
+}
+
+/// The line of each instance's own part, which for those of a submodel is in there.
+pub fn own_lines(doc: &Document, sm: &SubModel) -> Vec<usize> {
+    collect(doc, sm).into_iter().map(|i| i.0).collect()
+}
+
+fn collect(doc: &Document, sm: &SubModel) -> Vec<(usize, Instance)> {
     let subs: HashMap<String, Vec<usize>> = doc
         .submodels()
         .into_iter()
@@ -2337,7 +2362,7 @@ pub fn collect_instances(doc: &Document, sm: &SubModel) -> Vec<Instance> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn expand(doc: &Document, subs: &HashMap<String, Vec<usize>>, p: &PartLine, m: Mat4, color: u32, light: Option<Glow>, (place, glue): (u64, Option<Arc<Vec<u64>>>), (line, own): (usize, usize), step: usize, depth: u32, out: &mut Vec<Instance>) {
+fn expand(doc: &Document, subs: &HashMap<String, Vec<usize>>, p: &PartLine, m: Mat4, color: u32, light: Option<Glow>, (place, glue): (u64, Option<Arc<Vec<u64>>>), (line, own): (usize, usize), step: usize, depth: u32, out: &mut Vec<(usize, Instance)>) {
     let light = p.glow.as_ref().and_then(|g| g.whole).or(light);
     if depth < 16 {
         if let Some(sub) = subs.get(&norm_name(&p.name)) {
@@ -2350,7 +2375,7 @@ fn expand(doc: &Document, subs: &HashMap<String, Vec<usize>>, p: &PartLine, m: M
             return;
         }
     }
-    out.push(Instance { line, step, m, color, name: p.name.clone(), glow: Lights::inherit(p.glow.as_ref(), light), glue });
+    out.push((own, Instance { line, step, m, color, name: p.name.clone(), glow: Lights::inherit(p.glow.as_ref(), light), glue }));
 }
 
 #[derive(Clone, Debug)]

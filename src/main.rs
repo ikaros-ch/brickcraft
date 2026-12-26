@@ -125,6 +125,8 @@ pub struct App {
     gpu: Option<Gpu>,
     /// The Play workspace's picture.
     stage: play::Stage,
+    /// The controllers, while Play is open.
+    pads: Option<play::pads::Pads>,
     scans: Vec<mpsc::Receiver<(Vec<Entry>, bool)>>,
     /// How many parts each open group shows (grows with "Show more").
     cat_limit: HashMap<String, usize>,
@@ -512,6 +514,7 @@ impl App {
             ed: editor::Editor::new(lib, designer_root.clone(), creator::Creator::new(allow_pc.then(creator::find_pd_root).flatten(), find_custom_parts_dir(None, allow_pc))),
             gpu: None,
             stage: Default::default(),
+            pads: None,
             scans,
             cat_limit: HashMap::new(),
             cat_h: 170.0,
@@ -1381,10 +1384,11 @@ impl App {
 
 impl eframe::App for App {
     /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;r:x,y;k:Escape;u:Escape;d:x,y>x,y" clicks
-    /// those window points (r: with the right button), types the text, presses the key or drags from one
+    /// those window points (r: with the right button), types the text, presses the key (p:dualsense r2=1: as if that
+    /// controller were connected and pressed so) or drags from one
     /// point to the other (one every 20 frames from frame 40), so menus and popups can be photographed.
     /// The real mouse is left out: passing over the window, it would spoil the clicks.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.shot.is_none() {
             return;
         }
@@ -1399,6 +1403,12 @@ impl eframe::App for App {
                 continue;
             }
             let at = 40 + 20 * k as u64;
+            if let Some(pad) = p.strip_prefix("p:") {
+                if self.frames == at {
+                    self.pads.get_or_insert_with(|| play::pads::Pads::watch(ctx.clone())).pretend(pad);
+                }
+                continue;
+            }
             // (u: lets a key go that k: pressed)
             let key = |by: &str| p.strip_prefix(by).and_then(egui::Key::from_name);
             if let Some((key, pressed)) = key("k:").map(|k| (k, true)).or(key("u:").map(|k| (k, false))) {
@@ -1434,6 +1444,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
+        if self.mode != Mode::Play {
+            self.pads = None;
+        }
         // Tool calls from the MCP client run here, on the same Editor the window shows.
         if let Some(rx) = &self.mcp {
             let calls: Vec<mcp::Request> = rx.try_iter().collect();
@@ -2299,7 +2312,7 @@ impl crate::editor::Editor {
         let step = if self.all_steps && self.mode == Mode::Build { self.step_count() - 1 } else { self.step };
         let step = step.max(self.step);
         let glow = lamp::lit(&self.lib.part(name), |l| l.on);
-        let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow, glue: None });
+        let (idx, n) = self.doc.insert_part(&sm, step, PartLine { color, m, name: name.to_string(), orig: None, hidden: false, glow, glue: None, play: None });
         for s in self.selection.iter_mut() {
             if *s >= idx {
                 *s += n;

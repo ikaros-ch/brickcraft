@@ -702,10 +702,23 @@ pub fn fetch(url: &str, say: &dyn Fn(String)) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!("brickcraft-bundle-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join(url.rsplit('/').next().unwrap_or("bundle.brick"));
-    say(format!("Downloading {url}"));
     let mut c = curl(url);
     c.args(["--max-time", "3600", "--max-filesize", &MAX_ALL.to_string(), "-o"]).arg(&file);
-    let r = crate::update::run(c).map_err(|e| format!("The download failed: {e}")).and_then(|_| install(&file, say));
+    let got = std::thread::scope(|s| {
+        let work = s.spawn(|| crate::update::run(c));
+        // Millions of bytes that came so far: on a slow line this takes minutes.
+        let mut said = None;
+        while !work.is_finished() {
+            let mb = std::fs::metadata(&file).map_or(0, |m| m.len() / 1_000_000);
+            if said != Some(mb) {
+                said = Some(mb);
+                say(format!("{} {}: {mb} MB", crate::i18n::t("Downloading"), file.file_name().unwrap_or_default().to_string_lossy()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        work.join().unwrap_or_else(|_| Err("it stopped".into()))
+    });
+    let r = got.map_err(|e| format!("The download failed: {e}")).and_then(|_| install(&file, say));
     let _ = std::fs::remove_dir_all(&dir);
     r
 }
@@ -874,6 +887,8 @@ impl crate::App {
                 ui.small(&b.info.about);
             }
             match &self.bundles.list {
+                // (only once what it is doing now is done: that says so itself, below)
+                None if !free => {}
                 None => drop(ui.horizontal(|ui| (ui.spinner(), ui.label(t("Looking for bundles…"))))),
                 Some(l) => {
                     for l in l.iter().filter(|l| !have.iter().any(|b| b.info.id == l.id)) {

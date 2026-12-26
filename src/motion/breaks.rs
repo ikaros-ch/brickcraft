@@ -10,7 +10,7 @@ use glam::{DMat3, DMat4, DQuat, DVec3};
 use std::collections::HashMap;
 
 /// For how long two things push each other in a crash (seconds): plastic gives a little.
-pub(super) const HIT: f64 = 0.01;
+pub(super) const HIT: f64 = 0.007;
 /// Gentler than this (times its weight) it was no crash.
 pub(super) const LEAST: f64 = 5.0;
 /// A push of a newton (grams times LDU a second, each second).

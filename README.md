@@ -24,7 +24,8 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   in the .io; unedited files stay byte-identical. Start in it with `--instructions`.
 - **Play** workspace: drive the model about on an endless floor with W, A, S and D. The parts' weight, the grip of the
   tyres, the springs and the real strength of the motors decide how it goes; a *Power* slider makes the motors stronger.
-  It shows the weight on each wheel, and says what is missing when a model can't drive.
+  It shows the weight on each wheel, and says what is missing when a model can't drive. *Example Car* on the start page
+  is a small car to try it with.
   Every motor and servo can have keys of its own: click its box and press a key, a mouse button or something on a game
   controller (Xbox, DualShock, DualSense and generic ones, by cable or Bluetooth), and choose its speed, its direction and
   what happens when you let go. The model keeps them.
@@ -34,7 +35,7 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   *Track* lays a big kart track with a pit lane, escape roads, bumpy kerbs and five layouts, all of it built from parts.
   It has a lap clock and checkpoints, and the model keeps your best times. With *Parts can break off*, what is not held
   well falls off in a hard crash; R puts the car together again, and the model itself never changes. MCP: `play`.
-- Welcome screen at start (new, open, example, recent files with pictures and part counts; it
+- Welcome screen at start (new, open, two examples, recent files with pictures and part counts; it
   can be turned off), reference images in the building area (Model > Add Reference Image; kept in
   the .io), and split view (View > Add Viewport: up to three more views with their own cameras).
 - Exports: PDF instructions, PNG renders, CSV parts list, BrickLink wanted list, OBJ, STL,

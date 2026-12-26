@@ -1017,7 +1017,10 @@ impl App {
                         ui.add_space(6.0);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut text = format!("{} {}", self.instances.len().saturating_sub(lost), t("parts"));
+                        let mut text = {
+                            let n = self.instances.len().saturating_sub(lost);
+                            format!("{n} {}", t(if n == 1 { "part" } else { "parts" }))
+                        };
                         if let Some(g) = grams {
                             text += &format!(", {g:.0}{}", t(" g"));
                         }

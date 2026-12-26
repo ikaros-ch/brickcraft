@@ -119,7 +119,8 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
     match (r.via, &r.asset_api) {
         ("curl", Some(api)) => {
             let mut c = curl(api, "application/octet-stream");
-            c.arg("-o").arg(&file);
+            // As long as something still comes: on a slow line two minutes are too few.
+            c.args(["--max-time", "3600", "--speed-limit", "500", "--speed-time", "60", "-o"]).arg(&file);
             run(c)?;
         }
         ("curl", None) => return Err(format!("release {} has no {ASSET}", r.tag)),

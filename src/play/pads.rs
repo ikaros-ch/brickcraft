@@ -1,18 +1,110 @@
-//! Game controllers: Xbox, DualShock, DualSense and others, by cable or Bluetooth, through Windows' own way (`gilrs`).
+//! Game controllers: Xbox, DualShock, DualSense and others, by cable or Bluetooth. `hid.rs` reads them from Windows;
+//! here is what their reports mean.
 
 use super::keys::{Input, Kind, Now, PadIn, Stick, Way};
 use eframe::egui;
-use gilrs::{Axis, Button, EventType, GilrsBuilder, MappingSource};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// How far a stick may be from its middle at rest.
 const REST: f32 = 0.15;
 
+/// What a controller says of itself: its axes as Windows numbers them (-1 to 1, down and right are more), its little
+/// cross (0: up, then clockwise by eighths) and the numbers of the buttons that are down.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Raw {
+    pub axes: Vec<f32>,
+    pub hat: Option<u8>,
+    pub buttons: Vec<u16>,
+}
+
+/// Where a known controller has a button or a stick.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum From {
+    Button(u16),
+    /// All of an axis, or only its upper or lower half; and turned round.
+    Axis(u16, Option<bool>, bool),
+    /// The ways of the cross that count: 1 up, 2 right, 4 down, 8 left.
+    Hat(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum To {
+    Button(PadIn),
+    /// One of the four numbers of the sticks, or only one way of it (true: to the right or down).
+    Stick(usize, Option<bool>),
+}
+
+/// What the buttons of one kind of controller are called.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Layout {
+    pub name: String,
+    has: Vec<(To, From)>,
+}
+
+const NAMES: [(&str, PadIn); 17] = [
+    ("a", PadIn::South),
+    ("b", PadIn::East),
+    ("x", PadIn::West),
+    ("y", PadIn::North),
+    ("leftshoulder", PadIn::L1),
+    ("rightshoulder", PadIn::R1),
+    ("lefttrigger", PadIn::L2),
+    ("righttrigger", PadIn::R2),
+    ("leftstick", PadIn::L3),
+    ("rightstick", PadIn::R3),
+    ("back", PadIn::Select),
+    ("start", PadIn::Start),
+    ("guide", PadIn::Guide),
+    ("dpup", PadIn::Up),
+    ("dpdown", PadIn::Down),
+    ("dpleft", PadIn::Left),
+    ("dpright", PadIn::Right),
+];
+const STICKS: [&str; 4] = ["leftx", "lefty", "rightx", "righty"];
+
+impl Layout {
+    fn parse(line: &str) -> Option<Layout> {
+        let (name, all) = line.split_once('|')?;
+        let half = |s: &str| match s.as_bytes().first() {
+            Some(b'+') => (Some(true), 1),
+            Some(b'-') => (Some(false), 1),
+            _ => (None, 0),
+        };
+        let one = |w: &str| {
+            let (to, from) = w.split_once(':')?;
+            let (way, n) = half(to);
+            let to = match STICKS.iter().position(|s| *s == &to[n..]) {
+                Some(k) => To::Stick(k, way),
+                None => To::Button(NAMES.iter().find(|x| x.0 == to)?.1),
+            };
+            let (way, n) = half(from);
+            let (from, back) = from[n..].strip_suffix('~').map_or((&from[n..], false), |s| (s, true));
+            let from = match from.split_at_checked(1)? {
+                ("b", n) => From::Button(n.parse().ok()?),
+                ("a", n) => From::Axis(n.parse().ok()?, way, back),
+                ("h", n) => From::Hat(n.split_once('.')?.1.parse().ok()?),
+                _ => return None,
+            };
+            Some((to, from))
+        };
+        Some(Layout { name: name.to_string(), has: all.split(',').filter_map(one).collect() })
+    }
+
+    /// Of a controller by its maker and its product, if it is known.
+    pub fn of(vendor: u16, product: u16) -> Option<&'static Layout> {
+        static ALL: OnceLock<HashMap<u32, Layout>> = OnceLock::new();
+        let all = ALL.get_or_init(|| {
+            let lines = include_str!("../../assets/controllers.txt").lines().filter(|l| !l.starts_with('#'));
+            lines.filter_map(|l| Some((u32::from_str_radix(l.get(..8)?, 16).ok()?, Layout::parse(l.get(9..)?)?))).collect()
+        });
+        all.get(&((vendor as u32) << 16 | product as u32))
+    }
+}
+
 /// One controller and what is pressed on it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pad {
     pub id: usize,
     pub name: String,
@@ -22,26 +114,23 @@ pub struct Pad {
     sticks: [f32; 4],
     /// The axes of one that isn't known: where each was first seen, and is now.
     axes: HashMap<u16, [f32; 2]>,
+    /// When it was last used: a higher number is later.
+    used: u64,
 }
-
-/// What Windows calls the parts of a controller that isn't known: buttons, axes, and the ways of its little cross.
-const AXES: u32 = 1;
-const HATS: u32 = 2;
 
 impl Pad {
     pub fn new(id: usize, name: &str, kind: Kind) -> Pad {
-        Pad { id, name: name.to_string(), kind, buttons: HashMap::new(), sticks: [0.0; 4], axes: HashMap::new() }
+        Pad { id, name: name.to_string(), kind, buttons: HashMap::new(), sticks: [0.0; 4], axes: HashMap::new(), used: 0 }
     }
 
-    /// Whose names its buttons have. `known`: its layout is known; `windows`: Windows itself knows it, as an Xbox one.
-    pub fn kind(vendor: Option<u16>, product: Option<u16>, name: &str, windows: bool, known: bool) -> Kind {
+    /// Whose names its buttons have. `known`: its layout is known.
+    pub fn kind(vendor: u16, product: u16, name: &str, known: bool) -> Kind {
         let n = name.to_lowercase();
         match (vendor, product) {
-            (Some(0x054c), Some(0x0ce6 | 0x0df2)) => Kind::DualSense,
-            _ if windows => Kind::Xbox,
+            (0x054c, 0x0ce6 | 0x0df2) => Kind::DualSense,
             _ if !known => Kind::Unknown,
-            (Some(0x054c), _) => Kind::DualShock,
-            (Some(0x057e), _) => Kind::Nintendo,
+            (0x054c, _) => Kind::DualShock,
+            (0x057e, _) => Kind::Nintendo,
             _ if n.contains("ps5") || n.contains("dualsense") => Kind::DualSense,
             _ if ["ps3", "ps4", "playstation", "dualshock"].iter().any(|w| n.contains(w)) => Kind::DualShock,
             _ if n.contains("xbox") => Kind::Xbox,
@@ -49,69 +138,96 @@ impl Pad {
         }
     }
 
-    /// A button is pressed that far. `code`: its number, for a controller that isn't known.
-    fn button(&mut self, b: Button, code: u32, far: f32) {
-        let cross = matches!(b, Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight) && code >> 16 > HATS;
-        if self.kind == Kind::Unknown && !cross {
-            return match code >> 16 {
-                // (a trigger comes as a button between 0 and 1)
-                AXES => self.axis(Axis::Unknown, code, far * 2.0 - 1.0),
-                0 => drop(self.buttons.insert(PadIn::Button(code as u16), far)),
-                _ => {}
-            };
+    fn cross(&mut self, up: bool, right: bool, down: bool, left: bool) {
+        for (p, on) in [(PadIn::Up, up), (PadIn::Right, right), (PadIn::Down, down), (PadIn::Left, left)] {
+            self.buttons.insert(p, on as u8 as f32);
         }
-        let p = match b {
-            Button::South => PadIn::South,
-            Button::East => PadIn::East,
-            Button::West => PadIn::West,
-            Button::North => PadIn::North,
-            Button::LeftTrigger => PadIn::L1,
-            Button::RightTrigger => PadIn::R1,
-            Button::LeftTrigger2 => PadIn::L2,
-            Button::RightTrigger2 => PadIn::R2,
-            Button::LeftThumb => PadIn::L3,
-            Button::RightThumb => PadIn::R3,
-            Button::Select => PadIn::Select,
-            Button::Start => PadIn::Start,
-            Button::Mode => PadIn::Guide,
-            Button::DPadUp => PadIn::Up,
-            Button::DPadDown => PadIn::Down,
-            Button::DPadLeft => PadIn::Left,
-            Button::DPadRight => PadIn::Right,
-            _ => return,
-        };
-        self.buttons.insert(p, far);
     }
 
-    fn axis(&mut self, a: Axis, code: u32, to: f32) {
-        if self.kind == Kind::Unknown {
-            let n = code as u16;
-            match code >> 16 {
-                // Nearly every one has its left stick first.
-                AXES if n < 2 => self.sticks[n as usize] = to,
-                AXES => self.axes.entry(n).or_insert([to; 2])[1] = to,
-                HATS if n == 0 => self.cross([PadIn::Right, PadIn::Left], to),
-                HATS if n == 1 => self.cross([PadIn::Up, PadIn::Down], if a == Axis::DPadY { to } else { -to }),
-                _ => {}
+    fn hat(&mut self, at: Option<u8>) {
+        let on = ways(at);
+        self.cross(on & 1 != 0, on & 2 != 0, on & 4 != 0, on & 8 != 0);
+    }
+
+    /// Takes in what it says, with the names of its layout or with numbers.
+    pub fn read(&mut self, raw: &Raw, layout: Option<&Layout>) {
+        let Some(l) = layout else {
+            self.buttons.clear();
+            raw.buttons.iter().for_each(|b| drop(self.buttons.insert(PadIn::Button(*b), 1.0)));
+            self.hat(raw.hat);
+            for (n, x) in raw.axes.iter().enumerate() {
+                match n {
+                    // Nearly every one has its left stick first.
+                    0 => self.sticks[0] = *x,
+                    1 => self.sticks[1] = -x,
+                    _ => self.axes.entry(n as u16).or_insert([*x; 2])[1] = *x,
+                }
             }
             return;
-        }
-        let k = match a {
-            Axis::LeftStickX => 0,
-            Axis::LeftStickY => 1,
-            Axis::RightStickX => 2,
-            Axis::RightStickY => 3,
-            Axis::DPadX => return self.cross([PadIn::Right, PadIn::Left], to),
-            Axis::DPadY => return self.cross([PadIn::Up, PadIn::Down], to),
-            _ => return,
         };
-        self.sticks[k] = to;
+        let hat = ways(raw.hat);
+        // From -1 to 1 for a whole axis, else from 0.
+        let far = |f: From| match f {
+            From::Button(b) => raw.buttons.contains(&b) as u8 as f32,
+            From::Hat(way) => (hat & way != 0) as u8 as f32,
+            From::Axis(n, half, back) => {
+                let Some(x) = raw.axes.get(n as usize).map(|x| if back { -x } else { *x }) else { return 0.0 };
+                match half {
+                    None => x,
+                    Some(up) => (if up { x } else { -x }).max(0.0),
+                }
+            }
+        };
+        self.sticks = [0.0; 4];
+        for (to, from) in &l.has {
+            let x = far(*from);
+            match to {
+                To::Button(p) => {
+                    let whole = matches!(from, From::Axis(_, None, _)) && raw.axes.len() > 0;
+                    self.buttons.insert(*p, if whole { x * 0.5 + 0.5 } else { x });
+                }
+                To::Stick(k, way) => self.sticks[*k] += if *way == Some(false) { -x } else { x } * if k % 2 == 1 { -1.0 } else { 1.0 },
+            }
+        }
     }
 
-    /// The little cross of some comes as a stick.
-    fn cross(&mut self, [up, down]: [PadIn; 2], to: f32) {
-        self.buttons.insert(up, to.max(0.0));
-        self.buttons.insert(down, (-to).max(0.0));
+    /// Takes in a report of Sony's own: those of Bluetooth have more than Windows knows to read. Whether it was one.
+    pub fn sony(&mut self, r: &[u8]) -> bool {
+        // (where the sticks begin; the later way has the triggers right behind them)
+        let new = self.kind == Kind::DualSense;
+        let (at, triggers_first) = match (r.first(), r.len()) {
+            (Some(0x01), 64) if new => (1, true),
+            (Some(0x31), 12..) if new => (2, true),
+            (Some(0x01), 10..) => (1, false),
+            (Some(0x11), 12..) if !new => (3, false),
+            _ => return false,
+        };
+        let r = &r[at..];
+        let (l2, r2, b) = if triggers_first { (r[4], r[5], &r[7..10]) } else { (r[7], r[8], &r[4..7]) };
+        let mid = |x: u8| ((x as f32 - 128.0) / 127.0).max(-1.0);
+        self.sticks = [mid(r[0]), -mid(r[1]), mid(r[2]), -mid(r[3])];
+        self.hat(Some(b[0] & 15).filter(|h| *h < 8));
+        use PadIn::*;
+        let has = [(0, 0x10, West), (0, 0x20, South), (0, 0x40, East), (0, 0x80, North), (1, 1, L1), (1, 2, R1), (1, 0x10, Select), (1, 0x20, Start), (1, 0x40, L3), (1, 0x80, R3), (2, 1, Guide)];
+        for (k, bit, p) in has {
+            self.buttons.insert(p, (b[k] & bit != 0) as u8 as f32);
+        }
+        self.buttons.insert(L2, l2 as f32 / 255.0);
+        self.buttons.insert(R2, r2 as f32 / 255.0);
+        true
+    }
+
+    /// Takes in what Windows says of an Xbox one: its buttons, its triggers and its sticks.
+    pub fn xbox(&mut self, b: u16, triggers: [u8; 2], sticks: [i16; 4]) {
+        use PadIn::*;
+        self.cross(b & 1 != 0, b & 8 != 0, b & 2 != 0, b & 4 != 0);
+        let has = [(0x10, Start), (0x20, Select), (0x40, L3), (0x80, R3), (0x100, L1), (0x200, R1), (0x400, Guide), (0x1000, South), (0x2000, East), (0x4000, West), (0x8000, North)];
+        for (bit, p) in has {
+            self.buttons.insert(p, (b & bit != 0) as u8 as f32);
+        }
+        self.buttons.insert(L2, triggers[0] as f32 / 255.0);
+        self.buttons.insert(R2, triggers[1] as f32 / 255.0);
+        self.sticks = sticks.map(|x| (x as f32 / 32767.0).max(-1.0));
     }
 
     /// Everything on it that is pressed, and how far.
@@ -135,33 +251,86 @@ impl Pad {
             }
         }
         for (n, [first, now]) in &self.axes {
-            if *first < -0.7 {
-                out.add(Input::Pad(PadIn::Axis(*n, Way::Whole)), (now * 0.5 + 0.5) as f64);
+            // (a trigger rests at its lower end, some pedals at their upper one)
+            if first.abs() > 0.7 {
+                let far = 0.5 - 0.5 * now * first.signum();
+                if far > 0.02 {
+                    out.add(Input::Pad(PadIn::Axis(*n, Way::Whole)), far as f64);
+                }
             } else if now.abs() > REST {
-                out.add(Input::Pad(PadIn::Axis(*n, if *now > 0.0 { Way::Plus } else { Way::Minus })), now.abs() as f64);
+                out.add(Input::Pad(PadIn::Axis(*n, if *now > 0.0 { Way::Plus } else { Way::Minus })), ((now.abs() - REST) / (1.0 - REST)) as f64);
             }
         }
     }
+
+    /// The sticks and triggers that only have numbers, each with its other way.
+    pub fn numbered(&self) -> Vec<(PadIn, Option<PadIn>)> {
+        let mut all: Vec<_> = self.axes.iter().map(|(n, [first, _])| if first.abs() > 0.7 { (PadIn::Axis(*n, Way::Whole), None) } else { (PadIn::Axis(*n, Way::Plus), Some(PadIn::Axis(*n, Way::Minus))) }).collect();
+        all.sort_by_key(|a| if let PadIn::Axis(n, _) = a.0 { n } else { 0 });
+        all
+    }
 }
 
-/// The controllers that are connected, watched in the background while Play is open.
-pub struct Pads {
-    all: Arc<Mutex<Vec<Pad>>>,
-    stop: Arc<AtomicBool>,
+/// The ways of the cross that are pressed: 1 up, 2 right, 4 down, 8 left.
+fn ways(hat: Option<u8>) -> u8 {
+    hat.and_then(|h| [1, 3, 2, 6, 4, 12, 8, 9].get(h as usize).copied()).unwrap_or(0)
 }
+
+/// The controllers that are connected, as the threads that read them share them with the window.
+#[derive(Clone, Default)]
+pub struct Shared {
+    all: Arc<Mutex<Vec<Pad>>>,
+    count: Arc<AtomicU64>,
+    /// One is there, but another program keeps it from everyone else.
+    pub kept: Arc<AtomicBool>,
+    pub stop: Arc<AtomicBool>,
+    ctx: egui::Context,
+}
+
+impl Shared {
+    /// A controller has something new to say. The window is only woken when that makes a difference.
+    pub fn put(&self, mut p: Pad) {
+        let mut all = self.all.lock().unwrap();
+        let old = all.iter().position(|o| o.id == p.id);
+        let (mut was, mut now) = (Now::default(), Now::default());
+        old.iter().for_each(|k| all[*k].now(&mut was));
+        p.now(&mut now);
+        let differs = was.0.len() != now.0.len() || now.0.iter().any(|(i, x)| was.0.get(i).is_none_or(|w| (w - x).abs() > 0.004));
+        p.used = old.map_or(0, |k| all[k].used);
+        if now.0.values().any(|x| *x > 0.5) && differs {
+            p.used = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+        }
+        match old {
+            // (what is too little to show adds up until it isn't)
+            Some(k) if differs || all[k].axes.len() != p.axes.len() => all[k] = p,
+            Some(_) => return,
+            None => all.push(p),
+        }
+        drop(all);
+        self.ctx.request_repaint();
+    }
+
+    pub fn gone(&self, id: usize) {
+        self.all.lock().unwrap().retain(|p| p.id != id);
+        self.ctx.request_repaint();
+    }
+}
+
+/// The controllers, watched in the background while Play is open.
+pub struct Pads(Shared);
 
 impl Drop for Pads {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.0.stop.store(true, Ordering::Relaxed);
     }
 }
 
 impl Pads {
     pub fn watch(ctx: egui::Context) -> Pads {
-        let p = Pads { all: Default::default(), stop: Default::default() };
-        let (all, stop) = (p.all.clone(), p.stop.clone());
-        let _ = std::thread::Builder::new().name("controllers".into()).spawn(move || watch(&ctx, &all, &stop));
-        p
+        let s = Shared { ctx, ..Default::default() };
+        #[cfg(windows)]
+        super::hid::watch(s.clone());
+        Pads(s)
     }
 
     /// One that isn't there, for pictures and tests: `dualsense r2=1 lx-=0.5`.
@@ -178,60 +347,27 @@ impl Pads {
             let far = far.parse().unwrap_or(1.0);
             match Input::parse(&format!("pad:{what}")) {
                 Some(Input::Pad(PadIn::Stick(s, up))) => p.sticks[s as usize] = if up { far } else { -far },
+                Some(Input::Pad(PadIn::Axis(n, Way::Whole))) => drop(p.axes.insert(n, [-1.0, far * 2.0 - 1.0])),
+                Some(Input::Pad(PadIn::Axis(n, w))) => drop(p.axes.insert(n, [0.0, if w == Way::Plus { far } else { -far }])),
                 Some(Input::Pad(b)) => drop(p.buttons.insert(b, far)),
                 _ => {}
             }
         }
-        *self.all.lock().unwrap() = vec![p];
+        // (the real ones don't matter then)
+        p.used = u64::MAX;
+        *self.0.all.lock().unwrap() = vec![p];
     }
 
+    /// All of them, the one that was used last first.
     pub fn all(&self) -> Vec<Pad> {
-        self.all.lock().map(|a| a.clone()).unwrap_or_default()
+        let mut all = self.0.all.lock().map(|a| a.clone()).unwrap_or_default();
+        all.sort_by_key(|p| std::cmp::Reverse(p.used));
+        all
     }
-}
 
-fn watch(ctx: &egui::Context, all: &Mutex<Vec<Pad>>, stop: &AtomicBool) {
-    let Ok(mut g) = GilrsBuilder::new().build() else { return };
-    let named = |g: &gilrs::Gilrs, id: gilrs::GamepadId| {
-        let p = g.gamepad(id);
-        let source = p.mapping_source();
-        // (Windows gives those it knows itself no number of their own)
-        let windows = p.uuid() == [0; 16];
-        let kind = Pad::kind(p.vendor_id(), p.product_id(), p.name(), windows, windows || source == MappingSource::SdlMappings);
-        let name = if kind == Kind::Unknown || windows { p.os_name() } else { p.name() };
-        Pad::new(id.into(), name, kind)
-    };
-    let there: Vec<Pad> = g.gamepads().map(|(id, _)| id).collect::<Vec<_>>().into_iter().map(|id| named(&g, id)).collect();
-    if !there.is_empty() {
-        all.lock().unwrap().extend(there);
-        ctx.request_repaint();
-    }
-    while !stop.load(Ordering::Relaxed) {
-        let since = Instant::now();
-        let Some(ev) = g.next_event_blocking(Some(Duration::from_millis(100))) else {
-            // (it comes back at once when it can't wait any more)
-            if since.elapsed() < Duration::from_millis(20) {
-                std::thread::sleep(Duration::from_millis(80));
-            }
-            continue;
-        };
-        let id: usize = ev.id.into();
-        let mut all = all.lock().unwrap();
-        if ev.event == EventType::Disconnected {
-            all.retain(|p| p.id != id);
-        } else {
-            if !all.iter().any(|p| p.id == id) {
-                all.push(named(&g, ev.id));
-            }
-            let p = all.iter_mut().find(|p| p.id == id).unwrap();
-            match ev.event {
-                EventType::ButtonChanged(b, far, code) => p.button(b, code.into_u32(), far),
-                EventType::AxisChanged(a, to, code) => p.axis(a, code.into_u32(), to),
-                _ => {}
-            }
-        }
-        drop(all);
-        ctx.request_repaint();
+    /// Whether one is there that another program keeps for itself.
+    pub fn kept(&self) -> bool {
+        self.0.kept.load(Ordering::Relaxed)
     }
 }
 
@@ -251,79 +387,185 @@ mod tests {
 
     #[test]
     fn each_controller_is_told_by_who_made_it() {
-        let k = |v: u16, p: u16, name: &str, windows: bool, known: bool| Pad::kind(Some(v), Some(p), name, windows, known);
-        assert_eq!(k(0x045e, 0x0b12, "Xbox Wireless Controller", true, true), Kind::Xbox);
-        assert_eq!(k(0x054c, 0x09cc, "PS4 Controller", false, true), Kind::DualShock);
-        assert_eq!(k(0x054c, 0x05c4, "PS4 Controller", false, true), Kind::DualShock);
-        assert_eq!(k(0x054c, 0x0ce6, "PS5 Controller", false, true), Kind::DualSense);
-        assert_eq!(k(0x054c, 0x0df2, "PS5 Controller", false, true), Kind::DualSense);
-        assert_eq!(k(0x057e, 0x2009, "Nintendo Switch Pro Controller", false, true), Kind::Nintendo);
-        assert_eq!(k(0x0f0d, 0x0055, "Hori PS4 Fightstick", false, true), Kind::DualShock);
-        assert_eq!(k(0x046d, 0xc216, "Logitech Dual Action", false, true), Kind::Other);
-        assert_eq!(k(0x0079, 0x0006, "USB Gamepad", false, false), Kind::Unknown);
+        let k = |v: u16, p: u16, name: &str| Pad::kind(v, p, name, Layout::of(v, p).is_some());
+        assert_eq!(k(0x054c, 0x09cc, "Wireless Controller"), Kind::DualShock);
+        assert_eq!(k(0x054c, 0x05c4, "Wireless Controller"), Kind::DualShock);
+        assert_eq!(k(0x054c, 0x0ce6, "DualSense Wireless Controller"), Kind::DualSense);
+        assert_eq!(k(0x054c, 0x0df2, "DualSense Edge Wireless Controller"), Kind::DualSense);
+        assert_eq!(k(0x057e, 0x2009, "Pro Controller"), Kind::Nintendo);
+        assert_eq!(k(0x0f0d, 0x0066, &Layout::of(0x0f0d, 0x0066).unwrap().name), Kind::DualShock);
+        assert_eq!(k(0x046d, 0xc216, "Logitech Dual Action"), Kind::Other);
+        assert_eq!(k(0xfeed, 0x0006, "USB Gamepad"), Kind::Unknown);
     }
 
     #[test]
     fn sticks_rest_in_the_middle_and_go_all_the_way() {
         let mut p = Pad::new(0, "PS5 Controller", Kind::DualSense);
         // Worn sticks are never quite in the middle.
-        p.axis(Axis::LeftStickX, 0, 0.08);
-        p.axis(Axis::LeftStickY, 0, -0.06);
+        p.sticks = [0.08, -0.06, 0.0, 0.0];
         assert!(now(&p).0.is_empty());
-        p.axis(Axis::LeftStickX, 0, -1.0);
+        p.sticks[0] = -1.0;
         assert!((far(&p, "pad:lx-") - 1.0).abs() < 0.03 && far(&p, "pad:lx+") == 0.0 && far(&p, "pad:ly+") == 0.0);
         // Half way is half as much, and a little to the side is nothing.
-        p.axis(Axis::LeftStickX, 0, -0.55);
-        p.axis(Axis::LeftStickY, 0, 0.1);
+        p.sticks = [-0.55, 0.1, 0.0, 0.0];
         assert!((0.35..0.6).contains(&far(&p, "pad:lx-")) && far(&p, "pad:ly+") == 0.0, "{:?}", now(&p));
         // Both ways at once.
-        p.axis(Axis::LeftStickX, 0, 0.7);
-        p.axis(Axis::LeftStickY, 0, 0.7);
+        p.sticks = [0.7, 0.7, 0.0, 0.0];
         assert!(far(&p, "pad:lx+") > 0.5 && far(&p, "pad:ly+") > 0.5);
-        p.button(Button::RightTrigger2, 0, 0.4);
-        p.button(Button::South, 0, 1.0);
-        assert!((far(&p, "pad:r2") - 0.4).abs() < 0.001 && far(&p, "pad:south") == 1.0);
-        p.button(Button::South, 0, 0.0);
-        assert_eq!(far(&p, "pad:south"), 0.0);
+    }
+
+    /// What a DualSense sends by cable and by Bluetooth, before and after another program asked it for more.
+    #[test]
+    fn a_dualsense_is_read_in_each_of_its_ways() {
+        let mut p = Pad::new(0, "DualSense", Kind::DualSense);
+        // (as one really lay there)
+        let mut r = vec![0u8; 64];
+        r[..12].copy_from_slice(&[0x01, 0x80, 0x7e, 0x7e, 0x80, 0, 0, 0x4a, 0x08, 0, 0, 0]);
+        assert!(p.sony(&r) && now(&p).0.is_empty(), "{:?}", now(&p));
+        (r[1], r[2], r[6], r[8], r[9]) = (0, 0x80, 0x80, 0x20 | 2, 0x02 | 0x10);
+        assert!(p.sony(&r));
+        assert!(far(&p, "pad:lx-") > 0.99 && (far(&p, "pad:r2") - 0.5).abs() < 0.01, "{:?}", now(&p));
+        for on in ["pad:south", "pad:right", "pad:r1", "pad:select"] {
+            assert_eq!(far(&p, on), 1.0, "{on}");
+        }
+        assert_eq!(now(&p).0.len(), 6);
+        let by_cable = now(&p).0;
+        let mut long = vec![0u8; 78];
+        long[0] = 0x31;
+        long[2..60].copy_from_slice(&r[1..59]);
+        assert!(p.sony(&[0x31; 78]) && p.sony(&long) && now(&p).0 == by_cable);
+        let mut short = vec![0u8; 78];
+        short[..10].copy_from_slice(&[0x01, 0, 0x80, 0x7e, 0x80, 0x20 | 2, 0x02 | 0x10, 0, 0, 0x80]);
+        assert!(p.sony(&[0x31; 78]) && p.sony(&short) && now(&p).0 == by_cable);
+        assert!(!p.sony(&[0x05; 64]) && !p.sony(&[0x31]) && !p.sony(&[]));
+    }
+
+    #[test]
+    fn a_dualshock_is_read_in_each_of_its_ways() {
+        let mut p = Pad::new(0, "DualShock", Kind::DualShock);
+        let mut r = vec![0u8; 64];
+        // The right stick up, the cross to the upper left, Triangle, Options and half of L2.
+        r[..10].copy_from_slice(&[0x01, 0x80, 0x80, 0x80, 0, 0x80 | 7, 0x20, 0, 0x80, 0]);
+        assert!(p.sony(&r));
+        for on in ["pad:ry+", "pad:up", "pad:left", "pad:north", "pad:start"] {
+            assert!(far(&p, on) > 0.99, "{on} {:?}", now(&p));
+        }
+        assert!((far(&p, "pad:l2") - 0.5).abs() < 0.01 && now(&p).0.len() == 6);
+        let by_cable = now(&p).0;
+        let mut long = vec![0u8; 547];
+        long[0] = 0x11;
+        long[3..60].copy_from_slice(&r[1..58]);
+        assert!(p.sony(&[0x11; 78]) && p.sony(&long) && now(&p).0 == by_cable);
+    }
+
+    #[test]
+    fn an_xbox_one_is_read() {
+        let mut p = Pad::new(0, "Xbox controller", Kind::Xbox);
+        p.xbox(0x1000 | 1 | 0x200, [0, 255], [-32768, 32767, 900, 0]);
+        for on in ["pad:south", "pad:up", "pad:r1", "pad:r2"] {
+            assert_eq!(far(&p, on), 1.0, "{on}");
+        }
+        assert!(far(&p, "pad:lx-") > 0.5 && far(&p, "pad:ly+") > 0.5 && now(&p).0.len() == 6, "{:?}", now(&p));
+        p.xbox(0, [0; 2], [0; 4]);
+        assert!(now(&p).0.is_empty());
+    }
+
+    /// The list says of Sony's what their own reports say.
+    #[test]
+    fn known_ones_have_their_buttons_by_name() {
+        let all = include_str!("../../assets/controllers.txt").lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>();
+        assert!(all.len() > 800);
+        for l in &all {
+            let (v, p) = (u16::from_str_radix(&l[..4], 16).unwrap(), u16::from_str_radix(&l[4..8], 16).unwrap());
+            let own = Layout::of(v, p).unwrap();
+            assert_eq!(own.has.len(), l.split(',').count(), "{l}");
+        }
+        let l = Layout::of(0x054c, 0x0ce6);
+        let mut p = Pad::new(0, "PS5 Controller", Kind::DualSense);
+        p.read(&Raw { axes: vec![0.0, 0.0, 0.0, -1.0, 0.0, -1.0], hat: Some(3), buttons: vec![1, 9] }, l);
+        for on in ["pad:south", "pad:start", "pad:right", "pad:down", "pad:ry+"] {
+            assert!(far(&p, on) > 0.99, "{on} {:?}", now(&p));
+        }
+        assert!((far(&p, "pad:r2") - 0.5).abs() < 0.01 && far(&p, "pad:l2") == 0.0 && now(&p).0.len() == 6);
+        // Its cross comes as a stick, and its triggers are turned round.
+        let l = Layout::parse("Old|dpup:-a1,dpdown:+a1,lefttrigger:a2~,righttrigger:-a3,+rightx:b1,-rightx:b2,-righty:b3").unwrap();
+        p = Pad::new(0, "Old", Kind::Other);
+        p.read(&Raw { axes: vec![0.0, -1.0, 1.0, -0.5], hat: None, buttons: vec![2] }, Some(&l));
+        assert!(far(&p, "pad:up") == 1.0 && far(&p, "pad:down") == 0.0 && far(&p, "pad:l2") == 0.0 && (far(&p, "pad:r2") - 0.5).abs() < 0.01 && far(&p, "pad:rx-") > 0.9);
+        p.read(&Raw { axes: vec![0.0; 4], hat: None, buttons: vec![3] }, Some(&l));
+        assert!(far(&p, "pad:ry+") > 0.9 && far(&p, "pad:rx-") == 0.0, "{:?}", now(&p));
     }
 
     #[test]
     fn one_that_is_not_known_has_numbers_and_its_first_stick() {
         let mut p = Pad::new(0, "USB Gamepad", Kind::Unknown);
-        let axis = |n: u32| AXES << 16 | n;
-        // Whatever the library guesses its buttons to be.
-        p.button(Button::South, 1, 1.0);
-        assert!(far(&p, "pad:b1") == 1.0 && far(&p, "pad:south") == 0.0);
-        // A trigger that rests at its lower end.
-        p.axis(Axis::Unknown, axis(4), -0.99);
-        assert!(far(&p, "pad:a4*") < 0.02 && now(&p).new_since(&Now::default()) == Some(Input::Pad(PadIn::Button(1))));
+        // A stick, another one, a trigger that rests at its lower end and a pedal that rests at its upper one.
+        let mut raw = Raw { axes: vec![0.0, 0.0, 0.02, -1.0, 1.0], hat: None, buttons: vec![] };
+        p.read(&raw, None);
+        assert!(now(&p).0.is_empty(), "{:?}", now(&p));
+        raw.buttons = vec![1];
+        p.read(&raw, None);
+        assert!(far(&p, "pad:b1") == 1.0 && far(&p, "pad:south") == 0.0 && now(&p).new_since(&Now::default()) == Some(Input::Pad(PadIn::Button(1))));
         let before = now(&p);
-        p.button(Button::RightTrigger2, axis(4), 0.9);
-        assert!((far(&p, "pad:a4*") - 0.9).abs() < 0.01 && now(&p).new_since(&before) == Input::parse("pad:a4*"));
-        // A stick that rests in the middle: the left one drives without being asked for.
-        p.axis(Axis::RightStickX, axis(2), 0.02);
-        p.axis(Axis::RightStickX, axis(2), -1.0);
-        assert!(far(&p, "pad:a2-") > 0.9 && far(&p, "pad:a2+") == 0.0 && far(&p, "pad:rx-") == 0.0);
-        p.axis(Axis::LeftStickY, axis(1), 1.0);
-        assert!(far(&p, "pad:ly+") > 0.9);
-        // The cross.
-        p.axis(Axis::Unknown, HATS << 16, 1.0);
+        (raw.axes[3], raw.axes[4]) = (0.8, 0.0);
+        p.read(&raw, None);
+        assert!((far(&p, "pad:a3*") - 0.9).abs() < 0.01 && (far(&p, "pad:a4*") - 0.5).abs() < 0.01 && now(&p).new_since(&before) == Input::parse("pad:a3*"));
+        // The left stick drives without being asked for, up is up.
+        (raw.axes[1], raw.axes[2], raw.hat) = (-1.0, -1.0, Some(2));
+        p.read(&raw, None);
+        assert!(far(&p, "pad:a2-") > 0.9 && far(&p, "pad:a2+") == 0.0 && far(&p, "pad:ly+") > 0.9);
         assert!(far(&p, "pad:right") == 1.0 && far(&p, "pad:left") == 0.0);
-        p.axis(Axis::DPadY, HATS << 16 | 1, 1.0);
-        assert!(far(&p, "pad:up") == 1.0 && far(&p, "pad:down") == 0.0);
-        p.button(Button::DPadUp, u32::MAX - 3, 0.0);
-        p.button(Button::DPadDown, u32::MAX - 1, 1.0);
-        assert!(far(&p, "pad:up") == 0.0 && far(&p, "pad:down") == 1.0);
+        assert_eq!(p.numbered(), vec![(PadIn::Axis(2, Way::Plus), Some(PadIn::Axis(2, Way::Minus))), (PadIn::Axis(3, Way::Whole), None), (PadIn::Axis(4, Way::Whole), None)]);
+    }
+
+    /// The names shown are those of the one in the hands, and one that lies there doesn't keep the window awake.
+    #[test]
+    fn the_one_used_last_comes_first() {
+        let s = Shared::default();
+        let [mut a, mut b] = [Pad::new(1, "a", Kind::Xbox), Pad::new(2, "b", Kind::DualSense)];
+        (s.put(a.clone()), s.put(b.clone()));
+        let pads = Pads(s.clone());
+        let first = || pads.all()[0].id;
+        a.xbox(0x1000, [0; 2], [0; 4]);
+        s.put(a.clone());
+        assert_eq!(first(), 1);
+        b.xbox(0x1000, [0; 2], [0; 4]);
+        s.put(b.clone());
+        assert_eq!(first(), 2);
+        // Held as it was, or a little off the middle, isn't used.
+        s.put(a.clone());
+        a.xbox(0, [0; 2], [900, 0, 0, 0]);
+        s.put(a);
+        assert_eq!((first(), pads.all().len()), (2, 2));
+        s.gone(2);
+        assert_eq!((first(), pads.all().len()), (1, 1));
     }
 
     /// Without any controller too, it neither fails nor holds anything up.
     #[test]
     fn watching_starts_and_stops() {
         let p = Pads::watch(egui::Context::default());
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(std::time::Duration::from_millis(400));
         drop(p.all());
         p.pretend("dualsense r2=1 lx-=0.5");
         let all = p.all();
-        assert!(all.len() == 1 && all[0].kind == Kind::DualSense && far(&all[0], "pad:r2") == 1.0 && far(&all[0], "pad:lx-") > 0.3);
+        assert!(all[0].kind == Kind::DualSense && far(&all[0], "pad:r2") == 1.0 && far(&all[0], "pad:lx-") > 0.3);
+    }
+
+    /// Says what is connected to this computer and what is pressed on it, for a few seconds.
+    #[test]
+    #[ignore = "needs somebody to look"]
+    fn what_is_connected_here() {
+        let p = Pads::watch(egui::Context::default());
+        let mut said = String::new();
+        for _ in 0..300 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let s: Vec<String> = p.all().iter().map(|q| format!("{} {:?} {:?} rests {:.2?}", q.name, q.kind, now(q).0, q.sticks)).collect();
+            let s = format!("kept: {}; {}", p.kept(), s.join(" | "));
+            if s != said {
+                println!("{s}");
+                said = s;
+            }
+        }
     }
 }

@@ -2,6 +2,8 @@
 //! Its motors get keys by themselves, as a trial run shows what each is good for; the driver can choose others.
 
 pub mod floor;
+#[cfg(windows)]
+mod hid;
 pub mod keys;
 pub mod pads;
 mod panel;

@@ -65,6 +65,24 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in the next version
+
+- **Controllers work on every Windows:** Xbox, DualShock, DualSense and generic ones are now read from Windows directly.
+  Before, they stayed silent on computers where Windows' *GameInput* service is off.
+- **Sticks, triggers and the mouse by degrees:** choose a stick, a trigger or the mouse for any motor or servo. Half
+  pushed is half the power, and a servo turns as far as the stick is moved.
+- **Through the eyes of the minifig:** if a minifig sits in the car, the camera *As the minifig sees it* shows what it sees.
+- **Sharp to the horizon:** far parts of the floor and the track are no longer blurred, and you see farther.
+- **An off-road course** with real hills, all of LEGO plates: a mountain, washboard, mud, a ford, logs, moguls and a jump, with a
+  lap clock and three sizes. Mud and water are slippery, sand is loose.
+- **More places:** a showroom for any model, places from a file, and the ones you keep.
+- **The track lies on an empty floor:** *Track* and *Off-road* clear away the ramps and loose things that were there. *Undo*
+  brings them back.
+- **Things turn the right way:** turning something on the floor to the right turned it to the left.
+- **For AI assistants:** ask the *AI Assistant Chat*, or an assistant connected over MCP, for a playground or a showroom, for
+  example "make me a volcano to drive on". It builds it, looks at it, drives through it and saves it under *More places*
+  (`make_playground` and `playground_guide`; `skills/brickcraft-playgrounds` is the same as a skill for Claude).
+
 ## What's new in 7.0.0
 
 - **Play:** a new workspace where you drive your model. W, A, S and D or the arrows drive every car with real motors. The

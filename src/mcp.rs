@@ -2594,6 +2594,61 @@ mod tests {
         }
     }
 
+    /// What tells an AI assistant how to make playgrounds names only tools and commands that there are, and its
+    /// example can be laid.
+    #[test]
+    fn the_guide_to_playgrounds_is_true() {
+        let names: Vec<String> = tool_list().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        let skill = include_str!("../skills/brickcraft-playgrounds/SKILL.md");
+        for (text, tools) in [(PLAYGROUND_GUIDE, vec!["make_playground", "play", "open_model", "run_command", "list_colors"]), (skill, vec!["make_playground", "playground_guide", "play", "open_model", "run_command"])] {
+            for t in tools {
+                assert!(text.contains(&format!("`{t}`")) && names.iter().any(|n| n == t), "{t}");
+            }
+        }
+        assert!(crate::commands::COMMANDS.iter().any(|c| c.handler == "bc:ExampleCar"));
+        for text in [PLAYGROUND_GUIDE, skill] {
+            assert!(text.contains("bc:ExampleCar"));
+        }
+        let json = PLAYGROUND_GUIDE.split("```json").nth(1).unwrap().split("```").next().unwrap();
+        let v: Value = serde_json::from_str(json).unwrap();
+        let land = crate::play::land::Land::read(&v).unwrap();
+        let report = crate::play::land::Made::of(&std::sync::Arc::new(land), None).report();
+        assert_eq!(report["look_at_this"], json!([]), "{report}");
+        // Every paint and piece the guide speaks of can be used.
+        for paint in "grass dry earth dirt sand gravel rock mud water snow ice lava asphalt concrete wood marble black".split(' ') {
+            assert!(PLAYGROUND_GUIDE.contains(&format!("`{paint}`")), "{paint}");
+            crate::play::land::Land::read(&json!({ "name": "x", "ground": { "size": [20, 20], "paint": paint }, "build": [] })).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_assistant_makes_and_changes_a_playground() {
+        let mut ed = crate::play::tests::opened();
+        let mut ask = |a: Value| -> Result<Value, String> { call(&mut ed, "make_playground", &a).map(|r| serde_json::from_str(r.last().unwrap()["text"].as_str().unwrap()).unwrap()) };
+        assert!(ask(json!({ "picture": false })).unwrap_err().contains("No playground lies there yet"));
+        let pad = json!({ "name": "Pad", "ground": { "size": [120, 80], "high": 3, "paint": "grass" }, "build": [
+            { "what": "hill", "at": [40, 0], "size": [30, 30], "high": 12 }, { "what": "tree", "at": [0, 30] }] });
+        let r = ask(json!({ "playground": pad, "picture": false })).unwrap();
+        assert_eq!((&r["name"], &r["built"]["tree"], &r["look_at_this"]), (&json!("Pad"), &json!(1), &json!([])), "{r}");
+        assert!(r.get("description").is_none());
+        // The same as a text; then a change of only a part of it.
+        ask(json!({ "playground": pad.to_string(), "picture": false })).unwrap();
+        let r = ask(json!({ "change": { "name": "Pad 2", "ground": { "paint": "sand" }, "remove": [1], "replace": { "0": { "what": "stone", "at": [40, 0] } }, "add": [{ "what": "lamp", "at": [0, -30] }] }, "describe": true, "picture": false })).unwrap();
+        assert_eq!((&r["name"], &r["built"], &r["description"]["ground"]["paint"]), (&json!("Pad 2"), &json!({ "stone": 1, "lamp": 1 }), &json!("sand")), "{r}");
+        // What is wrong is told, and what lies there stays.
+        for (bad, says) in [
+            (json!({ "change": { "remove": [9] } }), "0 to 1"),
+            (json!({ "change": { "trees": [] } }), "change has no"),
+            (json!({ "example": "moon" }), "off-road or showroom"),
+            (json!({ "open": "nowhere" }), "there is no"),
+            (json!({ "playground": { "name": "x", "ground": {}, "build": [{ "what": "castle" }] } }), "castle"),
+        ] {
+            let e = ask(bad).unwrap_err();
+            assert!(e.contains(says), "{e}");
+        }
+        assert_eq!(ask(json!({ "picture": false })).unwrap()["description"]["name"], "Pad 2");
+    }
+
     /// Every finished or partly finished command of the original is reachable over MCP:
     /// through run_command (and it really runs without a window), or a named tool, or it is a
     /// window-only dialog listed with its reason.

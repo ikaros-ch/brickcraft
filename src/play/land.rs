@@ -526,7 +526,7 @@ pub fn own(word: &str) -> Option<usize> {
 }
 
 /// How much bigger or smaller its own lands are on each size.
-const SCALE: [f64; 3] = [0.7, 1.0, 1.6];
+const SCALE: [f64; 3] = [0.85, 1.0, 1.6];
 
 /// One of its own.
 pub fn of(n: usize) -> &'static Arc<Land> {
@@ -1243,7 +1243,7 @@ impl Made {
             if bend < w.half + 6.0 {
                 look.push(format!("{name} bends too tightly at {}: about {bend:.0} studs round its middle, and it is {:.0} wide.", said(at), w.half * 2.0));
             }
-            roads.push(json!({ "lap": w.lap, "metres": tenth(long / 125.0), "wide": w.half * 2.0, "rises_on_100": (w.steep * 100.0).round(), "tightest_bend": if bend < 999.0 { json!(bend.round()) } else { Value::Null } }));
+            roads.push(json!({ "lap": w.lap, "metres": tenth(long / 125.0), "wide": tenth(w.half * 2.0), "rises_on_100": (w.steep * 100.0).round(), "tightest_bend": if bend < 999.0 { json!(bend.round()) } else { Value::Null } }));
         }
         let mut count = Map::new();
         let (mut on_road, mut beside) = (vec![], vec![]);

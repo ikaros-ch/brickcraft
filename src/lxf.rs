@@ -84,6 +84,12 @@ impl Mapping {
         Mapping::default()
     }
 
+    /// Whose places the table leads to: Stud.io has one for its own parts, LDD's is for LDraw's.
+    pub fn places(&self) -> Places {
+        let of_ldd = |p: &PathBuf| p.components().any(|c| c.as_os_str() == "LEGO Company");
+        if self.source.as_ref().is_none_or(of_ldd) { Places::LDraw } else { Places::Studio }
+    }
+
     fn turn(&self, design: u32) -> Turn {
         self.by_design.get(&design).cloned().unwrap_or(Turn { ldraw: format!("{design}.dat"), angle: 0.0, axis: Vec3::X, t: Vec3::ZERO })
     }

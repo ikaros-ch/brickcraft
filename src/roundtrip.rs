@@ -3,7 +3,7 @@
 
 use crate::designer::{own_files_for, STUDIO_SIDE_FILES};
 use crate::iofile::{IoFile, LDRAW_ENTRIES};
-use crate::ldraw::{collect_instances, norm_name, Document, Library, Line};
+use crate::ldraw::{collect_instances, norm_name, Document, Library, Line, Places};
 use crate::render::{build_mesh, Look};
 use crate::export;
 use std::collections::HashMap;
@@ -24,10 +24,11 @@ fn side_mark(ext: &str) -> String {
 /// a model without any is written as it is.
 pub fn ldraw_for_save(lib: &Library, doc: &Document, path: &Path) -> Vec<u8> {
     let parts = own_files_for(lib, doc);
-    if parts.is_empty() {
-        return doc.serialize();
-    }
     let mut d = doc.clone();
+    lib.places().changed(Places::LDraw, &mut d);
+    if parts.is_empty() {
+        return d.serialize();
+    }
     d.final_eol = true;
     if !d.lines.iter().any(|l| matches!(l, Line::Raw(r) if is_file_line(r))) {
         let stem = path.file_stem().map(|s| s.to_string_lossy()).unwrap_or("main".into());
@@ -86,6 +87,7 @@ pub fn parse_ldraw(bytes: &[u8]) -> (Document, HashMap<String, Vec<u8>>) {
 /// `--check <model>`: print the connectivity / collision warnings for a model without a
 /// window. Reads only; the model file is never written.
 pub fn check_model(path: &Path, lib: &mut Library) -> Result<Vec<crate::ldraw::Warning>, String> {
+    lib.set_places(Places::of(path));
     let doc = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("io")) {
         let io = IoFile::read(path)?;
         lib.set_custom(io.custom_parts());
@@ -127,6 +129,7 @@ pub fn compare_collisions(paths: &[PathBuf], lib: &mut Library) -> (usize, usize
     // (studio, own) disagreements per part pair.
     let mut wrong: HashMap<(String, String, bool), usize> = HashMap::new();
     for path in paths {
+        lib.set_places(Places::of(path));
         let doc = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("io")) {
             let Ok(io) = IoFile::read(path) else { continue };
             lib.set_custom(io.custom_parts());
@@ -179,7 +182,9 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
     if let Some(e) = encrypted {
         io.encrypted = e;
     }
-    let ldr = doc.serialize();
+    let mut there = doc.clone();
+    lib.places().changed(Places::Studio, &mut there);
+    let ldr = there.serialize();
     if io.needs_update(&ldr) {
         let sm = doc.submodels()[0].clone();
         let items: Vec<_> = collect_instances(doc, &sm).into_iter().map(|i| (i, Look::Normal)).collect();
@@ -248,6 +253,7 @@ pub fn check_file(path: &Path, tmp_dir: &Path) -> Result<String, String> {
         let orig = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
         let (doc, custom) = parse_ldraw(&orig);
         let mut lib = Library::new(None);
+        lib.set_places(Places::of(path));
         lib.set_custom(custom);
         std::fs::write(&tmp, ldraw_for_save(&lib, &doc, path)).map_err(|e| e.to_string())?;
         let again = std::fs::read(&tmp).map_err(|e| e.to_string())?;
@@ -344,6 +350,43 @@ mod tests {
         let mut l = Library::new(None);
         l.set_custom(parts.iter().map(|(n, b)| (n.to_string(), b.to_vec())).collect());
         l
+    }
+
+    /// Stud.io keeps 4185ac01 38 higher than LDraw: an .io and an .ldr of the same model look alike, whichever was saved
+    /// as the other, and Undo still leads back to how it was.
+    #[test]
+    fn saving_as_the_other_kind_keeps_every_part_where_it_is_seen() {
+        let dir = std::env::temp_dir().join("brickcraft-moved-save");
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(dir.join("parts/4185ac01.dat"), "0 Wheel\n4 16 -38 0 -5 38 0 -5 38 4 5 -38 4 5\n").unwrap();
+        let lib = Library::new(Some(dir.clone()));
+        let mut ed = crate::editor::Editor::new(lib, None, crate::creator::Creator::new(None, None));
+        let y = |ed: &mut crate::editor::Editor| {
+            let i = ed.instances[0].clone();
+            ed.lib.part(&i.name).bbox.unwrap().transformed(&i.m).min.y
+        };
+        let line = |p: &Path| {
+            let doc = if Places::of(p) == Places::LDraw { Document::parse(&std::fs::read(p).unwrap()) } else { Document::parse(IoFile::read(p).unwrap().get("model.ldr").unwrap()) };
+            let p = doc.lines.iter().find_map(|l| if let Line::Part(p) = l { Some(p.m.w_axis.y) } else { None });
+            p.unwrap()
+        };
+        let (a, b, c) = (dir.join("a.ldr"), dir.join("b.io"), dir.join("c.ldr"));
+        std::fs::write(&a, "0 A\n1 4 0 10 0 1 0 0 0 1 0 0 0 1 4185ac01.dat\n").unwrap();
+        ed.load_file(&a).unwrap();
+        assert_eq!(y(&mut ed), 10.0);
+        ed.push_undo();
+        ed.doc.lines.push(Line::Raw("0 STEP".into()));
+        ed.save_to(&b).unwrap();
+        assert_eq!((y(&mut ed), line(&b)), (10.0, 48.0), "saved as an .io");
+        ed.undo();
+        assert_eq!(y(&mut ed), 10.0, "and undone");
+        ed.load_file(&b).unwrap();
+        assert_eq!(y(&mut ed), 10.0, "opened again");
+        ed.write_export("ldraw", &c).unwrap();
+        assert_eq!((y(&mut ed), line(&c)), (10.0, 10.0), "exported");
+        assert_eq!(ed.import_model(&c), Ok(1));
+        let all: Vec<_> = ed.instances.clone();
+        assert!(all.len() == 2 && all[0].m == all[1].m, "added to the .io");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use crate::jointed::{jointed, number, Jointed, CROSSES, FORKS};
 use crate::obstacles::Obstacles;
-use crate::ldraw::{gear_teeth, is_tyre, part_extras, placed, tyres_on_wheels, Conn, ConnKind, Instance, Library};
+use crate::ldraw::{gear_teeth, is_tyre, part_extras, placed, tyres_on_wheels, Conn, ConnKind, Instance, Library, Places};
 use eframe::egui;
 use glam::{DMat4, DQuat, DVec3, IVec3, Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -97,7 +97,9 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     let own = g.desc.trim();
     let first = own.strip_suffix(')').and_then(|d| Some(d.split_once(" (")?.1)).unwrap_or(own);
     if let Some(x) = [n.trim_end_matches(".dat"), own, first].iter().filter_map(|k| part_extras().get(*k)).find(|x| !x.turns.is_empty()) {
-        return x.turns.clone();
+        let there = Places::Studio.to(lib.places(), &n);
+        let put = |r: &Ring| Ring { at: there.transform_point3(r.at), axis: there.transform_vector3(r.axis), ..*r };
+        return x.turns.iter().map(put).collect();
     }
     let d = g.desc.to_lowercase();
     let holes: Vec<Conn> = g.conns.iter().filter(|c| matches!(c.kind, ConnKind::AxleHole | ConnKind::PinHole)).copied().collect();

@@ -1274,6 +1274,72 @@ impl PartGeom {
     }
 }
 
+/// Whose places the parts of a model are in. Stud.io keeps some parts in another place than the LDraw
+/// library does, shifted or turned, so a line in its .io puts them elsewhere than the same line in an .ldr.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Places {
+    #[default]
+    Studio,
+    LDraw,
+}
+
+impl Places {
+    /// Those of a model that is, or will be, in this file.
+    pub fn of(path: &Path) -> Places {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ["ldr", "mpd", "dat"].contains(&ext.as_str()) { Places::LDraw } else { Places::Studio }
+    }
+
+    /// Where the drawing of `part` that lies in these places goes in those of `to`.
+    pub fn to(self, to: Places, part: &str) -> Mat4 {
+        static MOVED: std::sync::OnceLock<HashMap<&'static str, Mat4>> = std::sync::OnceLock::new();
+        if self == to {
+            return Mat4::IDENTITY;
+        }
+        let moved = MOVED.get_or_init(|| {
+            include_str!("../assets/moved-parts.txt").lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
+                let (name, at) = l.trim().split_once(' ')?;
+                let v: Vec<f32> = at.split(' ').filter_map(|v| v.parse().ok()).collect();
+                let r = if v.len() == 12 { [v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]] } else { [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] };
+                Some((name, Mat4::from_cols_array(&[r[0], r[3], r[6], 0.0, r[1], r[4], r[7], 0.0, r[2], r[5], r[8], 0.0, *v.first()?, *v.get(1)?, *v.get(2)?, 1.0])))
+            }).collect()
+        });
+        match moved.get(norm_name(part).trim_end_matches(".dat")) {
+            Some(m) if to == Places::Studio => *m,
+            Some(m) => m.inverse(),
+            None => Mat4::IDENTITY,
+        }
+    }
+
+    /// The same model with its parts in the places of `to`: it looks alike there.
+    pub fn changed(self, to: Places, doc: &mut Document) {
+        if self == to {
+            return;
+        }
+        let own: std::collections::HashSet<String> = doc.submodels().iter().map(|s| norm_name(&s.name)).collect();
+        for l in doc.lines.iter_mut() {
+            if let Line::Part(p) = l {
+                if !own.contains(&norm_name(&p.name)) {
+                    self.changed_part(to, p);
+                }
+            }
+        }
+    }
+
+    pub fn changed_part(self, to: Places, p: &mut PartLine) {
+        let back = to.to(self, &p.name);
+        if back != Mat4::IDENTITY {
+            (p.m, p.orig) = (p.m * back, None);
+        }
+    }
+}
+
+/// A part file as it is read, and whose places its parts are in.
+struct Drawing {
+    cmds: Vec<weldr::Command>,
+    places: Places,
+}
+
 pub struct Library {
     pub root: Option<PathBuf>,
     /// Parts shipped inside an .io file's CustomParts folder, keyed by LDraw reference name.
@@ -1284,7 +1350,9 @@ pub struct Library {
     /// Parts made in the Brick Creator (searched before everything but the open file's own).
     pub designer_root: Option<PathBuf>,
     pub colours: ColourTable,
-    cmds: HashMap<String, Option<Arc<Vec<weldr::Command>>>>,
+    /// Whose places the open model is in: its parts are drawn, and connect, where they are there.
+    places: Places,
+    cmds: HashMap<String, Option<Arc<Drawing>>>,
     parts: HashMap<String, Arc<PartGeom>>,
 }
 
@@ -1296,7 +1364,7 @@ impl Library {
                 colours.load_ldconfig(&b);
             }
         }
-        Library { root, custom: HashMap::new(), custom_root: None, designer_root: None, colours, cmds: HashMap::new(), parts: HashMap::new() }
+        Library { root, custom: HashMap::new(), custom_root: None, designer_root: None, colours, places: Places::default(), cmds: HashMap::new(), parts: HashMap::new() }
     }
 
     /// A part that exists only in memory (Brick Creator preview).
@@ -1330,6 +1398,17 @@ impl Library {
         self.custom = custom;
         self.parts.clear();
         self.cmds.clear();
+    }
+
+    pub fn places(&self) -> Places {
+        self.places
+    }
+
+    pub fn set_places(&mut self, places: Places) {
+        if self.places != places {
+            self.places = places;
+            self.clear_cache();
+        }
     }
 
     /// A part's Studio side file (`connectivity/<part>.conn` or `collider/<part>.col`), looked
@@ -1386,30 +1465,34 @@ impl Library {
     }
 
     pub fn read_file(&self, name: &str) -> Option<Vec<u8>> {
+        self.find_file(name).map(|f| f.0)
+    }
+
+    /// A part file, and whose places it is in: Stud.io's also for the person's own parts.
+    fn find_file(&self, name: &str) -> Option<(Vec<u8>, Places)> {
         let n = norm_name(name);
         if let Some(b) = self.own_file(&n) {
-            return Some(b);
+            return Some((b, Places::Studio));
         }
         // The parts library, then Studio's for the parts only it has (the WeDo 2.0 hub), when the
         // library is another one such as the LDraw download.
         let studio = self.root.as_ref().and_then(|_| studio_ldraw());
         for root in self.root.iter().chain(&studio) {
             for dir in ["parts", "p", "models", "unofficial/parts", "unofficial/p", "UnOfficial/parts", "UnOfficial/p"] {
+                // (only Studio's library has these beside its parts)
+                let whose = || if root.join("connectivity").is_dir() { Places::Studio } else { Places::LDraw };
                 let p = root.join(dir).join(&n);
                 if let Ok(b) = std::fs::read(&p) {
-                    return Some(b);
+                    return Some((b, whose()));
                 }
                 // Case-sensitive file systems: try the name as written.
                 let p2 = root.join(dir).join(name.replace('\\', "/"));
                 if let Ok(b) = std::fs::read(&p2) {
-                    return Some(b);
+                    return Some((b, whose()));
                 }
             }
         }
-        if let Some(b) = self.ldraw_twin(&n) {
-            return Some(b);
-        }
-        crate::builtin::part_text(&n).map(|s| s.into_bytes())
+        self.ldraw_twin(&n).or_else(|| crate::builtin::part_text(&n).map(|s| s.into_bytes())).map(|b| (b, Places::LDraw))
     }
 
     /// Stud.io's numbers for parts the LDraw library has under its own: a stand-in that draws
@@ -1428,12 +1511,12 @@ impl Library {
         Some(format!("0 {what}\n1 16 {at} {twin}\n").into_bytes())
     }
 
-    fn commands(&mut self, name: &str) -> Option<Arc<Vec<weldr::Command>>> {
+    fn commands(&mut self, name: &str) -> Option<Arc<Drawing>> {
         let n = norm_name(name);
         if let Some(c) = self.cmds.get(&n) {
             return c.clone();
         }
-        let parsed = self.read_file(&n).map(|bytes| {
+        let parsed = self.find_file(&n).map(|(bytes, places)| {
             let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
             let mut text = String::from_utf8_lossy(body).replace("\r\n", "\n");
             if !text.ends_with('\n') {
@@ -1481,10 +1564,11 @@ impl Library {
             // fails, or when it stops early and drops shape lines (some PartDesigner lines
             // make it stop without an error).
             let shape_lines = text.lines().filter(|l| matches!(l.trim_start().as_bytes().first(), Some(b'1'..=b'5'))).count();
-            Arc::new(match weldr::parse_raw(text.as_bytes()) {
+            let cmds = match weldr::parse_raw(text.as_bytes()) {
                 Ok(c) if c.iter().filter(|c| !matches!(c, weldr::Command::Comment(_))).count() >= shape_lines => c,
                 _ => by_line(),
-            })
+            };
+            Arc::new(Drawing { cmds, places })
         });
         self.cmds.insert(n, parsed.clone());
         parsed
@@ -1520,11 +1604,17 @@ impl Library {
 
     /// The files that part `name` is put together from.
     pub fn pieces(&mut self, name: &str) -> Vec<crate::jointed::Piece> {
-        let Some(cmds) = self.commands(name) else { return vec![] };
-        cmds.iter()
+        let Some(file) = self.commands(name) else { return vec![] };
+        let (own, model) = (file.places, self.places);
+        let at = own.to(model, name);
+        file.cmds
+            .iter()
             .filter_map(|c| match c {
                 weldr::Command::SubFileRef(r) => match &r.file {
-                    weldr::SubFileRef::UnresolvedRef(s) => Some(crate::jointed::Piece { name: s.replace(UNDERSCORE, "_"), color: r.color, m: mat_from_weldr(r) }),
+                    weldr::SubFileRef::UnresolvedRef(s) => {
+                        let name = s.replace(UNDERSCORE, "_");
+                        Some(crate::jointed::Piece { color: r.color, m: at * mat_from_weldr(r) * model.to(own, &name), name })
+                    }
                     weldr::SubFileRef::ResolvedRef(_) => None,
                 },
                 _ => None,
@@ -1542,13 +1632,13 @@ impl Library {
         let mut body = Aabb::empty();
         let mut tubes: Vec<Conn> = Vec::new();
         let mut pictures: Vec<String> = Vec::new();
-        if let Some(cmds) = self.commands(&n) {
-            g.desc = description_of(&cmds);
-            pictures.extend(cmds.iter().filter_map(|c| match c {
+        if let Some(file) = self.commands(&n) {
+            g.desc = description_of(&file.cmds);
+            pictures.extend(file.cmds.iter().filter_map(|c| match c {
                 weldr::Command::Comment(c) if c.text.trim_start().starts_with("PE_TEX_INFO ") => Some(c.text.to_string()),
                 _ => None,
             }));
-            self.flatten(&n, &cmds, Mat4::IDENTITY, 16, false, false, Some(false), 0, &mut g, &mut bbox, &mut body, &mut tubes);
+            self.flatten(&n, &file, file.places.to(self.places, &n), 16, false, false, Some(false), 0, &mut g, &mut bbox, &mut body, &mut tubes);
         }
         if g.tris.is_empty() && g.edges.is_empty() {
             g.missing = true;
@@ -1593,12 +1683,15 @@ impl Library {
         // What the shape alone tells counts where Studio has no file for one of the library's parts.
         let side = self.side_file(&n, "connectivity", "conn");
         // (a part kept under a second number is all another one, or that one's second number)
-        let mut known: Vec<Conn> = crate::shapes::of_part(&n, Mat4::IDENTITY).collect();
-        let (mut as_part, mut turned) = (n.clone(), Mat4::IDENTITY);
+        // (these are measured on LDraw's drawings)
+        let mut known: Vec<Conn> = crate::shapes::of_part(&n, Places::LDraw.to(self.places, &n)).collect();
+        let mut as_part = n.clone();
+        let mut turned = self.commands(&n).map_or(Mat4::IDENTITY, |f| f.places.to(self.places, &n));
         for _ in 0..4 {
-            let Some((of, m)) = self.commands(&as_part).filter(|_| known.is_empty()).and_then(|c| only_piece(&c)) else { break };
-            (as_part, turned) = (of, turned * m);
-            known.extend(crate::shapes::of_part(&as_part, turned));
+            let Some((whose, (of, m))) = self.commands(&as_part).filter(|_| known.is_empty()).and_then(|f| Some((f.places, only_piece(&f.cmds)?))) else { break };
+            known.extend(crate::shapes::of_part(&of, turned * m * Places::LDraw.to(whose, &of)));
+            turned = turned * m * self.commands(&of).map_or(Mat4::IDENTITY, |f| f.places.to(whose, &of));
+            as_part = of;
         }
         let drawn: Vec<Conn> = std::mem::take(&mut g.drawn).into_iter().chain(known).collect();
         let walls = std::mem::take(&mut g.walls);
@@ -1661,10 +1754,11 @@ impl Library {
         // it is installed). Connections they list that the geometry didn't show (parts drawn
         // without stud, tube, pin or axle primitives, e.g. 19071c01 the WeDo 2.0 hub, or 44728's
         // underside) are added; ones the geometry already has are kept as they are.
+        let from_studio = Places::Studio.to(self.places, &n);
         if !g.missing {
             if let Some(c) = side {
                 let figure = crate::figures::is_one(&g.desc);
-                for sc in studio_conns(&c) {
+                for sc in placed(&studio_conns(&c), &from_studio) {
                     if sc.kind == crate::figures::NECK[1] && !figure {
                         continue;
                     }
@@ -1681,6 +1775,9 @@ impl Library {
         if !g.missing {
             if let Some(t) = self.side_file(&n, "collider", "col") {
                 g.colliders = studio_colliders(&String::from_utf8_lossy(&t));
+                for (mid, _, axes) in &mut g.colliders {
+                    (*mid, *axes) = (from_studio.transform_point3(*mid), axes.map(|a| from_studio.transform_vector3(a)));
+                }
             } else {
                 g.no_collision = studio_ldraw().is_some_and(|r| std::fs::metadata(r.join("collider").join(format!("{}.col", n.trim_end_matches(".dat").trim_end_matches(".ldr")))).is_ok_and(|m| m.len() == 0));
             }
@@ -1695,7 +1792,7 @@ impl Library {
                 }
             }
             for c in &x.conns {
-                if let Some(k) = bc_conn_line(c, &Mat4::IDENTITY) {
+                if let Some(k) = bc_conn_line(c, &from_studio) {
                     g.conns.push(k);
                 }
             }
@@ -1743,7 +1840,7 @@ impl Library {
     fn flatten(
         &mut self,
         file: &str,
-        cmds: &[weldr::Command],
+        &Drawing { ref cmds, places }: &Drawing,
         m: Mat4,
         color: u32,
         in_stud: bool,
@@ -1774,7 +1871,8 @@ impl Library {
                         weldr::SubFileRef::UnresolvedRef(s) => s.replace(UNDERSCORE, "_"),
                         weldr::SubFileRef::ResolvedRef(_) => continue,
                     };
-                    let cm = m * mat_from_weldr(r);
+                    let sub = self.commands(&name);
+                    let cm = m * mat_from_weldr(r) * sub.as_ref().map_or(Mat4::IDENTITY, |s| s.places.to(places, &name));
                     // A piece with a socket or a wire's end (LEGO's electric parts share a few).
                     for l in part_extras().get(norm_name(&name).trim_end_matches(".dat")).iter().flat_map(|x| &x.conns) {
                         if let Some(mut c) = bc_conn_line(l, &cm).filter(|c| c.kind.wire_end().is_some()) {
@@ -1782,8 +1880,7 @@ impl Library {
                             g.conns.push(c);
                         }
                     }
-                    let sub = self.commands(&name);
-                    let desc = sub.as_ref().map(|s| description_of(s)).unwrap_or_default();
+                    let desc = sub.as_ref().map(|s| description_of(&s.cmds)).unwrap_or_default();
                     // The outermost connection primitive decides; the pieces it is built from don't.
                     let kind = if in_conn { None } else { classify_primitive(&norm_name(&name), &desc) };
                     // An axle turned inside out is a hole of that shape.
@@ -3543,6 +3640,83 @@ mod tests {
         let ys: Vec<f32> = g.conns.iter().filter(|c| c.kind == ConnKind::Stud).map(|c| c.pos.y).collect();
         assert_eq!(ys.len(), 2, "{:?}", g.conns);
         assert!(ys.iter().all(|y| y.abs() < 1e-4), "{ys:?}");
+    }
+
+    /// A parts library with 4185ac01, a wheel that Stud.io has 38 higher, 3536, which it has turned, and a part made of
+    /// the wheel. `studio`: as Stud.io has them.
+    fn moved_library(name: &str, studio: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("brickcraft-moved-{name}-{studio}"));
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        let y = if studio { -38 } else { 0 };
+        let turned = if studio { "3 16 0 0 30 0 0 -30 10 0 0" } else { "3 16 30 0 0 -30 0 0 0 0 -10" };
+        let put = |n: &str, t: String| std::fs::write(dir.join("parts").join(n), t).unwrap();
+        put("4185ac01.dat", format!("0 Wheel\n4 16 -38 {y} -5 38 {y} -5 38 {} 5 -38 {} 5\n", y + 4, y + 4));
+        put("3536.dat", format!("0 Turned\n{turned}\n"));
+        put("pair.dat", format!("0 Pair\n1 16 0 {} 0 1 0 0 0 1 0 0 0 1 4185ac01.dat\n", if studio { 138 } else { 100 }));
+        if studio {
+            std::fs::create_dir_all(dir.join("connectivity")).unwrap();
+        }
+        dir
+    }
+
+    /// A model from Stud.io has its parts where Stud.io's own library draws them, and one from an LDraw program where
+    /// LDraw's does, whichever of the two libraries they are drawn from.
+    #[test]
+    fn a_part_that_stud_io_keeps_elsewhere_sits_where_the_model_has_it() {
+        for (places, y, long) in [(Places::Studio, -38.0, Vec3::Z), (Places::LDraw, 0.0, Vec3::X)] {
+            for studio in [false, true] {
+                let mut lib = Library::new(Some(moved_library("sits", studio)));
+                lib.set_places(places);
+                let b = lib.part("4185ac01.dat").bbox.unwrap();
+                assert!((b.min.y - y).abs() < 1e-3 && (b.max.y - y - 4.0).abs() < 1e-3, "{places:?}, Stud.io's library {studio}: {b:?}");
+                let b = lib.part("3536.dat").bbox.unwrap();
+                assert!(((b.max - b.min).dot(long) - 60.0).abs() < 1e-3, "{places:?}, Stud.io's library {studio}: {b:?}");
+                // A part made of it is right as it is, and so are its pieces.
+                let b = lib.part("pair.dat").bbox.unwrap();
+                assert!((b.min.y - 100.0).abs() < 1e-3, "{places:?}, Stud.io's library {studio}: {b:?}");
+                let p = &lib.pieces("pair.dat")[0];
+                let b = lib.part(&p.name).bbox.unwrap().transformed(&p.m);
+                assert!((b.min.y - 100.0).abs() < 1e-3, "{places:?}, Stud.io's library {studio}, its piece: {b:?}");
+            }
+        }
+    }
+
+    /// Stud.io's connection points and collision boxes of such a part go along to where the model has it.
+    #[test]
+    fn its_connections_go_along() {
+        let dir = moved_library("conns", false);
+        let mut lib = Library::new(Some(dir));
+        lib.custom.insert("collider/4185ac01.col".into(), b"9 0 1 0 0 0 1 0 0 0 1 0 -38 0 38 4 5\n".to_vec());
+        for (places, y) in [(Places::Studio, -38.0), (Places::LDraw, 0.0)] {
+            lib.set_places(places);
+            let g = lib.part("4185ac01.dat");
+            assert!(g.colliders.len() == 1 && (g.colliders[0].0.y - y).abs() < 1e-3, "{places:?}: {:?}", g.colliders);
+        }
+    }
+
+    /// The same model in the other places looks alike, and back again it is as it was. Only the lines of such parts change.
+    #[test]
+    fn a_model_changes_places_and_looks_alike() {
+        let text = "0 A\n1 4 10 20 30 0 0 1 0 1 0 -1 0 0 3536.dat\n1 4 0.5 0 0 0 -1 0 1 0 0 0 0 1 4185ac01.dat\n1 4 1.50 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n";
+        let mut lib = Library::new(Some(moved_library("doc", false)));
+        let mut seen = |doc: &Document, places| -> Vec<Aabb> {
+            lib.set_places(places);
+            collect_instances(doc, &doc.submodels()[0]).iter().take(2).map(|i| lib.part(&i.name).bbox.unwrap().transformed(&i.m)).collect()
+        };
+        let mut doc = Document::parse(text.as_bytes());
+        let was = seen(&doc, Places::LDraw);
+        Places::LDraw.changed(Places::Studio, &mut doc);
+        assert!(seen(&doc, Places::Studio).iter().zip(&was).all(|(a, b)| a.min.distance(b.min) < 1e-3 && a.max.distance(b.max) < 1e-3));
+        let now = String::from_utf8(doc.serialize()).unwrap();
+        assert!(now.lines().nth(1) != text.lines().nth(1) && now.lines().nth(2) != text.lines().nth(2), "{now}");
+        assert_eq!(now.lines().nth(3), text.lines().nth(3));
+        Places::Studio.changed(Places::LDraw, &mut doc);
+        assert_eq!(String::from_utf8(doc.serialize()).unwrap(), text);
+        // A submodel that is called like such a part is no such part.
+        let mut own = Document::parse(b"0 FILE a.ldr\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 3536.dat\n0 FILE 3536.dat\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n");
+        let text = own.serialize();
+        Places::LDraw.changed(Places::Studio, &mut own);
+        assert!(own.serialize() == text);
     }
 
     /// Parts only Studio has (the WeDo 2.0 hub, the ball-joint brick) load when the parts library

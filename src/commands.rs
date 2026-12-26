@@ -819,7 +819,9 @@ impl App {
         s["ldraw"] = serde_json::Value::String(dir.to_string_lossy().to_string());
         save_settings(&s);
         let (custom, custom_root, designer_root) = (self.lib.custom.clone(), self.lib.custom_root.clone(), self.lib.designer_root.clone());
+        let places = self.lib.places();
         self.lib = Library::new(Some(dir.clone()));
+        self.lib.set_places(places);
         self.lib.set_custom(custom);
         self.lib.set_custom_root(custom_root);
         self.lib.designer_root = designer_root;
@@ -1494,7 +1496,7 @@ impl crate::editor::Editor {
     /// Adds the main model of another file at the current step (one undo step).
     pub fn import_model(&mut self, path: &Path) -> Result<usize, String> {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let (doc, custom) = if ext == "io" {
+        let (mut doc, custom) = if ext == "io" {
             let io = crate::iofile::IoFile::read(path)?;
             let primary = io.primary_ldraw().ok_or("the file has no model inside")?;
             (Document::parse(io.get(primary).unwrap()), io.custom_parts())
@@ -1504,6 +1506,7 @@ impl crate::editor::Editor {
         if doc.submodels().len() > 1 {
             return Err("it has submodels: open it instead, or save its main model as a single file".into());
         }
+        Places::of(path).changed(self.lib.places(), &mut doc);
         let mut parts: Vec<PartLine> = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.clone()) } else { None }).collect();
         self.doc.glue_copies(&mut parts);
         if parts.is_empty() {
@@ -1570,7 +1573,9 @@ impl crate::editor::Editor {
             "lxf" | "lxfml" => {
                 let map = crate::lxf::Mapping::find(self.lib.root.as_deref());
                 let inst = collect_instances(&self.doc, &self.doc.submodels()[0]);
-                let text = crate::lxf::export(&inst, &self.title, &map);
+                let mut there = self.doc.clone();
+                self.lib.places().changed(map.places(), &mut there);
+                let text = crate::lxf::export(&collect_instances(&there, &there.submodels()[0]), &self.title, &map);
                 if kind == "lxfml" {
                     text.into_bytes()
                 } else {

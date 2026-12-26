@@ -1236,7 +1236,7 @@ impl App {
     /// clipboard holds text.
     pub(crate) fn share_clipboard(&self, ctx: &egui::Context) {
         if !self.clipboard.is_empty() {
-            ctx.copy_text(self.clipboard.iter().map(|p| p.text()).collect::<Vec<_>>().join("
+            ctx.copy_text(self.clipboard.iter().cloned().map(|mut p| (self.lib.places().changed_part(Places::LDraw, &mut p), p.text()).1).collect::<Vec<_>>().join("
 
 "));
         }
@@ -2065,6 +2065,9 @@ impl crate::editor::Editor {
             None => Default::default(),
         };
         self.refimgs = io.as_ref().map(refimg::RefImages::from_io).unwrap_or_default();
+        let (was, now) = (self.lib.places(), path.as_deref().map_or(Places::Studio, Places::of));
+        self.clipboard.iter_mut().for_each(|p| was.changed_part(now, p));
+        self.lib.set_places(now);
         self.doc = doc;
         self.edits += 1;
         self.ground_y = 0.0;
@@ -2217,7 +2220,8 @@ impl crate::editor::Editor {
         if ext == "lxf" || ext == "lxfml" {
             // LDD files become LDraw models; saving asks for an .io or LDraw file.
             let map = lxf::Mapping::find(self.lib.root.as_deref());
-            let (doc, unmapped) = lxf::import(&lxf::read_lxfml(path)?, &title, &map)?;
+            let (mut doc, unmapped) = lxf::import(&lxf::read_lxfml(path)?, &title, &map)?;
+            map.places().changed(Places::Studio, &mut doc);
             self.lib.set_custom(HashMap::new());
             self.set_doc(doc, None, None, title);
             self.status = match (&map.source, unmapped) {
@@ -2267,6 +2271,17 @@ impl crate::editor::Editor {
             self.io = Some(io);
         } else {
             std::fs::write(path, roundtrip::ldraw_for_save(&self.lib, &self.doc, path)).map_err(|e| e.to_string())?;
+        }
+        // From now on it is a model of the other kind: some parts have their place written another way there.
+        let (was, now) = (self.lib.places(), Places::of(path));
+        if was != now {
+            for d in std::iter::once(&mut self.doc).chain(&mut self.undo).chain(&mut self.redo) {
+                was.changed(now, d);
+            }
+            self.clipboard.iter_mut().for_each(|p| was.changed_part(now, p));
+            self.lib.set_places(now);
+            self.edits += 1;
+            self.refresh();
         }
         self.path = Some(path.to_path_buf());
         self.title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();

@@ -936,7 +936,9 @@ impl Editor {
                 let own = p.ground.of(o);
                 let c = p.car.as_mut().unwrap();
                 let (low, high) = own.iter().map(|n| c.world.things[*n].bounds()).fold((DVec3::MAX, DVec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
-                now.into_iter().enumerate().for_each(|(n, t)| c.world.things[n] = t);
+                // (the walls of a track or a course come after it)
+                let others: Vec<usize> = (0..c.world.things.len()).filter(|n| !own.contains(n)).collect();
+                others.into_iter().zip(now).for_each(|(n, t)| c.world.things[n] = t);
                 let over = matches!(p.ground.items.last().unwrap().kind, Kind::Ramp | Kind::Bumps | Kind::Stairs);
                 let (at, turn) = p.free((high.x - low.x).hypot(high.z - low.z) / 2.0, !over);
                 let i = p.ground.items.last_mut().unwrap();
@@ -1444,6 +1446,40 @@ mod tests {
         assert!(p.car.as_ref().unwrap().tilt() > 8.0, "{}", p.car.as_ref().unwrap().tilt());
         (0..90).for_each(|_| drop(p.run(1.0 / 60.0, &stop)));
         assert!(p.car.as_ref().unwrap().weight().1.distance(was) < 1.0, "{was} {}", p.car.as_ref().unwrap().weight().1);
+    }
+
+    /// Also on a track or a course, whose own walls come after it in the car's world.
+    #[test]
+    fn what_is_put_on_a_track_is_in_the_way() {
+        let mut stops = |under: Option<Do>, kind: Kind| {
+            let mut ed = playing(model(40));
+            if let Some(d) = under {
+                ed.floor(d).unwrap();
+            }
+            let walls: Vec<_> = things(ed.play()).iter().map(|t| t.bounds()).collect();
+            let mut item = Item::new(kind, 1);
+            (item.at, item.turn) = ed.play().spot(600.0, 0.0, 0.0);
+            let want = item.at;
+            ed.floor(Do::Put(Box::new(item))).unwrap();
+            let p = ed.play();
+            // It is there, and every wall is still where it was.
+            let own = p.ground.of(p.ground.picked.unwrap());
+            let (low, high) = own.iter().map(|n| things(p)[*n].bounds()).fold((DVec3::MAX, DVec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+            let mid = (low + high) / 2.0;
+            assert!((mid.x - want[0]).hypot(mid.z - want[1]) < 30.0 && (high - low).length() < 400.0, "{kind:?} {low} {high} {want:?}");
+            let left: Vec<_> = things(p).iter().enumerate().filter(|(n, _)| !own.contains(n)).map(|(_, t)| t.bounds()).collect();
+            assert_eq!(left, walls);
+            drive(p, 3.0);
+            p.gone()[0]
+        };
+        let grounds = || [Do::Track(0), Do::Put(Box::new(Item::new(Kind::Land, 0)))];
+        for g in grounds() {
+            let far = stops(Some(g), Kind::Wall);
+            assert!((400.0..600.0).contains(&far), "it stops at the wall: {far}");
+        }
+        for g in grounds() {
+            assert!(stops(Some(g), Kind::Pile) > 600.0, "it goes through what is loose");
+        }
     }
 
     #[test]

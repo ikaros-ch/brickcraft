@@ -39,7 +39,7 @@ and keeps them in BrickCraft's folder. They are not part of this program.
 ## Software
 
 Rust crates: eframe / egui and wgpu (UI and 3D), weldr (LDraw parsing), zip, flate2, image,
-glam, rfd, serde_json, bytemuck, windows-sys and parry (Apache-2.0; where shapes touch in *Play*). Their licences are in
+glam, rfd, serde_json, bytemuck, windows-sys, arboard and parry (Apache-2.0; where shapes touch in *Play*). Their licences are in
 their crates.
 
 What the buttons of known game controllers are called (`assets/controllers.txt`) comes from the

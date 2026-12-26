@@ -13,6 +13,7 @@ mod clutch;
 mod colorcheck;
 mod colours;
 mod commands;
+mod cornerbrick;
 mod creator;
 mod exchange;
 mod flex;
@@ -1288,7 +1289,7 @@ impl App {
 
     /// The copied parts also go on the system clipboard as LDraw lines: they paste into a text
     /// editor or another LDraw program, and Ctrl+V only reaches the program when the system
-    /// clipboard holds text.
+    /// clipboard holds something.
     pub(crate) fn share_clipboard(&self, ctx: &egui::Context) {
         if !self.clipboard.is_empty() {
             ctx.copy_text(self.clipboard.iter().cloned().map(|mut p| (self.lib.places().changed_part(Places::LDraw, &mut p), p.text()).1).collect::<Vec<_>>().join("
@@ -3279,11 +3280,12 @@ pub fn slide_along_shaft(t: Conn, ro: Vec3, rd: Vec3) -> Conn {
     Conn { pos: t.pos + a * s, lo: t.lo - s, hi: t.hi - s, ..t }
 }
 
-/// Ctrl+C, Ctrl+X and Ctrl+V as the window reports them (Copy, Cut, Paste events).
+/// Ctrl+C, Ctrl+X and Ctrl+V as the window reports them (Copy, Cut, Paste events). The parts to
+/// paste are the program's own, so a picture on the system clipboard is no obstacle.
 pub fn clipboard_events(ctx: &egui::Context) -> (bool, bool, bool) {
     ctx.input(|i| {
         let has = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
-        (has(|e| matches!(e, egui::Event::Copy)), has(|e| matches!(e, egui::Event::Cut)), has(|e| matches!(e, egui::Event::Paste(_))))
+        (has(|e| matches!(e, egui::Event::Copy)), has(|e| matches!(e, egui::Event::Cut)), has(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))))
     })
 }
 

@@ -1031,6 +1031,17 @@ impl Chat {
                 });
             }
             let edit = ui.add(egui::TextEdit::multiline(&mut self.input).desired_rows(2).desired_width(f32::INFINITY).hint_text("Message (Enter sends, Shift+Enter for a new line; drop pictures here)"));
+            // As in other programs' text boxes. The box has to have the keyboard when it arrives.
+            edit.context_menu(|ui| {
+                use egui::ViewportCommand as V;
+                for (name, what) in [("Cut", V::RequestCut), ("Copy", V::RequestCopy), ("Paste", V::RequestPaste)] {
+                    if ui.button(crate::i18n::t(name)).clicked() {
+                        edit.request_focus();
+                        ui.ctx().send_viewport_cmd(what);
+                        ui.close();
+                    }
+                }
+            });
             if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
                 self.input = self.input.trim_end_matches('\n').to_string();
                 send = true;
@@ -1102,6 +1113,77 @@ mod tests {
         let mut b = Vec::new();
         image::RgbImage::from_pixel(64, 64, image::Rgb([220, 20, 20])).write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
         b
+    }
+
+    /// The program is built so that its window reaches the system clipboard: up to 7.1.0 it wasn't,
+    /// and only text copied in BrickCraft itself could be pasted.
+    #[test]
+    fn the_window_is_built_with_the_system_clipboard() {
+        let line = include_str!("../Cargo.toml").lines().find(|l| l.starts_with("eframe")).unwrap();
+        assert!(line.contains("\"clipboard\""), "{line}");
+    }
+
+    /// The same, for real. It writes to nobody's clipboard: `station.py` starts it beside a separate
+    /// one, with the text to expect in BRICKCRAFT_CLIPBOARD_TEST.
+    #[test]
+    #[ignore = "needs a clipboard of its own"]
+    fn text_from_another_program_can_be_pasted() {
+        let want = std::env::var("BRICKCRAFT_CLIPBOARD_TEST").unwrap();
+        let mut clip = unsafe { egui_winit::clipboard::Clipboard::new(None) }; // (no Wayland display)
+        assert_eq!(clip.get(), Some(want));
+        clip.set_text("from BrickCraft".into());
+    }
+
+    /// A click into the message box and Ctrl+V, and the right mouse button's menu with Paste.
+    #[test]
+    fn text_can_be_pasted_into_the_message() {
+        for menu in [false, true] {
+            let (ctx, mut chat) = (egui::Context::default(), Chat { open: true, loaded: true, ..Default::default() });
+            let mut n = 0;
+            let mut frame = |chat: &mut Chat, events: Vec<egui::Event>| {
+                n += 1;
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(900.0, 800.0))), time: Some(n as f64 / 30.0), focused: true, events, ..Default::default() };
+                let out = ctx.run_ui(input, |ui| chat.window(ui.ctx(), Some("http://127.0.0.1:9/mcp")));
+                let mut words = Vec::new();
+                fn collect(s: &egui::Shape, to: &mut Vec<(String, egui::Pos2)>) {
+                    match s {
+                        egui::Shape::Text(t) => to.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, to)),
+                        _ => {}
+                    }
+                }
+                out.shapes.iter().for_each(|s| collect(&s.shape, &mut words));
+                let asked = out.viewport_output.values().flat_map(|v| v.commands.clone()).any(|c| c == egui::ViewportCommand::RequestPaste);
+                out.drop_without_applying_deltas();
+                (words, asked)
+            };
+            let find = |words: &[(String, egui::Pos2)], what: &str| words.iter().find(|w| w.0.starts_with(what)).unwrap_or_else(|| panic!("{what} is not there: {words:?}")).1;
+            let click = |p: egui::Pos2, button| {
+                let press = |pressed| egui::Event::PointerButton { pos: p, button, pressed, modifiers: egui::Modifiers::NONE };
+                [vec![egui::Event::PointerMoved(p)], vec![press(true)], vec![press(false)], vec![], vec![]]
+            };
+            for _ in 0..3 {
+                frame(&mut chat, vec![]);
+            }
+            let (words, _) = frame(&mut chat, vec![]);
+            let at = find(&words, "Message (Enter");
+            if menu {
+                let mut words = words;
+                for e in click(at, egui::PointerButton::Secondary) {
+                    words = frame(&mut chat, e).0;
+                }
+                let paste = find(&words, "Paste");
+                let asked: Vec<bool> = click(paste, egui::PointerButton::Primary).into_iter().map(|e| frame(&mut chat, e).1).collect();
+                assert_eq!(asked.iter().filter(|a| **a).count(), 1, "the window is asked for the clipboard once");
+            } else {
+                for e in click(at, egui::PointerButton::Primary) {
+                    frame(&mut chat, e);
+                }
+            }
+            frame(&mut chat, vec![egui::Event::Paste("Make me a volcano\nto drive on".into())]);
+            frame(&mut chat, vec![]);
+            assert_eq!(chat.input, "Make me a volcano\nto drive on", "menu: {menu}");
+        }
     }
 
     #[test]

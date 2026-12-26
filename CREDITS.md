@@ -39,7 +39,8 @@ and keeps them in BrickCraft's folder. They are not part of this program.
 ## Software
 
 Rust crates: eframe / egui and wgpu (UI and 3D), weldr (LDraw parsing), zip, flate2, image,
-glam, rfd, serde_json, bytemuck, and parry (Apache-2.0; where shapes touch in *Play*). Their licences are in their crates.
+glam, rfd, serde_json, bytemuck, parry (Apache-2.0; where shapes touch in *Play*), and gilrs (Apache-2.0 / MIT; game
+controllers, with the button lists of the SDL_GameControllerDB project). Their licences are in their crates.
 
 ## Pictures
 

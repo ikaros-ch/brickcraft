@@ -65,6 +65,33 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.0.0
+
+- **Play:** a new workspace where you drive your model. W, A, S and D or the arrows drive every car with real motors. The
+  weight of the parts, the grip of the tyres, the springs and the real strength of each motor decide how it goes, and a
+  *Power* slider makes the motors up to five times as strong. You see the weight on each wheel, and what is missing when a
+  model can't drive.
+- **Your own controls:** give each motor and servo a key, a mouse button or something on a game controller: Xbox,
+  DualShock, DualSense or a generic one. The model keeps them.
+- **Ramps and loose bricks:** put ramps, bumps, stairs, walls, cones, balls, bricks and other models of yours on the floor.
+  The car climbs, hits, pushes and lifts them.
+- **A kart track** built from parts, with a pit lane, five layouts, three sizes, a lap clock and your best times.
+- **Parts can break off** in a hard crash, if you switch that on. R puts the car together again, and your model never
+  changes.
+- **An example car** on the start page and in the *Help* menu, to drive right away.
+- **Springs and more in Movement:** shock absorbers squeeze and stretch, differentials share the turning between their two
+  axles, universal joints bend, and racks slide, such as a forklift's. Pull at a part with the mouse, or put weight on the
+  wheels.
+- **Geekservos:** what sits in either side of the red, grey and green ones turns together.
+- **Parts sit where Stud.io has them:** about 200 parts that Stud.io keeps in another place than the LDraw library were
+  shifted or turned in models from Stud.io.
+- **Nothing is lost by accident:** *New*, *Open* and the examples ask first when your model has changes that aren't saved.
+- **Easier start and downloads:** the first start lists the parts in seconds, a bundle shows how much of it has come, and
+  updates over a slow line are no longer cut off after two minutes.
+- **For AI assistants (MCP):** `play` drives the model, puts things on the floor and takes pictures.
+
+TPBot and Cutebot Pro drive too, with version 1.5.4 of the Robotic bricks bundle.
+
 ## What's new in 6.2.0
 
 - **Movement stops at other parts:** what moves now stops where another part is in its way, and a servo turns back

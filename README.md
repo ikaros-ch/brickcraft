@@ -30,7 +30,10 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   what happens when you let go. The model keeps them.
   Put ramps, bumps, stairs, walls, cones, balls, loose bricks and other models of yours on the floor, or a whole
   playground at once: drag them where you want them, and the car climbs, hits, pushes and lifts them. Parts of the model
-  that stand beside the car, such as a crate for a forklift, can be pushed and lifted too. MCP: `play`.
+  that stand beside the car, such as a crate for a forklift, can be pushed and lifted too.
+  *Track* lays a big kart track with a pit lane, escape roads, bumpy kerbs and five layouts, all of it built from parts.
+  It has a lap clock and checkpoints, and the model keeps your best times. With *Parts can break off*, what is not held
+  well falls off in a hard crash; R puts the car together again, and the model itself never changes. MCP: `play`.
 - Welcome screen at start (new, open, example, recent files with pictures and part counts; it
   can be turned off), reference images in the building area (Model > Add Reference Image; kept in
   the .io), and split view (View > Add Viewport: up to three more views with their own cameras).

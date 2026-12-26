@@ -21,7 +21,25 @@ pub struct Mesh {
     pub trans: Vec<Vertex>,
     pub lines: Vec<Vertex>,
     pub bbox: Option<Aabb>,
+    /// For `draw_driven`: what is seen of it from far away, and the plates and tiles that it lays on the floor.
+    pub far: Option<Box<Mesh>>,
+    pub mosaic: Option<std::sync::Arc<Mosaic>>,
 }
+
+/// Plates and tiles that lie on the floor, one cell for each stud.
+pub struct Mosaic {
+    /// Where the first cell begins (LDU, x and z), and how many are in a row.
+    pub low: [f32; 2],
+    pub wide: u32,
+    /// The colour, and what there is besides (`LIES` and so on).
+    pub cells: Vec<[u8; 4]>,
+}
+
+/// Bits of a cell: something lies there, it has a stud, a piece begins there (to the left, above).
+pub const LIES: u8 = 1;
+pub const STUD: u8 = 2;
+pub const LEFT: u8 = 4;
+pub const ABOVE: u8 = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Look {
@@ -246,11 +264,13 @@ pub struct Camera {
     pub fov: f32,
     /// Orthographic (no perspective) projection.
     pub ortho: bool,
+    /// It sees at least so far.
+    pub sees: f32,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Camera { target: Vec3::new(0.0, -20.0, 0.0), yaw: 0.6, pitch: 0.5, dist: 500.0, fov: 35f32.to_radians(), ortho: false }
+        Camera { target: Vec3::new(0.0, -20.0, 0.0), yaw: 0.6, pitch: 0.5, dist: 500.0, fov: 35f32.to_radians(), ortho: false, sees: 0.0 }
     }
 }
 
@@ -265,7 +285,7 @@ impl Camera {
         glam::camera::rh::view::look_at_mat4(self.eye(), self.target, Vec3::NEG_Y)
     }
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let far = self.dist * 20.0 + 5000.0;
+        let far = (self.dist * 20.0 + 5000.0).max(self.sees);
         let p = if self.ortho {
             // Same apparent size at the target as the perspective view.
             let h = self.dist * (self.fov * 0.5).tan();
@@ -303,7 +323,7 @@ impl Camera {
 
 // ---------------------------------------------------------------- GPU
 
-const SHADER: &str = r#"
+const SHADER: &str = concat!(r#"
 struct U {
     vp: mat4x4<f32>, light: vec4<f32>,
     // For what is driven about on the endless floor: where the piece is, the view, the floor's colour, what it fades
@@ -320,14 +340,30 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @locat
     o.c = v.col;
     return o;
 }
-@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
-    if (length(i.n) > 1.5) { return vec4<f32>(min(i.c.rgb * 1.15 + vec3<f32>(0.08), vec3<f32>(1.0)), i.c.a); }
-    let n = normalize(i.n + vec3<f32>(0.0, 0.0, 1e-6));
-    let l = abs(dot(n, normalize(u.light.xyz)));
-    let k = 0.5 + 0.5 * l;
-    return vec4<f32>(i.c.rgb * k, i.c.a);
+fn lit(n: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
+    if (length(n) > 1.5) { return vec4<f32>(min(c.rgb * 1.15 + vec3<f32>(0.08), vec3<f32>(1.0)), c.a); }
+    let l = abs(dot(normalize(n + vec3<f32>(0.0, 0.0, 1e-6)), normalize(u.light.xyz)));
+    return vec4<f32>(c.rgb * (0.5 + 0.5 * l), c.a);
 }
+@fragment fn fs(i: VOut) -> @location(0) vec4<f32> { return lit(i.n, i.c); }
 @fragment fn fs_line(i: VOut) -> @location(0) vec4<f32> { return i.c; }
+
+// The same on the endless floor, where everything fades with the distance.
+struct FOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec4<f32>, @location(2) at: vec3<f32> };
+fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.12 * u.eye.w, 0.8 * u.eye.w, length(at - u.eye.xyz)); }
+@vertex fn vs_far(v: VIn) -> FOut {
+    var o: FOut;
+    o.p = u.vp * vec4<f32>(v.pos, 1.0);
+    o.n = v.nrm;
+    o.c = v.col;
+    o.at = (u.at * vec4<f32>(v.pos, 1.0)).xyz;
+    return o;
+}
+@fragment fn fs_far(i: FOut) -> @location(0) vec4<f32> {
+    let c = lit(i.n, i.c);
+    return vec4<f32>(mix(c.rgb, u.back.rgb, fade(i.at)), c.a);
+}
+@fragment fn fs_far_line(i: FOut) -> @location(0) vec4<f32> { return vec4<f32>(mix(i.c.rgb, u.back.rgb, fade(i.at)), 1.0); }
 
 @vertex fn vs_floor(v: VIn) -> VOut {
     var o: VOut;
@@ -341,8 +377,10 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @locat
     var o: VOut;
     let p = u.at * vec4<f32>(v.pos, 1.0);
     let l = vec3<f32>(LIGHT);
-    o.n = vec3<f32>(p.x - l.x * p.y / l.y, -0.15, p.z - l.z * p.y / l.y);
+    o.n = vec3<f32>(p.x - l.x * p.y / l.y, 0.0, p.z - l.z * p.y / l.y);
     o.p = u.view * vec4<f32>(o.n, 1.0);
+    // (a hair before the floor, however far away)
+    o.p.z -= 6e-6 * o.p.w;
     o.c = vec4<f32>(0.62);
     return o;
 }
@@ -360,10 +398,9 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @locat
     var k = mix(1.0, mix(inside, 0.36, far), in_hole);
     let seam = abs(p - round(p / 640.0) * 640.0);
     k = k * (1.0 - 0.3 * (1.0 - smoothstep(0.6, 0.6 + max(w, 0.8), min(seam.x, seam.y))) * (1.0 - smoothstep(8.0, 40.0, w)));
-    let fade = smoothstep(0.12 * u.eye.w, 0.8 * u.eye.w, length(i.n - u.eye.xyz));
-    return vec4<f32>(mix(u.floor.rgb * k * i.c.r, u.back.rgb, fade), 1.0);
+    return vec4<f32>(mix(u.floor.rgb * k * i.c.r, u.back.rgb, fade(i.n)), 1.0);
 }
-"#;
+"#, include_str!("mosaic.wgsl"));
 
 pub const LIGHT: [f32; 3] = [-0.35, -1.0, 0.55];
 const SAMPLES: u32 = 4;
@@ -398,6 +435,12 @@ pub struct Gpu {
     line: wgpu::RenderPipeline,
     floor: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
+    /// Faces, lines and see-through faces that fade with the distance.
+    fading: [wgpu::RenderPipeline; 3],
+    /// Plates and tiles on the floor, and those again where a shadow lies on them.
+    mosaic: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
+    cells: wgpu::BindGroupLayout,
     /// The floor's square.
     square: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
@@ -410,8 +453,26 @@ pub struct Gpu {
     vb: Buffers,
     /// What moves, sent again for every picture while the rest stays.
     moving: Buffers,
-    /// What is drawn each at its own place (`draw_driven`).
-    pieces: Vec<Buffers>,
+    /// What is drawn each at its own place (`draw_driven`), and for how many there are numbers.
+    pieces: Vec<Piece>,
+    places: usize,
+}
+
+/// Something that is drawn at its own place, or at several.
+struct Piece {
+    near: Buffers,
+    far: Option<Buffers>,
+    mosaic: Option<Laid>,
+    /// A ball that all of it is in.
+    mid: Vec3,
+    reach: f32,
+}
+
+/// Plates and tiles on the graphics card: their square, and the pictures it is drawn with.
+struct Laid {
+    of: std::sync::Arc<Mosaic>,
+    square: wgpu::Buffer,
+    bind: wgpu::BindGroup,
 }
 
 /// Faces, lines and see-through faces on the graphics card, each in pieces with their numbers of corners.
@@ -446,12 +507,22 @@ impl Gpu {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
+        // (plates and tiles need their pictures besides)
+        let picture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let sampler = wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None };
+        let cells = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[picture(0), picture(1), sampler] });
+        let with_cells = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(&cells)], immediate_size: 0 });
         let (ubuf, bind) = Self::numbers(dev, &bgl, 1);
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
-        let make = |topology, vs: &str, fs: &str, blend: bool, bias: i32| {
+        let make_so = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction| {
             dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some(vs),
@@ -466,7 +537,7 @@ impl Gpu {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(!blend),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    depth_compare: Some(when),
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState { constant: bias, slope_scale: if bias != 0 { 1.0 } else { 0.0 }, clamp: 0.0 },
                 }),
@@ -485,14 +556,23 @@ impl Gpu {
                 cache: None,
             })
         };
+        let make = |topology, vs: &str, fs: &str, blend: bool, bias: i32| make_so(&layout, topology, vs, fs, blend, bias, wgpu::CompareFunction::LessEqual);
         let tri = make(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", false, 2);
         let tri_blend = make(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", true, 2);
         let line = make(wgpu::PrimitiveTopology::LineList, "vs", "fs_line", false, 0);
         let floor = make(wgpu::PrimitiveTopology::TriangleList, "vs_floor", "fs_floor", false, 0);
         let shadow = make(wgpu::PrimitiveTopology::TriangleList, "vs_shadow", "fs_floor", false, 0);
+        let fading = [
+            make(wgpu::PrimitiveTopology::TriangleList, "vs_far", "fs_far", false, 2),
+            make(wgpu::PrimitiveTopology::LineList, "vs_far", "fs_far_line", false, 0),
+            make(wgpu::PrimitiveTopology::TriangleList, "vs_far", "fs_far", true, 2),
+        ];
+        // The floor alone is there when plates are laid on it; a shadow is a hair above, and they are shaded between.
+        let mosaic = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_mosaic", "fs_mosaic", true, 0, wgpu::CompareFunction::Always);
+        let shade = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_shade", "fs_shade", true, 0, wgpu::CompareFunction::Greater);
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex { pos: [x, 0.0, z], nrm: [0.0; 3], col: [1.0; 4] });
         let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
-        Gpu { tri, tri_blend, line, floor, shadow, square, layout: bgl, pieces: vec![], ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
+        Gpu { tri, tri_blend, line, floor, shadow, fading, mosaic, shade, cells, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
     }
 
     /// Room for the numbers of `n` pieces.
@@ -517,9 +597,91 @@ impl Gpu {
     }
 
     /// What `draw_driven` draws, each at its own place.
-    pub fn upload_pieces(&mut self, dev: &wgpu::Device, pieces: &[Mesh]) {
-        self.pieces = pieces.iter().map(|m| Self::buffers(dev, m)).collect();
-        (self.ubuf, self.bind) = Self::numbers(dev, &self.layout, pieces.len() as u64 + 1);
+    pub fn upload_pieces(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, pieces: &[Mesh]) {
+        let mut before: Vec<Laid> = self.pieces.drain(..).filter_map(|p| p.mosaic).collect();
+        self.pieces = pieces
+            .iter()
+            .map(|m| {
+                let all = || [&m.opaque, &m.trans, &m.lines].into_iter().flatten().map(|v| Vec3::from(v.pos));
+                let (low, high) = all().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+                let mid = (low + high) / 2.0;
+                let mosaic = m.mosaic.as_ref().map(|x| match before.iter().position(|b| std::sync::Arc::ptr_eq(&b.of, x)) {
+                    Some(n) => before.swap_remove(n),
+                    None => self.lay(dev, queue, x),
+                });
+                let reach = if mosaic.is_some() { f32::MAX } else { (high - low).length() / 2.0 };
+                Piece { near: Self::buffers(dev, m), far: m.far.as_ref().map(|f| Self::buffers(dev, f)), mosaic, mid, reach }
+            })
+            .collect();
+    }
+
+    /// Plates and tiles as pictures: one point for each stud, and again smaller and smaller for far away.
+    fn lay(&self, dev: &wgpu::Device, queue: &wgpu::Queue, m: &std::sync::Arc<Mosaic>) -> Laid {
+        let (wide, high) = (m.wide, m.cells.len() as u32 / m.wide.max(1));
+        let picture = |size: [u32; 2], levels: u32| {
+            dev.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let write = |t: &wgpu::Texture, level: u32, size: [u32; 2], cells: &[[u8; 4]]| {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: t, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(cells),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: None },
+                wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            );
+        };
+        let cells = picture([wide, high], 1);
+        write(&cells, 0, [wide, high], &m.cells);
+        // (the colours times how much of it is covered)
+        let mut size = [wide, high];
+        let mut level: Vec<[u8; 4]> = m.cells.iter().map(|c| if c[3] & LIES != 0 { [c[0], c[1], c[2], 255] } else { [0; 4] }).collect();
+        let half = |s: [u32; 2]| s.map(|x| (x / 2).max(1));
+        let levels = 32 - half(size).into_iter().max().unwrap().leading_zeros();
+        let small = picture(half(size), levels);
+        for l in 0..levels {
+            let (from, to) = (size, half(size));
+            level = (0..to[1])
+                .flat_map(|y| (0..to[0]).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let mut sum = [2u32; 4];
+                    for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let c = level[((y * 2 + b).min(from[1] - 1) * from[0] + (x * 2 + a).min(from[0] - 1)) as usize];
+                        (0..4).for_each(|k| sum[k] += c[k] as u32);
+                    }
+                    sum.map(|s| (s / 4) as u8)
+                })
+                .collect();
+            size = to;
+            write(&small, l, size, &level);
+        }
+        let soft = dev.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.cells,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&cells.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&small.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&soft) },
+            ],
+        });
+        let corners = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)].map(|(x, y)| [(x * wide) as f32, (y * high) as f32]);
+        let corners = corners.map(|[x, y]| Vertex { pos: [m.low[0] + x * 20.0, 0.0, m.low[1] + y * 20.0], nrm: [x, y, 0.0], col: [1.0; 4] });
+        let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
+        Laid { of: m.clone(), square, bind }
     }
 
     fn buffers(dev: &wgpu::Device, mesh: &Mesh) -> Buffers {
@@ -569,7 +731,7 @@ impl Gpu {
     }
 
     /// The uploaded pieces on the endless floor, `at` where they are now.
-    pub fn render_driven(&mut self, rs: &egui_wgpu::RenderState, size: [u32; 2], at: &[Mat4], floor: &Floor) -> egui::TextureId {
+    pub fn render_driven(&mut self, rs: &egui_wgpu::RenderState, size: [u32; 2], at: &[(usize, Mat4)], floor: &Floor) -> egui::TextureId {
         let id = self.shown_as(rs, size);
         self.draw_driven(&rs.device, &rs.queue, at, floor);
         id
@@ -610,10 +772,35 @@ impl Gpu {
     }
 
     /// The endless floor, the pieces' shadows on it and the pieces, each `at` its place.
-    pub fn draw_driven(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, at: &[Mat4], floor: &Floor) {
+    pub fn draw_driven(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, at: &[(usize, Mat4)], floor: &Floor) {
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
-        let mut u = vec![0f32; (at.len() + 1) * PIECE as usize / 4];
-        for (m, to) in std::iter::once(&Mat4::IDENTITY).chain(at).zip(u.chunks_mut(PIECE as usize / 4)) {
+        // What is out of sight is left out, and what is small gets the simpler look that it has for that.
+        let row = [0, 1, 2, 3].map(|k| floor.view.row(k));
+        let sides = [row[3] + row[0], row[3] - row[0], row[3] + row[1], row[3] - row[1]];
+        let zoom = row[1].truncate().length();
+        // (points on the screen for a stud one LDU away)
+        let stud = 10.0 * zoom * self.targets.as_ref().map_or(600.0, |t| t.size[1] as f32);
+        let mut seen: Vec<(&Piece, bool, bool, Mat4)> = Vec::new();
+        for (n, m) in at {
+            let Some(p) = self.pieces.get(*n) else { continue };
+            let mid = m.transform_point3(p.mid);
+            let far = mid.distance(floor.eye);
+            if p.mosaic.is_none() {
+                // (its shadow reaches a little farther than itself)
+                let reach = p.reach * 1.7;
+                if far - reach > 0.8 * floor.far || sides.iter().any(|s| s.truncate().dot(mid) + s.w < -reach * s.truncate().length()) {
+                    continue;
+                }
+            }
+            let far = (far - p.reach).max(1.0);
+            seen.push((p, p.far.is_some() && (p.reach * zoom < 0.045 * far || stud < 1.8 * far), stud < 4.5 * far, *m));
+        }
+        if seen.len() + 1 > self.places {
+            self.places = (seen.len() + 1).next_power_of_two();
+            (self.ubuf, self.bind) = Self::numbers(dev, &self.layout, self.places as u64);
+        }
+        let mut u = vec![0f32; (seen.len() + 1) * PIECE as usize / 4];
+        for (m, to) in std::iter::once(&Mat4::IDENTITY).chain(seen.iter().map(|s| &s.3)).zip(u.chunks_mut(PIECE as usize / 4)) {
             to[..16].copy_from_slice(&(floor.view * *m).to_cols_array());
             // (the light as the piece sees it)
             to[16..19].copy_from_slice(&m.inverse().transform_vector3(Vec3::from(LIGHT)).normalize_or(Vec3::NEG_Y).to_array());
@@ -624,20 +811,38 @@ impl Gpu {
             to[60..63].copy_from_slice(&floor.eye.to_array());
             to[63] = floor.far;
         }
-        queue.write_buffer(&self.ubuf, 0, bytemuck::cast_slice(&u[..(at.len().min(self.pieces.len()) + 1) * PIECE as usize / 4]));
+        queue.write_buffer(&self.ubuf, 0, bytemuck::cast_slice(&u));
         self.pass(dev, queue, rgb(floor.back), |rp| {
             rp.set_pipeline(&self.floor);
             rp.set_bind_group(0, &self.bind, &[0]);
             rp.set_vertex_buffer(0, self.square.slice(..));
             rp.draw(0..6, 0..1);
-            for (k, pipe) in [(0, &self.shadow), (0, &self.tri), (1, &self.line), (2, &self.tri_blend)] {
-                rp.set_pipeline(pipe);
-                for (n, piece) in self.pieces.iter().take(at.len()).enumerate().filter(|p| !p.1[k].is_empty()) {
+            let lay = |rp: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline| {
+                for (n, l) in seen.iter().enumerate().filter_map(|(n, s)| Some((n, s.0.mosaic.as_ref()?))) {
+                    rp.set_pipeline(pipe);
                     rp.set_bind_group(0, &self.bind, &[(n as u32 + 1) * PIECE as u32]);
-                    for (b, n) in &piece[k] {
+                    rp.set_bind_group(1, &l.bind, &[]);
+                    rp.set_vertex_buffer(0, l.square.slice(..));
+                    rp.draw(0..6, 0..1);
+                }
+            };
+            lay(rp, &self.mosaic);
+            for (k, pipe) in [(0, &self.shadow), (0, &self.fading[0]), (1, &self.fading[1]), (2, &self.fading[2])] {
+                rp.set_pipeline(pipe);
+                for (n, (piece, simple, small, _)) in seen.iter().enumerate() {
+                    let b = piece.far.as_ref().filter(|_| *simple).unwrap_or(&piece.near);
+                    // (so many lines so close together are only dark)
+                    if b[k].is_empty() || k == 1 && *small {
+                        continue;
+                    }
+                    rp.set_bind_group(0, &self.bind, &[(n as u32 + 1) * PIECE as u32]);
+                    for (b, n) in &b[k] {
                         rp.set_vertex_buffer(0, b.slice(..));
                         rp.draw(0..*n, 0..1);
                     }
+                }
+                if std::ptr::eq(pipe, &self.shadow) {
+                    lay(rp, &self.shade);
                 }
             }
         });
@@ -731,8 +936,8 @@ impl Headless {
 
 impl Headless {
     /// The pieces on the endless floor, each `at` its place.
-    pub fn driven(&mut self, pieces: &[Mesh], at: &[Mat4], floor: &Floor, size: [u32; 2]) -> Result<image::RgbaImage, String> {
-        self.gpu.upload_pieces(&self.dev, pieces);
+    pub fn driven(&mut self, pieces: &[Mesh], at: &[(usize, Mat4)], floor: &Floor, size: [u32; 2]) -> Result<image::RgbaImage, String> {
+        self.gpu.upload_pieces(&self.dev, &self.queue, pieces);
         self.gpu.ensure_targets(&self.dev, size);
         self.gpu.draw_driven(&self.dev, &self.queue, at, floor);
         self.gpu.read_rgba(&self.dev, &self.queue)

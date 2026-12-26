@@ -13,6 +13,7 @@ use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub mod breaks;
 pub mod drive;
 mod hulls;
 pub mod things;
@@ -349,6 +350,9 @@ struct Link {
     axis: Vec3,
     /// An axle in a round hole, which holds it along its length by nothing but friction.
     loose: bool,
+    /// How hard it is to pull apart (newtons), and how easily it is tipped out (`breaks::tips`).
+    holds: f32,
+    tips: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -420,16 +424,18 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                         // The line of the one that goes in: a slot's holes lie beside it.
                         let (male, female) = if o.kind.male() { ((q, o), (p, c)) } else { ((p, c), (q, o)) };
                         let (at, axis) = (male.1.pos, male.1.axis);
+                        let kind = male.1.kind;
+                        let (holds, tips) = (breaks::holds(kind, false), breaks::tips(kind));
                         let how = match (male.1.kind, female.1.kind) {
                             (ConnKind::Axle, ConnKind::AxleHole) => {
                                 let turns = |part: usize| out.iter().find(|m| m.1 == part && on_line(m.2.at, m.2.axis, at, axis)).map(|m| m.0);
                                 match (turns(female.0), turns(male.0)) {
                                     (Some(m), _) => {
-                                        found.push(Link { parts: [female.0, male.0], how: How::Driven(m), at, axis, loose: false });
+                                        found.push(Link { parts: [female.0, male.0], how: How::Driven(m), at, axis, loose: false, holds, tips });
                                         continue;
                                     }
                                     (_, Some(m)) => {
-                                        found.push(Link { parts: [male.0, female.0], how: How::Driven(m), at, axis, loose: false });
+                                        found.push(Link { parts: [male.0, female.0], how: How::Driven(m), at, axis, loose: false, holds, tips });
                                         continue;
                                     }
                                     _ => How::Fast,
@@ -440,7 +446,8 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                             (a, _) if a.axial() || a.pivot() && !a.keyed() => if a.ball() { How::Ball } else { How::Turns },
                             _ => How::Fast,
                         };
-                        found.push(Link { parts: [p, q], how, at, axis, loose: male.1.kind == ConnKind::Axle && how == How::Turns });
+                        let loose = kind == ConnKind::Axle && how == How::Turns;
+                        found.push(Link { parts: [p, q], how, at, axis, loose, holds: if how == How::Turns { breaks::holds(kind, loose) } else { holds }, tips });
                     }
                 }
             }
@@ -452,7 +459,7 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
         for (k, w) in x.what.within.iter().enumerate() {
             let parts = w.groups.map(|g| x.number(g));
             let how = x.motors[k].map_or(How::Inside(n, k), How::Driven);
-            found.push(Link { parts, how, at: m.transform_point3(w.at), axis: m.transform_vector3(w.axis).normalize(), loose: false });
+            found.push(Link { parts, how, at: m.transform_point3(w.at), axis: m.transform_vector3(w.axis).normalize(), loose: false, holds: breaks::FAST, tips: 0.0 });
         }
     }
     // The cross of a universal joint that is put together from its pieces, and the fork on either side.
@@ -463,10 +470,12 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
         for &f in forks.iter().filter(|f| inst[**f].m.w_axis.truncate().distance(at) < 1.0) {
             // (Stud.io has a connection there of its own)
             found.retain(|l| !(l.parts.contains(&c) && l.parts.contains(&f)));
-            found.push(Link { parts: [c, f], how: How::Turns, at, axis: inst[f].m.x_axis.truncate().normalize_or_zero(), loose: false });
+            found.push(Link { parts: [c, f], how: How::Turns, at, axis: inst[f].m.x_axis.truncate().normalize_or_zero(), loose: false, holds: breaks::holds(ConnKind::Pin, false), tips: breaks::tips(ConnKind::Axle) });
         }
     }
-    found.extend(tyres_on_wheels(lib, inst).into_iter().chain(crate::glue::pairs(inst)).map(|(t, w)| Link { parts: [t, w], how: How::Fast, at: inst[w].m.w_axis.truncate(), axis: Vec3::ZERO, loose: false }));
+    let tyres = tyres_on_wheels(lib, inst).into_iter().map(|p| (p, breaks::TYRE));
+    let glued = crate::glue::pairs(inst).into_iter().map(|p| (p, breaks::FAST));
+    found.extend(tyres.chain(glued).map(|((t, w), holds)| Link { parts: [t, w], how: How::Fast, at: inst[w].m.w_axis.truncate(), axis: Vec3::ZERO, loose: false, holds, tips: 0.0 }));
     found
 }
 
@@ -512,7 +521,7 @@ fn differentials(lib: &mut Library, inst: &[Instance], teeth: &[(usize, Ring)], 
         let small: Vec<(usize, Ring)> = teeth.iter().filter(|(q, r)| *q != p && r.axis.dot(case.axis).abs() < 0.05 && r.at.distance(mid) < 25.0).copied().collect();
         for (q, r) in &small {
             if !links.iter().any(|l| l.parts.contains(&p) && l.parts.contains(q)) {
-                links.push(Link { parts: [p, *q], how: How::Turns, at: r.at, axis: r.axis, loose: false });
+                links.push(Link { parts: [p, *q], how: How::Turns, at: r.at, axis: r.axis, loose: false, holds: breaks::holds(ConnKind::Pin, false), tips: breaks::tips(ConnKind::Axle) });
             }
         }
         // An axle in one that is a single part with all its gears is in the gear on that side.
@@ -524,7 +533,7 @@ fn differentials(lib: &mut Library, inst: &[Instance], teeth: &[(usize, Ring)], 
         // It turns in the same frame as the axles that hold it.
         let bearing = on.iter().flat_map(|q| turning(links, *q)).find(|q| *q != p && !on.contains(q) && !goes_round(&lib.description(&inst[*q].name)));
         if let Some(q) = bearing {
-            links.push(Link { parts: [p, q], how: How::Turns, at: mid, axis: case.axis, loose: false });
+            links.push(Link { parts: [p, q], how: How::Turns, at: mid, axis: case.axis, loose: false, holds: breaks::holds(ConnKind::Pin, false), tips: breaks::tips(ConnKind::Axle) });
             frames.push(q);
         }
         if !small.is_empty() {
@@ -620,7 +629,7 @@ fn guides(teeth: &[(usize, Ring)], links: &[Link]) -> Vec<Link> {
         let much = |p: &usize| (body.iter().filter(|b| **b == body[*p]).count(), usize::MAX - p);
         if let Some(frame) = holds.max_by_key(much) {
             // Along two lines, so that it can't turn about one.
-            out.extend([-10.0, 10.0].map(|x| Link { parts: [frame, rack], how: How::Turns, at: line.at + ring.axis * x, axis: line.axis, loose: true }));
+            out.extend([-10.0, 10.0].map(|x| Link { parts: [frame, rack], how: How::Turns, at: line.at + ring.axis * x, axis: line.axis, loose: true, holds: breaks::holds(ConnKind::Axle, true), tips: breaks::tips(ConnKind::Axle) }));
         }
     }
     out

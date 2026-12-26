@@ -123,7 +123,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("cable_socket", "Your own sockets on a part (its file name, any part of the library or your own): where a cable plugs in. Every copy of the part has them, also in other models. action list: all its sockets, and which are your own. add: name (letters, digits, - and _; your cable's start and end ask for it), the place x y z and the way it opens ax ay az in the part's own LDraw coordinates (LDU, y down), turn: quarter turns that bring the plug's top up. remove: your own with that name, or only the one at x y z.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove"] }, "part": { "type": "string" }, "name": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "ax": { "type": "number" }, "ay": { "type": "number" }, "az": { "type": "number" }, "turn": { "type": "number" } }), &["action", "part"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, the gears sharing an axle, and each train's driver and overall ratio.", json!({}), &[]),
         tool("movement", "Movement tool as data: every motor and servo that turns something. For a servo the angles it knows (from, to) and the one it stands at as the model is built; `clear` is how far each can turn before another part is in its way, and `stops` those parts. Use it to choose a servo's angles for a program. `springs` are the shock absorbers that can move, with how far each can be squeezed (mm); with weight (grams on all wheels together) also how far each is squeezed then.", json!({ "weight": { "type": "number" } }), &[]),
-        tool("play", "The Play workspace as data: drives the model about on an endless floor, with its weight, tyre grip and the real strength of its motors. Drives on for `seconds` from where it is (0 only looks) with ahead / right (-1 to 1) or brake. Returns the speed (m/s), the place (studs from the start: ahead, right) and which way it looks (degrees to the right of the start), whether it stands on its wheels, grams on the front and rear wheels, what each motor does, and in `trouble` why it can't drive. Things can stand on the floor to climb, hit, push or lift (`things`, `playground`); `floor` lists them and which were knocked over or pushed away. Use it to see whether a car works before it is built. picture: true also gives a picture.", json!({ "seconds": { "type": "number", "description": "0 to 30" }, "ahead": { "type": "number" }, "right": { "type": "number" }, "brake": { "type": "boolean" }, "motors": { "type": "object", "description": "turns the other motors: their index and -1 to 1, e.g. {\"12\": 1}" }, "power": { "type": "number", "description": "how strong the motors are, 0.5 to 5; 1 as the real ones" }, "press": { "type": "object", "description": "drives with keys as they are bound, each pressed 0 to 1 all that time, e.g. {\"key:W\": 1, \"pad:lx+\": 0.5}" }, "controls": { "type": "object", "description": "binds keys and saves them in the model. For the whole car: {\"car\": {\"ahead\": [\"key:W\", \"pad:r2\"]}} (ahead, back, left, right, brake); for a motor by its index (a part with two: \"3 left\"): {\"12\": {\"one_way\": [\"key:I\"], \"other_way\": [\"key:K\"], \"own_keys\": true (it no longer drives the car), \"speed\": 0.05 to 1, \"turned\": true, \"let_go\": \"stays\", \"back\" (a servo) or \"goes_on\", \"from\" / \"to\": degrees of a servo}}. Names: key:A, key:ArrowUp, key:Space; mouse:left, right, middle, wheel-up, x- x+ y- y+ (the mouse's place); pad:south east west north (A B X Y or cross circle square triangle), l1 r1 l2 r2 l3 r3, up down left right, lx- lx+ ly- ly+ rx- rx+ ry- ry+ (sticks)" }, "first_controls": { "type": "boolean", "description": "all keys as they were at first" }, "again": { "type": "string", "enum": ["start", "upright"], "description": "first put it back to the start, or on its wheels where it is" }, "turn_round": { "type": "boolean", "description": "its other end is the front" }, "things": { "type": "array", "description": "puts these on the floor as well, and saves them in the model: {\"kind\": \"ramp\" (it rises ahead), \"bumps\", \"stairs\", \"wall\", \"cone\", \"ball\", \"brick\", \"brick-wall\" (loose bricks) or \"model\", \"at\": [ahead, right] in studs from the start, \"turn\": degrees to the right, \"size\": 0, 1 or 2, \"colour\": a code; a model: \"file\": its path, \"loose\": true (the car can push it)}. Without `at` it goes to a free place ahead", "items": { "type": "object" } }, "playground": { "type": "boolean", "description": "puts some of everything ahead of the car" }, "clear_floor": { "type": "boolean", "description": "first takes away all that was put there" }, "picture": { "type": "boolean" } }), &[]),
+        tool("play", "The Play workspace as data: drives the model about on an endless floor, with its weight, tyre grip and the real strength of its motors. Drives on for `seconds` from where it is (0 only looks) with ahead / right (-1 to 1) or brake. Returns the speed (m/s), the place (studs from the start: ahead, right) and which way it looks (degrees to the right of the start), whether it stands on its wheels, grams on the front and rear wheels, what each motor does, and in `trouble` why it can't drive. Things can stand on the floor to climb, hit, push or lift (`things`, `playground`); `floor` lists them and which were knocked over or pushed away. A kart track with a lap clock can lie there too (`track`), and parts can break off in a crash (`break_off`). Use it to see whether a car works before it is built. picture: true also gives a picture.", json!({ "seconds": { "type": "number", "description": "0 to 30" }, "ahead": { "type": "number" }, "right": { "type": "number" }, "brake": { "type": "boolean" }, "motors": { "type": "object", "description": "turns the other motors: their index and -1 to 1, e.g. {\"12\": 1}" }, "power": { "type": "number", "description": "how strong the motors are, 0.5 to 5; 1 as the real ones" }, "press": { "type": "object", "description": "drives with keys as they are bound, each pressed 0 to 1 all that time, e.g. {\"key:W\": 1, \"pad:lx+\": 0.5}" }, "controls": { "type": "object", "description": "binds keys and saves them in the model. For the whole car: {\"car\": {\"ahead\": [\"key:W\", \"pad:r2\"]}} (ahead, back, left, right, brake); for a motor by its index (a part with two: \"3 left\"): {\"12\": {\"one_way\": [\"key:I\"], \"other_way\": [\"key:K\"], \"own_keys\": true (it no longer drives the car), \"speed\": 0.05 to 1, \"turned\": true, \"let_go\": \"stays\", \"back\" (a servo) or \"goes_on\", \"from\" / \"to\": degrees of a servo}}. Names: key:A, key:ArrowUp, key:Space; mouse:left, right, middle, wheel-up, x- x+ y- y+ (the mouse's place); pad:south east west north (A B X Y or cross circle square triangle), l1 r1 l2 r2 l3 r3, up down left right, lx- lx+ ly- ly+ rx- rx+ ry- ry+ (sticks)" }, "first_controls": { "type": "boolean", "description": "all keys as they were at first" }, "again": { "type": "string", "enum": ["start", "upright"], "description": "first put it back to the start, or on its wheels where it is" }, "turn_round": { "type": "boolean", "description": "its other end is the front" }, "things": { "type": "array", "description": "puts these on the floor as well, and saves them in the model: {\"kind\": \"ramp\" (it rises ahead), \"bumps\", \"stairs\", \"wall\", \"cone\", \"ball\", \"brick\", \"brick-wall\" (loose bricks) or \"model\", \"at\": [ahead, right] in studs from the start, \"turn\": degrees to the right, \"size\": 0, 1 or 2, \"colour\": a code; a model: \"file\": its path, \"loose\": true (the car can push it)}. Without `at` it goes to a free place ahead", "items": { "type": "object" } }, "playground": { "type": "boolean", "description": "puts some of everything ahead of the car" }, "clear_floor": { "type": "boolean", "description": "first takes away all that was put there" }, "track": { "description": "lays a kart track with a lap clock, 0 small, 1 medium (a lap of about 106 m) or 2 large; false takes it away. The car begins at its start. `track` in the answer then tells the laps, the time now, the next checkpoint and the best time, and `line` is the middle of the road, [ahead, right] in studs from the start" }, "layout": { "type": "string", "enum": ["full", "fast", "outer", "inner", "short"], "description": "which way round the track, inner being the shortest" }, "break_off": { "type": "boolean", "description": "parts that are not held well fall off in a hard crash; `fell_off` lists their indices, and again puts the car together. The model never changes" }, "camera": { "type": "string", "enum": ["behind", "beside", "above"], "description": "where the picture is taken from" }, "far": { "type": "number", "description": "how far from the car, in studs" }, "look_at": { "type": "array", "items": { "type": "number" }, "description": "a picture of this place instead of the car: [ahead, right] in studs from the start" }, "look_turn": { "type": "number", "description": "which way that picture looks, degrees to the right" }, "picture": { "type": "boolean" } }), &[]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
         tool("import_3d_model", "File > Import > 3D model (Studio's sculpture): turn an OBJ or STL file into bricks, one cell per 1x1 brick, beside the model in a new step. size = studs across the wider flat side; wall = brick thickness of the walls (0 = shell only); base = solid layers at the bottom; up = the file's up axis (default +Z for STL, +Y for OBJ). Colours come from the OBJ's texture or material colours, else white.", json!({ "path": { "type": "string" }, "size": { "type": "integer" }, "wall": { "type": "integer" }, "base": { "type": "integer" }, "up": { "type": "string", "enum": ["+X", "+Y", "+Z", "-X", "-Y", "-Z"] }, "merge": { "type": "boolean", "description": "Merge into bigger bricks (default true)" }, "bricks": { "type": "array", "items": { "type": "string" }, "description": "Bricks merging may use, e.g. [\"1x2\", \"2x4\"] (default all; 1x1 always)" }, "layer_colours": { "type": "boolean" }, "steps": { "type": "boolean", "description": "A step per layer (default true)" }, "submodel": { "type": "boolean" } }), &["path"]),
@@ -1770,6 +1770,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     }
     p.assign();
     use crate::play::floor::{Do, Item, Kind, Owner};
+    use crate::play::track::LAYOUTS;
     let p = ed.play();
     match text(a, "again") {
         Some("start") => p.restart(),
@@ -1779,6 +1780,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     }
     if flag(a, "clear_floor") == Some(true) {
         ed.floor(Do::Clear)?;
+        ed.floor(Do::NoTrack)?;
     }
     if flag(a, "playground") == Some(true) {
         ed.floor(Do::Playground)?;
@@ -1805,9 +1807,22 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
             None => ed.floor(Do::Add(kind))?,
         }
     }
+    let way = match text(a, "layout") {
+        Some(w) => Some(LAYOUTS.iter().position(|l| l.0.eq_ignore_ascii_case(w)).ok_or_else(|| format!("layout is one of {}, not {w}", LAYOUTS.map(|l| l.0.to_lowercase()).join(", ")))?),
+        None => None,
+    };
+    match a.get("track") {
+        Some(Value::Bool(false)) => ed.floor(Do::NoTrack)?,
+        Some(x) => ed.floor(Do::Track(x.as_u64().ok_or("track: 0, 1 or 2 for its size, or false")? as usize))?,
+        None => {}
+    }
+    if let Some(w) = way {
+        ed.floor(Do::Way(w))?;
+    }
     ed.play().ground.picked = None;
     ed.keep_controls();
-    let p = ed.play();
+    let mut p = ed.play();
+    p.brittle = flag(a, "break_off").unwrap_or(p.brittle);
     if let Some(x) = num(a, "power") {
         p.power = (x as f64).clamp(*crate::play::POWER.start(), *crate::play::POWER.end());
     }
@@ -1832,7 +1847,8 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         wish.brake |= flag(a, "brake") == Some(true);
         wish.other.retain(|o| !other.iter().any(|x: &(usize, f64)| x.0 == o.0));
         wish.other.extend(&other);
-        p.run(1.0 / 60.0, &wish);
+        ed.drive_on(1.0 / 60.0, &wish);
+        p = ed.play();
     }
     // (all is let go)
     p.wish(&Now::default());
@@ -1870,6 +1886,9 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         out["speed"] = json!(round(c.speed(), 1000.0));
         out["place"] = json!({ "ahead": round(ahead / 20.0, 10.0), "right": round(right / 20.0, 10.0), "looks": round(looks, 10.0) });
         out["stands"] = json!(c.stands());
+        if p.brittle {
+            out["fell_off"] = p.lost.iter().map(|k| json!(line[*k])).collect();
+        }
         let things = p.ground.items.iter().enumerate().map(|(n, i)| (Owner::Item(n), i.kind.word().to_string(), i.turn));
         let apart = p.ground.apart.iter().enumerate().map(|(n, x)| (Owner::Apart(n), format!("{} parts of the model beside the car", x.parts), x.turn));
         out["floor"] = (things.chain(apart))
@@ -1878,9 +1897,28 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
                 json!({ "kind": kind, "at": [round(ahead / 20.0, 10.0), round(right / 20.0, 10.0)], "turn": round(turn, 1.0) % 360.0, "upset": p.upset(o) })
             })
             .collect();
+        if let (Some(c), Some(i)) = (&p.ground.course, p.ground.track()) {
+            let place = |at: glam::DVec3| p.from_start([at.x, at.z], 0.0)[..2].iter().map(|x| round(x / 20.0, 10.0)).collect::<Vec<_>>();
+            let hundredth = |x: f64| round(x, 100.0);
+            out["track"] = json!({
+                "size": i.size, "layout": LAYOUTS[i.layout].0.to_lowercase(), "metres": round(c.long(), 10.0), "laps": p.race.laps.iter().map(|x| hundredth(*x)).collect::<Vec<_>>(),
+                "now": p.race.now().map(hundredth), "checkpoint": p.race.next, "checkpoints": c.checks(), "missed": p.race.missed, "best": i.best(p.power),
+            });
+            if a.get("track").is_some() || way.is_some() {
+                out["track"]["line"] = c.way(4).map(place).collect();
+            }
+        }
         out["grams"] = json!({ "all": round(c.weight().0, 1.0), "front_wheels": round(front, 1.0), "rear_wheels": round(rear, 1.0), "dragging": round(body, 1.0), "from_size_only": p.guessed });
     }
     let mut r = Vec::new();
+    let seen = a.get("camera").and_then(Value::as_str);
+    if let Some(e) = seen {
+        p.see(e, num(a, "far").map(|f| f * 20.0)).ok_or("camera: behind, beside or above")?;
+    }
+    if let Some([ahead, right]) = a.get("look_at").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+        let (at, turn) = p.spot(ahead * 20.0, right * 20.0, num(a, "look_turn").unwrap_or(0.0) as f64);
+        p.glance = Some((glam::DVec3::new(at[0], -10.0, at[1]), turn.to_radians() as f32));
+    }
     if flag(a, "picture") == Some(true) && p.car.is_some() {
         let mut png = Vec::new();
         ed.play_picture([900, 600])?.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
@@ -2517,6 +2555,12 @@ mod tests {
         let v = ask(json!({ "clear_floor": true, "playground": true }));
         assert!(v["floor"].as_array().unwrap().len() > 10, "{v}");
         assert_eq!(ask(json!({ "clear_floor": true }))["floor"], json!([]));
+        // A track with its clock.
+        let v = ask(json!({ "track": 0, "layout": "inner", "break_off": true, "seconds": 3, "ahead": 1 }));
+        let t = &v["track"];
+        assert!(t["layout"] == "inner" && t["checkpoints"].as_u64().unwrap() > 5 && t["line"].as_array().unwrap().len() > 50 && t["now"].is_number(), "{t}");
+        assert_eq!(v["fell_off"], json!([]));
+        assert!(ask(json!({ "track": false, "break_off": false }))["track"].is_null());
         let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "play", "arguments": { "things": [{ "kind": "tree" }] } } })).unwrap();
         assert!(r["result"]["isError"] == true && r.to_string().contains("ramp"), "{r}");
     }

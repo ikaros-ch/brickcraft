@@ -275,7 +275,7 @@ impl App {
                 ui.label(egui::RichText::new(t(s)).strong().size(14.0).color(tk.text));
             };
             let g = &self.play().ground;
-            if g.count() > 0 || g.picked.is_some() {
+            if g.count() > 0 || g.picked.is_some() || g.track().is_some() {
                 head(ui, "On the floor");
                 self.floor_panel(ui, &tk);
             }

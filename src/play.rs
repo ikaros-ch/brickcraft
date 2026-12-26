@@ -5,10 +5,13 @@ pub mod floor;
 pub mod keys;
 pub mod pads;
 mod panel;
+pub mod bricks;
+pub mod track;
 
 use crate::editor::Editor;
 use crate::i18n::t;
 use crate::look;
+use crate::motion::breaks::{Crash, Web};
 use crate::motion::drive::{AHEAD, Car, Job, Order, ROUND, TRIAL};
 use crate::render::{self, Camera, Floor, Gpu, Look};
 use crate::tools::Icon;
@@ -55,6 +58,7 @@ pub struct Wish {
 }
 
 /// One motor and what it does.
+#[derive(Clone)]
 pub struct Control {
     /// Its part among all of the model.
     pub part: usize,
@@ -200,6 +204,19 @@ pub struct Play {
     /// What else stands on the floor, and the floor as it was last drawn.
     pub ground: floor::Ground,
     shown: Option<Floor>,
+    /// How far away the camera was told to be.
+    far: Option<f32>,
+    /// A place that the next picture shows in the middle instead of the car, and which way it looks there (radians).
+    pub glance: Option<(DVec3, f32)>,
+    /// The clock, when there is a track.
+    pub race: track::Race,
+    /// Whether parts fall off in a hard crash, how those of the car hold together, the whole car once some did, and
+    /// which parts of the model they are; and when that was last.
+    pub brittle: bool,
+    web: Option<Web>,
+    whole: Option<(Car, Vec<Control>)>,
+    pub lost: Vec<usize>,
+    fell: Option<std::time::Instant>,
 }
 
 impl Play {
@@ -377,12 +394,20 @@ impl Play {
         let orders = self.orders(w, dt);
         let asked = asked || self.going;
         let Some(car) = &mut self.car else { return false };
-        car.boost = self.power;
+        (car.boost, car.brittle) = (self.power, self.brittle);
         if !asked && self.rest > 0.5 {
-            return false;
+            // (the clock goes on all the same)
+            self.race.waits(dt);
+            return self.race.since.is_some();
         }
         car.run(dt, &orders);
         self.rest = if asked || car.moves() || car.world.moves() { 0.0 } else { self.rest + dt as f32 };
+        if let Some(c) = &self.ground.course {
+            if let Some((seconds, power)) = self.race.go(c, car.weight().1, dt, self.power) {
+                let best = self.ground.items.iter_mut().find(|i| i.kind == floor::Kind::Track).is_some_and(|i| i.beaten(power, seconds));
+                self.race.tell(seconds, best);
+            }
+        }
         true
     }
 
@@ -396,7 +421,11 @@ impl Play {
         let Some(car) = &mut self.car else { return };
         car.ahead = -car.ahead;
         self.first.1 = -self.first.1;
-        for c in &mut self.controls {
+        let whole = self.whole.iter_mut().flat_map(|w| {
+            w.0.ahead = -w.0.ahead;
+            w.1.iter_mut()
+        });
+        for c in self.controls.iter_mut().chain(whole) {
             match &mut c.good {
                 Job::Drives { ahead, .. } => *ahead = -*ahead,
                 Job::Steers { right, left } => std::mem::swap(right, left),
@@ -405,15 +434,44 @@ impl Play {
         }
     }
 
-    /// Back on its wheels where it is.
+    /// What fell off is on it again, and it stands where it was.
+    fn mend(&mut self) {
+        let Some((mut car, mut controls)) = self.whole.take() else { return };
+        if let Some(now) = self.car.take() {
+            car.world = now.world.clone();
+            car.world.things.truncate(car.world.things.len() - self.ground.fallen.len());
+            let way = now.heading();
+            car.put(now.weight().1, way.x.atan2(way.z) - car.ahead.x.atan2(car.ahead.z));
+        }
+        // (keys may have been chosen since)
+        for c in &mut controls {
+            if let Some(n) = self.controls.iter().find(|n| (n.part, n.side) == (c.part, c.side)) {
+                (c.own, c.by, c.line) = (n.own.clone(), n.by.clone(), n.line);
+            }
+        }
+        (self.car, self.controls, self.web, self.fell) = (Some(car), controls, None, None);
+        (self.open, self.pointed, self.asks) = (None, None, None);
+        self.lost.clear();
+        self.ground.fallen.clear();
+        self.made += 1;
+    }
+
+    /// Back on its wheels where it is, and whole.
     pub fn upright(&mut self) {
+        self.mend();
         self.again(|c| c.upright());
     }
 
     /// Back to where it began, and everything else too.
     pub fn restart(&mut self) {
         self.lay();
-        self.again(|c| c.put(DVec3::ZERO, 0.0));
+        self.race.stop();
+        // On a track it stands behind the line and looks along it.
+        let start = self.ground.course.as_ref().map(|c| c.start);
+        self.again(|c| match start {
+            Some((at, way)) => c.put(at, way.x.atan2(way.z) - c.ahead.x.atan2(c.ahead.z)),
+            None => c.put(DVec3::ZERO, 0.0),
+        });
         self.first = self.car.as_ref().map_or(self.first, |c| (c.weight().1, c.heading()));
     }
 
@@ -434,6 +492,18 @@ impl Play {
         let (way, now, d) = (self.first.1, c.heading(), c.weight().1 - self.first.0);
         let right = way.cross(DVec3::NEG_Y);
         [d.dot(way), d.dot(right), now.dot(right).atan2(now.dot(way)).to_degrees()]
+    }
+
+    /// Looks from there, from so far away (LDU).
+    pub fn see(&mut self, from: &str, far: Option<f32>) -> Option<()> {
+        self.eye = match from {
+            "behind" => Eye::Behind,
+            "beside" => Eye::Beside,
+            "above" => Eye::Above,
+            _ => return None,
+        };
+        self.far = far.map(|f| f.clamp(50.0, 90_000.0));
+        Some(())
     }
 
     /// The camera, a moment later.
@@ -467,7 +537,7 @@ impl Play {
             let way = car.heading();
             self.yaw = (-way.x).atan2(-way.z) as f32 + if self.eye == Eye::Beside { 0.9 } else { 0.0 };
             self.at = car.weight().1;
-            self.dist = (car.size() as f32 * 4.6).clamp(150.0, 6000.0);
+            self.dist = self.far.unwrap_or((car.size() as f32 * 4.6).clamp(150.0, 6000.0));
         }
     }
 
@@ -477,13 +547,20 @@ impl Play {
     }
 
     /// Where each piece is, and the floor as `cam` sees it (`cam` looks at the car).
-    fn scene(&self, cam: &mut Camera, aspect: f32, dark: bool) -> (Vec<glam::Mat4>, Floor) {
+    fn scene(&self, cam: &mut Camera, aspect: f32, dark: bool) -> (Vec<(usize, glam::Mat4)>, Floor) {
         let base = self.base();
         cam.target = (self.at - base).as_vec3() + Vec3::Y * -8.0;
         let back = look::viewport_rgb(dark);
         let colour = if dark { [0.43, 0.46, 0.52] } else { [0.74, 0.76, 0.79] };
-        let floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far: cam.dist * 14.0 + 4000.0 };
-        (self.car.as_ref().map_or(vec![], |c| c.poses(base).into_iter().chain(c.world.things.iter().map(|t| t.pose(base))).collect()), floor)
+        // (a track is seen from farther away)
+        let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.course.is_some() { 60_000.0 } else { 0.0 });
+        cam.sees = far;
+        let floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far };
+        let Some(c) = &self.car else { return (vec![], floor) };
+        let mut at: Vec<(usize, glam::Mat4)> = c.poses(base).into_iter().enumerate().collect();
+        let n = at.len();
+        at.extend(self.ground.poses(&c.world.things, base).into_iter().map(|(k, m)| (n + k, m)));
+        (at, floor)
     }
 }
 
@@ -495,6 +572,48 @@ impl Editor {
             self.make_play(key);
         }
         self.play.as_mut().unwrap()
+    }
+
+    /// Lets `dt` seconds pass; what a crash breaks off falls off. Whether anything still moves.
+    pub fn drive_on(&mut self, dt: f64, w: &Wish) -> bool {
+        let p = self.play();
+        let moves = p.run(dt, w);
+        let crash = p.car.as_mut().and_then(|c| c.crash.take());
+        if !p.brittle {
+            return moves;
+        }
+        if p.web.is_none() {
+            let weights = self.part_weights();
+            let p = self.play.as_mut().unwrap();
+            p.web = p.car.as_ref().map(|c| Web::new(&mut self.lib, c.built(), &weights));
+        }
+        if let Some(c) = crash {
+            self.break_off(&c);
+        }
+        moves
+    }
+
+    /// Takes off what this crash breaks off. The model stays as it is.
+    fn break_off(&mut self, crash: &Crash) {
+        let weights = self.part_weights();
+        let Some(p) = &mut self.play else { return };
+        let (Some(car), Some(web)) = (&p.car, &p.web) else { return };
+        let Some((rest, loose)) = car.shed(&mut self.lib, &weights, web, crash) else { return };
+        let side = |m: &crate::motion::Motor| m.wheel.map(|w| if w == crate::motion::Side::Left { "left" } else { "right" });
+        let before = std::mem::take(&mut p.controls);
+        p.controls = rest.motors().iter().filter_map(|m| before.iter().find(|c| (c.part, c.side) == (rest.parts[m.part], side(m))).cloned()).collect();
+        let was = p.car.replace(rest).unwrap();
+        p.whole.get_or_insert((was, before));
+        let world = &mut p.car.as_mut().unwrap().world;
+        world.stir();
+        for l in loose {
+            world.things.push(l.thing);
+            p.lost.extend(l.of);
+            p.ground.fallen.push(render::build_mesh(&mut self.lib, &l.parts.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true));
+        }
+        (p.web, p.fell) = (None, Some(std::time::Instant::now()));
+        (p.open, p.pointed, p.asks) = (None, None, None);
+        p.made += 1;
     }
 
     fn make_play(&mut self, key: String) {
@@ -556,7 +675,7 @@ impl Editor {
             trouble.push(t("There is nothing to drive yet. Build a car or open one.").to_string());
         }
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
-        let (power, eye, middle, open) = before.map_or((1.0, Eye::Behind, true, None), |b| (b.power, b.eye, b.show_middle, b.open));
+        let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, false), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle));
         let flipped = drive.turned;
         let mut p = Play {
             key,
@@ -589,6 +708,14 @@ impl Editor {
             made,
             ground: Default::default(),
             shown: None,
+            far: None,
+            glance: None,
+            race: Default::default(),
+            brittle,
+            web: None,
+            whole: None,
+            lost: vec![],
+            fell: None,
         };
         if flipped {
             p.turn_round();
@@ -648,12 +775,15 @@ impl Editor {
 
     /// A picture of the car as it is now, from the camera that follows it.
     pub fn play_picture(&mut self, size: [u32; 2]) -> Result<image::RgbaImage, String> {
+        let meshes = self.play_meshes();
         let p = self.play();
         p.settle();
         let mut cam = p.look(0.0);
         cam.yaw += 0.6;
+        if let Some((at, yaw)) = p.glance.take() {
+            (p.at, cam.yaw) = (at, yaw);
+        }
         let (at, floor) = p.scene(&mut cam, size[0] as f32 / size[1] as f32, true);
-        let meshes = self.play_meshes();
         match self.offscreen.get_or_insert_with(render::Headless::new) {
             Ok(h) => h.driven(&meshes, &at, &floor, size),
             Err(e) => Err(e.clone()),
@@ -661,6 +791,7 @@ impl Editor {
     }
 
     fn play_meshes(&mut self) -> Vec<render::Mesh> {
+        self.dress_track();
         let pieces = self.play().car.as_ref().map_or(vec![], |c| c.pieces());
         let car: Vec<render::Mesh> = pieces.into_iter().map(|p| render::build_mesh(&mut self.lib, &p.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true)).collect();
         car.into_iter().chain(self.play().ground.meshes().cloned()).collect()
@@ -811,7 +942,7 @@ impl App {
             if big_button(ui, icon, &t(label), p.paused, true, &t("Stop the time, or let it go on (P)")).clicked() {
                 p.paused = !p.paused;
             }
-            if big_button(ui, Icon::Upright, &t("On its wheels"), false, true, &t("Put the car back on its wheels where it is (R)")).clicked() {
+            if big_button(ui, Icon::Upright, &t("On its wheels"), false, true, &t("Put the car back on its wheels where it is, with all its parts (R)")).clicked() {
                 p.upright();
             }
             if big_button(ui, Icon::Home, &t("To the start"), false, true, &t("Put the car back where it began (Backspace)")).clicked() {
@@ -825,11 +956,13 @@ impl App {
         App::group_box(ui, "Motors", tk, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(190.0);
-                ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(egui::RichText::new(t("Power")).size(12.0).color(tk.text));
                 ui.spacing_mut().slider_width = 120.0;
                 ui.add(egui::Slider::new(&mut p.power, POWER).step_by(0.1).fixed_decimals(1).suffix("x"))
                     .on_hover_text(t("1x: as fast and strong as the real motors. More makes them stronger and faster."));
+                ui.checkbox(&mut p.brittle, egui::RichText::new(t("Parts can break off")).size(12.0))
+                    .on_hover_text(t("In a hard crash, parts that are not held well fall off. R puts the car together again. Your model stays as it is."));
             });
         });
         App::group_rule(ui, tk);
@@ -858,7 +991,7 @@ impl App {
         let tk = look::current(ui.ctx());
         let kind = self.pad_kind();
         let p = self.play();
-        let grams = p.car.as_ref().map(|c| c.weight().0);
+        let (grams, lost) = (p.car.as_ref().map(|c| c.weight().0), p.lost.len());
         let named = |i: Input| (!p.uses(i)).then(|| i.name(kind.unwrap_or(Kind::Xbox)));
         let brake = p.goes().then(|| p.by(Slot::Car(4)).iter().find(|i| !i.pad()).map(|i| (i.name(Kind::Xbox), "brake"))).flatten();
         // On a controller too, when there is one.
@@ -884,7 +1017,7 @@ impl App {
                         ui.add_space(6.0);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut text = format!("{} {}", self.instances.len(), t("parts"));
+                        let mut text = format!("{} {}", self.instances.len().saturating_sub(lost), t("parts"));
                         if let Some(g) = grams {
                             text += &format!(", {g:.0}{}", t(" g"));
                         }
@@ -943,28 +1076,30 @@ impl App {
             }
         }
         let wheel = free(p, Mouse::WheelUp) && free(p, Mouse::WheelDown);
-        p.dist = (p.dist * (1.0 - if wheel { scroll } else { 0.0 } * crate::ZOOM_PER_SCROLL)).clamp(60.0, 12000.0);
+        p.dist = (p.dist * (1.0 - if wheel { scroll } else { 0.0 } * crate::ZOOM_PER_SCROLL)).clamp(60.0, if p.ground.course.is_some() { 60_000.0 } else { 12_000.0 });
         let wish = p.wish(&now);
         p.before = now;
-        let goes = !p.paused && p.run(dt as f64, &wish);
+        let goes = !p.paused && self.drive_on(dt as f64, &wish);
+        let p = self.play();
         let (yaw, high) = (p.yaw, p.at.y);
         let mut cam = p.look(dt);
         if goes || stick != Vec2::ZERO || (p.yaw - yaw).abs() > 1e-4 || (p.at.y - high).abs() > 0.01 {
             ctx.request_repaint();
         }
-        if p.ground.says.is_some() {
+        if p.ground.says.is_some() || p.fell.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let aspect = rect.width() / rect.height().max(1.0);
+        let made = p.made;
+        if let Some(rs) = frame.wgpu_render_state().filter(|_| self.stage.made != made) {
+            let meshes = self.play_meshes();
+            self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).upload_pieces(&rs.device, &rs.queue, &meshes);
+            self.stage.made = made;
+        }
+        let p = self.play();
         let (at, floor) = p.scene(&mut cam, aspect, dark);
         p.shown = Some(floor);
-        let made = p.made;
         if let Some(rs) = frame.wgpu_render_state() {
-            if self.stage.made != made {
-                let meshes = self.play_meshes();
-                self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).upload_pieces(&rs.device, &meshes);
-                self.stage.made = made;
-            }
             let ppp = ctx.pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
             let id = self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).render_driven(rs, size, &at, &floor);
@@ -988,6 +1123,21 @@ impl App {
         }
         if p.show_middle {
             draw_middle(&painter, seen(car.weight().1), 9.0);
+        }
+        if let Some(c) = &p.ground.course {
+            if p.race.missed {
+                // (what is behind the eye can't be drawn)
+                let [a, b] = c.gate(p.race.next);
+                let before = |g: &DVec3| (floor.view * (*g - p.base()).as_vec3().extend(1.0)).w > 1.0;
+                let line: Vec<DVec3> = (0..=40).map(|k| a.lerp(b, k as f64 / 40.0)).collect();
+                for part in line.windows(2).filter(|w| w.iter().all(before)) {
+                    let part = [seen(part[0]), seen(part[1])];
+                    painter.line_segment(part, Stroke::new(7.0, Color32::from_black_alpha(110)));
+                    painter.line_segment(part, Stroke::new(4.0, tk.accent));
+                }
+            }
+            let best = p.ground.track().and_then(|i| i.best(p.power));
+            track::draw(&painter, rect, &tk, c, &p.race, best, p.power, car.weight().1);
         }
         // Which motor it is that the panel speaks of.
         if let Some(c) = p.pointed.and_then(|k| p.controls.get(k)) {
@@ -1016,8 +1166,18 @@ impl App {
             Some(s.clone())
         } else if p.ground.held.is_some() {
             Some(t("Drag it where you want it. The wheel turns it.").to_string())
+        } else if p.fell.is_some_and(|f| f.elapsed().as_secs_f32() < 6.0) {
+            Some(format!("{} {}. {}", t("Parts that fell off:"), p.lost.len(), t("Press R to put the car together again.")))
         } else if !car.stands() {
             Some(t("Press R to put it back on its wheels.").to_string())
+        } else if let Some(s) = p.race.says() {
+            Some(match s {
+                track::Say::Lap(x, best) => format!("{} {}{}", t("Lap:"), track::clock(x), if best { format!(". {}", t("Your best time!")) } else { String::new() }),
+                track::Say::Missed => t("That lap doesn't count: a checkpoint was missed. A new lap begins.").to_string(),
+                track::Say::Wrong => t("This is the wrong way round.").to_string(),
+            })
+        } else if p.race.missed {
+            Some(t("You missed a checkpoint. Go back through the blue line.").to_string())
         } else if !p.drives {
             Some(t("It can't drive yet: see on the right what is missing.").to_string())
         } else if !p.driven {

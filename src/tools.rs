@@ -325,6 +325,7 @@ pub(crate) enum Icon {
     Flip,
     /// A ramp and a cone: things for Play's floor.
     Ramp,
+    Track,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -436,6 +437,12 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.line_segment([at(0.5, 0.8), at(1.05, 0.8)], st);
             p.add(egui::Shape::line(vec![at(0.58, 0.8), at(0.77, -0.8), at(0.97, 0.8)], st));
             p.line_segment([at(0.68, 0.1), at(0.87, 0.1)], st);
+        }
+        Icon::Track => {
+            // A track from above, with its start line.
+            let bend = [(-0.55, 0.85), (-1.0, 0.45), (-0.95, -0.45), (-0.5, -0.85), (0.05, -0.55), (0.35, -0.1), (0.8, -0.2), (1.05, 0.25), (0.75, 0.8)];
+            p.add(egui::Shape::closed_line(bend.map(|(x, y)| at(x, y)).to_vec(), st));
+            p.line_segment([at(0.1, 0.5), at(0.1, 1.1)], st);
         }
         Icon::Upright => {
             p.line_segment([at(-0.95, 0.9), at(0.95, 0.9)], st);

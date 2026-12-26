@@ -3,7 +3,7 @@
 //! same steps as the car's own joints (`drive.rs`).
 
 use super::drive::{FALL, outermost, share};
-use glam::{DMat3, DMat4, DQuat, DVec3, Mat4};
+use glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3Swizzles};
 use parry3d_f64::math::{Pose, Rotation, Vector};
 use parry3d_f64::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
 use parry3d_f64::shape::SharedShape;
@@ -289,6 +289,13 @@ impl Thing {
         self.weigh();
     }
 
+    /// Puts the middle of its weight there, turned like that.
+    pub fn lies(&mut self, at: DVec3, turn: DQuat) {
+        self.at = (at, turn);
+        (self.since, self.asleep) = ((self.at, 0.0), false);
+        self.weigh();
+    }
+
     /// How deep its lowest point is under the floor.
     pub fn depth(&self) -> f64 {
         match self.ball {
@@ -393,14 +400,90 @@ pub struct Bump {
     pub spot: Spot,
 }
 
+/// What the floor is covered with somewhere, one cell for each square of `cell`: 1 grass, 2 a road.
+pub struct Turf {
+    pub at: DVec3,
+    /// From the floor's frame into its own.
+    pub turn: DQuat,
+    pub cell: f64,
+    /// Where its first cell begins (in cells), and how many are in a row.
+    pub low: glam::DVec2,
+    pub wide: usize,
+    pub cells: Arc<Vec<u8>>,
+    pub kerbs: Kerbs,
+}
+
+/// How high the floor is where there are kerbs, one cell for each stud.
+#[derive(Clone, Default)]
+pub struct Kerbs {
+    pub low: glam::DVec2,
+    pub wide: usize,
+    /// In sixteenths of a LDU.
+    pub high: Arc<Vec<u8>>,
+}
+
+/// No kerb is higher.
+pub const KERB_HIGH: f64 = 16.0;
+
+/// The ways that something is pushed by a floor that faces `n`.
+pub fn on_floor(n: DVec3) -> [DVec3; 3] {
+    let u = (DVec3::X - n * n.x).normalize();
+    [n, u, n.cross(u)]
+}
+
+/// How much less everything grips on grass.
+const SLIPPERY: f64 = 0.6;
+
+impl Turf {
+    /// What is under a point.
+    pub fn on(&self, p: DVec3) -> u8 {
+        let d = self.turn * (p - self.at) / self.cell;
+        let (x, y) = ((d.x - self.low.x).floor(), (d.z - self.low.y).floor());
+        if x < 0.0 || y < 0.0 || x >= self.wide as f64 { 0 } else { self.cells.get(y as usize * self.wide + x as usize).copied().unwrap_or(0) }
+    }
+
+    /// How high the floor is at a place, and which way it faces; None where it is level.
+    pub fn rise(&self, p: DVec3) -> Option<(f64, DVec3)> {
+        let k = &self.kerbs;
+        let d = self.turn * (p - self.at);
+        let q = d.xz() / 20.0 - k.low - 0.5;
+        let c = q.floor();
+        if c.x < 0.0 || c.y < 0.0 || c.x + 1.0 >= k.wide as f64 {
+            return None;
+        }
+        let i = c.y as usize * k.wide + c.x as usize;
+        let [Some(&a), Some(&b), Some(&e), Some(&f)] = [i, i + 1, i + k.wide, i + k.wide + 1].map(|i| k.high.get(i)) else { return None };
+        if (a, b, e, f) == (0, 0, 0, 0) {
+            return None;
+        }
+        let ([a, b, e, f], t) = ([a, b, e, f].map(|x| x as f64 / 16.0), q - c);
+        let high = (a + (b - a) * t.x) * (1.0 - t.y) + (e + (f - e) * t.x) * t.y;
+        let (x, z) = ((b - a) * (1.0 - t.y) + (f - e) * t.y, (e - a) * (1.0 - t.x) + (f - b) * t.x);
+        Some((high, self.turn.inverse() * DVec3::new(-x / 20.0, -1.0, -z / 20.0).normalize()))
+    }
+
+    pub fn grips(&self, p: DVec3) -> f64 {
+        if self.on(p) == 1 { SLIPPERY } else { 1.0 }
+    }
+}
+
 /// Everything on the floor but the car.
 #[derive(Clone, Default)]
 pub struct World {
     pub things: Vec<Thing>,
+    pub turf: Option<Arc<Turf>>,
     pressed: Pressed,
 }
 
 impl World {
+    /// How far a point is above the floor (less than 0: in it), and which way the floor faces there.
+    pub fn above(&self, p: DVec3) -> (f64, DVec3) {
+        match self.turf.as_ref().filter(|_| p.y > -KERB_HIGH - 8.0).and_then(|t| t.rise(p)) {
+            Some((high, n)) => ((-p.y - high) * -n.y, n),
+            None => (-p.y, DVec3::NEG_Y),
+        }
+    }
+
     /// How fast something must come apart at a place, `gap` wide, where it comes closer at `speed`.
     pub fn wanted(gap: f64, speed: f64, bounce: f64, h: f64) -> f64 {
         if bounce > 0.0 && speed > SOFT && gap < speed * h {
@@ -474,11 +557,21 @@ impl World {
     /// Where the things touch the floor and each other.
     fn touches(&mut self, h: f64) -> Vec<Touch> {
         let mut out: Vec<Touch> = Vec::new();
-        for n in 0..self.things.len() {
-            for k in n + 1..self.things.len() {
+        // (of two that both lie still nothing has to be known: most stand fast)
+        let count = self.things.len();
+        let moving = |w: &World| (0..count).filter(|k| w.things[*k].moves()).collect::<Vec<_>>();
+        let mut movers = moving(self);
+        if movers.is_empty() {
+            return out;
+        }
+        for n in 0..count {
+            let all = self.things[n].moves();
+            let first = if all { 0 } else { movers.partition_point(|k| *k <= n) };
+            for j in 0..if all { count - n - 1 } else { movers.len() - first } {
+                let k = if all { n + 1 + j } else { movers[first + j] };
                 let (a, b) = (&self.things[n], &self.things[k]);
                 let far = NEAR + (a.v - b.v).length() * h * 1.5;
-                if !(a.moves() || b.moves()) || a.at.0.distance(b.at.0) > a.reach + b.reach + far {
+                if a.at.0.distance(b.at.0) > a.reach + b.reach + far {
                     continue;
                 }
                 let mut found: Vec<Spot> = Vec::new();
@@ -495,14 +588,21 @@ impl World {
                     self.touch(&mut out, n, Some(k), s, bounce, h);
                 }
             }
+            if all || self.things[n].moves() {
+                // (it may have been woken, or woken others)
+                movers = moving(self);
+            }
             let t = &self.things[n];
-            if !t.moves() || t.at.0.y + t.reach + t.v.y.max(0.0) * h < -NEAR {
+            if !t.moves() || t.at.0.y + t.reach + t.v.y.max(0.0) * h < -NEAR - KERB_HIGH {
                 continue;
             }
-            let floor = |p: DVec3| Spot { at: p, gap: -p.y, way: DVec3::NEG_Y, id: mixed(u64::MAX, n as u64) };
+            let floor = |p: DVec3| {
+                let (gap, way) = self.above(p);
+                Spot { at: p, gap, way, id: mixed(u64::MAX, n as u64) }
+            };
             let far = NEAR + t.v.y.max(0.0) * h * 1.5;
             let spots: Vec<Spot> = match t.ball {
-                Some(r) => vec![floor(t.at.0 + DVec3::Y * r)],
+                Some(r) => vec![floor(t.at.0 - self.above(t.at.0 + DVec3::Y * r).1 * r)],
                 None => t.corners.iter().map(|c| floor(t.at.0 + t.at.1 * *c)).collect(),
             };
             let bounce = self.bounce(n);

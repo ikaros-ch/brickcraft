@@ -5,8 +5,8 @@
 //!
 //! Lengths in LDU (y down, the floor at y = 0), weights in grams, time in seconds.
 
-use super::hulls::hulls;
-use super::things::{Lump, Piece, Pressed, Place, Pushes, Thing, World, across, heap, outside};
+use super::hulls::solid;
+use super::things::{KERB_HIGH, Lump, Piece, Pressed, Place, Pushes, Thing, World, across, heap, on_floor, outside};
 use super::*;
 use crate::ldraw::Aabb;
 use glam::DMat3;
@@ -66,13 +66,13 @@ fn strength(name: &str, servo: bool) -> (f64, f64) {
 
 /// One body: its weight, how it resists turning (in its own frame, about its middle), and how it moves.
 #[derive(Clone)]
-struct Rigid {
-    mass: f64,
+pub(super) struct Rigid {
+    pub(super) mass: f64,
     inertia: DMat3,
     /// The middle of its weight, in the body's frame.
-    com: DVec3,
-    v: DVec3,
-    w: DVec3,
+    pub(super) com: DVec3,
+    pub(super) v: DVec3,
+    pub(super) w: DVec3,
     /// The points on it that could touch the floor, and how far the farthest is from its middle.
     corners: Vec<DVec3>,
     reach: f64,
@@ -103,23 +103,23 @@ struct Ball {
 
 /// A joint that turns with friction: how hard, how the second body stood to the first when it last held, and how fast it slips.
 #[derive(Clone)]
-struct Rub {
-    joint: usize,
+pub(super) struct Rub {
+    pub(super) joint: usize,
     most: f64,
     /// Only about this line of the first body (a ball's: it lets the springs work, but holds the steering).
     about: Option<DVec3>,
-    rest: DQuat,
+    pub(super) rest: DQuat,
     pace: f64,
 }
 
 #[derive(Clone)]
-struct Power {
+pub(super) struct Power {
     /// Radians a second, and torque.
     free: f64,
     stall: f64,
     /// How fast it turned last, how far off it was, and how many outputs it has.
-    pace: f64,
-    off: f64,
+    pub(super) pace: f64,
+    pub(super) off: f64,
     outs: f64,
 }
 
@@ -159,15 +159,15 @@ struct Contact {
 
 #[derive(Clone)]
 pub struct Car {
-    mech: Mechanism,
+    pub(super) mech: Mechanism,
     /// Its parts, and which of the model's these are.
-    inst: Arc<Vec<Instance>>,
+    pub(super) inst: Arc<Vec<Instance>>,
     pub parts: Arc<Vec<usize>>,
-    rigid: Vec<Rigid>,
+    pub(super) rigid: Vec<Rigid>,
     wheels: Vec<Wheel>,
     balls: Vec<Ball>,
-    rubs: Vec<Rub>,
-    power: Vec<Power>,
+    pub(super) rubs: Vec<Rub>,
+    pub(super) power: Vec<Power>,
     matrix: Blocks,
     /// What pressed on the floor in the last step, and on things.
     pressed: HashMap<usize, [f64; 3]>,
@@ -180,7 +180,7 @@ pub struct Car {
     /// How far it was moved from where the model has it when it was first put down.
     pub shift: DVec3,
     /// How long the last step was.
-    step: f64,
+    pub(super) step: f64,
     /// The way it drives, in the model's frame, and how it stands when it is put down.
     pub ahead: DVec3,
     /// How much stronger and faster than real its motors are.
@@ -189,6 +189,14 @@ pub struct Car {
     pub loose_wheels: usize,
     /// Which way and how hard things fall.
     fall: DVec3,
+    /// Whether a crash is looked out for (`breaks.rs`), and the last one, until it is taken.
+    pub brittle: bool,
+    pub crash: Option<super::breaks::Crash>,
+    /// What pushed it a moment ago: the body, the place and how hard. The worst of that in this crash, and how its
+    /// bodies went before.
+    pub(super) felt: Vec<(usize, DVec3, DVec3)>,
+    pub(super) worst: Option<super::breaks::Crash>,
+    pub(super) calm: Vec<(DVec3, DVec3)>,
 }
 
 /// What a motor is told.
@@ -199,9 +207,6 @@ pub struct Order {
     /// Whether it holds where it is while it isn't told to run, instead of running out.
     pub hold: bool,
 }
-
-/// The ways that the floor pushes.
-const FLOOR: [DVec3; 3] = [DVec3::NEG_Y, DVec3::X, DVec3::Z];
 
 /// How far a motor has to bring the car (LDU), or to turn it (degrees), to count as driving it.
 pub const AHEAD: f64 = 10.0;
@@ -531,7 +536,6 @@ pub fn lump(g: &crate::ldraw::PartGeom, m: &Mat4, grams: f64) -> Lump {
 
 /// Parts that hang together as one thing on the floor, seen from where the model has them.
 pub fn thing(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::Weights, fixed: bool) -> Thing {
-    let mut shapes: HashMap<String, Vec<Vec<Vec3>>> = HashMap::new();
     let (mut pieces, mut points, mut lumps) = (Vec::new(), Vec::new(), Vec::new());
     for i in inst {
         let g = lib.part(&i.name);
@@ -540,7 +544,7 @@ pub fn thing(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::Weig
         if crate::flex::is_flex(&i.name) {
             continue;
         }
-        for h in shapes.entry(i.name.clone()).or_insert_with(|| hulls(&g)) {
+        for h in &solid(&g).lots {
             let p: Vec<DVec3> = h.iter().map(|p| i.m.transform_point3(*p).as_dvec3()).collect();
             pieces.extend(Piece::around(&p).map(|x| (x, ())));
             points.extend(p);
@@ -553,6 +557,11 @@ impl Car {
     /// The model as something to drive; None when it is empty. `weights`: what each part weighs.
     pub fn new(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::Weights) -> Option<Car> {
         let (parts, loose_wheels) = own(lib, inst);
+        Car::of(lib, inst, parts, loose_wheels, weights)
+    }
+
+    /// One of these `parts` only.
+    pub(super) fn of(lib: &mut Library, inst: &[Instance], parts: Vec<usize>, loose_wheels: usize, weights: &crate::clutch::Weights) -> Option<Car> {
         let inst: &[Instance] = &parts.iter().map(|k| inst[*k].clone()).collect::<Vec<_>>();
         if inst.is_empty() {
             return None;
@@ -585,7 +594,6 @@ impl Car {
         let mut lumps: Vec<(usize, f64, DVec3, DMat3)> = Vec::new();
         let mut points: Vec<Vec<Vec3>> = vec![vec![]; n];
         let mut wheels: Vec<Wheel> = Vec::new();
-        let mut shapes: HashMap<String, (Vec<Vec3>, Vec<Vec<Vec3>>)> = HashMap::new();
         // The solids of each body, seen from `from`.
         let mut skin: Vec<Vec<(Piece, Tread)>> = vec![vec![]; n];
         for (body, name, m, grams) in &made {
@@ -600,15 +608,15 @@ impl Car {
                 wheels.push(Wheel { body: *body, at, axis, radius: radius as f64, half: half as f64, grip: if rubber(&desc) { RUBBER } else { PLASTIC }, load: 0.0, slides: 0.0 });
                 continue;
             }
-            let (own, solids) = shapes.entry(name.clone()).or_insert_with(|| (outermost(&g.tris.iter().flat_map(|t| t.0).collect::<Vec<_>>(), 40), hulls(&g)));
-            points[*body].extend(own.iter().map(|p| m.transform_point3(*p)));
+            let own = solid(&g);
+            points[*body].extend(own.outer.iter().map(|p| m.transform_point3(*p)));
             if g.missing || crate::flex::is_flex(name) {
                 continue;
             }
             // (a ball that it rolls on is a solid of its own)
             let k = inst.iter().position(|i| i.name == *name && i.m == *m).unwrap_or(0);
             let rolls: Vec<(Vec3, f32)> = lib.own_wheels(&inst[k].name).1.into_iter().map(|(at, r)| (inst[k].m.transform_point3(at), r)).collect();
-            for h in solids {
+            for h in &own.lots {
                 let p: Vec<DVec3> = h.iter().map(|p| m.transform_point3(*p)).filter(|p| !rolls.iter().any(|b| p.distance(b.0) < b.1 * 1.2)).map(|p| p.as_dvec3() - from).collect();
                 skin[*body].extend(Piece::around(&p).map(|p| (p, Tread::Plain)));
             }
@@ -654,7 +662,7 @@ impl Car {
             })
             .collect();
         let matrix = Blocks::new(n, &pairs);
-        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL };
+        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL, brittle: false, crash: None, felt: vec![], worst: None, calm: vec![] };
         car.rubs = car.friction();
         car.ahead = car.front();
         car.put(DVec3::ZERO, 0.0);
@@ -760,7 +768,7 @@ impl Car {
 
     // ------------------------------------------------------------ where it is
 
-    fn com(&self, b: usize) -> DVec3 {
+    pub(super) fn com(&self, b: usize) -> DVec3 {
         self.mech.bodies[b].pos + self.mech.bodies[b].rot * self.rigid[b].com
     }
 
@@ -778,16 +786,19 @@ impl Car {
             (b.pos, b.rot) = (turn * b.from, turn);
             (r.v, r.w) = (DVec3::ZERO, DVec3::ZERO);
         }
-        let low = self.places().iter().map(|c| -c.gap).fold(f64::MIN, f64::max);
         let mid = self.weight().1;
-        let shift = DVec3::new(at.x - mid.x, -low - 0.2, at.z - mid.z);
-        self.mech.bodies.iter_mut().for_each(|b| b.pos += shift);
+        let mut shift = |s: DVec3| self.mech.bodies.iter_mut().for_each(|b| b.pos += s);
+        shift(DVec3::new(at.x - mid.x, 0.0, at.z - mid.z));
+        let low = self.places().iter().map(|c| -c.gap).fold(f64::MIN, f64::max);
+        self.mech.bodies.iter_mut().for_each(|b| b.pos.y -= low + 0.2);
         for r in &mut self.rubs {
             (r.rest, r.pace) = (DQuat::IDENTITY, 0.0);
         }
         self.power.iter_mut().for_each(|p| (p.pace, p.off) = (0.0, 0.0));
         self.wheels.iter_mut().for_each(|w| (w.load, w.slides) = (0.0, 0.0));
         self.balls.iter_mut().for_each(|b| b.load = 0.0);
+        self.felt.clear();
+        (self.worst, self.crash) = (None, None);
         self.pressed.clear();
         self.leaned = Pressed::default();
     }
@@ -896,6 +907,11 @@ impl Car {
         b.pos + b.rot * (at - b.from)
     }
 
+    /// Its parts, as the model has them.
+    pub fn built(&self) -> &[Instance] {
+        &self.inst
+    }
+
     pub fn motors(&self) -> &[Motor] {
         &self.mech.motors
     }
@@ -954,6 +970,38 @@ impl Car {
         }
     }
 
+    /// Where a wheel comes nearest to the floor, how near that is and which way it pushes: `d` goes from its middle down
+    /// to its tread, `a` along its axle. On a kerb that may be ahead of its middle or behind.
+    fn rolls_on(&self, mid: DVec3, d: DVec3, a: DVec3) -> (DVec3, (f64, DVec3)) {
+        let level = (mid + d, (-(mid + d).y, DVec3::NEG_Y));
+        let Some(t) = self.world.turf.as_ref().filter(|_| level.1.0 < KERB_HIGH + 8.0) else { return level };
+        const N: usize = 9;
+        const TURN: f64 = 0.105;
+        let f = a.cross(d);
+        let at = |k: f64| {
+            let (s, c) = ((k - (N / 2) as f64) * TURN).sin_cos();
+            d * c + f * s
+        };
+        let gap = |k: f64| {
+            let p = mid + at(k);
+            let high = t.rise(p).map(|x| x.0);
+            (-p.y - high.unwrap_or(0.0), high.is_some())
+        };
+        let gaps: [(f64, bool); N] = std::array::from_fn(|k| gap(k as f64));
+        if !gaps.iter().any(|g| g.1) {
+            return level;
+        }
+        let k = (0..N).min_by(|x, y| gaps[*x].0.total_cmp(&gaps[*y].0)).unwrap();
+        // (between those looked at, as they curve)
+        let off = if k == 0 || k == N - 1 { 0.0 } else {
+            let [x, y, z] = [k - 1, k, k + 1].map(|k| gaps[k].0);
+            (0.5 * (x - z) / (x - 2.0 * y + z).max(1e-9)).clamp(-0.5, 0.5)
+        };
+        let r = at(k as f64 + off);
+        let n = -r.normalize();
+        (mid + r, (gap(k as f64 + off).0 * -n.y, n))
+    }
+
     /// Every place that is near the floor or in it.
     fn places(&self) -> Vec<Contact> {
         let mut out = Vec::new();
@@ -965,32 +1013,38 @@ impl Car {
             let turns = self.rigid[w.body].w.dot(a).abs() * w.radius;
             let creep = CREEP * turns / (w.grip * w.load.max(2.0) * FALL * self.step);
             let down = DVec3::Y - a * a.y;
-            let mut touch = |k: usize, p: DVec3| {
-                let grip = w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 };
-                out.push(Contact { body: w.body, wheel: Some(n), hit: None, lines: FLOOR, id: n * 4 + k, r: p - com, gap: -p.y, grip, creep });
+            let mut touch = |k: usize, p: DVec3, (gap, n_): (f64, DVec3)| {
+                let grip = w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 } * self.world.turf.as_ref().map_or(1.0, |t| t.grips(p));
+                out.push(Contact { body: w.body, wheel: Some(n), hit: None, lines: on_floor(n_), id: n * 4 + k, r: p - com, gap, grip, creep });
             };
             if down.length() > 0.3 {
                 let d = down.normalize() * w.radius;
-                touch(0, c + a * w.half + d);
-                touch(1, c - a * w.half + d);
+                for (k, side) in [(0, 1.0), (1, -1.0)] {
+                    let mid = c + a * w.half * side;
+                    let (p, on) = self.rolls_on(mid, d, a);
+                    touch(k, p, on);
+                }
             } else {
                 // Lying on its side.
                 let (u, v) = a.any_orthonormal_pair();
                 let side = a * w.half * a.y.signum();
-                [u, v, -u, -v].into_iter().enumerate().for_each(|(k, e)| touch(k, c + side + e * w.radius));
+                [u, v, -u, -v].into_iter().enumerate().for_each(|(k, e)| touch(k, c + side + e * w.radius, self.world.above(c + side + e * w.radius)));
             }
         }
         for (k, b) in self.balls.iter().enumerate() {
-            let p = self.mech.bodies[b.body].pos + self.mech.bodies[b.body].rot * b.at + DVec3::Y * b.radius;
-            out.push(Contact { body: b.body, wheel: None, hit: None, lines: FLOOR, id: self.wheels.len() * 4 + k, r: p - self.com(b.body), gap: -p.y, grip: ROLLS, creep: 0.0 });
+            let c = self.mech.bodies[b.body].pos + self.mech.bodies[b.body].rot * b.at;
+            let p = c - self.world.above(c + DVec3::Y * b.radius).1 * b.radius;
+            let (gap, n) = self.world.above(p);
+            out.push(Contact { body: b.body, wheel: None, hit: None, lines: on_floor(n), id: self.wheels.len() * 4 + k, r: p - self.com(b.body), gap, grip: ROLLS, creep: 0.0 });
         }
         let mut id = self.wheels.len() * 4 + self.balls.len();
         for (b, r) in self.rigid.iter().enumerate() {
             let com = self.com(b);
-            if com.y + r.reach + r.v.y.max(0.0) * h > -3.0 {
+            if com.y + r.reach + r.v.y.max(0.0) * h > -3.0 - if self.world.turf.is_some() { KERB_HIGH } else { 0.0 } {
                 for (k, p) in r.corners.iter().enumerate() {
                     let at = self.mech.bodies[b].rot * (*p - r.com);
-                    out.push(Contact { body: b, wheel: None, hit: None, lines: FLOOR, id: id + k, r: at, gap: -(com.y + at.y), grip: PLASTIC, creep: 0.0 });
+                    let (gap, n) = self.world.above(com + at);
+                    out.push(Contact { body: b, wheel: None, hit: None, lines: on_floor(n), id: id + k, r: at, gap, grip: PLASTIC, creep: 0.0 });
                 }
             }
             id += r.corners.len();
@@ -1112,7 +1166,7 @@ impl Car {
         let mut free = y.clone();
         a.up(&mut free);
         // What touches it, and how each push there acts on every other.
-        let mut touch: Vec<Contact> = self.places().into_iter().filter(|c| c.gap < 2.0 + (self.rigid[c.body].v + self.rigid[c.body].w.cross(c.r)).y.max(0.0) * h * 1.5).collect();
+        let mut touch: Vec<Contact> = self.places().into_iter().filter(|c| c.gap < 2.0 + (self.rigid[c.body].v + self.rigid[c.body].w.cross(c.r)).dot(-c.lines[0]).max(0.0) * h * 1.5).collect();
         touch.sort_by(|x, y| (x.wheel.is_none(), x.gap).partial_cmp(&(y.wheel.is_none(), y.gap)).unwrap());
         let on_wheels = touch.iter().filter(|c| c.wheel.is_some()).count();
         touch.truncate(on_wheels.max(4) + 12);
@@ -1209,6 +1263,10 @@ impl Car {
             }
         }
         a.up(&mut y);
+        if self.brittle {
+            let pushes: Vec<(usize, DVec3, DVec3)> = touch.iter().zip(push.chunks(3)).map(|(c, p)| (c.body, c.r, (0..3).map(|e| c.lines[e] * p[e]).sum())).collect();
+            self.feel(pushes.into_iter(), h);
+        }
         // On with it.
         let v: Vec<(DVec3, DVec3)> = a.row.iter().map(|r| (DVec3::from_slice(&y[*r][..3]).clamp_length_max(2e5), (DVec3::from_slice(&y[*r][3..]) / ARM).clamp_length_max(2e3))).collect();
         self.step = h;
@@ -1413,7 +1471,9 @@ pub mod tests {
         let hole = |x: i32| format!("0 !BC_CONN PinHole {x} 0 -30 0 0 1 0 60\n");
         let studs = "0 !BC_CONN AntiStud 80 0 10 0 0 1\n0 !BC_CONN AntiStud 80 0 -10 0 0 -1\n";
         let lib = lib(&[
-            ("box", &format!("Frame\n{}{}{}{studs}", solid([-100, -high, -30], [100, 0, 30]), hole(-80), hole(80))),
+            ("box", &format!("Frame\n{}{}{}{studs}0 !BC_CONN Stud 0 -{high} 0 0 -1 0\n", solid([-100, -high, -30], [100, 0, 30]), hole(-80), hole(80))),
+            // It stands on the box, held by one stud.
+            ("mast", &format!("Mast\n{}0 !BC_CONN AntiStud 0 0 0 0 1 0\n", solid([-8, -90, -8], [8, 0, 8]))),
             ("motor", "Test Motor\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20"),
             ("motorb", "Test Motor\n0 !BC_CONN Stud 0 0 -10 0 0 1\n0 !BC_CONN AxleHole 0 0 -10 0 0 -1 0 20"),
             ("axle", &format!("Axle\n{}0 !BC_CONN Axle 0 0 -60 0 0 1 0 120", solid([-6, -6, -60], [6, 6, 60]))),
@@ -1422,7 +1482,7 @@ pub mod tests {
             ("wheel", &format!("Wheel 80 with Tyre\n{ring}0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16")),
             ("skid", &format!("Skid\n{}", solid([-10, -20, -10], [10, 40, 10]))),
         ]);
-        let grams = [("box", 200.0), ("motor", 40.0), ("motorb", 40.0), ("axle", 1.0), ("half", 1.0), ("halfb", 1.0), ("wheel", 10.0), ("skid", 2.0)];
+        let grams = [("box", 200.0), ("motor", 40.0), ("motorb", 40.0), ("axle", 1.0), ("half", 1.0), ("halfb", 1.0), ("wheel", 10.0), ("skid", 2.0), ("mast", 8.0)];
         (lib, crate::clutch::Weights { by_part: grams.iter().map(|(n, g)| (crate::splittable::norm(&format!("{n}.dat")), *g)).collect(), source: None })
     }
 

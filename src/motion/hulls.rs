@@ -5,6 +5,8 @@ use super::drive::outermost;
 use super::things::Piece;
 use crate::ldraw::{Aabb, PartGeom};
 use glam::{IVec3, Vec3};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
 
 /// The smallest thing that has room in an opening, and how finely a part is looked at.
 const ROOM: f32 = 36.0;
@@ -154,8 +156,29 @@ fn layers(g: &Grid, low: IVec3, high: IVec3, axis: usize) -> Vec<Lot> {
     out
 }
 
+/// What a part is as solid as: its outermost points, and the lots of points that `hulls` finds.
+pub struct Solid {
+    pub outer: Vec<Vec3>,
+    pub lots: Vec<Vec<Vec3>>,
+}
+
+/// The same for a part of the library, worked out once.
+pub fn solid(g: &Arc<PartGeom>) -> Arc<Solid> {
+    static KNOWN: Mutex<BTreeMap<usize, (Weak<PartGeom>, Arc<Solid>)>> = Mutex::new(BTreeMap::new());
+    let key = Arc::as_ptr(g) as usize;
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = known().get(&key).filter(|k| k.0.upgrade().is_some_and(|x| Arc::ptr_eq(&x, g))) {
+        return s.1.clone();
+    }
+    let s = Arc::new(Solid { outer: outermost(&g.tris.iter().flat_map(|t| t.0).collect::<Vec<_>>(), 40), lots: hulls(g) });
+    let mut all = known();
+    all.retain(|_, k| k.0.strong_count() > 0);
+    all.insert(key, (Arc::downgrade(g), s.clone()));
+    s
+}
+
 /// The points of each solid that the part is taken for.
-pub fn hulls(g: &PartGeom) -> Vec<Vec<Vec3>> {
+fn hulls(g: &PartGeom) -> Vec<Vec<Vec3>> {
     let b = g.body();
     let size = b.max - b.min;
     let faces = faces(g, &b);

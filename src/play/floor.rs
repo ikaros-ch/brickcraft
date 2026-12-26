@@ -13,7 +13,7 @@ use crate::ldraw::{Document, Instance, Line, Places, SubModel};
 use crate::motion::drive;
 use crate::motion::things::Thing;
 use crate::look;
-use crate::render::{Mesh, Vertex};
+use crate::render::Mesh;
 use crate::tools::Icon;
 use eframe::egui::{self, Rect};
 use glam::{DVec3, Mat4, Vec3};
@@ -44,14 +44,16 @@ pub enum Kind {
     /// A wall of loose bricks.
     Pile,
     Model,
+    /// The timed track (`track.rs`).
+    Track,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [Kind::Ramp, Kind::Bumps, Kind::Stairs, Kind::Wall, Kind::Cone, Kind::Ball, Kind::Brick, Kind::Pile, Kind::Model];
+    pub const ALL: [Kind; 10] = [Kind::Ramp, Kind::Bumps, Kind::Stairs, Kind::Wall, Kind::Cone, Kind::Ball, Kind::Brick, Kind::Pile, Kind::Model, Kind::Track];
 
     /// As it is written in a file.
     pub fn word(self) -> &'static str {
-        ["ramp", "bumps", "stairs", "wall", "cone", "ball", "brick", "brick-wall", "model"][self as usize]
+        ["ramp", "bumps", "stairs", "wall", "cone", "ball", "brick", "brick-wall", "model", "track"][self as usize]
     }
 
     pub fn of(word: &str) -> Option<Kind> {
@@ -59,7 +61,7 @@ impl Kind {
     }
 
     pub fn name(self) -> &'static str {
-        ["Ramp", "Bumps", "Stairs", "Wall", "Cone", "Ball", "Brick", "Brick wall", "Model"][self as usize]
+        ["Ramp", "Bumps", "Stairs", "Wall", "Cone", "Ball", "Brick", "Brick wall", "Model", "Track"][self as usize]
     }
 
     pub fn tip(self) -> &'static str {
@@ -73,15 +75,16 @@ impl Kind {
             "A loose brick to push or to lift.",
             "A wall of loose bricks to knock down.",
             "Another model of yours, from a file. It stands fast, or can be pushed.",
+            "A kart track with a lap clock. The car begins at its start.",
         ][self as usize]
     }
 
     fn colour(self) -> u32 {
-        [14, 25, 1, 72, 25, 4, 4, 4, 16][self as usize]
+        [14, 25, 1, 72, 25, 4, 4, 4, 16, 16][self as usize]
     }
 
     fn fixed(self) -> bool {
-        matches!(self, Kind::Ramp | Kind::Bumps | Kind::Stairs | Kind::Wall | Kind::Model)
+        matches!(self, Kind::Ramp | Kind::Bumps | Kind::Stairs | Kind::Wall | Kind::Model | Kind::Track)
     }
 }
 
@@ -98,11 +101,14 @@ pub struct Item {
     pub loose: bool,
     pub name: String,
     pub parts: Arc<Vec<(u32, Mat4, String)>>,
+    /// The track: which way round, and the best times, each with the layout, its size and how strong the motors were.
+    pub layout: usize,
+    pub best: Vec<[f64; 4]>,
 }
 
 impl Item {
     pub fn new(kind: Kind, size: usize) -> Item {
-        Item { kind, size, at: [0.0; 2], turn: 0.0, colour: kind.colour(), loose: false, name: String::new(), parts: Default::default() }
+        Item { kind, size, at: [0.0; 2], turn: 0.0, colour: kind.colour(), loose: false, name: String::new(), parts: Default::default(), layout: 0, best: vec![] }
     }
 
     pub fn called(&self) -> String {
@@ -122,6 +128,12 @@ impl Item {
         }
         if self.loose {
             s += " loose";
+        }
+        if self.layout > 0 {
+            s += &format!(" way={}", self.layout);
+        }
+        if !self.best.is_empty() {
+            s += &format!(" best={}", self.best.iter().map(|b| format!("{}/{}/{:.1}/{:.2}", b[0], b[1], b[2], b[3])).collect::<Vec<_>>().join(","));
         }
         if !self.name.is_empty() {
             s += &format!(" name={}", self.name);
@@ -145,6 +157,11 @@ impl Item {
                 Some(("turn", v)) => i.turn = num(v)?.rem_euclid(360.0),
                 Some(("size", v)) => i.size = v.parse::<usize>().ok()?.min(SIZES.len() - 1),
                 Some(("colour", v)) => i.colour = v.parse().ok()?,
+                Some(("way", v)) => i.layout = v.parse::<usize>().ok()?.min(super::track::LAYOUTS.len() - 1),
+                Some(("best", v)) => {
+                    let one = |b: &str| <[f64; 4]>::try_from(b.split('/').filter_map(num).collect::<Vec<_>>()).ok();
+                    i.best = v.split(',').filter_map(one).filter(|b| b[3] > 0.0).take(100).collect();
+                }
                 _ => i.loose |= w == "loose",
             }
         }
@@ -203,154 +220,6 @@ impl Document {
     }
 }
 
-// ---------------------------------------------------------------- shapes
-
-/// A shape of BrickCraft's own: its solids, and the faces and lines it is drawn with.
-#[derive(Default)]
-struct Shape {
-    solids: Vec<Vec<DVec3>>,
-    faces: Vec<(Vec<DVec3>, u32)>,
-    lines: Vec<[DVec3; 2]>,
-}
-
-impl Shape {
-    /// An outline without hollows (ahead, up), as wide as twice `half`.
-    fn along(&mut self, outline: &[[f64; 2]], half: f64, colour: u32) {
-        let at = |p: [f64; 2], x: f64| DVec3::new(x, -p[1], -p[0]);
-        self.solids.push(outline.iter().flat_map(|p| [at(*p, -half), at(*p, half)]).collect());
-        for x in [-half, half] {
-            self.faces.push((outline.iter().map(|p| at(*p, x)).collect(), colour));
-        }
-        for (k, p) in outline.iter().enumerate() {
-            let q = outline[(k + 1) % outline.len()];
-            self.faces.push((vec![at(*p, -half), at(*p, half), at(q, half), at(q, -half)], colour));
-            self.lines.extend([[at(*p, -half), at(q, -half)], [at(*p, half), at(q, half)]]);
-            // (none along what is round)
-            let before = outline[(k + outline.len() - 1) % outline.len()];
-            let way = |a: [f64; 2], b: [f64; 2]| (b[1] - a[1]).atan2(b[0] - a[0]);
-            let bend = (way(*p, q) - way(before, *p) + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
-            if bend.abs() > 0.5 {
-                self.lines.push([at(*p, -half), at(*p, half)]);
-            }
-        }
-    }
-
-    /// Something round between two heights, with its radius there.
-    fn round(&mut self, low: [f64; 2], high: [f64; 2], colour: u32) {
-        const N: usize = 20;
-        let at = |[r, y]: [f64; 2], k: usize| {
-            let (s, c) = (k as f64 / N as f64 * std::f64::consts::TAU).sin_cos();
-            DVec3::new(r * c, -y, r * s)
-        };
-        self.faces.push(((0..N).map(|k| at(high, k)).collect(), colour));
-        for k in 0..N {
-            self.faces.push((vec![at(low, k), at(low, k + 1), at(high, k + 1), at(high, k)], colour));
-            self.lines.extend([[at(low, k), at(low, k + 1)], [at(high, k), at(high, k + 1)]]);
-        }
-    }
-
-    /// A ball that lies on the floor, in slices of two colours.
-    fn ball(&mut self, r: f64, colours: [u32; 2]) {
-        const N: [usize; 2] = [24, 12];
-        let at = |k: usize, i: usize| {
-            let ((s, c), (up, side)) = ((k as f64 / N[0] as f64 * std::f64::consts::TAU).sin_cos(), (std::f64::consts::PI * (i as f64 / N[1] as f64 - 0.5)).sin_cos());
-            DVec3::new(side * c, -1.0 - up, side * s) * r
-        };
-        for i in 0..N[1] {
-            for k in 0..N[0] {
-                self.faces.push((vec![at(k, i), at(k + 1, i), at(k + 1, i + 1), at(k, i + 1)], colours[k / 4 % 2]));
-            }
-        }
-    }
-
-    fn mesh(&self, colours: &crate::ldraw::ColourTable) -> Mesh {
-        let of = |c: u32| colours.get(c).rgba.map(|x| x as f32 / 255.0);
-        let mut m = Mesh::default();
-        for (f, c) in &self.faces {
-            let n = (f[1] - f[0]).cross(f[2] - f[0]).normalize_or_zero();
-            for k in 1..f.len() - 1 {
-                m.opaque.extend([f[0], f[k], f[k + 1]].map(|p| Vertex { pos: p.as_vec3().into(), nrm: n.as_vec3().into(), col: of(*c) }));
-            }
-        }
-        m.lines = self.lines.iter().flatten().map(|p| Vertex { pos: p.as_vec3().into(), nrm: [0.0; 3], col: [0.05, 0.06, 0.08, 1.0] }).collect();
-        m
-    }
-}
-
-/// Outlines: a ramp `long` and `high`; an arch of a bump `half` wide.
-fn wedge(long: f64, high: f64) -> Vec<[f64; 2]> {
-    vec![[-long / 2.0, 0.0], [long / 2.0, 0.0], [long / 2.0, high]]
-}
-
-fn hump(mid: f64, half: f64, high: f64) -> Vec<[f64; 2]> {
-    (0..=8).map(|k| std::f64::consts::PI * k as f64 / 8.0).map(|a| [mid - half * a.cos(), high * a.sin()]).collect()
-}
-
-/// The shape of a kind that BrickCraft makes itself.
-fn shape(i: &Item) -> Option<(Shape, f64)> {
-    let s = SIZES[i.size];
-    let mut o = Shape::default();
-    let half = 140.0 * s;
-    let grams = match i.kind {
-        Kind::Ramp => {
-            let (long, high) = (400.0 * s, 86.0 * s);
-            o.along(&wedge(long, high), half, i.colour);
-            // Lines across show how steep it is.
-            for k in 1..8 {
-                let (z, y) = (long * (0.5 - k as f64 / 8.0), -high * k as f64 / 8.0 - 0.2);
-                o.lines.push([DVec3::new(-half, y, z), DVec3::new(half, y, z)]);
-            }
-            100.0
-        }
-        Kind::Bumps => {
-            (0..4).for_each(|k| o.along(&hump((k as f64 - 1.5) * 90.0 * s, 24.0 * s, 13.0 * s), half, i.colour));
-            100.0
-        }
-        Kind::Stairs => {
-            for k in 0..3 {
-                let (long, low, high) = ((210.0 - 60.0 * k as f64) * s, 14.0 * s * k as f64, 14.0 * s * (k + 1) as f64);
-                o.along(&[[-long, low], [long, low], [long, high], [-long, high]], half, i.colour);
-            }
-            100.0
-        }
-        Kind::Wall => {
-            let (thick, high) = (12.0 * s, 96.0 * s);
-            o.along(&[[-thick, 0.0], [thick, 0.0], [thick, high], [-thick, high]], half, i.colour);
-            for z in [-thick - 0.2, thick + 0.2] {
-                for row in 0..4 {
-                    let y = |k: usize| -high * k as f64 / 4.0;
-                    if row > 0 {
-                        o.lines.push([DVec3::new(-half, y(row), z), DVec3::new(half, y(row), z)]);
-                    }
-                    for k in 0..4 {
-                        let x = -half + half * 2.0 * (k as f64 + if row % 2 == 0 { 0.5 } else { 0.0 }) / 4.0;
-                        o.lines.push([DVec3::new(x, y(row), z), DVec3::new(x, y(row + 1), z)]);
-                    }
-                }
-            }
-            500.0
-        }
-        Kind::Cone => {
-            let foot = 30.0 * s;
-            o.along(&[[-foot, 0.0], [foot, 0.0], [foot, 5.0 * s], [-foot, 5.0 * s]], foot, i.colour);
-            let r = |y: f64| [(24.0 - 18.0 * (y - 5.0) / 80.0) * s, y * s];
-            for (low, high, c) in [(5.0, 34.0, i.colour), (34.0, 56.0, 15), (56.0, 85.0, i.colour)] {
-                o.round(r(low), r(high), c);
-            }
-            let ring = |[r, y]: [f64; 2]| (0..12).map(move |k| (k as f64 * std::f64::consts::TAU / 12.0).sin_cos()).map(move |(s, c)| DVec3::new(r * c, -y, r * s));
-            o.solids.push(ring(r(5.0)).chain(ring(r(85.0))).collect());
-            // (most of it is in its foot)
-            6.0 * s.powi(3)
-        }
-        Kind::Ball => {
-            o.ball(36.0 * s, [i.colour, 15]);
-            9.0 * s.powi(3)
-        }
-        _ => return None,
-    };
-    Some((o, grams))
-}
-
 // ---------------------------------------------------------------- on the floor
 
 /// Whose thing it is.
@@ -399,11 +268,22 @@ pub struct Ground {
     pub held: Option<Held>,
     /// Why something could not be put there, and since when that is shown.
     pub says: Option<(String, std::time::Instant)>,
+    /// The track as it lies there, if there is one, what is solid on it, and how it looks once that was needed.
+    pub course: Option<super::track::Course>,
+    walls: Vec<Laid>,
+    /// What fell off the car: the last things in its world.
+    pub(super) fallen: Vec<Mesh>,
+    scenery: Option<super::bricks::Scenery>,
 }
 
 impl Ground {
+    /// How many there are besides the track.
     pub fn count(&self) -> usize {
-        self.items.len()
+        self.items.iter().filter(|i| i.kind != Kind::Track).count()
+    }
+
+    pub fn track(&self) -> Option<&Item> {
+        self.items.iter().find(|i| i.kind == Kind::Track)
     }
 
     /// The place and the turn (radians) of a thing at the start.
@@ -425,11 +305,26 @@ impl Ground {
     }
 
     fn all(&self) -> impl Iterator<Item = &Laid> {
-        self.apart_laid.iter().map(|x| &x.0).chain(&self.laid)
+        self.apart_laid.iter().map(|x| &x.0).chain(&self.laid).chain(&self.walls)
     }
 
+    /// One for each thing but the walls of the track, then those of the track, and what fell off the car.
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
-        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes)
+        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(&self.fallen)
+    }
+
+    /// Where each thing and all of the track is, seen from `base`, and which of the meshes it has.
+    pub fn poses(&self, things: &[Thing], base: DVec3) -> Vec<(usize, Mat4)> {
+        let n = self.apart_laid.len() + self.meshes.len();
+        let mut out: Vec<(usize, Mat4)> = things.iter().take(n).map(|t| t.pose(base)).enumerate().collect();
+        if let (Some(s), Some(i)) = (&self.scenery, self.track()) {
+            let to = Mat4::from_translation((DVec3::new(i.at[0], 0.0, i.at[1]) - base).as_vec3()) * Mat4::from_rotation_y(i.turn.to_radians() as f32);
+            out.extend(s.at.iter().map(|(k, m)| (n + k, to * *m)));
+        }
+        let m = n + self.scenery.as_ref().map_or(0, |s| s.meshes.len());
+        let first = things.len().saturating_sub(self.fallen.len());
+        out.extend(things[first..].iter().enumerate().map(|(k, t)| (m + k, t.pose(base))));
+        out
     }
 
     /// Which of the things in the car's world are its.
@@ -445,6 +340,7 @@ impl Ground {
 impl Play {
     /// Puts everything where it is at the start.
     pub fn lay(&mut self) {
+        self.mend();
         let things: Vec<Thing> = (self.ground.all())
             .map(|l| {
                 let mut t = l.thing.clone();
@@ -456,6 +352,7 @@ impl Play {
         if let Some(c) = &mut self.car {
             c.world = Default::default();
             c.world.things = things;
+            c.world.turf = self.ground.course.as_ref().map(|c| c.turf.clone());
         }
         self.rest = 0.0;
     }
@@ -545,7 +442,9 @@ impl Play {
         let c = self.car.as_ref()?;
         let hits = c.world.things.iter().enumerate().filter_map(|(n, t)| Some((t.hit(from, way)?, n)));
         let (far, n) = hits.min_by(|a, b| a.0.total_cmp(&b.0))?;
-        if c.hit(from, way).is_some_and(|x| x < far) { None } else { self.ground.owner(n) }
+        // (nor what belongs to the track: that lies where the car begins)
+        let track = |o: &Owner| matches!(o, Owner::Item(i) if self.ground.items[*i].kind == Kind::Track);
+        if c.hit(from, way).is_some_and(|x| x < far) { None } else { self.ground.owner(n).filter(|o| !track(o)) }
     }
 
     /// The size of things that suits the car.
@@ -618,7 +517,12 @@ pub enum Do {
     Loose(bool),
     Copy,
     Remove,
+    /// Everything but the track.
     Clear,
+    /// The track, as big as this, and this way round.
+    Track(usize),
+    Way(usize),
+    NoTrack,
 }
 
 impl Editor {
@@ -662,13 +566,17 @@ impl Editor {
     fn make_things(&mut self) {
         let items = self.play.as_ref().map_or(vec![], |p| p.ground.items.clone());
         let weights = self.part_weights();
-        let (mut laid, mut meshes) = (Vec::new(), Vec::new());
+        let (mut laid, mut meshes, mut walls) = (Vec::new(), Vec::new(), Vec::new());
         for (n, i) in items.iter().enumerate() {
             let owner = Owner::Item(n);
-            if let Some((s, grams)) = shape(i) {
-                let thing = if i.kind == Kind::Ball { Thing::ball(36.0 * SIZES[i.size], grams) } else { Thing::solid(&s.solids, grams, i.kind.fixed()) };
+            if i.kind == Kind::Track {
+                walls = super::bricks::solids(i.layout, i.size).into_iter().map(|thing| Laid { owner, thing, off: DVec3::ZERO }).collect();
+                continue;
+            }
+            if let Some((k, grams, ball)) = super::bricks::kit(i) {
+                let thing = if let Some(r) = ball { Thing::ball(r, grams) } else { Thing::solid(&k.plain.solids, grams, i.kind.fixed()) };
                 laid.push(Laid { owner, thing, off: DVec3::ZERO });
-                meshes.push(s.mesh(&self.lib.colours));
+                meshes.push(k.mesh(&mut self.lib));
                 continue;
             }
             for (parts, off, fixed) in self.built(i) {
@@ -681,9 +589,19 @@ impl Editor {
             }
         }
         let Some(p) = &mut self.play else { return };
-        (p.ground.laid, p.ground.meshes) = (laid, meshes);
+        (p.ground.laid, p.ground.meshes, p.ground.walls) = (laid, meshes, walls);
+        p.ground.course = p.ground.track().map(super::track::Course::new);
         p.made += 1;
         p.lay();
+    }
+
+    /// Makes what the track looks like, unless that is there: only where it is seen.
+    pub(super) fn dress_track(&mut self) {
+        let want = self.play().ground.track().map(|i| (i.layout, i.size));
+        if self.play().ground.scenery.as_ref().map(|s| s.of) != want {
+            let made = want.map(|(layout, size)| super::bricks::scenery(&mut self.lib, layout, size));
+            self.play().ground.scenery = made;
+        }
     }
 
     /// What is made of real parts: the parts of each thing, where it is from the middle, and whether it stands fast.
@@ -748,6 +666,21 @@ impl Editor {
     /// Does something with the things on the floor, or with the one that is picked.
     pub fn floor(&mut self, what: Do) -> Result<(), String> {
         let suits = self.play().suits();
+        let track = match &what {
+            Do::Add(Kind::Track) => Some(suits),
+            Do::Put(i) if i.kind == Kind::Track => Some(i.size),
+            Do::Track(size) => Some(*size),
+            Do::Way(_) => Some(self.play().ground.track().map_or(suits, |i| i.size)),
+            _ => None,
+        };
+        let layout = match &what {
+            Do::Put(i) => Some(i.layout),
+            Do::Way(n) => Some((*n).min(super::track::LAYOUTS.len() - 1)),
+            _ => None,
+        };
+        if track.is_some() || what == Do::NoTrack {
+            return self.lay_track(track.map(|s| s.min(SIZES.len() - 1)), layout);
+        }
         let new: Vec<Item> = match &what {
             Do::Add(kind) => vec![Item::new(*kind, suits)],
             Do::Model(path) => vec![self.other_model(path)?],
@@ -764,7 +697,11 @@ impl Editor {
             return Err(t("There is nothing to drive yet. Build a car or open one.").into());
         }
         if !new.is_empty() {
-            let bricks = |i: &Item| if i.kind == Kind::Pile { 15 } else { 1 };
+            let bricks = |i: &Item| match i.kind {
+                Kind::Pile => 15,
+                Kind::Track => 0,
+                _ => 1,
+            };
             if p.ground.items.iter().chain(&new).map(bricks).sum::<usize>() > MOST {
                 return Err(t("There are too many things on the floor. Remove some first.").into());
             }
@@ -824,7 +761,7 @@ impl Editor {
         }
         let p = self.play();
         if what == Do::Clear {
-            p.ground.items.clear();
+            p.ground.items.retain(|i| i.kind == Kind::Track);
             p.ground.picked = None;
             self.make_things();
             return Ok(());
@@ -891,6 +828,27 @@ impl Editor {
         Ok(())
     }
 
+    /// Lays the track under the car, as big as this and this way round (or as it was), or takes it away. There is only one.
+    fn lay_track(&mut self, size: Option<usize>, layout: Option<usize>) -> Result<(), String> {
+        let p = self.play();
+        if p.car.is_none() {
+            return Err(t("There is nothing to drive yet. Build a car or open one.").into());
+        }
+        let way = p.first.1;
+        p.ground.picked = None;
+        match (size, p.ground.items.iter_mut().find(|i| i.kind == Kind::Track)) {
+            (Some(s), Some(i)) => (i.size, i.layout) = (s, layout.unwrap_or(i.layout)),
+            (Some(s), None) => p.ground.items.push(Item { layout: layout.unwrap_or(0), turn: (-way.x).atan2(-way.z).to_degrees().rem_euclid(360.0), ..Item::new(Kind::Track, s) }),
+            (None, _) => p.ground.items.retain(|i| i.kind != Kind::Track),
+        }
+        self.make_things();
+        let p = self.play();
+        p.race = Default::default();
+        p.restart();
+        p.settle();
+        Ok(())
+    }
+
     /// Writes into the model what stands on the floor, once that was changed.
     pub(super) fn keep_floor(&mut self) -> bool {
         let sm = self.sm();
@@ -898,10 +856,15 @@ impl Editor {
         let new: Vec<Item> = p.ground.items.iter().map(|i| Item { at: i.at.map(f64::round), turn: i.turn.round(), ..i.clone() }).collect();
         // (as it is read back)
         let lines = |all: &[Item]| all.iter().flat_map(Item::lines).collect::<Vec<_>>();
-        if lines(&new) == lines(&self.doc.floor(&sm)) {
+        let old = self.doc.floor(&sm);
+        if lines(&new) == lines(&old) {
             return false;
         }
-        self.push_undo();
+        // (a new best time is nothing to undo)
+        let plain = |all: &[Item]| lines(&all.iter().map(|i| Item { best: vec![], ..i.clone() }).collect::<Vec<_>>());
+        if plain(&new) != plain(&old) {
+            self.push_undo();
+        }
         self.doc.set_floor(&sm, &new);
         true
     }
@@ -954,7 +917,11 @@ impl App {
             if big_button(ui, Icon::Ramp, &t("Playground"), false, true, &t("Puts some of everything before the car: a hill, bumps, stairs, cones, bricks and a ball")).clicked() {
                 wants = Some(Do::Playground);
             }
-            for three in Kind::ALL.chunks(3) {
+            let there = self.play().ground.track().is_some();
+            if big_button(ui, Icon::Track, &t("Track"), there, true, &t("Lays a kart track with a lap clock on the floor, with the car at its start")).clicked() {
+                wants = Some(if there { Do::NoTrack } else { Do::Add(Kind::Track) });
+            }
+            for three in Kind::ALL[..9].chunks(3) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let label = |k: Kind| if k == Kind::Model { format!("{}...", t("My model")) } else { t(k.name()).to_string() };
@@ -1077,6 +1044,7 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(s).color(tk.text)).wrap());
                 turns(ui, &mut wants);
             }
+            None if g.count() == 0 => {}
             None => {
                 ui.horizontal(|ui| {
                     ui.label(dim(format!("{} {}", t("Things:"), g.count())));
@@ -1088,6 +1056,33 @@ impl App {
                 });
                 ui.add(egui::Label::new(egui::RichText::new(t("Click one to turn it, change its size or remove it. Drag it to move it.")).small().color(tk.text_dim)).wrap());
             }
+        }
+        if let Some(i) = g.track() {
+            ui.label(egui::RichText::new(t("Track")).strong().color(tk.text));
+            ui.horizontal(|ui| {
+                ui.label(dim(t("Size").to_string()));
+                for (k, name) in ["Small", "Medium", "Large"].into_iter().enumerate() {
+                    if ui.selectable_label(i.size == k, t(name)).clicked() && i.size != k {
+                        wants = Some(Do::Track(k));
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(dim(t("Layout").to_string()));
+                for (k, (name, tip)) in super::track::LAYOUTS.iter().enumerate() {
+                    if ui.selectable_label(i.layout == k, t(name)).on_hover_text(t(tip)).clicked() && i.layout != k {
+                        wants = Some(Do::Way(k));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(dim(format!("{} {:.0} {}", t("A lap is"), g.course.as_ref().map_or(0.0, |c| c.long()), t("m long."))));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(t("Remove")).clicked() {
+                        wants = Some(Do::NoTrack);
+                    }
+                });
+            });
         }
         if let Some(w) = wants {
             self.do_floor(w);
@@ -1145,7 +1140,7 @@ mod tests {
         let half = |p: &mut Play| while p.gone()[0] < up { drive(p, 0.02); };
         half(p);
         let c = p.car.as_ref().unwrap();
-        assert!((c.tilt() - 12.13).abs() < 1.0 && (p.first.0.y - c.weight().1.y - 43.0).abs() < 6.0, "{} {}", c.tilt(), p.first.0.y - c.weight().1.y);
+        assert!((c.tilt() - 11.31).abs() < 1.0 && (p.first.0.y - c.weight().1.y - 48.0).abs() < 6.0, "{} {}", c.tilt(), p.first.0.y - c.weight().1.y);
         drive(p, 3.0);
         let c = p.car.as_ref().unwrap();
         assert!(c.stands() && p.gone()[0] > up + 400.0 && c.weight().1.y > -60.0, "{:?}", p.gone());

@@ -350,7 +350,7 @@ fn lit(n: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
 
 // The same on the endless floor, where everything fades with the distance.
 struct FOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec4<f32>, @location(2) at: vec3<f32> };
-fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.12 * u.eye.w, 0.8 * u.eye.w, length(at - u.eye.xyz)); }
+fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.3 * u.eye.w, 0.8 * u.eye.w, length(at - u.eye.xyz)); }
 @vertex fn vs_far(v: VIn) -> FOut {
     var o: FOut;
     o.p = u.vp * vec4<f32>(v.pos, 1.0);
@@ -386,20 +386,30 @@ fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.12 * u.eye.w, 0.8 * u.eye.w,
     return o;
 }
 // The plate of the showroom without its walls: a pin hole every stud, 16 deep, and the seams between plates of 32.
-@fragment fn fs_floor(i: VOut) -> @location(0) vec4<f32> {
-    let p = i.n.xz;
-    let w = max(length(dpdx(p)), length(dpdy(p)));
+fn holes(p: vec2<f32>, w: f32, see: vec3<f32>) -> f32 {
     let hole = (floor(p / 20.0) + vec2<f32>(0.5)) * 20.0;
     let d = length(p - hole) - 6.0;
-    let see = normalize(i.n - u.eye.xyz);
     let deep = p + see.xz * (16.0 / max(see.y, 0.02));
     let inside = select(0.52, 0.2, length(deep - hole) < 6.0);
-    let far = smoothstep(3.0, 9.0, w);
+    let far = smoothstep(5.0, 13.0, w);
     let in_hole = mix(1.0 - smoothstep(-0.6 * w, 0.6 * w, d), 0.2827, far);
-    var k = mix(1.0, mix(inside, 0.36, far), in_hole);
+    let k = mix(1.0, mix(inside, 0.36, far), in_hole);
     let seam = abs(p - round(p / 640.0) * 640.0);
-    k = k * (1.0 - 0.3 * (1.0 - smoothstep(0.6, 0.6 + max(w, 0.8), min(seam.x, seam.y))) * (1.0 - smoothstep(8.0, 40.0, w)));
-    return vec4<f32>(mix(u.floor.rgb * k * i.c.r, u.back.rgb, fade(i.n)), 1.0);
+    return k * (1.0 - 0.3 * (1.0 - smoothstep(0.6, 0.6 + max(w, 0.8), min(seam.x, seam.y))) * (1.0 - smoothstep(8.0, 40.0, w)));
+}
+@fragment fn fs_floor(i: VOut) -> @location(0) vec4<f32> {
+    let p = i.n.xz;
+    let dx = dpdx(p);
+    let dy = dpdy(p);
+    // (as the plates in `mosaic.wgsl`: several samples along the strip that a point of the picture is)
+    let along = select(dy, dx, dot(dx, dx) > dot(dy, dy));
+    let long = length(along);
+    let wide = abs(dx.x * dy.y - dx.y * dy.x) / max(long, 1e-6);
+    let n = clamp(ceil(long / max(wide, 2.4)), 1.0, 8.0);
+    let see = normalize(i.n - u.eye.xyz);
+    var k = 0.0;
+    for (var a = 0.0; a < n; a += 1.0) { k += holes(p + along * ((a + 0.5) / n - 0.5), max(wide, long / n), see); }
+    return vec4<f32>(mix(u.floor.rgb * (k / n) * i.c.r, u.back.rgb, fade(i.n)), 1.0);
 }
 "#, include_str!("mosaic.wgsl"));
 

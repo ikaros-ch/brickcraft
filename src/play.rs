@@ -586,7 +586,7 @@ impl Play {
         let back = look::viewport_rgb(dark);
         let colour = if dark { [0.43, 0.46, 0.52] } else { [0.74, 0.76, 0.79] };
         // (a track is seen from farther away)
-        let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.course.is_some() { 60_000.0 } else { 0.0 });
+        let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.course.is_some() { 160_000.0 } else { 24_000.0 });
         cam.sees = far;
         let floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far };
         let Some(c) = &self.car else { return (vec![], floor) };

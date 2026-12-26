@@ -13,6 +13,8 @@ use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub mod drive;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     /// A gear that meets others side by side.
@@ -123,6 +125,13 @@ fn goes_round(desc: &str) -> bool {
     let d = desc.trim_start_matches(['~', '=', '_', ' ']);
     let d = d.strip_prefix("Technic ").unwrap_or(d);
     d.starts_with("Wedge Belt") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Worm"].contains(&w)) || is_tyre(d)
+}
+
+/// Whether a part is a wheel or a tyre, by its description.
+fn is_wheel(desc: &str) -> bool {
+    let d = desc.trim_start_matches(['~', '=', '_', ' ']);
+    let d = d.strip_prefix("Technic ").unwrap_or(d);
+    d.starts_with("Wheel") || d.starts_with("Wedge Belt Wheel") || is_tyre(d)
 }
 
 /// Whether two lines (a point and a direction each) are the same one.
@@ -564,6 +573,11 @@ impl Mechanism {
     /// How the parts in `inst` can move, or None when nothing turns anything. `hands`: the parts that the user
     /// turns, as if each had a motor.
     pub fn new(lib: &mut Library, inst: &[Instance], hands: &[usize]) -> Option<Mechanism> {
+        Self::build(lib, inst, hands, false)
+    }
+
+    /// `rolls`: for driving. Then its wheels turn too, motor or not, and all that is joined can move.
+    fn build(lib: &mut Library, inst: &[Instance], hands: &[usize], rolls: bool) -> Option<Mechanism> {
         // What turns, in the world.
         let mut teeth: Vec<(usize, Ring)> = Vec::new();
         let mut motors: Vec<Motor> = Vec::new();
@@ -623,6 +637,7 @@ impl Mechanism {
             // (it holds nothing up by itself)
             (0..x.what.groups.len()).for_each(|g| big[x.number(g)] *= 0.1);
         }
+        let rolling: Vec<usize> = (0..inst.len()).filter(|k| rolls && is_wheel(&lib.description(&inst[*k].name))).collect();
         // Joined about two different lines, two bodies hold each other fast; and a body that turns about one
         // line only and neither drives nor is driven (a pin, a loose wheel) moves nothing by turning there.
         loop {
@@ -645,7 +660,7 @@ impl Mechanism {
                 }
             }
             let n = size(&mut of);
-            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(hands.iter().copied()).chain(cases.iter().flat_map(|c| c.0)).map(|p| root(&mut of, p)).collect();
+            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(hands.iter().copied()).chain(cases.iter().flat_map(|c| c.0)).chain(rolling.iter().copied()).map(|p| root(&mut of, p)).collect();
             let two = lines.iter().filter(|x| x.1.len() > 1).map(|x| *x.0).min();
             // (but not the frame that a wheel turned by hand is on: the biggest that such a wheel is joined to)
             let turned: HashSet<usize> = hands.iter().map(|p| root(&mut of, *p)).collect();
@@ -723,7 +738,7 @@ impl Mechanism {
         }
         // What moves: all that a motor or a spring reaches. (What hangs together stands together: see `solve_in_place`.)
         let mut moving: Vec<usize> = Vec::new();
-        for l in links.iter().filter(|l| matches!(l.how, How::Driven(_)) || matches!(l.how, How::Inside(n, k) if inside[n].what.within[k].range.is_some())) {
+        for l in links.iter().filter(|l| rolls && l.how != How::Fast || matches!(l.how, How::Driven(_)) || matches!(l.how, How::Inside(n, k) if inside[n].what.within[k].range.is_some())) {
             let [a, b] = l.parts.map(|p| root(&mut of, p));
             if a != b {
                 reach(a, &frames, &mut moving);
@@ -835,11 +850,10 @@ impl Mechanism {
             m.on = m.stalled || joints.iter().any(|j| j.drive == Some(k));
         }
         let sprung = springs.iter().any(|s| s.range.is_some());
-        (sprung || motors.iter().any(|m| m.on)).then(|| {
+        (rolls || sprung || motors.iter().any(|m| m.on)).then(|| {
             let pieces: Vec<(usize, usize, String, Mat4)> =
                 inside.iter().flat_map(|x| x.what.groups.iter().enumerate().flat_map(|(g, ps)| ps.iter().map(|p| (x.part, of[x.number(g)], p.name.clone(), p.m)).collect::<Vec<_>>())).collect();
-            let walls = Obstacles::new(lib, inst, &pieces, &of, &bodies.iter().map(|b| b.from).collect::<Vec<_>>());
-            let walls = Some(Arc::new(walls));
+            let walls = (!rolls).then(|| Arc::new(Obstacles::new(lib, inst, &pieces, &of, &bodies.iter().map(|b| b.from).collect::<Vec<_>>())));
             let mut m = Mechanism { bodies, of, joints, meshes, differentials, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
             m.loosen();
             m
@@ -962,7 +976,7 @@ impl Mechanism {
     /// Where part `k` is now that stands at `m` in the model.
     pub fn placed(&self, k: usize, m: &Mat4) -> Mat4 {
         match self.of.get(k).copied().unwrap_or(0) {
-            0 => *m,
+            0 if self.bodies[0].rot == DQuat::IDENTITY && self.bodies[0].pos == DVec3::ZERO => *m,
             b => {
                 let b = &self.bodies[b];
                 (DMat4::from_rotation_translation(b.rot, b.pos) * DMat4::from_translation(-b.from) * m.as_dmat4()).as_mat4()
@@ -1338,6 +1352,42 @@ impl Mechanism {
         (!on.is_empty()).then(|| on.iter().sum::<f64>() / on.len() as f64)
     }
 
+    /// What two rings that mesh ask of their bodies: that both rims go alike where they meet. `mid`: the point of each
+    /// body whose speed counts.
+    fn teeth(&self, m: &Mesh, mid: &[DVec3]) -> Option<[(usize, DVec3, DVec3); 2]> {
+        let r = [0, 1].map(|k| {
+            let b = m.body[k];
+            let turn = |p: Vec3| self.bodies[b].rot * p.as_dvec3();
+            (self.bodies[b].pos + turn(m.ring[k].at) - mid[b], turn(m.ring[k].axis), m.ring[k].radius as f64)
+        });
+        let c = [0, 1].map(|k| mid[m.body[k]] + r[k].0);
+        let kinds = [m.ring[0].kind, m.ring[1].kind];
+        if let Some(w) = kinds.iter().position(|k| *k == Kind::Worm) {
+            // The thread pushes the gear's rim along the worm: one tooth a turn.
+            let g = 1 - w;
+            let to = c[w] - c[g];
+            let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[w].1 * to.dot(r[w].1)).normalize_or_zero() * r[g].2;
+            let lead = 1.25;
+            return Some([(m.body[g], r[w].1, rim.cross(r[w].1)), (m.body[w], -r[w].1, r[w].1 * lead - r[w].0.cross(r[w].1))]);
+        }
+        if let Some(k) = kinds.iter().position(|k| *k == Kind::Rack) {
+            let g = 1 - k;
+            let to = c[k] - c[g];
+            let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[k].1 * to.dot(r[k].1)).normalize_or_zero() * r[g].2;
+            let at = mid[m.body[g]] + rim - mid[m.body[k]];
+            return Some([(m.body[g], r[k].1, rim.cross(r[k].1)), (m.body[k], -r[k].1, -at.cross(r[k].1))]);
+        }
+        // Where the pitch circles touch both rims move alike.
+        let across = |k: usize| {
+            let to = c[1 - k] - c[k];
+            (to - r[k].1 * to.dot(r[k].1)).normalize_or_zero()
+        };
+        let side = [if kinds[1] == Kind::Internal { -1.0 } else { 1.0 }, if kinds[0] == Kind::Internal { -1.0 } else { 1.0 }];
+        let t = r[0].1.cross(across(0)).normalize_or_zero();
+        let rim = [0, 1].map(|k| r[k].0 + across(k) * r[k].2 * side[k]);
+        (t != DVec3::ZERO).then(|| [(m.body[0], t, rim[0].cross(t)), (m.body[1], -t, -rim[1].cross(t))])
+    }
+
     /// The motion (each body's speed and turning) that comes nearest to what the motors want while every
     /// joint stays together: weighted least squares, the joints far heavier than the motors.
     /// `given`: what doesn't hold.
@@ -1439,39 +1489,11 @@ impl Mechanism {
                 add(&[(p.body, e, r.cross(e))], to.dot(e), given.hand);
             }
         }
+        let middles: Vec<DVec3> = self.bodies.iter().map(|b| b.pos).collect();
         for m in &self.meshes {
-            let r = [0, 1].map(|k| {
-                let b = m.body[k];
-                (place(b, m.ring[k].at.as_dvec3()), place(b, m.ring[k].axis.as_dvec3()), m.ring[k].radius as f64)
-            });
-            let c = [0, 1].map(|k| self.bodies[m.body[k]].pos + r[k].0);
-            let kinds = [m.ring[0].kind, m.ring[1].kind];
-            if let Some(w) = kinds.iter().position(|k| *k == Kind::Worm) {
-                // The thread pushes the gear's rim along the worm: one tooth a turn.
-                let g = 1 - w;
-                let to = c[w] - c[g];
-                let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[w].1 * to.dot(r[w].1)).normalize_or_zero() * r[g].2;
-                let lead = 1.25;
-                add(&[(m.body[g], r[w].1, rim.cross(r[w].1)), (m.body[w], -r[w].1, r[w].1 * lead - r[w].0.cross(r[w].1))], 0.0, 1.0);
-                continue;
+            if let Some(rows) = self.teeth(m, &middles) {
+                add(&rows, 0.0, 1.0);
             }
-            if let Some(k) = kinds.iter().position(|k| *k == Kind::Rack) {
-                let g = 1 - k;
-                let to = c[k] - c[g];
-                let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[k].1 * to.dot(r[k].1)).normalize_or_zero() * r[g].2;
-                let at = self.bodies[m.body[g]].pos + rim - self.bodies[m.body[k]].pos;
-                add(&[(m.body[g], r[k].1, rim.cross(r[k].1)), (m.body[k], -r[k].1, -at.cross(r[k].1))], 0.0, 1.0);
-                continue;
-            }
-            // Where the pitch circles touch both rims move alike.
-            let across = |k: usize| {
-                let to = c[1 - k] - c[k];
-                (to - r[k].1 * to.dot(r[k].1)).normalize_or_zero()
-            };
-            let side = [if kinds[1] == Kind::Internal { -1.0 } else { 1.0 }, if kinds[0] == Kind::Internal { -1.0 } else { 1.0 }];
-            let t = r[0].1.cross(across(0)).normalize_or_zero();
-            let rim = [0, 1].map(|k| r[k].0 + across(k) * r[k].2 * side[k]);
-            add(&[(m.body[0], t, rim[0].cross(t)), (m.body[1], -t, -rim[1].cross(t))], 0.0, 1.0);
         }
         // The floor presses on the wheels, on all alike.
         for (b, p) in &self.wheels {
@@ -1876,7 +1898,7 @@ fn solve_in_place(a: &mut [f64], y: &mut [f64], n: usize) {
 pub mod tests {
     use super::*;
 
-    fn lib(parts: &[(&str, &str)]) -> Library {
+    pub fn lib(parts: &[(&str, &str)]) -> Library {
         let mut l = Library::new(None);
         for (n, t) in parts {
             l.put_virtual(&format!("{n}.dat"), format!("0 {t}\n3 16 0 0 0 1 0 0 0 1 0\n").into_bytes());
@@ -1905,7 +1927,7 @@ pub mod tests {
         ])
     }
 
-    fn at(name: &str, x: f32, y: f32, z: f32, turn: f32) -> Instance {
+    pub fn at(name: &str, x: f32, y: f32, z: f32, turn: f32) -> Instance {
         Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_rotation_z(turn), color: 0, name: format!("{name}.dat"), glow: None, glue: None }
     }
 
@@ -2316,7 +2338,7 @@ pub mod tests {
     }
 
     /// The faces of a box from `a` to `b`, as LDraw lines.
-    fn solid(a: [i32; 3], b: [i32; 3]) -> String {
+    pub fn solid(a: [i32; 3], b: [i32; 3]) -> String {
         let p = |k: usize| (0..3).map(|i| if k >> i & 1 == 1 { b[i] } else { a[i] }.to_string()).collect::<Vec<_>>().join(" ");
         [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].map(|f| format!("4 16 {}\n", f.map(p).join(" "))).concat()
     }

@@ -1660,6 +1660,50 @@ mod tests {
         assert!((a - b).abs() < 12.0, "gpu {a} cpu {b}");
         let (pg, pc) = (g.get_pixel(48, 32).0, c.get_pixel(48, 32).0);
         assert!(pg[0] > pg[1] && pc[0] > pc[1], "{pg:?} {pc:?}");
+        // The shadow on the floor is as deep before one colour, and where nothing is at all.
+        for background in [Background::Colour([200, 120, 40]), Background::Transparent] {
+            let set = Settings { background, floor: true, ..set };
+            let (g, _) = gpu::render(&sc, &cam, set, &AtomicBool::new(false), &mut |_| true).unwrap();
+            let c = render_scene(&sc, &cam, Settings { gpu: false, ..set }, &AtomicBool::new(false), |_| true);
+            let square = |img: &image::RgbaImage, x: u32, y: u32| [0, 1, 2, 3].map(|k| (0..64).map(|i| img.get_pixel(x * 8 + i % 8, y * 8 + i / 8).0[k] as f32).sum::<f32>() / 64.0);
+            let worst = (0..96).flat_map(|i| { let (a, b) = (square(&g, i % 12, i / 12), square(&c, i % 12, i / 12)); (0..4).map(move |k| (a[k] - b[k]).abs()) }).fold(0.0, f32::max);
+            assert!(worst < 14.0, "{background:?}: {worst}");
+            // (half dark: neither the brick nor the empty floor)
+            let shade = |img: &image::RgbaImage| (0..96).filter(|i| (8.0..185.0).contains(&square(img, i % 12, i / 12)[3])).count();
+            if background == Background::Transparent {
+                assert!(shade(&g) > 2 && shade(&c) > 2, "no shadow to compare: {} {}", shade(&g), shade(&c));
+            }
+            println!("{background:?}: worst {worst}, {} squares of shadow", shade(&g));
+        }
+    }
+
+    /// So it does with the ground of Play, which has a way of its own through its studs: a road and hills, near and far.
+    #[test]
+    fn the_graphics_card_shows_the_ground_of_play_as_the_cpu_does() {
+        let mut ed = crate::play::tests::opened();
+        for (what, far) in [("road", 260.0), ("road", 2500.0), ("hills", 300.0), ("hills", 3000.0)] {
+            match what {
+                "road" => drop(ed.floor(crate::play::floor::Do::Track(0))),
+                _ => drop(ed.lay_playground(&serde_json::from_str(crate::play::land::OWN[0].3).unwrap())),
+            }
+            ed.play().see(if far > 1000.0 { "above" } else { "behind" }, Some(far)).unwrap();
+            let cam = ed.play_camera(1.5);
+            let sc = ed.play_scene(&cam, [96, 64]);
+            assert!(sc.plates.is_some());
+            let set = Settings { width: 96, height: 64, samples: 32, denoise: false, lighting: Lighting::Daylight, ..Default::default() };
+            let (g, on) = match gpu::render(&sc, &cam, set, &AtomicBool::new(false), &mut |_| true) {
+                Ok(x) => x,
+                // (no card)
+                Err(e) => return println!("{e}"),
+            };
+            let c = render_scene(&sc, &cam, Settings { gpu: false, ..set }, &AtomicBool::new(false), |_| true);
+            // Square by square, each eight points wide.
+            let square = |img: &image::RgbaImage, x: u32, y: u32| [0, 1, 2].map(|k| (0..64).map(|i| img.get_pixel(x * 8 + i % 8, y * 8 + i / 8).0[k] as f32).sum::<f32>() / 64.0);
+            let off: Vec<f32> = (0..96).map(|i| (square(&g, i % 12, i / 12), square(&c, i % 12, i / 12))).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)).collect();
+            let (mean, worst) = (off.iter().sum::<f32>() / 96.0, off.iter().copied().fold(0.0, f32::max));
+            println!("{on}: {what} {far}: {mean:.2} {worst:.1}");
+            assert!(mean < 3.0 && worst < 16.0, "{on}, {what} {far}: {mean} {worst}");
+        }
     }
 
     /// A square panel over the floor, facing down, that is one light; and a clear sheet to put between.

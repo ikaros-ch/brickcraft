@@ -87,12 +87,15 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
     let inst = if set.gpu_index > 0 { primary_instance() } else { wgpu::Instance::default() };
     // The card chosen in the render window; when it has gone away (or none was chosen) the best one.
     let chosen = (set.gpu_index > 0).then(|| card_list(&inst).into_iter().nth(set.gpu_index as usize - 1)).flatten();
+    // (the tests can have Windows' own stand-in for a card, which works on the processor)
+    let stand_in = cfg!(test) && std::env::var_os("BRICKCRAFT_SOFTWARE_CARD").is_some();
+    let chosen = if stand_in { block_on(inst.enumerate_adapters(wgpu::Backends::DX12)).into_iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu) } else { chosen };
     let adapter = match chosen {
         Some(a) => a,
         None => block_on(inst.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, ..Default::default() })).map_err(|e| format!("no graphics card: {e}"))?,
     };
     let info = adapter.get_info();
-    if info.device_type == wgpu::DeviceType::Cpu {
+    if info.device_type == wgpu::DeviceType::Cpu && !stand_in {
         return Err("only a software adapter".into());
     }
     let lim = adapter.limits();
@@ -174,10 +177,12 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         b
     };
     let ubuf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("u"), size: uniforms(0).len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(include_str!("trace.wgsl").into()) });
+    // (only what Play's ground needs: without it the card gets ready sooner)
+    let source = if scene.plates.is_some() { concat!(include_str!("trace.wgsl"), include_str!("plates.wgsl")) } else { concat!(include_str!("trace.wgsl"), "\nvar<private> met_t: f32;\nvar<private> met_n: vec3<f32>;\nfn plates_colour() -> vec3<f32> { return vec3<f32>(0.0); }\nfn plates_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> bool { return false; }\n") };
+    let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let pipeline = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
     let layout = pipeline.get_bind_group_layout(0);
-    let entries: Vec<wgpu::BindGroupEntry> = [&ubuf, &tri_buf, &node_buf, &mat_buf, &acc_buf, &alb_buf, &nrm_buf, &lamp_buf, &laid_buf].iter().enumerate().map(|(k, b)| wgpu::BindGroupEntry { binding: k as u32, resource: b.as_entire_binding() }).collect();
+    let entries: Vec<wgpu::BindGroupEntry> = [&ubuf, &tri_buf, &node_buf, &mat_buf, &acc_buf, &alb_buf, &nrm_buf, &lamp_buf, &laid_buf].iter().take(if scene.plates.is_some() { 9 } else { 8 }).enumerate().map(|(k, b)| wgpu::BindGroupEntry { binding: k as u32, resource: b.as_entire_binding() }).collect();
     let group = dev.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trace"), layout: &layout, entries: &entries });
 
     let passes = set.samples.max(1);

@@ -36,6 +36,7 @@ mod pagedesign;
 mod palette;
 mod partpic;
 mod pathtrace;
+mod play;
 mod lamp;
 mod lay;
 mod ldraw;
@@ -94,6 +95,8 @@ pub enum Mode {
     Instructions,
     /// The part-making workspace (like PartDesigner).
     Creator,
+    /// Driving the model about.
+    Play,
 }
 
 pub struct Drag {
@@ -120,6 +123,8 @@ pub struct App {
     /// The window-free editing core: everything the window and the MCP server both drive.
     pub ed: editor::Editor,
     gpu: Option<Gpu>,
+    /// The Play workspace's picture.
+    stage: play::Stage,
     scans: Vec<mpsc::Receiver<(Vec<Entry>, bool)>>,
     /// How many parts each open group shows (grows with "Show more").
     cat_limit: HashMap<String, usize>,
@@ -506,6 +511,7 @@ impl App {
         let mut app = App {
             ed: editor::Editor::new(lib, designer_root.clone(), creator::Creator::new(allow_pc.then(creator::find_pd_root).flatten(), find_custom_parts_dir(None, allow_pc))),
             gpu: None,
+            stage: Default::default(),
             scans,
             cat_limit: HashMap::new(),
             cat_h: 170.0,
@@ -1241,6 +1247,10 @@ impl App {
             self.creator_keys(ctx);
             return;
         }
+        if self.mode == Mode::Play {
+            self.play_keys(ctx);
+            return;
+        }
         if self.mode == Mode::Instructions && self.page_keys(ctx) {
             return;
         }
@@ -1370,7 +1380,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;r:x,y;k:Escape;d:x,y>x,y" clicks
+    /// Developer option for `--screenshot`: BRICKCRAFT_SHOT_CLICKS="x,y;t:text;r:x,y;k:Escape;u:Escape;d:x,y>x,y" clicks
     /// those window points (r: with the right button), types the text, presses the key or drags from one
     /// point to the other (one every 20 frames from frame 40), so menus and popups can be photographed.
     /// The real mouse is left out: passing over the window, it would spoil the clicks.
@@ -1389,9 +1399,11 @@ impl eframe::App for App {
                 continue;
             }
             let at = 40 + 20 * k as u64;
-            if let Some(key) = p.strip_prefix("k:").and_then(egui::Key::from_name) {
+            // (u: lets a key go that k: pressed)
+            let key = |by: &str| p.strip_prefix(by).and_then(egui::Key::from_name);
+            if let Some((key, pressed)) = key("k:").map(|k| (k, true)).or(key("u:").map(|k| (k, false))) {
                 if self.frames == at {
-                    raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+                    raw.events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
                 }
                 continue;
             }
@@ -1659,9 +1671,15 @@ impl eframe::App for App {
 impl App {
     fn main_panels(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, ctx: &egui::Context) {
         self.chrome(ui);
+        let w = ctx.content_rect().width();
+        if self.mode == Mode::Play {
+            self.play_bar(ui);
+            egui::Panel::right("play-side").frame(Self::float_frame(ctx)).default_size(280.0).size_range(220.0..=(w * 0.4).max(240.0)).show(ui, |ui| Self::card(ui, |ui| self.play_side(ui)));
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.play_view(ui, frame));
+            return;
+        }
         self.bottom_bar(ui);
         // Size limits keep the 3D view on screen whatever the panels hold.
-        let w = ctx.content_rect().width();
         if self.mode == Mode::Instructions {
             // The Instruction Maker: pages (Navigator), the page, the selection (Inspector).
             if self.view.ins_nav {

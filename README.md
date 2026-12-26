@@ -22,6 +22,9 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   submodel callouts and numbers moved and sized by hand, text, arrows and pictures, page setup;
   PDF and PNG pages follow the layout. Studio's own layouts (model.ins) open, and are saved back
   in the .io; unedited files stay byte-identical. Start in it with `--instructions`.
+- **Play** workspace: drive the model about on an endless floor with W, A, S and D. The parts' weight, the grip of the
+  tyres, the springs and the real strength of the motors decide how it goes; a *Power* slider makes the motors stronger.
+  It shows the weight on each wheel, and says what is missing when a model can't drive. MCP: `play`.
 - Welcome screen at start (new, open, example, recent files with pictures and part counts; it
   can be turned off), reference images in the building area (Model > Add Reference Image; kept in
   the .io), and split view (View > Add Viewport: up to three more views with their own cameras).

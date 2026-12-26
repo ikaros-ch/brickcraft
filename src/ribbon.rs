@@ -16,7 +16,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec
 #[derive(Default)]
 pub struct State {
     /// The chosen tab of each workspace (Build, Instructions, Creator).
-    pub tab: [usize; 3],
+    pub tab: [usize; 4],
     pub search: String,
     /// The command search box asked for focus (Ctrl+K).
     pub focus_search: bool,
@@ -493,9 +493,10 @@ impl App {
             Mode::Build => 0,
             Mode::Instructions => 1,
             Mode::Creator => 2,
+            Mode::Play => 3,
         };
         let tabs: &'static [Tab] = if ws == 1 { INSTRUCTIONS } else { BUILD };
-        let tab_names: Vec<&'static str> = if ws == 2 { crate::creator::RIBBON_TABS.to_vec() } else { tabs.iter().map(|t| t.name).collect() };
+        let tab_names: Vec<&'static str> = if ws == 2 { crate::creator::RIBBON_TABS.to_vec() } else if ws == 3 { vec![crate::play::title()] } else { tabs.iter().map(|t| t.name).collect() };
         self.tools.buttons_drawn = 0;
         if self.rb.tab[ws] >= tab_names.len() {
             self.rb.tab[ws] = 0;
@@ -532,7 +533,10 @@ impl App {
                         if ws == 2 {
                             self.cr_ribbon_tab(ui, self.rb.tab[ws], t);
                         }
-                        for (gi, g) in tab.map(|t| t.groups).unwrap_or(&[]).iter().filter(|_| ws != 2).enumerate() {
+                        if ws == 3 {
+                            self.play_ribbon(ui, t);
+                        }
+                        for (gi, g) in tab.map(|t| t.groups).unwrap_or(&[]).iter().filter(|_| ws < 2).enumerate() {
                             if gi > 0 {
                                 Self::group_rule(ui, t);
                             }
@@ -549,6 +553,7 @@ impl App {
             Mode::Build => (Icon::Select, "Build"),
             Mode::Instructions => (Icon::Steps, "Instructions"),
             Mode::Creator => (Icon::Connect, "Brick Creator"),
+            Mode::Play => (Icon::Drive, crate::play::title()),
         };
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(104.0, TAB_H + GROUP_H - 10.0), Sense::click());
         ui.painter().rect_filled(rect, 8.0, if resp.hovered() { t.hover } else { t.panel_header });
@@ -563,7 +568,7 @@ impl App {
         ui.painter().add(egui::Shape::convex_polygon(vec![tip + Vec2::new(-3.5, -2.0), tip + Vec2::new(3.5, -2.0), tip + Vec2::new(0.0, 2.5)], t.text_dim, Stroke::NONE));
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(170.0);
-            for (m, n, tip) in [(Mode::Build, "Build", "Place, move and connect parts"), (Mode::Instructions, "Instructions", "Pages, step boxes and the booklet"), (Mode::Creator, "Brick Creator", "Make your own parts")] {
+            for (m, n, tip) in [(Mode::Build, "Build", "Place, move and connect parts"), (Mode::Instructions, "Instructions", "Pages, step boxes and the booklet"), (Mode::Creator, "Brick Creator", "Make your own parts"), (Mode::Play, crate::play::title(), "Drive the model about with its motors")] {
                 if ui.selectable_label(self.mode == m, crate::i18n::t(n)).on_hover_text(tip).clicked() {
                     self.mode = m;
                     ui.close();

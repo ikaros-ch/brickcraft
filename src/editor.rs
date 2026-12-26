@@ -82,6 +82,8 @@ pub struct Editor {
     pub split_table: Option<std::sync::Arc<crate::splittable::Table>>,
     /// Part weights for the clutch-power test, read from the person's install on first use.
     pub clutch_weights: Option<std::sync::Arc<crate::clutch::Weights>>,
+    /// The Play workspace: the model as something to drive.
+    pub play: Option<crate::play::Play>,
     /// Help > Start Tutorial: the stage, and the model put aside meanwhile.
     pub tutorial: crate::tutorial::Tutorial,
     /// Studio's part categories and palettes, read from the person's install on first use.
@@ -143,6 +145,7 @@ impl Editor {
             block_index: None,
             split_table: None,
             clutch_weights: None,
+            play: None,
             tutorial: Default::default(),
             studio_cat: None,
             studio_palettes: None,

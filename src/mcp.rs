@@ -123,6 +123,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("cable_socket", "Your own sockets on a part (its file name, any part of the library or your own): where a cable plugs in. Every copy of the part has them, also in other models. action list: all its sockets, and which are your own. add: name (letters, digits, - and _; your cable's start and end ask for it), the place x y z and the way it opens ax ay az in the part's own LDraw coordinates (LDU, y down), turn: quarter turns that bring the plug's top up. remove: your own with that name, or only the one at x y z.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove"] }, "part": { "type": "string" }, "name": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "ax": { "type": "number" }, "ay": { "type": "number" }, "az": { "type": "number" }, "turn": { "type": "number" } }), &["action", "part"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, the gears sharing an axle, and each train's driver and overall ratio.", json!({}), &[]),
         tool("movement", "Movement tool as data: every motor and servo that turns something. For a servo the angles it knows (from, to) and the one it stands at as the model is built; `clear` is how far each can turn before another part is in its way, and `stops` those parts. Use it to choose a servo's angles for a program. `springs` are the shock absorbers that can move, with how far each can be squeezed (mm); with weight (grams on all wheels together) also how far each is squeezed then.", json!({ "weight": { "type": "number" } }), &[]),
+        tool("play", "The Play workspace as data: drives the model about on an endless floor, with its weight, tyre grip and the real strength of its motors. Drives on for `seconds` from where it is (0 only looks) with ahead / right (-1 to 1) or brake. Returns the speed (m/s), the place (studs from the start: ahead, right) and which way it looks (degrees to the right of the start), whether it stands on its wheels, grams on the front and rear wheels, what each motor does, and in `trouble` why it can't drive. Use it to see whether a car works before it is built. picture: true also gives a picture.", json!({ "seconds": { "type": "number", "description": "0 to 30" }, "ahead": { "type": "number" }, "right": { "type": "number" }, "brake": { "type": "boolean" }, "motors": { "type": "object", "description": "turns the other motors: their index and -1 to 1, e.g. {\"12\": 1}" }, "power": { "type": "number", "description": "how strong the motors are, 0.5 to 5; 1 as the real ones" }, "again": { "type": "string", "enum": ["start", "upright"], "description": "first put it back to the start, or on its wheels where it is" }, "turn_round": { "type": "boolean", "description": "its other end is the front" }, "picture": { "type": "boolean" } }), &[]),
         tool("stability_check", "Stability: which parts are not attached to the main build (they would fall off).", json!({}), &[]),
         tool("clutch_power_check", "Stability test (Studio's): centre of mass and clutch power. Each connected structure's weighted centre is checked against the box of the parts on its floor (ratio > 1 = tips over). Then every joint is weighed against the parts hanging on it. Returns warnings (keys 0-1, painted 320/4), cautions (keys 2-3, painted 5/351), the marked part indices with their colour, and per structure: tips, ratio, centre_of_mass, floor_min/max and its indices.", json!({}), &[]),
         tool("import_3d_model", "File > Import > 3D model (Studio's sculpture): turn an OBJ or STL file into bricks, one cell per 1x1 brick, beside the model in a new step. size = studs across the wider flat side; wall = brick thickness of the walls (0 = shell only); base = solid layers at the bottom; up = the file's up axis (default +Z for STL, +Y for OBJ). Colours come from the OBJ's texture or material colours, else white.", json!({ "path": { "type": "string" }, "size": { "type": "integer" }, "wall": { "type": "integer" }, "base": { "type": "integer" }, "up": { "type": "string", "enum": ["+X", "+Y", "+Z", "-X", "-Y", "-Z"] }, "merge": { "type": "boolean", "description": "Merge into bigger bricks (default true)" }, "bricks": { "type": "array", "items": { "type": "string" }, "description": "Bricks merging may use, e.g. [\"1x2\", \"2x4\"] (default all; 1x1 always)" }, "layer_colours": { "type": "boolean" }, "steps": { "type": "boolean", "description": "A step per layer (default true)" }, "submodel": { "type": "boolean" } }), &["path"]),
@@ -840,6 +841,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             }
             ok(out)
         }
+        "play" => play(ed, a),
         "gear_ratios" => {
             let r = ed.gear_report_now().clone();
             let gears: Vec<Value> = r.gears.iter().map(|g| json!({ "index": g.line, "part": g.name, "teeth": g.teeth, "train": g.train, "speed": (g.speed * 1000.0).round() / 1000.0, "driver": g.driver })).collect();
@@ -1720,6 +1722,64 @@ fn creator_click(ed: &mut Editor, a: &Value, drag: bool) -> Result<Vec<Value>, S
     ok(elem_row(ed, i))
 }
 
+fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
+    use crate::motion::drive::Job;
+    let line: Vec<usize> = ed.instances.iter().map(|i| i.line).collect();
+    let p = ed.play();
+    if let Some(x) = num(a, "power") {
+        p.power = (x as f64).clamp(*crate::play::POWER.start(), *crate::play::POWER.end());
+    }
+    if flag(a, "turn_round").is_some_and(|f| f != p.flipped) {
+        p.flip();
+    }
+    match text(a, "again") {
+        Some("start") => p.restart(),
+        Some("upright") => p.upright(),
+        Some(x) => return Err(format!("again: start or upright, not {x}")),
+        None => {}
+    }
+    let mut other = Vec::new();
+    for (k, x) in a.get("motors").and_then(Value::as_object).into_iter().flatten() {
+        let at = p.controls.iter().position(|c| k.parse() == Ok(line[c.part]) && c.job == Job::Other).ok_or(format!("no motor {k} with keys of its own"))?;
+        other.push((at, x.as_f64().unwrap_or(0.0).clamp(-1.0, 1.0)));
+    }
+    let to = |k: &str| num(a, k).map_or(0.0, |x| (x as f64).clamp(-1.0, 1.0));
+    let wish = crate::play::Wish { ahead: to("ahead"), right: to("right"), brake: flag(a, "brake") == Some(true), other };
+    let seconds = num(a, "seconds").map_or(0.0, |s| (s as f64).clamp(0.0, 30.0));
+    for _ in 0..(seconds * 60.0).round() as usize {
+        p.run(1.0 / 60.0, &wish);
+    }
+    let round = |x: f64, by: f64| (x * by).round() / by;
+    let mut out = json!({ "drives": p.drives, "steers": p.steers(), "trouble": p.trouble, "power": p.power });
+    if let Some(c) = &p.car {
+        let motors = c.motors();
+        let one = |(k, x): (usize, &crate::play::Control)| {
+            let does = match x.job {
+                Job::Drives { .. } => "drives",
+                Job::Steers { .. } => "steers",
+                Job::Other => "turns something else",
+                Job::Nothing => "turns nothing",
+            };
+            json!({ "index": line[x.part], "name": x.name, "kind": if motors[k].servo { "servo" } else { "motor" }, "does": does })
+        };
+        let [ahead, right, looks] = p.gone();
+        let [front, rear, body] = c.balance();
+        out["motors"] = p.controls.iter().enumerate().map(one).collect();
+        out["speed"] = json!(round(c.speed(), 1000.0));
+        out["place"] = json!({ "ahead": round(ahead / 20.0, 10.0), "right": round(right / 20.0, 10.0), "looks": round(looks, 10.0) });
+        out["stands"] = json!(c.stands());
+        out["grams"] = json!({ "all": round(c.weight().0, 1.0), "front_wheels": round(front, 1.0), "rear_wheels": round(rear, 1.0), "dragging": round(body, 1.0), "from_size_only": p.guessed });
+    }
+    let mut r = Vec::new();
+    if flag(a, "picture") == Some(true) && p.car.is_some() {
+        let mut png = Vec::new();
+        ed.play_picture([900, 600])?.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        r.push(json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }));
+    }
+    r.push(json!({ "type": "text", "text": out.to_string() }));
+    Ok(r)
+}
+
 fn render_view(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     let w = a.get("width").and_then(Value::as_u64).unwrap_or(800).clamp(16, 4096) as u32;
     let h = a.get("height").and_then(Value::as_u64).unwrap_or(600).clamp(16, 4096) as u32;
@@ -2319,6 +2379,25 @@ mod tests {
         assert_eq!(springs("73129.dat")[0]["travel_mm"], 8.0);
         assert!(springs("3005.dat").is_null());
         assert_eq!(springs("73129.dat")[0]["travel_mm"], 8.0);
+    }
+
+    #[test]
+    fn play_drives_the_model_and_tells_where_it_is() {
+        let (lib, parts, weights) = crate::motion::drive::tests::robot();
+        let mut ed = Editor::new(lib, None, crate::creator::Creator::new(None, None));
+        ed.clutch_weights = Some(std::sync::Arc::new(weights));
+        parts.iter().for_each(|i| drop(ed.add_part(&i.name, i.m, 4)));
+        let mut ask = |a: Value| {
+            let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "play", "arguments": a } })).unwrap();
+            serde_json::from_str::<Value>(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let v = ask(json!({}));
+        assert!(v["drives"] == true && v["steers"] == true && v["stands"] == true && v["place"]["ahead"] == 0.0, "{v}");
+        assert_eq!((v["motors"].as_array().unwrap().len(), &v["motors"][0]["does"]), (2, &json!("drives")), "{v}");
+        let v = ask(json!({ "seconds": 1.5, "ahead": 1 }));
+        assert!(v["speed"].as_f64().unwrap() > 0.1 && v["place"]["ahead"].as_f64().unwrap() > 15.0, "{v}");
+        let v = ask(json!({ "seconds": 0.6, "right": 1, "again": "start" }));
+        assert!((20.0..180.0).contains(&v["place"]["looks"].as_f64().unwrap()), "{v}");
     }
 
     #[test]

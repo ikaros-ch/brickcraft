@@ -318,6 +318,11 @@ pub(crate) enum Icon {
     Fit,
     Steps,
     Flex,
+    /// A steering wheel: the Play workspace.
+    Drive,
+    Pause,
+    Upright,
+    Flip,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -411,6 +416,33 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.rect_stroke(Rect::from_min_max(at(-0.55, -0.15), at(0.55, 0.5)), 1.0, st, egui::StrokeKind::Middle);
             p.rect_stroke(Rect::from_min_max(at(-0.3, -0.8), at(0.3, -0.15)), 1.0, st, egui::StrokeKind::Middle);
             p.line_segment([at(-0.9, 0.75), at(0.9, 0.75)], Stroke::new(2.0, col));
+        }
+        Icon::Drive => {
+            p.circle_stroke(c, s * 0.95, Stroke::new(2.6, col));
+            p.circle_filled(c, s * 0.24, col);
+            for a in [std::f32::consts::FRAC_PI_2, 3.4, -0.26] {
+                p.line_segment([c, at(a.cos() * 0.92, a.sin() * 0.92)], Stroke::new(2.6, col));
+            }
+        }
+        Icon::Pause => {
+            for x in [-0.42, 0.42] {
+                p.rect_filled(Rect::from_center_size(at(x, 0.0), EVec2::new(s * 0.36, s * 1.5)), 1.5, col);
+            }
+        }
+        Icon::Upright => {
+            p.line_segment([at(-0.95, 0.9), at(0.95, 0.9)], st);
+            p.rect_stroke(Rect::from_min_max(at(-0.6, 0.1), at(0.6, 0.45)), 2.0, st, egui::StrokeKind::Middle);
+            for x in [-0.4, 0.4] {
+                p.circle_filled(at(x, 0.62), s * 0.22, col);
+            }
+            p.line_segment([at(0.0, -0.95), at(0.0, -0.4)], st);
+            arrow_head(p, at(0.0, -0.12), EVec2::new(0.0, 1.0), 5.0, col);
+        }
+        Icon::Flip => {
+            for (y, way) in [(-0.35, 1.0), (0.35, -1.0)] {
+                p.line_segment([at(-0.8 * way, y), at(0.6 * way, y)], st);
+                arrow_head(p, at(0.9 * way, y), EVec2::new(way, 0.0), 5.5, col);
+            }
         }
         Icon::Motion => {
             p.add(egui::Shape::convex_polygon(vec![at(-0.3, -0.45), at(0.5, 0.0), at(-0.3, 0.45)], col, Stroke::NONE));
@@ -1938,15 +1970,20 @@ impl crate::editor::Editor {
         n
     }
 
-    /// Studio's clutch-power test on the visible parts (see `clutch.rs`): weak joints are
-    /// painted 320 / 4 (warnings) and 5 / 351 (cautions), everything else Trans-Clear.
-    /// Returns (warnings, cautions).
-    pub fn run_clutch_test(&mut self) -> (usize, usize) {
+    /// What each part weighs, read from the person's Stud.io on first use (without it, worked out from its size).
+    pub fn part_weights(&mut self) -> std::sync::Arc<crate::clutch::Weights> {
         if self.clutch_weights.is_none() {
             let dir = crate::clutch::studio_data_dir(self.lib.root.as_deref());
             self.clutch_weights = Some(std::sync::Arc::new(crate::clutch::Weights::load(dir)));
         }
-        let weights = self.clutch_weights.clone().unwrap();
+        self.clutch_weights.clone().unwrap()
+    }
+
+    /// Studio's clutch-power test on the visible parts (see `clutch.rs`): weak joints are
+    /// painted 320 / 4 (warnings) and 5 / 351 (cautions), everything else Trans-Clear.
+    /// Returns (warnings, cautions).
+    pub fn run_clutch_test(&mut self) -> (usize, usize) {
+        let weights = self.part_weights();
         let (at, vis): (Vec<usize>, Vec<Instance>) = self.instances.iter().enumerate().filter(|(_, i)| self.visible(i)).map(|(k, i)| (k, i.clone())).unzip();
         let (_, overlaps) = connectivity(&mut self.lib, &vis);
         let mass: Vec<f32> = vis

@@ -156,6 +156,12 @@ pub struct Order {
     pub hold: bool,
 }
 
+/// How far a motor has to bring the car (LDU), or to turn it (degrees), to count as driving it.
+pub const AHEAD: f64 = 10.0;
+/// How long it gets for that at first (seconds).
+pub const TRIAL: f64 = 0.8;
+pub const ROUND: f64 = 8.0;
+
 /// What a motor is good for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Job {
@@ -670,7 +676,7 @@ impl Car {
         for (w, a) in self.wheels.iter().zip(along) {
             out[usize::from(a < (low + high) / 2.0 - 0.1)] += w.load;
         }
-        out[2] = (self.pressed.iter().filter(|x| *x.0 >= self.wheels.len() * 4).map(|x| x.1[0]).sum::<f64>()) / self.step / FALL;
+        out[2] = self.pressed.iter().filter(|x| *x.0 >= self.wheels.len() * 4).fold(0.0, |all, x| all + x.1[0]) / self.step / FALL;
         out
     }
 
@@ -723,6 +729,13 @@ impl Car {
 
     pub fn bodies(&self) -> usize {
         self.rigid.len()
+    }
+
+    /// How far it reaches from the middle of its weight.
+    pub fn size(&self) -> f64 {
+        let mid = self.weight().1;
+        let far = (0..self.rigid.len()).map(|b| self.com(b).distance(mid) + self.rigid[b].reach);
+        self.wheels.iter().map(|w| (self.mech.bodies[w.body].pos + self.mech.bodies[w.body].rot * w.at).distance(mid) + w.radius).chain(far).fold(0.0, f64::max)
     }
 
     pub fn wheels(&self) -> usize {
@@ -1029,6 +1042,15 @@ impl Car {
         if way.dot(self.heading()) < 0.0 { -way } else { way }
     }
 
+    /// Lets it sink onto its wheels, its motors held.
+    pub fn settle(&mut self) {
+        self.run(0.6, &vec![Order { to: 0.0, hold: true }; self.power.len()]);
+        // (what the wheels carry is shown a little late: here as it is)
+        for (k, w) in self.wheels.iter_mut().enumerate() {
+            w.load = self.pressed.iter().filter(|x| *x.0 / 4 == k).map(|x| x.1[0]).sum::<f64>() / self.step / FALL;
+        }
+    }
+
     /// Tries each motor on the floor to see what it does.
     pub fn jobs(&self) -> Vec<Job> {
         let mut rest = self.clone();
@@ -1067,25 +1089,36 @@ impl Car {
                     let end = |x: f64| if m.servo { x.clamp(ends[0], ends[1]) } else { x };
                     return Job::Steers { right: end(way * far), left: end(-way * far) };
                 }
-                let mut try_it = rest.clone();
-                try_it.run(0.8, &told(if m.servo { small } else { 1.0 }));
-                let (from, to) = (rest.weight().1, try_it.weight().1);
-                let ahead = (to - from).dot(rest.heading());
-                let round = angle(rest.heading(), try_it.heading());
-                if ahead.abs() > 12.0 || round.abs() > 8.0 { Job::Drives { ahead, right: round } } else { Job::Other }
+                // One way and the other: a car may slip more easily one way. A slow motor gets longer.
+                let gone = |seconds: f64| {
+                    let [a, b] = [1.0, -1.0].map(|x| {
+                        let mut c = rest.clone();
+                        // (bit by bit: a small one turns more than half round)
+                        let mut round = 0.0;
+                        for _ in 0..(seconds / 0.05) as i32 {
+                            let was = c.heading();
+                            c.run(0.05, &told(x * if m.servo { small } else { 1.0 }));
+                            round += angle(was, c.heading());
+                        }
+                        ((c.weight().1 - rest.weight().1).dot(rest.heading()), round)
+                    });
+                    ((a.0 - b.0) / 2.0, (a.1 - b.1) / 2.0)
+                };
+                [TRIAL, 2.0].map(gone).into_iter().find(|(ahead, round)| ahead.abs() > AHEAD || round.abs() > ROUND).map_or(Job::Other, |(ahead, right)| Job::Drives { ahead, right })
             })
             .collect()
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::tests::{at, lib, solid};
     use super::*;
 
-    /// A box on four wheels with rubber tyres, 160 between the axles and 100 between the wheels; the motor turns
-    /// the axle at +x. `high`: how high the box is.
-    fn car(high: i32) -> Car {
+    pub type Model = (Library, Vec<Instance>, crate::clutch::Weights);
+
+    /// Parts of cars: a box `high` with holes for axles, a motor for either side, axles and a wheel with a tyre.
+    fn kit(high: i32) -> (Library, crate::clutch::Weights) {
         let ring: String = (0..24)
             .map(|k| {
                 let p = |k: i32| (k as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
@@ -1094,19 +1127,45 @@ mod tests {
             })
             .collect();
         let hole = |x: i32| format!("0 !BC_CONN PinHole {x} 0 -30 0 0 1 0 60\n");
-        let mut lib = lib(&[
-            ("box", &format!("Frame\n{}{}{}0 !BC_CONN AntiStud 80 0 10 0 0 1\n", solid([-100, -high, -30], [100, 0, 30]), hole(-80), hole(80))),
+        let studs = "0 !BC_CONN AntiStud 80 0 10 0 0 1\n0 !BC_CONN AntiStud 80 0 -10 0 0 -1\n";
+        let lib = lib(&[
+            ("box", &format!("Frame\n{}{}{}{studs}", solid([-100, -high, -30], [100, 0, 30]), hole(-80), hole(80))),
             ("motor", "Test Motor\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20"),
-            ("axle", "Axle\n0 !BC_CONN Axle 0 0 -60 0 0 1 0 120"),
+            ("motorb", "Test Motor\n0 !BC_CONN Stud 0 0 -10 0 0 1\n0 !BC_CONN AxleHole 0 0 -10 0 0 -1 0 20"),
+            ("axle", &format!("Axle\n{}0 !BC_CONN Axle 0 0 -60 0 0 1 0 120", solid([-6, -6, -60], [6, 6, 60]))),
+            ("half", "Axle\n0 !BC_CONN Axle 0 0 12 0 0 1 0 48"),
+            ("halfb", "Axle\n0 !BC_CONN Axle 0 0 -12 0 0 -1 0 48"),
             ("wheel", &format!("Wheel 80 with Tyre\n{ring}0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16")),
+            ("skid", &format!("Skid\n{}", solid([-10, -20, -10], [10, 40, 10]))),
         ]);
+        let grams = [("box", 200.0), ("motor", 40.0), ("motorb", 40.0), ("axle", 1.0), ("half", 1.0), ("halfb", 1.0), ("wheel", 10.0), ("skid", 2.0)];
+        (lib, crate::clutch::Weights { by_part: grams.iter().map(|(n, g)| (crate::splittable::norm(&format!("{n}.dat")), *g)).collect(), source: None })
+    }
+
+    /// A box on four wheels with rubber tyres, 160 between the axles and 100 between the wheels; the motor turns
+    /// the axle at +x.
+    pub fn model(high: i32) -> Model {
+        let (lib, weights) = kit(high);
         let mut parts = vec![at("box", 0.0, 0.0, 0.0, 0.0), at("motor", 80.0, 0.0, 0.0, 0.0)];
         for x in [-80.0, 80.0] {
             parts.push(at("axle", x, 0.0, 0.0, 0.0));
             parts.extend([-50.0, 50.0].map(|z| at("wheel", x, 0.0, z, 0.0)));
         }
-        let grams = [("box", 200.0), ("motor", 40.0), ("axle", 1.0), ("wheel", 10.0)];
-        let weights = crate::clutch::Weights { by_part: grams.iter().map(|(n, g)| (crate::splittable::norm(&format!("{n}.dat")), *g)).collect(), source: None };
+        (lib, parts, weights)
+    }
+
+    /// The same with a motor for each of two wheels, and a skid instead of the others.
+    pub fn robot() -> Model {
+        let (lib, weights) = kit(40);
+        let mut parts = vec![at("box", 0.0, 0.0, 0.0, 0.0), at("skid", -80.0, 0.0, 0.0, 0.0)];
+        for (motor, half, z) in [("motor", "half", 50.0), ("motorb", "halfb", -50.0)] {
+            parts.extend([at(motor, 80.0, 0.0, 0.0, 0.0), at(half, 80.0, 0.0, 0.0, 0.0), at("wheel", 80.0, 0.0, z, 0.0)]);
+        }
+        (lib, parts, weights)
+    }
+
+    fn car(high: i32) -> Car {
+        let (mut lib, parts, weights) = model(high);
         Car::new(&mut lib, &parts, &weights).unwrap()
     }
 
@@ -1202,14 +1261,14 @@ mod tests {
 
     #[test]
     fn a_tyre_that_rolls_gives_way_a_little() {
-        let c = car(20);
-        let way = c.heading();
-        for (order, least, most) in [(STILL, -1.0, 1.0), (Order { to: 1.0, hold: true }, 15.0, 80.0)] {
-            let mut c = c.clone();
-            let was = c.weight().1;
-            on_a_slope(&mut c, 10.0, DVec3::Z, order, 2.0);
-            let gone = c.weight().1 - was;
-            assert!((least..most).contains(&gone.z), "down the slope {gone}, {way}");
+        // On a slope of 10 degrees across it slips down a little while it rolls (at 0.15 * tan 10 / 0.85 of its
+        // speed of 625), and not at all while it stands.
+        for (order, least, most) in [(STILL, -0.5, 0.5), (Order { to: 1.0, hold: true }, 12.0, 28.0)] {
+            let mut c = car(20);
+            on_a_slope(&mut c, 10.0, DVec3::Z, order, 1.5);
+            let (v, way) = (c.rigid[0].v, c.heading());
+            let slips = (v - way * v.dot(way)).z;
+            assert!((least..most).contains(&slips), "slips down at {slips} of {v}");
         }
     }
 

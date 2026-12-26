@@ -907,6 +907,67 @@ pub fn run_tools(app: &mut App, st: &mut SelfTest) {
     app.set_tool(Tool::Select);
     st.add("tool_movement_spring", pulled > 19.0 && back.abs() < 0.5 && shock > 0, format!("pulled up with the mouse the spring gave way by {pulled:.1} of 20 and went back to {back:.1}; {drawn} parts stand still"));
 
+    // --- Play: a box on four wheels, one axle with a motor, driven for two seconds
+    fresh(app);
+    let solid = |a: [i32; 3], b: [i32; 3]| -> String {
+        let q = |p: [[i32; 3]; 4]| format!("4 16 {}\n", p.iter().flatten().map(|x| x.to_string()).collect::<Vec<_>>().join(" "));
+        let side = |k: usize, at: i32| {
+            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            q([(a[u], a[v]), (b[u], a[v]), (b[u], b[v]), (a[u], b[v])].map(|(x, y)| {
+                let mut p = [at; 3];
+                (p[u], p[v]) = (x, y);
+                p
+            }))
+        };
+        (0..3).flat_map(|k| [side(k, a[k]), side(k, b[k])]).collect()
+    };
+    let round: String = (0..24)
+        .flat_map(|k| [-8, 8].map(|z| (k, z)))
+        .map(|(k, z)| {
+            let p = |k: i32| (k as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
+            let ((a, b), (c, d)) = (p(k), p(k + 1));
+            format!("3 16 0 0 {z} {} {} {z} {} {} {z}\n", 40.0 * a, 40.0 * b, 40.0 * c, 40.0 * d)
+        })
+        .collect();
+    for (name, text) in [
+        ("st-frame", format!("Self-test Frame\n{}0 !BC_CONN PinHole -80 0 -30 0 0 1 0 60\n0 !BC_CONN PinHole 80 0 -30 0 0 1 0 60\n0 !BC_CONN AntiStud 80 0 10 0 0 1", solid([-100, -40, -30], [100, 0, 30]))),
+        ("st-motor", "Self-test Motor\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20".into()),
+        ("st-axle", format!("Self-test Axle\n{}0 !BC_CONN Axle 0 0 -60 0 0 1 0 120", solid([-6, -6, -60], [6, 6, 60]))),
+        ("st-tyre", format!("Wheel 80 with Tyre\n{round}0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16")),
+    ] {
+        app.lib.put_virtual(&format!("{name}.dat"), format!("0 {text}\n").into_bytes());
+    }
+    app.add_part("st-frame.dat", t(0.0, 0.0, 0.0), 4);
+    app.add_part("st-motor.dat", t(80.0, 0.0, 0.0), 71);
+    for x in [-80.0, 80.0] {
+        app.add_part("st-axle.dat", t(x, 0.0, 0.0), 0);
+        for z in [-50.0, 50.0] {
+            app.add_part("st-tyre.dat", t(x, 0.0, z), 0);
+        }
+    }
+    app.mode = crate::Mode::Play;
+    let drive = |app: &mut App, ahead: f64, brake: bool| {
+        for _ in 0..120 {
+            app.play().run(1.0 / 60.0, &crate::play::Wish { ahead, brake, ..Default::default() });
+        }
+        app.play().gone()[0] / 20.0
+    };
+    let gone = drive(app, 1.0, false);
+    let speed = app.play().car.as_ref().map_or(0.0, |c| c.speed());
+    drive(app, 0.0, true);
+    let after = app.play().car.as_ref().map_or(1.0, |c| c.speed());
+    app.play().restart();
+    let start = app.play().gone()[0];
+    // Without a graphics card there is no picture to look at.
+    let seen = app.play_picture([300, 200]).map(|p| p.pixels().filter(|p| p[0] as u32 > 2 * p[1] as u32 && p[0] > 60).count());
+    let trouble = app.play().trouble.join(" ");
+    app.mode = crate::Mode::Build;
+    st.add(
+        "play_drives",
+        gone > 30.0 && speed > 0.2 && after.abs() < 0.001 && start.abs() < 0.1 && trouble.is_empty() && seen.as_ref().map_or(true, |n| *n > 300),
+        format!("{gone:.1} studs in two seconds, at {speed:.2} m/s; with the brake {after:.3} m/s; put back at {start:.1}; its red frame in the picture: {seen:?} pixels; {trouble}"),
+    );
+
     // --- Clutch power: a tower held by one stud is marked, the brick on top is clear; a
     //     brick seated on four studs holds
     fresh(app);

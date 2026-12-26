@@ -436,6 +436,7 @@ impl Play {
     /// Puts everything where it is at the start.
     pub fn lay(&mut self) {
         self.mend();
+        self.trail.laid();
         let things: Vec<Thing> = (self.ground.all())
             .map(|l| {
                 let mut t = l.thing.clone();
@@ -454,6 +455,7 @@ impl Play {
 
     /// Puts what is this one's there again, over what lies there now.
     pub fn put(&mut self, o: Owner) {
+        self.trail.laid();
         let own = self.ground.of(o);
         let start: Vec<(DVec3, f64)> = self.ground.all().filter(|l| l.owner == o).map(|l| self.ground.start(l)).collect();
         let Some(c) = &mut self.car else { return };

@@ -847,7 +847,28 @@ pub struct Race {
     pub ring: Option<Ring>,
 }
 
+/// How far a lap had come at some moment.
+#[derive(Clone, Copy)]
+pub struct Lap {
+    since: Option<f64>,
+    next: usize,
+    missed: bool,
+    laps: usize,
+    power: f64,
+}
+
 impl Race {
+    pub fn lap(&self) -> Lap {
+        Lap { since: self.since, next: self.next, missed: self.missed, laps: self.laps.len(), power: self.power }
+    }
+
+    /// The car is back where it was then. The clock isn't: the time that went by since counts.
+    pub fn back(&mut self, l: &Lap) {
+        self.laps.truncate(l.laps);
+        (self.since, self.next, self.missed, self.power) = (l.since, l.next, l.missed, self.power.max(l.power));
+        (self.was, self.wrong) = (None, 0.0);
+    }
+
     /// How long the lap has taken by now.
     pub fn now(&self) -> Option<f64> {
         self.since.map(|s| self.time - s)

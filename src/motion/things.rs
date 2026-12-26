@@ -548,6 +548,18 @@ impl World {
         self.things.iter_mut().for_each(|t| t.wake());
     }
 
+    /// Everything that can be pushed lies there, at rest.
+    pub fn lie(&mut self, at: &[Place]) {
+        for (t, to) in self.things.iter_mut().zip(at).filter(|t| !t.0.fixed) {
+            // (what hasn't moved sleeps on)
+            if t.at.0.distance(to.0) > 0.05 || t.at.1.dot(to.1).abs() < 0.999999 {
+                t.lies(to.0, to.1);
+            }
+            (t.v, t.w) = (DVec3::ZERO, DVec3::ZERO);
+        }
+        self.pressed = Pressed::default();
+    }
+
     /// Whether anything that can be pushed still moves.
     pub fn moves(&self) -> bool {
         self.things.iter().any(|t| t.moves())

@@ -8,6 +8,7 @@ pub mod keys;
 pub mod pads;
 mod panel;
 pub mod photo;
+pub mod rewind;
 pub mod sound;
 pub mod bricks;
 pub mod land;
@@ -167,7 +168,7 @@ enum Act {
 }
 
 const ACTS: [(Act, Key, PadIn, &str); 4] = [
-    (Act::Upright, Key::R, PadIn::North, "on its wheels"),
+    (Act::Upright, Key::R, PadIn::North, "on its wheels (held: back)"),
     (Act::Restart, Key::Backspace, PadIn::Select, "to the start"),
     (Act::Eye, Key::C, PadIn::West, "camera"),
     (Act::Pause, Key::P, PadIn::Start, "pause"),
@@ -249,6 +250,8 @@ pub struct Play {
     fell: Option<std::time::Instant>,
     /// What was to be heard since somebody last listened.
     pub heard: Option<Heard>,
+    /// Where it has been, to go back there.
+    pub trail: rewind::Trail,
 }
 
 impl Play {
@@ -467,6 +470,8 @@ impl Play {
         car.run(dt, &orders);
         self.heard.get_or_insert_default().add(car.hear());
         self.rest = if asked || car.moves() || car.world.moves() { 0.0 } else { self.rest + dt as f32 };
+        self.remember(dt);
+        let Some(car) = &self.car else { return false };
         if let Some(c) = &self.ground.course {
             if let Some((seconds, power)) = self.race.go(c, car.weight().1, dt, self.power) {
                 let best = self.ground.items.iter_mut().find(|i| i.kind.ground()).is_some_and(|i| i.beaten(power, seconds));
@@ -538,6 +543,7 @@ impl Play {
             None => c.put(DVec3::ZERO, 0.0),
         });
         self.first = self.car.as_ref().map_or(self.first, |c| (c.weight().1, c.heading()));
+        self.trail.forget();
     }
 
     fn again(&mut self, how: impl FnOnce(&mut Car)) {
@@ -908,6 +914,7 @@ impl Editor {
             lost: vec![],
             fell: None,
             heard: None,
+            trail: Default::default(),
         };
         if flipped {
             p.turn_round();
@@ -1110,7 +1117,8 @@ impl App {
         let p = self.play();
         // (a motor may have been given one of them)
         let hit = |p: &Play, k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt) && !p.uses(Input::Key(k));
-        for (a, key, ..) in ACTS {
+        // (whether R is held is seen where the car drives)
+        for (a, key, ..) in ACTS.into_iter().filter(|a| a.0 != Act::Upright) {
             if hit(p, key) {
                 p.act(a);
             }
@@ -1148,7 +1156,7 @@ impl App {
             if big_button(ui, icon, &t(label), p.paused, true, &t("Stop the time, or let it go on (P)")).clicked() {
                 p.paused = !p.paused;
             }
-            if big_button(ui, Icon::Upright, &t("On its wheels"), false, true, &t("Put the car back on its wheels where it is, with all its parts (R)")).clicked() {
+            if big_button(ui, Icon::Upright, &t("On its wheels"), false, true, &t("Put the car back on its wheels where it is, with all its parts (R). Hold R and it goes back the way it came.")).clicked() {
                 p.upright();
             }
             if big_button(ui, Icon::Home, &t("To the start"), false, true, &t("Put the car back where it began (Backspace)")).clicked() {
@@ -1320,7 +1328,8 @@ impl App {
         p.turn += stick;
         p.front &= stick == Vec2::ZERO;
         p.turn.y = p.turn.y.clamp(-1.5, 1.5);
-        for (a, _, pad, _) in ACTS {
+        let held = ACTS.iter().filter(|a| a.0 == Act::Upright).flat_map(|a| [Input::Key(a.1), Input::Pad(a.2)]).any(|i| now.of(&[i]) > 0.6 && !p.uses(i));
+        for (a, _, pad, _) in ACTS.into_iter().filter(|a| a.0 != Act::Upright) {
             let i = [Input::Pad(pad)];
             if now.of(&i) > 0.6 && p.before.of(&i) <= 0.6 && !p.uses(i[0]) {
                 p.act(a);
@@ -1337,9 +1346,10 @@ impl App {
         }
         let wish = p.wish(&now);
         p.before = now;
-        let goes = !p.paused && !poses && self.drive_on(dt as f64, &wish);
+        let back = p.hold_back(held, dt as f64);
+        let goes = back || !p.paused && !poses && self.drive_on(dt as f64, &wish) || held;
         let p = self.play();
-        let (heard, ring, still) = (p.heard.take(), p.race.ring.take(), p.paused || poses);
+        let (heard, ring, still) = (p.heard.take(), p.race.ring.take(), p.paused || poses || back);
         match heard {
             _ if still => self.sound.hush(),
             Some(h) => self.sound.play(&h, ring),
@@ -1433,6 +1443,11 @@ impl App {
             Some(t("Press a key, click here with a mouse button, or press something on the controller. Esc: leave it as it is. Delete: none.").to_string())
         } else if poses {
             Some(t("The time stands still while the Render window is open.").to_string())
+        } else if let Some(left) = p.trail.left() {
+            Some(match left {
+                0.0 => t("There is no way farther back. Let go to drive on from here.").to_string(),
+                _ => format!("{} {:.0} {}", t("Back the way it came:"), left.ceil(), t("s left. Let go to drive on from there.")),
+            })
         } else if p.paused {
             Some(t("Paused. Press P to go on.").to_string())
         } else if let Some((s, _)) = p.ground.says.as_ref().filter(|s| s.1.elapsed().as_secs_f32() < 6.0) {
@@ -1440,9 +1455,9 @@ impl App {
         } else if p.ground.held.is_some() {
             Some(t("Drag it where you want it. The wheel turns it.").to_string())
         } else if p.fell.is_some_and(|f| f.elapsed().as_secs_f32() < 6.0) {
-            Some(format!("{} {}. {}", t("Parts that fell off:"), p.lost.len(), t("Press R to put the car together again.")))
+            Some(format!("{} {}. {}", t("Parts that fell off:"), p.lost.len(), t("Press R to put the car together again, or hold it to go back.")))
         } else if !car.stands() {
-            Some(t("Press R to put it back on its wheels.").to_string())
+            Some(t("Press R to put it back on its wheels, or hold it to go back.").to_string())
         } else if let Some(s) = p.race.says() {
             Some(match s {
                 track::Say::Lap(x, best) => format!("{} {}{}", t("Lap:"), track::clock(x), if best { format!(". {}", t("Your best time!")) } else { String::new() }),

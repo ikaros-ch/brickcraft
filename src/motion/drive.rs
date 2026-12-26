@@ -852,6 +852,27 @@ impl Car {
         self.leaned = Pressed::default();
     }
 
+    /// Where each of its bodies is.
+    pub fn stand(&self) -> Vec<Place> {
+        self.mech.bodies.iter().map(|b| (b.pos, b.rot)).collect()
+    }
+
+    /// Where the first body of `whole` is, which this was before parts fell off it.
+    pub fn stands_for(&self, whole: &Car) -> Place {
+        let first = |p: &usize| whole.parts.iter().position(|w| w == p).is_some_and(|n| whole.mech.of[n] == 0);
+        let b = &self.mech.bodies[self.parts.iter().position(first).map_or(0, |k| self.mech.of[k])];
+        (b.pos + b.rot * (whole.mech.bodies[0].from - b.from), b.rot)
+    }
+
+    /// Stands like that, at rest. With the place of its first body alone, all of it is as it is built.
+    pub fn stand_as(&mut self, at: &[Place]) {
+        let ((pos, rot), first, each) = (at[0], self.mech.bodies[0].from, at.len() == self.mech.bodies.len());
+        for (n, (b, r)) in self.mech.bodies.iter_mut().zip(&mut self.rigid).enumerate() {
+            (b.pos, b.rot) = if each { at[n] } else { (pos + rot * (b.from - first), rot) };
+            (r.v, r.w) = (DVec3::ZERO, DVec3::ZERO);
+        }
+    }
+
     /// Lifts it until it is in nothing that stands there.
     pub fn clear(&mut self) {
         for _ in 0..500 {

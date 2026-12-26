@@ -36,7 +36,9 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   *Render* makes a photo-real picture of the car as it stands, on its track, its course or the floor.
   *Track* lays a big kart track with a pit lane, escape roads, bumpy kerbs and five layouts, all of it built from parts.
   It has a lap clock and checkpoints, and the model keeps your best times. With *Parts can break off*, what is not held
-  well falls off in a hard crash; R puts the car together again, and the model itself never changes. MCP: `play`.
+  well falls off in a hard crash; R puts the car together again, and the model itself never changes. Hold R (Triangle or
+  Y on a controller) and the car goes back the way it came, faster and faster, with all that it pushed; let go, and it
+  stands there on its wheels. MCP: `play`.
 - Welcome screen at start (new, open, two examples, recent files with pictures and part counts; it
   can be turned off), reference images in the building area (Model > Add Reference Image; kept in
   the .io), and split view (View > Add Viewport: up to three more views with their own cameras).

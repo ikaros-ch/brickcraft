@@ -814,6 +814,9 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 .map(|x| {
                     let mut v = part(x.part);
                     v["kind"] = json!(if x.servo { "servo" } else { "motor" });
+                    if let Some(side) = x.wheel {
+                        v["wheel"] = json!(if side == crate::motion::Side::Left { "left" } else { "right" });
+                    }
                     if x.servo {
                         v["angles"] = json!({ "from": x.knows().0, "to": x.knows().1, "as_built": x.built });
                     }

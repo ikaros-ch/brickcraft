@@ -1,6 +1,6 @@
 //! What is in the way of a model's moving parts: which of them run into another part at a given moment.
 
-use crate::ldraw::{connectivity, excused, moved_into, nests, Aabb, Instance, Library, PartGeom};
+use crate::ldraw::{connectivity, excused, moved_into, nests, Aabb, Instance, Library, PartGeom, OWN_PIECE};
 use glam::{DVec3, Mat4, Vec3};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -43,6 +43,8 @@ impl Obstacles {
         let mut built: Vec<Mat4> = inst.iter().map(|i| i.m).collect();
         let (mut of, mut part) = (of[..inst.len()].to_vec(), (0..inst.len()).collect::<Vec<_>>());
         let mut begun: HashSet<usize> = HashSet::new();
+        // (the wheels of a robot don't)
+        let gives: HashSet<usize> = inside.iter().filter(|x| !x.2.starts_with(OWN_PIECE)).map(|x| x.0).collect();
         for (p, body, name, m) in inside {
             let (g, at) = (lib.part(name), inst[*p].m * *m);
             if begun.insert(*p) {
@@ -83,7 +85,7 @@ impl Obstacles {
             o.free.extend(teeth[n + 1..].iter().map(|&b| (a, b)));
         }
         // What gives way turns a little beside the parts that it sits against.
-        for a in (0..o.part.len()).filter(|k| begun.contains(&o.part[*k])) {
+        for a in (0..o.part.len()).filter(|k| gives.contains(&o.part[*k])) {
             let near = Aabb { min: o.boxes[a].min - Vec3::splat(2.0), max: o.boxes[a].max + Vec3::splat(2.0) };
             let beside = (0..o.part.len()).filter(|b| o.boxes[*b].min.cmple(near.max).all() && o.boxes[*b].max.cmpge(near.min).all());
             let beside: Vec<(usize, usize)> = beside.map(|b| (a.min(b), a.max(b))).collect();

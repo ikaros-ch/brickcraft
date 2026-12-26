@@ -1991,7 +1991,7 @@ impl crate::editor::Editor {
             .map(|i| {
                 let b = self.lib.part(&i.name).body();
                 let cols = [i.m.x_axis.truncate().length(), i.m.y_axis.truncate().length(), i.m.z_axis.truncate().length()];
-                weights.grams(&i.name, (b.max - b.min) * Vec3::from(cols))
+                crate::clutch::grams(&mut self.lib, &weights, &i.name, (b.max - b.min) * Vec3::from(cols))
             })
             .collect();
         // Centre of mass first, as Studio's stability test does: world boxes of the

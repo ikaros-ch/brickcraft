@@ -95,6 +95,9 @@ color <part> = <LDraw colour>  x y z  x y z
 lamp <part> = <faces>  [x y z  x y z]  <red> <green> <blue> <strength> [on] <Name>
 turn <part> = <gear> teeth  x y z  ax ay az  radius
 turn <part> = motor | servo  x y z  ax ay az  [from to [built]]
+wheel <part> = x y z  ax ay az  radius width  [speed strength]
+ball <part> = x y z  radius
+grams <part> = weight
 plug <name> = <socket>
 ```
 
@@ -129,6 +132,14 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   the number of teeth, the middle of its teeth, its axis and the radius at which it meets others (1.25 for each tooth
   of a usual LEGO gear). A part needs no line when its name says it: one with an axle hole and `motor`, `servo` or
   `gear … tooth` in its name.
+- **`wheel`**: a wheel that is drawn in the part itself and has a motor of its own, as in a robot that is a single part.
+  It then drives in *Play*, and its wheels turn in *Movement*. `x y z` is the middle of the wheel and `ax ay az` its
+  axle, pointing so that the wheel turns clockwise when you look along it and the robot goes ahead. All faces of the
+  part that lie within `radius` of the axle, and within half of `width` to either side of the middle, turn with the
+  wheel, so make these just large enough. `speed` is in turns a minute with nothing to push, and `strength` in newton
+  centimetres, where the motor stops; without them it is a small one (150 and 8). Write one line for each wheel.
+- **`ball`**: what such a robot rolls on beside its wheels, such as a ball or a small roller: its middle and radius.
+- **`grams`**: what the part weighs, with its battery. Without it the weight is worked out from its size.
 - **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
   snaps into the part with the second.
 

@@ -939,7 +939,53 @@ pub struct PartExtra {
     pub lamps: Vec<Lamp>,
     /// Its rings of teeth, or the lines a motor's outputs turn about.
     pub turns: Vec<crate::motion::Ring>,
+    /// Its own wheels, each with a motor, and the balls it rolls on: of a robot that is a single part.
+    pub wheels: Vec<OwnWheel>,
+    pub balls: Vec<(Vec3, f32)>,
+    /// What it weighs.
+    pub grams: Option<f32>,
 }
+
+/// A wheel that is drawn in a part, with a motor of its own: its middle and its axis (about which it turns clockwise,
+/// seen along it, when it goes ahead), how far and how wide around that the part's faces belong to it, and the motor's
+/// turns a minute and strength (newton centimetres).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct OwnWheel {
+    pub at: Vec3,
+    pub axis: Vec3,
+    pub radius: f32,
+    pub width: f32,
+    pub motor: [f32; 2],
+}
+
+impl OwnWheel {
+    /// `-58 -77 -135  0 0 1  80 62  160 8`; the last two may be left out.
+    fn read(text: &str) -> Option<OwnWheel> {
+        let f: Vec<f32> = text.split_whitespace().map(|v| v.parse().ok().filter(|v: &f32| v.is_finite())).collect::<Option<_>>()?;
+        let motor = match f.len() {
+            8 => [150.0, 8.0],
+            10 => [f[8], f[9]],
+            _ => return None,
+        };
+        let axis = Vec3::from_slice(&f[3..]).try_normalize()?;
+        [f[6], f[7], motor[0], motor[1]].iter().all(|x| *x > 0.0).then(|| OwnWheel { at: Vec3::from_slice(&f), axis, radius: f[6], width: f[7], motor })
+    }
+
+    fn moved(self, m: &Mat4) -> OwnWheel {
+        OwnWheel { at: m.transform_point3(self.at), axis: m.transform_vector3(self.axis), ..self }
+    }
+
+    fn holds(&self, points: &[Vec3]) -> bool {
+        points.iter().map(|p| *p - self.at).all(|d| {
+            let along = d.dot(self.axis);
+            along.abs() <= self.width / 2.0 && (d - self.axis * along).length() <= self.radius
+        })
+    }
+}
+
+/// How the pieces of a part with wheels of its own are called: this, 0 for all but its wheels or the number of one, a
+/// slash and the part.
+pub const OWN_PIECE: &str = "bc-piece/";
 
 pub type Extras = HashMap<String, PartExtra>;
 static EXTRAS: std::sync::RwLock<Option<&'static Extras>> = std::sync::RwLock::new(None);
@@ -1015,6 +1061,26 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 let x = m.entry(desc.to_string()).or_default();
                 x.turns.extend(r.filter(|r| !x.turns.contains(r)));
                 r.is_some()
+            }
+            Some(("wheel", desc, v)) => {
+                let w = OwnWheel::read(v);
+                let x = m.entry(desc.to_string()).or_default();
+                x.wheels.extend(w.filter(|w| !x.wheels.contains(w)));
+                w.is_some()
+            }
+            Some(("ball", desc, v)) => {
+                let f: Option<Vec<f32>> = v.split_whitespace().map(|v| v.parse().ok()).collect();
+                let b = f.filter(|f| f.len() == 4 && f[3] > 0.0).map(|f| (Vec3::from_slice(&f), f[3]));
+                let x = m.entry(desc.to_string()).or_default();
+                x.balls.extend(b.filter(|b| !x.balls.contains(b)));
+                b.is_some()
+            }
+            Some(("grams", desc, v)) => {
+                let g = v.parse().ok().filter(|g: &f32| *g > 0.0 && g.is_finite());
+                if g.is_some() {
+                    m.entry(desc.to_string()).or_default().grams = g;
+                }
+                g.is_some()
             }
             Some(("color", desc, v)) => {
                 let mut t = v.split_whitespace();
@@ -1602,6 +1668,41 @@ impl Library {
         n
     }
 
+    /// What the extras say about part `name`, if that `has` what is asked for.
+    pub fn extra(&mut self, name: &str, has: impl Fn(&PartExtra) -> bool) -> Option<&'static PartExtra> {
+        let n = self.now_called(name);
+        // By its file name or its own description, not the name it is shown by.
+        let own = self.commands(&n).map(|f| description_of(&f.cmds)).unwrap_or_default();
+        [n.trim_end_matches(".dat"), own.trim()].iter().filter_map(|k| part_extras().get(*k)).find(|x| has(x))
+    }
+
+    /// The wheels with motors that part `name` has of its own, and the balls it rolls on.
+    pub fn own_wheels(&mut self, name: &str) -> (Vec<OwnWheel>, Vec<(Vec3, f32)>) {
+        let Some(x) = self.extra(name, |x| !x.wheels.is_empty()) else { return (vec![], vec![]) };
+        let there = Places::Studio.to(self.places, &norm_name(name));
+        (x.wheels.iter().map(|w| w.moved(&there)).collect(), x.balls.iter().map(|b| (there.transform_point3(b.0), b.1)).collect())
+    }
+
+    /// Piece `k` of a part with wheels of its own: see `OWN_PIECE`.
+    fn own_piece(&mut self, k: usize, whole: &str) -> PartGeom {
+        let g = self.part(whole);
+        let wheels = self.own_wheels(whole).0;
+        let mine = |p: &[Vec3]| wheels.iter().position(|w| w.holds(p)).map_or(0, |n| n + 1) == k;
+        let mut out = PartGeom {
+            tris: g.tris.iter().filter(|t| mine(&t.0)).copied().collect(),
+            edges: g.edges.iter().filter(|e| mine(&e[..])).copied().collect(),
+            desc: if k == 0 { g.desc.clone() } else { "Wheel with Tyre".into() },
+            no_collision: g.no_collision,
+            ..PartGeom::default()
+        };
+        let mut b = Aabb::empty();
+        out.tris.iter().flat_map(|t| t.0).for_each(|p| b.add(p));
+        if !b.is_empty() {
+            (out.bbox, out.body) = (Some(b), Some(b));
+        }
+        out
+    }
+
     /// The files that part `name` is put together from.
     pub fn pieces(&mut self, name: &str) -> Vec<crate::jointed::Piece> {
         let Some(file) = self.commands(name) else { return vec![] };
@@ -1626,6 +1727,11 @@ impl Library {
         let n = norm_name(name);
         if let Some(p) = self.parts.get(&n) {
             return p.clone();
+        }
+        if let Some((k, whole)) = n.strip_prefix(OWN_PIECE).and_then(|r| r.split_once('/')).and_then(|(k, w)| Some((k.parse().ok()?, w))) {
+            let g = Arc::new(self.own_piece(k, whole));
+            self.parts.insert(n.clone(), g.clone());
+            return g;
         }
         let mut g = PartGeom::default();
         let mut bbox = Aabb::empty();

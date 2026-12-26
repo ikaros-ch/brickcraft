@@ -289,7 +289,8 @@ impl Editor {
         }
         let mut called = |k: usize| crate::ldraw::shown_name(&inst[k].name, &self.lib.description(&inst[k].name));
         let parts: Vec<usize> = car.iter().flat_map(|c| c.motors().iter().map(|m| c.parts[m.part])).collect();
-        let names: Vec<String> = parts.iter().map(|k| called(*k)).collect();
+        let which: Vec<Option<&str>> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.which())).collect();
+        let names: Vec<String> = parts.iter().zip(which).map(|(k, w)| (called(*k), w)).map(|(n, w)| w.map_or(n.clone(), |w| format!("{n} ({w})"))).collect();
         let mut spare = SPARE.into_iter();
         let controls: Vec<Control> = jobs
             .iter()

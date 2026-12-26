@@ -5,7 +5,7 @@
 
 use crate::jointed::{jointed, number, Jointed, CROSSES, FORKS};
 use crate::obstacles::Obstacles;
-use crate::ldraw::{gear_teeth, is_tyre, part_extras, placed, tyres_on_wheels, Conn, ConnKind, Instance, Library, Places};
+use crate::ldraw::{gear_teeth, is_tyre, placed, tyres_on_wheels, Conn, ConnKind, Instance, Library, Places};
 use eframe::egui;
 use glam::{DMat4, DQuat, DVec3, IVec3, Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -93,10 +93,7 @@ impl Ring {
 pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     let n = lib.now_called(name);
     let g = lib.part(&n);
-    // By its file name or its own description, which follows in brackets when it was given an English name.
-    let own = g.desc.trim();
-    let first = own.strip_suffix(')').and_then(|d| Some(d.split_once(" (")?.1)).unwrap_or(own);
-    if let Some(x) = [n.trim_end_matches(".dat"), own, first].iter().filter_map(|k| part_extras().get(*k)).find(|x| !x.turns.is_empty()) {
+    if let Some(x) = lib.extra(&n, |x| !x.turns.is_empty()) {
         let there = Places::Studio.to(lib.places(), &n);
         let put = |r: &Ring| Ring { at: there.transform_point3(r.at), axis: there.transform_vector3(r.axis), ..*r };
         return x.turns.iter().map(put).collect();
@@ -237,6 +234,8 @@ struct Inside {
     what: Arc<Jointed>,
     next: usize,
     coils: Vec<[f32; 2]>,
+    /// The motor for each of its joints that has one.
+    motors: Vec<Option<usize>>,
 }
 
 /// A differential's case and the axles on either side: together these turn twice as fast as the case.
@@ -273,6 +272,12 @@ pub struct Free {
     pub stops: [Option<usize>; 2],
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 #[derive(Clone)]
 pub struct Motor {
     /// The number of its part.
@@ -280,6 +285,10 @@ pub struct Motor {
     pub servo: bool,
     /// No motor at all: the user turns that part.
     pub by_hand: bool,
+    /// It turns a wheel of the same part, on this side.
+    pub wheel: Option<Side>,
+    /// Its turns a minute and its strength (newton centimetres), where the part says so itself.
+    pub strong: Option<[f32; 2]>,
     /// What it is told: on or off, turns a minute (below 0: the other way round), and from which angle
     /// to which a servo turns (degrees; `built` is how the model is built).
     pub on: bool,
@@ -440,7 +449,8 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
         let m = &inst[x.part].m;
         for (k, w) in x.what.within.iter().enumerate() {
             let parts = w.groups.map(|g| x.number(g));
-            found.push(Link { parts, how: How::Inside(n, k), at: m.transform_point3(w.at), axis: m.transform_vector3(w.axis).normalize(), loose: false });
+            let how = x.motors[k].map_or(How::Inside(n, k), How::Driven);
+            found.push(Link { parts, how, at: m.transform_point3(w.at), axis: m.transform_vector3(w.axis).normalize(), loose: false });
         }
     }
     // The cross of a universal joint that is put together from its pieces, and the fork on either side.
@@ -602,7 +612,20 @@ impl Mechanism {
         for (part, i) in inst.iter().enumerate() {
             if let Some(what) = jointed(lib, &i.name) {
                 let coils = what.coil_ends(lib);
-                inside.push(Inside { part, next: all, coils, what: Arc::new(what) });
+                // The wheels of a robot, each with a motor: which one is on which side, looking the way they roll.
+                let driven = || what.within.iter().filter(|w| w.motor.is_some());
+                let middle = driven().map(|w| w.at).sum::<Vec3>() / driven().count().max(1) as f32;
+                let own = what.within.iter().map(|w| {
+                    let strong = w.motor?;
+                    let at = i.m.transform_point3(w.at);
+                    let axis = i.m.transform_vector3(w.axis).normalize_or_zero();
+                    out.push((motors.len(), part, Ring { kind: Kind::Motor, teeth: 0.0, at, axis, radius: 0.0, dial: None }));
+                    let side = if (w.at - middle).dot(w.axis) < 0.0 { Side::Right } else { Side::Left };
+                    motors.push(Motor { wheel: Some(side), strong: Some(strong), ..Motor::new(part, false, None) });
+                    Some(motors.len() - 1)
+                });
+                let own = own.collect();
+                inside.push(Inside { part, next: all, coils, motors: own, what: Arc::new(what) });
                 all += inside.last().unwrap().what.groups.len() - 1;
             }
         }
@@ -635,7 +658,7 @@ impl Mechanism {
             })
             .collect();
         big.resize(all, 0.0);
-        for x in &inside {
+        for x in inside.iter().filter(|x| !x.what.driven()) {
             // (it holds nothing up by itself)
             (0..x.what.groups.len()).for_each(|g| big[x.number(g)] *= 0.1);
         }
@@ -754,7 +777,10 @@ impl Mechanism {
         // Where each part, and each piece that moves in one, is.
         let mut places: Vec<Vec3> = inst.iter().map(|i| i.m.w_axis.truncate()).collect();
         for x in &inside {
-            let at = |g: usize| (inst[x.part].m * x.what.groups[g][0].m).w_axis.truncate();
+            let at = |g: usize| match x.what.within.iter().find(|w| w.motor.is_some() && w.groups[1] == g) {
+                Some(wheel) => inst[x.part].m.transform_point3(wheel.at),
+                None => (inst[x.part].m * x.what.groups[g][0].m).w_axis.truncate(),
+            };
             places[x.part] = at(0);
             places.extend((1..x.what.groups.len()).map(at));
         }
@@ -1520,7 +1546,17 @@ impl Motor {
     fn new(part: usize, servo: bool, dial: Option<[f32; 3]>) -> Motor {
         let built = dial.map_or(0.0, |d| d[2] as f64);
         let dial = dial.map(|d| (d[0] as f64, d[1] as f64));
-        Motor { part, servo, by_hand: false, on: true, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
+        Motor { part, servo, by_hand: false, wheel: None, strong: None, on: true, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
+    }
+
+    /// What tells it from others of its part, in words.
+    pub fn which(&self) -> Option<&'static str> {
+        use crate::i18n::t;
+        match self.wheel {
+            Some(Side::Left) => Some(t("left wheel")),
+            Some(Side::Right) => Some(t("right wheel")),
+            None => self.by_hand.then(|| t("by hand")),
+        }
     }
 
     /// The angles a servo knows.
@@ -1645,7 +1681,7 @@ impl crate::editor::Editor {
         m.mech = Mechanism::new(&mut self.lib, &self.instances, &m.hands);
         m.mech.iter_mut().for_each(|x| x.set_restrict(self.tools.stop_at_parts));
         for x in m.mech.iter_mut().flat_map(|m| &mut m.motors) {
-            if let Some(o) = before.iter().flat_map(|b| &b.motors).find(|o| (o.part, o.by_hand) == (x.part, x.by_hand)) {
+            if let Some(o) = before.iter().flat_map(|b| &b.motors).find(|o| (o.part, o.by_hand, o.wheel) == (x.part, x.by_hand, x.wheel)) {
                 (x.on, x.servo, x.speed, x.from, x.to) = (o.on, o.servo, o.speed, o.from, o.to);
             }
         }
@@ -1786,15 +1822,15 @@ impl crate::editor::Editor {
         self.motion();
         type Ways = [Option<usize>; 3];
         let ways = |m: &Motor| -> Ways { [m.free.and_then(|f| f.stops[0]), m.free.and_then(|f| f.stops[1]), m.against] };
-        let motors: Vec<(usize, bool, Ways)> = self.tools.motion.iter().flat_map(|m| &m.mech).flat_map(|m| &m.motors).map(|m| (m.part, m.by_hand, ways(m))).collect();
+        let motors: Vec<(usize, Option<&str>, Ways)> = self.tools.motion.iter().flat_map(|m| &m.mech).flat_map(|m| &m.motors).map(|m| (m.part, m.which(), ways(m))).collect();
         let mut called = |p: usize| crate::ldraw::shown_name(&self.instances[p].name, &self.lib.description(&self.instances[p].name));
         // What is in its way at either end, and what it has run into.
         let in_way: Vec<[Option<String>; 3]> = motors.iter().map(|m| m.2.map(|p| p.map(&mut called))).collect();
         let names: Vec<String> = motors
             .into_iter()
-            .map(|(p, by_hand, _)| {
+            .map(|(p, which, _)| {
                 let name = called(p);
-                if by_hand { format!("{name} ({})", t("by hand")) } else { name }
+                which.map_or(name.clone(), |w| format!("{name} ({w})"))
             })
             .collect();
         let mut stop = self.tools.stop_at_parts;

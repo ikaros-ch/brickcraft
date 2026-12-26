@@ -1,7 +1,7 @@
 //! Parts that move inside. A shock absorber or a universal joint is one part in the library, put together from
 //! pieces: here is which of its pieces move against which, how far, and how hard the spring between them is.
 
-use crate::ldraw::{Conn, Instance, Library};
+use crate::ldraw::{Conn, Instance, Library, OwnWheel, OWN_PIECE};
 use glam::{Mat4, Vec3};
 
 /// A piece as the part's file names it, placed in the part (colour 16: that of the part).
@@ -26,6 +26,8 @@ pub struct Within {
     pub push: f32,
     /// How many times slower than a bare spring it gives way.
     pub slow: f32,
+    /// A motor turns the second in the first: its turns a minute and its strength (newton centimetres).
+    pub motor: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +97,12 @@ pub fn number(name: &str) -> String {
 /// What moves inside part `name`, or None when it is all one piece.
 pub fn jointed(lib: &mut Library, name: &str) -> Option<Jointed> {
     let name = lib.now_called(name);
+    let wheels = lib.own_wheels(&name).0;
+    if !wheels.is_empty() {
+        let group = |k: usize| vec![Piece { name: format!("{OWN_PIECE}{k}/{name}"), color: 16, m: Mat4::IDENTITY }];
+        let within = |(k, w): (usize, &OwnWheel)| Within { groups: [0, k + 1], at: w.at, axis: w.axis, turns: true, range: None, push: 0.0, slow: 1.0, motor: Some(w.motor) };
+        return Some(Jointed { groups: (0..=wheels.len()).map(group).collect(), within: wheels.iter().enumerate().map(within).collect(), coils: vec![], base: Mat4::IDENTITY });
+    }
     let refs = lib.pieces(&name);
     if !(2..=14).contains(&refs.len()) {
         return None;
@@ -113,12 +121,12 @@ pub fn jointed(lib: &mut Library, name: &str) -> Option<Jointed> {
         let slow = if stays.iter().any(|s| DAMPED.contains(s)) { 4.0 } else { 1.0 };
         // (a hundredth of a unit to spare, for how files round)
         let range = Some([(near - now).min(0.0), (far - now).max(0.0)]);
-        return Some(Jointed { groups: vec![of(stays), of(slides)], within: vec![Within { groups: [0, 1], at: from, axis, turns: false, range, push, slow }], coils, base: a.1.m });
+        return Some(Jointed { groups: vec![of(stays), of(slides)], within: vec![Within { groups: [0, 1], at: from, axis, turns: false, range, push, slow, motor: None }], coils, base: a.1.m });
     }
     let ends: Vec<Piece> = of(FORKS);
     if let (2, Some((_, cross))) = (ends.len(), first(CROSSES)) {
         let at = cross.m.w_axis.truncate();
-        let within = (0..2).map(|k| Within { groups: [k, 2], at, axis: ends[k].m.x_axis.truncate().normalize(), turns: true, range: None, push: 0.0, slow: 1.0 }).collect();
+        let within = (0..2).map(|k| Within { groups: [k, 2], at, axis: ends[k].m.x_axis.truncate().normalize(), turns: true, range: None, push: 0.0, slow: 1.0, motor: None }).collect();
         return Some(Jointed { groups: ends.into_iter().map(|e| vec![e]).chain([vec![cross.clone()]]).collect(), within, coils: vec![], base: Mat4::IDENTITY });
     }
     let (turns, frame, spring) = SPRUNG_AXLE;
@@ -128,13 +136,21 @@ pub fn jointed(lib: &mut Library, name: &str) -> Option<Jointed> {
         return None;
     }
     still.extend(of(&[spring]));
-    let within = vec![Within { groups: [0, 1], at: axle.m.w_axis.truncate(), axis: Vec3::Y, turns: true, range: Some([-1.0, 1.0]), push: 3.0, slow: 1.0 }];
+    let within = vec![Within { groups: [0, 1], at: axle.m.w_axis.truncate(), axis: Vec3::Y, turns: true, range: Some([-1.0, 1.0]), push: 3.0, slow: 1.0, motor: None }];
     Some(Jointed { groups: vec![still, vec![axle.clone()]], within, coils: vec![], base: Mat4::IDENTITY })
 }
 
 impl Jointed {
+    /// Whether it is a robot: its pieces are wheels that turn in it.
+    pub fn driven(&self) -> bool {
+        self.within.iter().any(|w| w.motor.is_some())
+    }
+
     /// The group each connection belongs to: the one with a piece whose surface is nearest to it.
     pub fn owners(&self, lib: &mut Library, conns: &[Conn]) -> Vec<usize> {
+        if self.driven() {
+            return vec![0; conns.len()];
+        }
         let points: Vec<Vec<Vec3>> = self
             .groups
             .iter()

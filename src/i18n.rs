@@ -728,6 +728,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("How far it can turn before another part is in its way, while the other motors stand still.", "Ως πού μπορεί να γυρίσει πριν το εμποδίσει άλλο κομμάτι, όσο οι άλλοι κινητήρες είναι ακίνητοι."),
     ("In its way:", "Το εμποδίζει:"),
     ("by hand", "με το χέρι"),
+    ("left wheel", "αριστερή ρόδα"),
+    ("right wheel", "δεξιά ρόδα"),
     ("Click a gear, a wheel or an axle to turn it by hand.", "Κάνε κλικ σε γρανάζι, τροχό ή άξονα για να το γυρίσεις με το χέρι."),
     ("That part is held fast: click one that can turn, such as a gear, a wheel or an axle.", "Αυτό το κομμάτι δεν γυρίζει: κάνε κλικ σε κάποιο που μπορεί, π.χ. γρανάζι, τροχό ή άξονα."),
     ("blocked", "μπλοκαρισμένος"),

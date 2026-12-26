@@ -82,6 +82,11 @@ impl Weights {
     }
 }
 
+/// Grams for part `name`: what the bundle it is from says, or else as `weights` has it for that size.
+pub fn grams(lib: &mut crate::ldraw::Library, weights: &Weights, name: &str, size: glam::Vec3) -> f32 {
+    lib.extra(name, |x| x.grams.is_some()).and_then(|x| x.grams).unwrap_or_else(|| weights.grams(name, size))
+}
+
 /// Weak-joint key (0..=3) for each part, or None where it holds well. `links` are the joined
 /// pairs (lower index first) with each connection's weight; `mass` is grams per part.
 pub fn simulate(links: &HashMap<(usize, usize), Vec<f32>>, mass: &[f32]) -> Vec<Option<u8>> {

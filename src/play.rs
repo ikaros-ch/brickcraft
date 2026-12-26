@@ -19,7 +19,7 @@ use crate::render::{self, Camera, Floor, Gpu, Look};
 use crate::tools::Icon;
 use crate::{App, Mode};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
-use glam::{DVec3, Vec3};
+use glam::{DMat3, DQuat, DVec3, Vec3};
 use keys::{Axis, Drive, Input, Kind, LetGo, Mouse, Now, Own, PadIn, Stick};
 
 /// The workspace's name. (The Play of Movement and of the steps is another word in Greek.)
@@ -44,10 +44,27 @@ pub enum Eye {
     /// It goes along but doesn't turn.
     Beside,
     Above,
+    /// With the eyes of the minifig that drives it.
+    Driver,
 }
 
 impl Eye {
-    pub const ALL: [(Eye, &'static str); 3] = [(Eye::Behind, "Behind the car"), (Eye::Beside, "From one side"), (Eye::Above, "From above")];
+    pub const ALL: [(Eye, &'static str); 4] = [(Eye::Behind, "Behind the car"), (Eye::Beside, "From one side"), (Eye::Above, "From above"), (Eye::Driver, "As the minifig sees it")];
+}
+
+/// How much a minifig sees from top to bottom, and how far the wheel changes that (degrees).
+const SIGHT: f32 = 62.0;
+const SIGHTS: std::ops::RangeInclusive<f32> = 25.0..=95.0;
+
+/// The minifig that drives, as the model has it: which part its head is, where its eyes are, which way it looks and
+/// what is up for it, and what it can't see: the head and what it wears.
+#[derive(Clone, Debug)]
+pub struct Face {
+    head: usize,
+    eyes: DVec3,
+    looks: DVec3,
+    up: DVec3,
+    pub worn: Vec<usize>,
 }
 
 /// What the driver wants now: each -1 to 1, ahead and to the right, and for the motors with keys of their own.
@@ -201,6 +218,10 @@ pub struct Play {
     /// Where the camera looks and which way.
     at: DVec3,
     yaw: f32,
+    /// Who sits in it, if anybody does, how their head is held a moment later, and how much they see (degrees).
+    face: Option<Face>,
+    held: DQuat,
+    sight: f32,
     /// Counts the cars, so that a new one is sent to the graphics card.
     made: u64,
     /// What else stands on the floor, and the floor as it was last drawn.
@@ -355,7 +376,8 @@ impl Play {
             }
             Act::Eye => {
                 let at = Eye::ALL.iter().position(|e| e.0 == self.eye).unwrap_or(0);
-                self.eye = Eye::ALL[(at + 1) % 3].0;
+                let next = (1..=4).map(|k| Eye::ALL[(at + k) % 4].0).find(|e| *e != Eye::Driver || self.face().is_some());
+                self.eye = next.unwrap_or(Eye::Behind);
                 self.settle();
             }
             Act::Pause => self.paused = !self.paused,
@@ -533,10 +555,38 @@ impl Play {
             "behind" => Eye::Behind,
             "beside" => Eye::Beside,
             "above" => Eye::Above,
+            "minifig" if self.face().is_some() => Eye::Driver,
             _ => return None,
         };
         self.far = far.map(|f| f.clamp(50.0, 90_000.0));
         Some(())
+    }
+
+    /// The minifig in the car, unless there is none or its head fell off.
+    pub fn face(&self) -> Option<&Face> {
+        let c = self.car.as_ref()?;
+        self.face.as_ref().filter(|f| c.parts.contains(&f.head))
+    }
+
+    /// How its head is held: its own -z, -y and -x are turned ahead, up and to the right.
+    fn nods(&self) -> Option<DQuat> {
+        let (f, c) = (self.face()?, self.car.as_ref()?);
+        let to = |way: DVec3| (c.now_at(f.head, f.eyes + way) - c.now_at(f.head, f.eyes)).normalize_or_zero();
+        let (ahead, up) = (to(f.looks), to(f.up));
+        Some(DQuat::from_mat3(&DMat3::from_cols(up.cross(ahead), -up, -ahead)).normalize())
+    }
+
+    /// Whether the picture is what the minifig sees.
+    fn drives_itself(&self) -> bool {
+        self.eye == Eye::Driver && self.face().is_some()
+    }
+
+    /// Its eyes, which way it looks and what is up for it, with what the mouse or the stick turned it by.
+    fn sees(&self) -> Option<[DVec3; 3]> {
+        let (f, c) = (self.face().filter(|_| self.eye == Eye::Driver)?, self.car.as_ref()?);
+        let ((side, ahead), (down, level)) = ((self.turn.x as f64).sin_cos(), (self.turn.y as f64).sin_cos());
+        let way = DVec3::new(-side, 0.0, -ahead);
+        Some([c.now_at(f.head, f.eyes), self.held * (way * level + DVec3::Y * down), self.held * (DVec3::NEG_Y * level + way * down)])
     }
 
     /// The camera, a moment later.
@@ -547,6 +597,10 @@ impl Play {
             let to = DVec3::new(mid.x, mid.y.max(-400.0), mid.z);
             // (straight along with it, up and down more gently)
             self.at = DVec3::new(to.x, self.at.y + (to.y - self.at.y) * (dt as f64 * 6.0).min(1.0), to.z);
+            if let Some(q) = self.nods() {
+                // (nobody's head shakes as hard as the car)
+                self.held = self.held.slerp(q, (dt as f64 * 14.0).min(1.0));
+            }
             if self.eye != Eye::Beside {
                 let want = (-way.x).atan2(-way.z) as f32;
                 let d = (want - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
@@ -554,8 +608,7 @@ impl Play {
             }
         }
         let (yaw, pitch) = match self.eye {
-            Eye::Behind => (0.0, 0.42),
-            Eye::Beside => (0.0, 0.42),
+            Eye::Behind | Eye::Beside | Eye::Driver => (0.0, 0.42),
             Eye::Above => (0.0, 1.5),
         };
         cam.yaw = self.yaw + yaw + self.turn.x;
@@ -565,7 +618,8 @@ impl Play {
 
     /// The camera at once where it belongs.
     fn settle(&mut self) {
-        self.turn = Vec2::ZERO;
+        (self.turn, self.sight) = (Vec2::ZERO, SIGHT);
+        self.held = self.nods().unwrap_or(DQuat::IDENTITY);
         if let Some(car) = &self.car {
             let way = car.heading();
             self.yaw = (-way.x).atan2(-way.z) as f32 + if self.eye == Eye::Beside { 0.9 } else { 0.0 };
@@ -579,6 +633,10 @@ impl Play {
         DVec3::new((self.at.x / 640.0).round() * 640.0, 0.0, (self.at.z / 640.0).round() * 640.0)
     }
 
+    fn worn(&self) -> &[usize] {
+        self.face().map_or(&[], |f| &f.worn)
+    }
+
     /// Where each piece is, and the floor as `cam` sees it (`cam` looks at the car).
     fn scene(&self, cam: &mut Camera, aspect: f32, dark: bool) -> (Vec<(usize, glam::Mat4)>, Floor) {
         let base = self.base();
@@ -588,10 +646,20 @@ impl Play {
         // (a track is seen from farther away)
         let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.course.is_some() { 160_000.0 } else { 24_000.0 });
         cam.sees = far;
-        let floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far };
+        let mut floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far };
+        if let Some([eye, way, up]) = self.sees() {
+            let (eye, way, up) = ((eye - base).as_vec3(), way.as_vec3(), up.as_vec3());
+            let wide = glam::camera::rh::proj::directx::perspective(self.sight.to_radians(), aspect.max(0.01), 1.5, far);
+            (floor.view, floor.eye) = (wide * glam::camera::rh::view::look_at_mat4(eye, eye + way, up), eye);
+        }
         let Some(c) = &self.car else { return (vec![], floor) };
         let mut at: Vec<(usize, glam::Mat4)> = c.poses(base).into_iter().enumerate().collect();
-        let n = at.len();
+        // The minifig's own head is the last piece, one for each it goes with. It doesn't see that itself.
+        let worn = c.with(self.worn());
+        let n = at.len() + worn.len();
+        if !self.drives_itself() {
+            at.extend(worn.iter().enumerate().map(|(k, b)| (n - worn.len() + k, at[*b].1)).collect::<Vec<_>>());
+        }
         at.extend(self.ground.poses(&c.world.things, base).into_iter().map(|(k, m)| (n + k, m)));
         (at, floor)
     }
@@ -647,6 +715,36 @@ impl Editor {
         (p.web, p.fell) = (None, Some(std::time::Instant::now()));
         (p.open, p.pointed, p.asks) = (None, None, None);
         p.made += 1;
+    }
+
+    /// The minifig that drives: of those that look ahead the foremost.
+    fn driver(&mut self, car: &Car, turned: bool) -> Option<Face> {
+        let inst = &self.instances;
+        let ahead = if turned { -car.ahead } else { car.ahead };
+        let of = |lib: &mut crate::ldraw::Library, k: usize| (lib.description(&inst[k].name), inst[k].m.as_dmat4(), lib.part(&inst[k].name).body());
+        let mut best: Option<(f64, Face, DVec3)> = None;
+        for k in car.parts.iter().copied() {
+            let (desc, m, b) = of(&mut self.lib, k);
+            if !crate::figures::is_head(&desc) {
+                continue;
+            }
+            // (the eyes are a little above the middle of a head, at the front of it)
+            let mid = m.transform_point3(b.center().as_dvec3());
+            let eyes = m.transform_point3(DVec3::new(b.center().x as f64, (b.min.y + (b.max.y - b.min.y) * 0.45) as f64, b.min.z as f64 - 0.5));
+            let looks = m.transform_vector3(DVec3::NEG_Z).normalize_or_zero();
+            let good = (looks.dot(ahead) * 2.0).round() * 1e4 + eyes.dot(ahead);
+            if looks != DVec3::ZERO && best.as_ref().is_none_or(|x| good > x.0) {
+                best = Some((good, Face { head: k, eyes, looks, up: m.transform_vector3(DVec3::NEG_Y).normalize_or_zero(), worn: vec![k] }, mid));
+            }
+        }
+        let (_, mut face, mid) = best?;
+        for k in car.parts.iter().copied().filter(|k| *k != face.head) {
+            let (desc, m, b) = of(&mut self.lib, k);
+            if crate::figures::is_figure(&desc) && m.transform_point3(b.center().as_dvec3()).distance(mid) < 20.0 {
+                face.worn.push(k);
+            }
+        }
+        Some(face)
     }
 
     fn make_play(&mut self, key: String) {
@@ -710,6 +808,7 @@ impl Editor {
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
         let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, false), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle));
         let flipped = drive.turned;
+        let face = car.as_ref().and_then(|c| self.driver(c, flipped));
         let mut p = Play {
             key,
             car,
@@ -738,6 +837,9 @@ impl Editor {
             dist: 600.0,
             at: DVec3::ZERO,
             yaw: 0.0,
+            face,
+            held: DQuat::IDENTITY,
+            sight: SIGHT,
             made,
             ground: Default::default(),
             shown: None,
@@ -813,10 +915,12 @@ impl Editor {
         p.settle();
         let mut cam = p.look(0.0);
         cam.yaw += 0.6;
+        let eye = p.eye;
         if let Some((at, yaw)) = p.glance.take() {
-            (p.at, cam.yaw) = (at, yaw);
+            (p.at, cam.yaw, p.eye) = (at, yaw, Eye::Behind);
         }
         let (at, floor) = p.scene(&mut cam, size[0] as f32 / size[1] as f32, true);
+        p.eye = eye;
         match self.offscreen.get_or_insert_with(render::Headless::new) {
             Ok(h) => h.driven(&meshes, &at, &floor, size),
             Err(e) => Err(e.clone()),
@@ -825,7 +929,8 @@ impl Editor {
 
     fn play_meshes(&mut self) -> Vec<render::Mesh> {
         self.dress_track();
-        let pieces = self.play().car.as_ref().map_or(vec![], |c| c.pieces());
+        let p = self.play();
+        let pieces = p.car.as_ref().map_or(vec![], |c| c.pieces(p.worn()));
         let car: Vec<render::Mesh> = pieces.into_iter().map(|p| render::build_mesh(&mut self.lib, &p.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true)).collect();
         car.into_iter().chain(self.play().ground.meshes().cloned()).collect()
     }
@@ -1007,7 +1112,9 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let w = Eye::ALL.iter().map(|e| text_width(ui, &t(e.1), 12.0)).fold(80.0, f32::max) + 18.0;
                 for (eye, name) in Eye::ALL {
-                    let r = small_button(ui, &t(name), w, true, &t("C: the next one. Right-drag turns it, the wheel zooms."));
+                    let can = eye != Eye::Driver || p.face().is_some();
+                    let tip = if can { "C: the next one. Right-drag turns it, the wheel zooms." } else { "Put a minifig on the car, and you can drive with its eyes." };
+                    let r = small_button(ui, &t(name), w, can, &t(tip));
                     if p.eye == eye {
                         ui.painter().rect_stroke(r.rect.shrink(1.0), 5.0, Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
                     }
@@ -1112,7 +1219,14 @@ impl App {
             }
         }
         let wheel = free(p, Mouse::WheelUp) && free(p, Mouse::WheelDown);
-        p.dist = (p.dist * (1.0 - if wheel { scroll } else { 0.0 } * crate::ZOOM_PER_SCROLL)).clamp(60.0, if p.ground.course.is_some() { 60_000.0 } else { 12_000.0 });
+        let nearer = 1.0 - if wheel { scroll } else { 0.0 } * crate::ZOOM_PER_SCROLL;
+        if p.drives_itself() {
+            // (it turns its head only so far)
+            p.sight = (p.sight * nearer).clamp(*SIGHTS.start(), *SIGHTS.end());
+            p.turn = p.turn.clamp(Vec2::new(-2.6, -1.3), Vec2::new(2.6, 1.3));
+        } else {
+            p.dist = (p.dist * nearer).clamp(60.0, if p.ground.course.is_some() { 60_000.0 } else { 12_000.0 });
+        }
         let wish = p.wish(&now);
         p.before = now;
         let goes = !p.paused && self.drive_on(dt as f64, &wish);
@@ -1151,22 +1265,25 @@ impl App {
             let q = floor.view.project_point3((at - p.base()).as_vec3());
             Pos2::new(rect.left() + (q.x + 1.0) / 2.0 * rect.width(), rect.top() + (1.0 - q.y) / 2.0 * rect.height())
         };
+        // (what is behind the eye can't be drawn)
+        let before = |at: DVec3| (floor.view * (at - p.base()).as_vec3().extend(1.0)).w > 1.0;
         let drives = car.speed().abs() > 0.03;
         if let Some(o) = p.ground.picked.filter(|_| !drives || p.ground.held.is_some()) {
-            let round: Vec<Pos2> = p.outline(o).into_iter().map(seen).collect();
-            painter.add(egui::Shape::closed_line(round.clone(), Stroke::new(5.0, Color32::from_black_alpha(110))));
-            painter.add(egui::Shape::closed_line(round, Stroke::new(2.5, tk.accent)));
+            let round = p.outline(o);
+            if round.iter().all(|at| before(*at)) {
+                let round: Vec<Pos2> = round.into_iter().map(seen).collect();
+                painter.add(egui::Shape::closed_line(round.clone(), Stroke::new(5.0, Color32::from_black_alpha(110))));
+                painter.add(egui::Shape::closed_line(round, Stroke::new(2.5, tk.accent)));
+            }
         }
-        if p.show_middle {
+        if p.show_middle && !p.drives_itself() {
             draw_middle(&painter, seen(car.weight().1), 9.0);
         }
         if let Some(c) = &p.ground.course {
             if p.race.missed {
-                // (what is behind the eye can't be drawn)
                 let [a, b] = c.gate(p.race.next);
-                let before = |g: &DVec3| (floor.view * (*g - p.base()).as_vec3().extend(1.0)).w > 1.0;
                 let line: Vec<DVec3> = (0..=40).map(|k| a.lerp(b, k as f64 / 40.0)).collect();
-                for part in line.windows(2).filter(|w| w.iter().all(before)) {
+                for part in line.windows(2).filter(|w| w.iter().all(|g| before(*g))) {
                     let part = [seen(part[0]), seen(part[1])];
                     painter.line_segment(part, Stroke::new(7.0, Color32::from_black_alpha(110)));
                     painter.line_segment(part, Stroke::new(4.0, tk.accent));
@@ -1176,7 +1293,7 @@ impl App {
             track::draw(&painter, rect, &tk, c, &p.race, best, p.power, car.weight().1);
         }
         // Which motor it is that the panel speaks of.
-        if let Some(c) = p.pointed.and_then(|k| p.controls.get(k)) {
+        if let Some(c) = p.pointed.and_then(|k| p.controls.get(k)).filter(|c| before(car.now_at(c.part, c.place))) {
             let at = seen(car.now_at(c.part, c.place));
             painter.circle_stroke(at, 17.0, Stroke::new(5.0, Color32::from_black_alpha(150)));
             painter.circle_stroke(at, 17.0, Stroke::new(2.5, tk.accent));
@@ -1527,6 +1644,58 @@ pub mod tests {
         ed.instances.clear();
         ed.edits += 1;
         assert!(ed.play().car.is_none() && ed.play().trouble.len() == 1);
+    }
+
+    #[test]
+    fn one_can_drive_with_the_eyes_of_a_minifig() {
+        let mut ed = opened();
+        assert!(ed.play().face().is_none() && ed.play().see("minifig", None).is_none());
+        ed.play().act(Act::Eye);
+        ed.play().act(Act::Eye);
+        ed.play().act(Act::Eye);
+        assert_eq!(ed.play().eye, Eye::Behind, "nobody is there to see with");
+        // A head and its hat on the box, held by its stud; it looks along its -z, the car goes along x.
+        let block = |a: [i32; 3], b: [i32; 3]| {
+            let p = |k: usize| format!("{} {} {}", [a[0], b[0]][k & 1], [a[1], b[1]][k >> 1 & 1], [a[2], b[2]][k >> 2]);
+            [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].map(|f| format!("4 16 {}\n", f.map(p).join(" "))).concat()
+        };
+        let head = format!("0 Minifig Head Test\n{}0 !BC_CONN AntiStud 0 21 0 0 1 0\n0 !BC_CONN Stud 0 0 0 0 -1 0\n", block([-10, 0, -10], [10, 21, 10]));
+        let hat = format!("0 Minifig Hat Test\n{}0 !BC_CONN AntiStud 0 0 0 0 1 0\n", block([-12, -10, -12], [12, 4, 12]));
+        ed.lib.custom.insert("head.dat".into(), head.into_bytes());
+        ed.lib.custom.insert("hat.dat".into(), hat.into_bytes());
+        let ahead = ed.play().car.as_ref().unwrap().ahead;
+        let m = |y: f32| glam::Mat4::from_translation(Vec3::new(0.0, y, 0.0)) * glam::Mat4::from_rotation_y((-ahead.x).atan2(-ahead.z) as f32);
+        ed.add_part("head.dat", m(-61.0), 14);
+        ed.add_part("hat.dat", m(-61.0), 0);
+        let n = ed.instances.len();
+        let p = ed.play();
+        let f = p.face().expect("it sits in the car").clone();
+        assert!(f.head == n - 2 && f.worn == [n - 2, n - 1] && f.looks.dot(ahead) > 0.99, "{f:?}");
+        assert!(p.see("minifig", None).is_some());
+        p.settle();
+        let mut cam = p.look(0.0);
+        let (own, floor) = p.scene(&mut cam, 1.5, true);
+        let c = p.car.as_ref().unwrap();
+        let eye = c.now_at(f.head, f.eyes);
+        assert!((floor.eye.as_dvec3() + p.base()).distance(eye) < 0.1);
+        let sees = |floor: &Floor, at: DVec3| floor.view * (at - p.base()).as_vec3().extend(1.0);
+        let far = sees(&floor, eye + c.heading() * 500.0);
+        assert!(far.w > 400.0 && far.x.abs() < 5.0 && far.y.abs() < 5.0, "straight ahead of it is the middle: {far}");
+        // What is higher is higher in the picture, and what is to the right is on the right.
+        let right = c.heading().cross(DVec3::NEG_Y);
+        let q = sees(&floor, eye + c.heading() * 500.0 + right * 100.0 - DVec3::Y * 100.0);
+        assert!(q.x > 50.0 && q.y > 50.0, "{q}");
+        // Its own head and hat aren't in its picture, but in every other.
+        let count = c.pieces(&f.worn).len();
+        let has = |own: &[(usize, glam::Mat4)]| own.iter().any(|x| x.0 == count - 1);
+        assert!(!has(&own));
+        p.eye = Eye::Behind;
+        assert!(has(&p.scene(&mut cam, 1.5, true).0) && c.pieces(&f.worn).last().unwrap().len() == 2);
+        // The stick to the right and down: it looks to the right and down.
+        p.eye = Eye::Driver;
+        p.turn = Vec2::new(0.3, 0.2);
+        let [_, way, up] = p.sees().unwrap();
+        assert!(way.dot(right) > 0.2 && way.y > 0.15 && up.dot(way).abs() < 1e-6 && up.y < -0.9, "{way} {up}");
     }
 
     #[test]

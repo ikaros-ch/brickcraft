@@ -44,6 +44,17 @@ pub fn neck(conns: &[Conn], c: &Conn) -> Option<Conn> {
     conns.iter().filter(|_| matches!(c.kind, ConnKind::Stud | ConnKind::AntiStud)).find(at).copied()
 }
 
+/// Whether a part with this description is a figure's head, and whether it is something of a figure at all.
+pub fn is_head(desc: &str) -> bool {
+    let name = desc.trim_start_matches(['~', '=', '_', ' ']);
+    name == "Minifig Head" || ["Minifig Head ", "Minifig Baby Head", "Minifig Mechanical Head", "Minifig Skeleton Head", "Figure Friends Head"].iter().any(|w| name.starts_with(w))
+}
+
+pub fn is_figure(desc: &str) -> bool {
+    let name = desc.trim_start_matches(['~', '=', '_', ' ']);
+    name.starts_with("Minifig") || name.starts_with("Figure ")
+}
+
 /// The joints of the figure part `g`, by its name and its size.
 pub fn joints(g: &PartGeom) -> Vec<Conn> {
     let Some(b) = g.body else { return vec![] };

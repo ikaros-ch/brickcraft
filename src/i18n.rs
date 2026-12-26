@@ -833,6 +833,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Drive with W and S or the arrows.", "Οδήγησε με W και S ή με τα βελάκια."),
     ("Drive with W, A, S and D or the arrows.", "Οδήγησε με W, A, S και D ή με τα βελάκια."),
     ("From above", "Από πάνω"),
+    ("As the minifig sees it", "Όπως βλέπει η φιγούρα"),
+    ("Put a minifig on the car, and you can drive with its eyes.", "Βάλε μια φιγούρα στο αυτοκίνητο, και θα οδηγείς με τα μάτια της."),
     ("From one side", "Από το πλάι"),
     ("Go on", "Συνέχεια"),
     ("Good to know", "Καλό να ξέρεις"),

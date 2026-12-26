@@ -874,19 +874,30 @@ impl Car {
     }
 
     /// What it is drawn from: pieces that never change, as the model has them. `poses` tells where each is.
-    pub fn pieces(&self) -> Vec<Vec<Instance>> {
+    /// `apart`: these of the model's parts get pieces of their own, the last ones, one for each of `with`.
+    pub fn pieces(&self, apart: &[usize]) -> Vec<Vec<Instance>> {
         let mut built = self.mech.clone();
         built.reset();
         let mut out: Vec<Vec<Instance>> = vec![vec![]; self.rigid.len()];
         let mut own = Vec::new();
+        let with = self.with(apart);
+        let mut alone: Vec<Vec<Instance>> = vec![vec![]; with.len()];
         for (k, i) in self.inst.iter().enumerate() {
+            let at = with.iter().position(|b| *b == built.of[k]).filter(|_| apart.contains(&self.parts[k]));
             match built.inside.iter().any(|x| x.part == k) {
                 true => own.extend(built.drawn(k, i).into_iter().map(|i| vec![i])),
-                false => out[built.of[k]].push(i.clone()),
+                false => at.map_or(&mut out[built.of[k]], |n| &mut alone[n]).push(i.clone()),
             }
         }
         out.extend(own);
+        out.extend(alone);
         out
+    }
+
+    /// The pieces that these of the model's parts go with.
+    pub fn with(&self, apart: &[usize]) -> Vec<usize> {
+        let of = (0..self.parts.len()).filter(|k| apart.contains(&self.parts[*k])).map(|k| self.mech.of[k]);
+        of.collect::<std::collections::BTreeSet<_>>().into_iter().collect()
     }
 
     /// How far each of the `pieces` has gone from where the model has it, seen from `base`.
@@ -1570,7 +1581,7 @@ pub mod tests {
         assert!(c.heading().z < -0.3 || c.heading().z > 0.3, "it turns on the spot: {}", c.heading());
         assert!(c.heading().dot(c.ahead.cross(DVec3::NEG_Y)) > 0.3, "to the right with the left wheel ahead: {}", c.heading());
         // Drawn in pieces: all but the wheels, and each of these where it has turned to.
-        let (own, poses) = (c.pieces(), c.poses(DVec3::ZERO));
+        let (own, poses) = (c.pieces(&[]), c.poses(DVec3::ZERO));
         assert_eq!(own.len(), poses.len());
         let faces: Vec<usize> = own.iter().flatten().map(|i| l.part(&i.name).tris.len()).collect();
         assert_eq!(faces.iter().sum::<usize>(), l.part("bot.dat").tris.len() + l.part("brick.dat").tris.len(), "{faces:?}");
@@ -1793,7 +1804,7 @@ pub mod tests {
     fn it_is_drawn_as_it_stands() {
         let mut c = car(40);
         on_a_slope(&mut c, 0.0, DVec3::ZERO, Order { to: 1.0, hold: true }, 1.0);
-        let (pieces, poses) = (c.pieces(), c.poses(DVec3::ZERO));
+        let (pieces, poses) = (c.pieces(&[]), c.poses(DVec3::ZERO));
         assert_eq!(pieces.len(), poses.len());
         assert_eq!(pieces.iter().map(|p| p.len()).sum::<usize>(), 8);
         for (k, i) in c.inst.iter().enumerate() {

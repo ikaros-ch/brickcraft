@@ -109,8 +109,8 @@ straight studs behind it. Ford: a road that dips, with a `water` road across it 
 
 **Showroom.** 100 to 160 studs, `edge` `wall`, a floor of large checks or `marble`. A stage in the middle: `level` with
 `soft` 3 and a height of 3 to 6, wide enough to drive up. Two walls of `block` at the back and one side, so that the camera looks in from
-the others. Lamps and plants in the corners, a `sign` high on the wall, `start` on the stage with a `turn` of about 205 so
-that the model shows its front.
+the others. Lamps and plants in the corners, a `sign` high on the wall, `start` on the stage with a `turn` of about 205:
+the person then sees the model from the front with the walls behind it, until it drives.
 
 **City or parkour.** `ground` of `concrete` with `rough` 0, `asphalt` roads with a `paint` line in the middle (14 or 15, `wide` 1),
 houses of `block` in two or three colours, lamps in a `row` every 40 studs, ramps and stairs as `things`.

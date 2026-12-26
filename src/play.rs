@@ -215,6 +215,8 @@ pub struct Play {
     rest: f32,
     /// What the mouse has turned the camera by, and how much steeper it looks down because of a hill.
     turn: Vec2,
+    /// It is seen from the front, until it drives.
+    front: bool,
     lift: f32,
     dist: f32,
     /// Where the camera looks and which way.
@@ -600,6 +602,10 @@ impl Play {
         Some([c.now_at(f.head, f.eyes), self.held * (way * level + DVec3::Y * down), self.held * (DVec3::NEG_Y * level + way * down)])
     }
 
+    fn wheel_or_pedal(&self) -> bool {
+        self.pedal != 0.0 || self.car.as_ref().is_some_and(|c| c.speed().abs() > 0.05)
+    }
+
     /// The camera, a moment later.
     fn look(&mut self, dt: f32) -> Camera {
         let mut cam = Camera { fov: 40f32.to_radians(), dist: self.dist, ..Camera::default() };
@@ -616,6 +622,10 @@ impl Play {
                 let want = (-way.x).atan2(-way.z) as f32;
                 let d = (want - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 self.yaw += d * (dt * 3.5).min(1.0);
+            }
+            if self.front && self.wheel_or_pedal() {
+                self.turn.x -= self.turn.x * (dt * 3.0).min(1.0);
+                self.front = self.turn.x.abs() > 0.01;
             }
         }
         let (yaw, pitch) = match self.eye {
@@ -647,6 +657,14 @@ impl Play {
             let way = car.heading();
             self.yaw = (-way.x).atan2(-way.z) as f32 + if self.eye == Eye::Beside { 0.9 } else { 0.0 };
             self.at = car.weight().1;
+            // (what a hall shows is seen from the front, with the hall behind it)
+            self.front = false;
+            if let Some(i) = self.ground.under().filter(|_| self.eye == Eye::Behind && self.ground.land.is_some() && self.ground.course.is_none()) {
+                let d = (i.turn.to_radians() as f32 - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                if d.abs() > 2.0 {
+                    (self.front, self.turn.x) = (true, d.clamp(-2.6, 2.6));
+                }
+            }
             self.lift = 0.0;
             self.dist = self.far.unwrap_or((car.size() as f32 * 4.6).clamp(150.0, 6000.0));
         }
@@ -858,6 +876,7 @@ impl Editor {
             going: false,
             rest: 0.0,
             turn: Vec2::ZERO,
+            front: false,
             lift: 0.0,
             dist: 600.0,
             at: DVec3::ZERO,
@@ -1233,12 +1252,14 @@ impl App {
         let turns = resp.dragged_by(egui::PointerButton::Secondary) && free(p, Mouse::Right) || resp.dragged_by(egui::PointerButton::Middle) && free(p, Mouse::Middle);
         if turns {
             p.turn += resp.drag_delta() * crate::ORBIT_RAD_PER_PX;
+            p.front = false;
         }
         // A controller's other stick turns the camera too, and some of its buttons are for the car.
         let look = |p: &Play, s: Stick| [true, false].map(|way| Input::Pad(PadIn::Stick(s, way))).map(|i| if p.uses(i) { 0.0 } else { now.of(&[i]) as f32 });
         let ([right, left], [up, down]) = (look(p, Stick::RightX), look(p, Stick::RightY));
         let stick = Vec2::new(right - left, down - up) * dt * 2.5;
         p.turn += stick;
+        p.front &= stick == Vec2::ZERO;
         p.turn.y = p.turn.y.clamp(-1.5, 1.5);
         for (a, _, pad, _) in ACTS {
             let i = [Input::Pad(pad)];
@@ -1467,6 +1488,23 @@ pub mod tests {
             n.add(Input::parse(w).unwrap(), far);
         }
         n
+    }
+
+    /// In a hall one sees the model from the front with the hall behind it, until it drives; elsewhere from behind.
+    #[test]
+    fn a_hall_shows_the_front() {
+        let mut ed = opened();
+        ed.lay_playground(&serde_json::from_str(include_str!("../assets/showroom.json")).unwrap()).unwrap();
+        let p = ed.play();
+        let sees = |cam: &Camera| -DVec3::new((cam.yaw as f64).sin(), 0.0, (cam.yaw as f64).cos());
+        let cam = p.look(0.0);
+        assert!(p.front && sees(&cam).dot(p.car.as_ref().unwrap().heading()) < -0.7 && sees(&cam).dot(DVec3::NEG_Z) > 0.9, "{}", sees(&cam));
+        p.pedal = 1.0;
+        (0..180).for_each(|_| _ = p.look(1.0 / 60.0));
+        let cam = p.look(0.0);
+        assert!(!p.front && sees(&cam).dot(p.car.as_ref().unwrap().heading()) > 0.95, "{}", sees(&cam));
+        ed.lay_playground(&serde_json::from_str(include_str!("../assets/off-road.json")).unwrap()).unwrap();
+        assert!(!ed.play().front && ed.play().turn == Vec2::ZERO);
     }
 
     /// The robot in a file, as it is opened.

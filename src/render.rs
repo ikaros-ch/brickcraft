@@ -379,8 +379,9 @@ fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.12 * u.eye.w, 0.8 * u.eye.w,
     let l = vec3<f32>(LIGHT);
     o.n = vec3<f32>(p.x - l.x * p.y / l.y, 0.0, p.z - l.z * p.y / l.y);
     o.p = u.view * vec4<f32>(o.n, 1.0);
-    // (a hair before the floor, however far away)
-    o.p.z -= 6e-6 * o.p.w;
+    // (before everything, which marks its place for the plates on the floor; `Gpu::draw_driven` then puts the floor's own
+    // depth back. A hair before the floor was too little: on surfaces so large the rounding is more than that)
+    o.p.z = 0.0;
     o.c = vec4<f32>(0.62);
     return o;
 }
@@ -434,6 +435,8 @@ pub struct Gpu {
     tri_blend: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     floor: wgpu::RenderPipeline,
+    /// The floor's depth alone, where shadows left theirs.
+    floor_depth: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     /// Faces, lines and see-through faces that fade with the distance.
     fading: [wgpu::RenderPipeline; 3],
@@ -519,7 +522,7 @@ impl Gpu {
         let with_cells = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(&cells)], immediate_size: 0 });
         let (ubuf, bind) = Self::numbers(dev, &bgl, 1);
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
-        let make_so = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction| {
+        let make_with = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction, write_mask: wgpu::ColorWrites| {
             dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(layout),
@@ -549,13 +552,14 @@ impl Gpu {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
                         blend: if blend { Some(wgpu::BlendState::ALPHA_BLENDING) } else { None },
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask,
                     })],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let make_so = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction| make_with(layout, topology, vs, fs, blend, bias, when, wgpu::ColorWrites::ALL);
         let make = |topology, vs: &str, fs: &str, blend: bool, bias: i32| make_so(&layout, topology, vs, fs, blend, bias, wgpu::CompareFunction::LessEqual);
         let tri = make(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", false, 2);
         let tri_blend = make(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", true, 2);
@@ -567,12 +571,13 @@ impl Gpu {
             make(wgpu::PrimitiveTopology::LineList, "vs_far", "fs_far_line", false, 0),
             make(wgpu::PrimitiveTopology::TriangleList, "vs_far", "fs_far", true, 2),
         ];
-        // The floor alone is there when plates are laid on it; a shadow is a hair above, and they are shaded between.
+        let floor_depth = make_with(&layout, wgpu::PrimitiveTopology::TriangleList, "vs_floor", "fs_line", false, 0, wgpu::CompareFunction::Always, wgpu::ColorWrites::empty());
+        // The floor alone is there when plates are laid on it; a shadow is before everything, and they are shaded behind that.
         let mosaic = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_mosaic", "fs_mosaic", true, 0, wgpu::CompareFunction::Always);
         let shade = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_shade", "fs_shade", true, 0, wgpu::CompareFunction::Greater);
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex { pos: [x, 0.0, z], nrm: [0.0; 3], col: [1.0; 4] });
         let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
-        Gpu { tri, tri_blend, line, floor, shadow, fading, mosaic, shade, cells, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
+        Gpu { tri, tri_blend, line, floor, floor_depth, shadow, fading, mosaic, shade, cells, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
     }
 
     /// Room for the numbers of `n` pieces.
@@ -843,6 +848,10 @@ impl Gpu {
                 }
                 if std::ptr::eq(pipe, &self.shadow) {
                     lay(rp, &self.shade);
+                    rp.set_pipeline(&self.floor_depth);
+                    rp.set_bind_group(0, &self.bind, &[0]);
+                    rp.set_vertex_buffer(0, self.square.slice(..));
+                    rp.draw(0..6, 0..1);
                 }
             }
         });
@@ -1005,6 +1014,34 @@ mod tests {
                 }
             }
             assert!(far > 0.6, "and it isn't small: {far} at {aspect}");
+        }
+    }
+
+    /// Plates on the floor are darker where a shadow lies and nowhere else, wherever they are seen from.
+    #[test]
+    fn plates_on_the_floor_are_dark_only_in_a_shadow() {
+        let Ok(mut gpu) = Headless::new() else { return eprintln!("no graphics card: not tried") };
+        // A field as large as the kart track, and a brick high over one corner of it.
+        let n = 600;
+        let field = Mesh { mosaic: Some(std::sync::Arc::new(Mosaic { low: [-4000.0, -3000.0], wide: n, cells: vec![[200, 200, 200, LIES]; (n * n) as usize] })), ..Default::default() };
+        let mut brick = Mesh::default();
+        let corner = |x: f32, z: f32| Vertex { pos: [x, 0.0, z], nrm: [0.0, -1.0, 0.0], col: [1.0, 0.0, 0.0, 1.0] };
+        brick.opaque = [(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)].map(|(x, z)| corner(x, z)).to_vec();
+        let (pieces, size) = ([field, brick], [240, 160]);
+        for k in 0..60 {
+            let at = Vec3::new(-700.0 + 73.7 * k as f32, 0.0, 311.3 + 41.9 * k as f32);
+            let cam = Camera { target: at + Vec3::Y * -30.0, yaw: 0.37 * k as f32, pitch: 0.42, dist: 420.0, sees: 60_000.0, ..Default::default() };
+            let floor = Floor { view: cam.view_proj(1.5), eye: cam.eye(), colour: [0.5; 3], back: [0.3; 3], far: 60_000.0 };
+            // (its shadow falls where the middle of the picture is)
+            let up = Vec3::new(-LIGHT[0], -LIGHT[1], -LIGHT[2]) * -120.0;
+            let over = Mat4::from_translation(at + Vec3::new(up.x, -120.0, up.z));
+            let img = gpu.driven(&pieces, &[(0, Mat4::IDENTITY), (1, over)], &floor, size).unwrap();
+            let bright = |x: u32, y: u32| img.get_pixel(x, y)[1];
+            let p = floor.view.project_point3(at);
+            let mid = bright(((p.x + 1.0) * 120.0) as u32, ((1.0 - p.y) * 80.0) as u32);
+            let low: Vec<u8> = (0..12).map(|i| bright(10 + 20 * i, 155)).collect();
+            assert!(low.iter().all(|b| *b > 150), "picture {k}: dark without a shadow, {low:?}");
+            assert!((90..140).contains(&mid), "picture {k}: no shadow under the brick, {mid}");
         }
     }
 

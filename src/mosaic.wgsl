@@ -3,17 +3,21 @@
 @group(1) @binding(1) var small: texture_2d<f32>;
 @group(1) @binding(2) var soft: sampler;
 struct MOut { @builtin(position) p: vec4<f32>, @location(0) at: vec3<f32>, @location(1) own: vec3<f32> };
-fn laid(v: VIn, before: f32) -> MOut {
+fn laid(v: VIn) -> MOut {
     var o: MOut;
     o.at = (u.at * vec4<f32>(v.pos, 1.0)).xyz;
     o.p = u.view * vec4<f32>(o.at, 1.0);
-    o.p.z -= before * o.p.w;
     // (the place in cells)
     o.own = v.nrm;
     return o;
 }
-@vertex fn vs_mosaic(v: VIn) -> MOut { return laid(v, 0.0); }
-@vertex fn vs_shade(v: VIn) -> MOut { return laid(v, 3e-6); }
+@vertex fn vs_mosaic(v: VIn) -> MOut { return laid(v); }
+// (behind the marks of the shadows and before all else)
+@vertex fn vs_shade(v: VIn) -> MOut {
+    var o = laid(v);
+    o.p.z = 1e-3 * o.p.w;
+    return o;
+}
 
 struct Cell { c: vec4<f32>, stud: bool, left: bool, above: bool };
 fn cell(i: vec2<i32>) -> Cell {

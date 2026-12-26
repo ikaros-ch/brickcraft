@@ -581,6 +581,49 @@ fn meet(a: &Ring, b: &Ring) -> bool {
     }
 }
 
+/// The racks that nothing but a gear holds, as a forklift's fork: which of `teeth` they and their gears are.
+fn hanging(teeth: &[(usize, Ring)], links: &[Link]) -> Vec<(usize, usize)> {
+    let racks: Vec<usize> = (0..teeth.len()).filter(|k| teeth[*k].1.kind == Kind::Rack).collect();
+    if racks.is_empty() {
+        return vec![];
+    }
+    let all = links.iter().flat_map(|l| l.parts).chain(teeth.iter().map(|t| t.0)).max().map_or(0, |m| m + 1);
+    let mut of: Vec<usize> = (0..all).collect();
+    for l in links {
+        let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
+        of[a] = b;
+    }
+    let gears = |r: usize| (0..teeth.len()).filter(move |g| meet(&teeth[r].1, &teeth[*g].1)).map(move |g| (r, g));
+    racks.into_iter().flat_map(gears).filter(|&(r, g)| root(&mut of, teeth[r].0) != root(&mut of, teeth[g].0)).collect()
+}
+
+/// What keeps those racks straight, which the frame about them does: each slides in what its gear turns in.
+fn guides(teeth: &[(usize, Ring)], links: &[Link]) -> Vec<Link> {
+    let all = links.iter().flat_map(|l| l.parts).chain(teeth.iter().map(|t| t.0)).max().map_or(0, |m| m + 1);
+    let mut of: Vec<usize> = (0..all).collect();
+    for l in links.iter().filter(|l| l.how == How::Fast) {
+        let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
+        of[a] = b;
+    }
+    let body: Vec<usize> = (0..all).map(|k| root(&mut of, k)).collect();
+    let mut out = Vec::new();
+    for (r, g) in hanging(teeth, links) {
+        let ((rack, line), (gear, ring)) = (teeth[r], teeth[g]);
+        let turns = links.iter().filter(|l| matches!(l.how, How::Turns | How::Driven(_)) && l.axis.dot(ring.axis).abs() > 0.99);
+        let holds = turns.filter_map(|l| match l.parts.map(|p| body[p] == body[gear]) {
+            [true, false] => Some(l.parts[1]),
+            [false, true] => Some(l.parts[0]),
+            _ => None,
+        });
+        let much = |p: &usize| (body.iter().filter(|b| **b == body[*p]).count(), usize::MAX - p);
+        if let Some(frame) = holds.max_by_key(much) {
+            // Along two lines, so that it can't turn about one.
+            out.extend([-10.0, 10.0].map(|x| Link { parts: [frame, rack], how: How::Turns, at: line.at + ring.axis * x, axis: line.axis, loose: true }));
+        }
+    }
+    out
+}
+
 impl Mechanism {
     /// How the parts in `inst` can move, or None when nothing turns anything. `hands`: the parts that the user
     /// turns, as if each had a motor.
@@ -631,6 +674,7 @@ impl Mechanism {
         }
         let mut links = links(lib, inst, &inside, &out);
         let (cases, frames) = differentials(lib, inst, &teeth, &mut links);
+        links.extend(guides(&teeth, &links));
         let mut of: Vec<usize> = (0..all).collect();
         for l in links.iter().filter(|l| l.how == How::Fast) {
             let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
@@ -2350,6 +2394,17 @@ pub mod tests {
         run(&mut m, 0.25);
         let by = m.placed(5, &i[5].m).w_axis.truncate() - Vec3::new(0.0, 34.0, -20.0);
         assert!((by - Vec3::X * -30.0 * std::f32::consts::FRAC_PI_2).length() < 0.2, "a quarter turn of 24 teeth: {by}");
+
+        // With nothing but the gear to hold it, a rack goes straight on all the same: a forklift's fork.
+        let i: Vec<Instance> = start.iter().cloned().chain([at("g24", 0.0, 0.0, -20.0, 0.0), at("3743", 0.0, 34.0, -20.0, 0.0), at("3743", 0.0, 134.0, -20.0, 0.0)]).collect();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        m.motors[0].speed = 60.0;
+        run(&mut m, 0.25);
+        let moved = |m: &Mechanism, k: usize| m.placed(k, &i[k].m) * i[k].m.inverse();
+        let by = moved(&m, 4).w_axis.truncate();
+        assert!((by - Vec3::X * -30.0 * std::f32::consts::FRAC_PI_2).length() < 0.2 && moved(&m, 4).x_axis.x > 0.9999, "without a rail: {}", moved(&m, 4));
+        assert_eq!(moved(&m, 5), Mat4::IDENTITY, "another one, by no gear, stays");
+        assert_eq!(drive::own(&mut l, &i).0, [0, 1, 2, 3, 4], "it is part of the car, unlike the other");
     }
 
     #[test]

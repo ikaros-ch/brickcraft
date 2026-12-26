@@ -399,10 +399,17 @@ fn rubber(desc: &str) -> bool {
 
 /// The parts of the car among all in `inst`: what hangs together with a motor (or else the most parts), and what
 /// lies against that; and how many wheels only do the latter. Other things that stand about are not part of it.
-fn own(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, usize) {
+pub(super) fn own(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, usize) {
     let mut of: Vec<usize> = (0..inst.len()).collect();
-    for l in links(lib, inst, &[], &[]) {
-        let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
+    let links = links(lib, inst, &[], &[]);
+    let mut teeth: Vec<(usize, Ring)> = Vec::new();
+    for (p, i) in inst.iter().enumerate() {
+        let on = |r: Ring| Ring { at: i.m.transform_point3(r.at), axis: i.m.transform_vector3(r.axis).normalize_or_zero(), ..r };
+        teeth.extend(rings(lib, &i.name).into_iter().filter(|r| !r.drives()).map(|r| (p, on(r))));
+    }
+    let racks = hanging(&teeth, &links).into_iter().map(|(r, g)| [teeth[r].0, teeth[g].0]);
+    for [a, b] in links.iter().map(|l| l.parts).chain(racks) {
+        let (a, b) = (root(&mut of, a), root(&mut of, b));
         of[a] = b;
     }
     let of: Vec<usize> = (0..inst.len()).map(|k| root(&mut of, k)).collect();
@@ -1102,6 +1109,18 @@ impl Car {
         for (k, b) in self.balls.iter_mut().enumerate() {
             b.load = self.pressed.get(&(self.wheels.len() * 4 + k)).map_or(0.0, |p| p[0]) / self.step / FALL;
         }
+    }
+
+    /// Whether a motor turned forwards lets something down, as a fork.
+    pub fn lowers(&self, k: usize) -> bool {
+        let told = |x: f64| (0..self.power.len()).map(|n| Order { to: if n == k { x } else { 0.0 }, hold: true }).collect::<Vec<_>>();
+        let mut rest = self.clone();
+        rest.boost = 1.0;
+        rest.run(0.25, &told(0.0));
+        let was = rest.weight().1;
+        rest.run(0.4, &told(if self.mech.motors[k].servo { 20f64.to_radians() } else { 0.5 }));
+        // (down is +y)
+        rest.weight().1.y - was.y > 0.02
     }
 
     /// Tries each motor on the floor to see what it does.

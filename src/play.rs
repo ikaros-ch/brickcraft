@@ -70,6 +70,8 @@ pub struct Control {
     side: Option<&'static str>,
     /// The middle of its part as it is built.
     place: DVec3,
+    /// It lets something down when it turns forwards.
+    lowers: bool,
     /// Where a servo with its own keys is told to go (radians from how it is built).
     to: f64,
     /// Which way it was sent by a key that need not be held, and which keys were down before.
@@ -81,6 +83,15 @@ impl Control {
     /// What it does.
     pub fn job(&self) -> Job {
         if self.own.own && self.good != Job::Nothing { Job::Other } else { self.good }
+    }
+
+    /// Whether the key for one way turns it backwards: it is to lift things, and to go ahead.
+    fn back(&self) -> bool {
+        match self.good {
+            Job::Drives { ahead, .. } => ahead < 0.0,
+            Job::Other => self.lowers,
+            _ => false,
+        }
     }
 
     /// Which wheel of its part it turns, if it is inside one.
@@ -209,11 +220,11 @@ impl Play {
         let mut used: Vec<Input> = self.drive.by.iter().flatten().copied().collect();
         used.extend(self.controls.iter().filter(|c| c.job() == Job::Other).flat_map(|c| c.own.by.iter().flatten().flatten().copied()));
         let mut spare = SPARE.map(|p| p.map(keys::list)).into_iter().filter(|p| !p.iter().flatten().any(|i| !i.pad() && used.contains(i))).collect::<Vec<_>>().into_iter();
-        for c in &mut self.controls {
-            c.by = Default::default();
-            if c.job() != Job::Other {
-                continue;
-            }
+        self.controls.iter_mut().for_each(|c| c.by = Default::default());
+        // Those that always have keys of their own come first: theirs don't change when another gets some.
+        let mut own: Vec<&mut Control> = self.controls.iter_mut().filter(|c| c.job() == Job::Other).collect();
+        own.sort_by_key(|c| c.good != Job::Other);
+        for c in own {
             let first = if c.own.by.iter().any(Option::is_none) { spare.next() } else { None };
             // (what was taken for something else on a controller isn't offered again)
             let first = first.unwrap_or_default().map(|v| v.into_iter().filter(|i| !used.contains(i)).collect::<Vec<_>>());
@@ -327,7 +338,7 @@ impl Play {
                     if m.servo { Order { to, hold: true } } else { Order { to: if run.abs() < 0.05 { 0.0 } else { run }, hold: true } }
                 }
                 Job::Other => {
-                    let x = w.other.iter().find(|o| o.0 == k).map_or(0.0, |o| o.1) * if c.own.turned { -1.0 } else { 1.0 };
+                    let x = w.other.iter().find(|o| o.0 == k).map_or(0.0, |o| o.1) * if c.own.turned != c.back() { -1.0 } else { 1.0 };
                     if m.servo {
                         let [low, high] = c.reach(m).map(|x| (x - m.built).to_radians());
                         let was = c.to;
@@ -509,10 +520,11 @@ impl Editor {
                 let nth = names[..=k].iter().filter(|n| **n == names[k]).count();
                 let name = if alike > 1 { format!("{} ({nth})", names[k]) } else { names[k].clone() };
                 let i = &inst[parts[k]];
+                let lowers = *job == Job::Other && car.as_ref().is_some_and(|c| c.lowers(k));
                 let b = self.lib.part(&i.name).bbox();
                 let line = lines.as_ref().map(|l| l[parts[k]]);
                 let own = Own::read(line.and_then(|l| self.doc.part(l)).and_then(|p| p.play.as_deref()), sides[k]);
-                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), to: 0.0, on: 0.0, was: [false; 2] }
+                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, on: 0.0, was: [false; 2] }
             })
             .collect();
         let mut trouble = Vec::new();
@@ -1135,10 +1147,29 @@ mod tests {
         // It turns with its own key only, half as fast and the other way round.
         let w = p.wish(&now("key:W key:I"));
         let o = p.orders(&w, 0.02);
-        assert!(w.other == [(0, 1.0)] && o[0].to == -0.5, "{w:?} {}", o[0].to);
+        let back = p.controls[0].back();
+        assert!(w.other == [(0, 1.0)] && o[0].to == if back { 0.5 } else { -0.5 }, "{w:?} {}", o[0].to);
+        // One way is ahead, also once the car was turned round.
+        p.flip();
+        assert!(p.controls[0].back() != back);
         // A copy of the motor has the same keys.
         let line = p.controls[0].line.unwrap();
         assert_eq!(ed.doc.part(line).unwrap().clone().play.as_deref(), Some("own one=key:I,pad:up other=key:Z,pad:down speed=0.50 turned"));
+    }
+
+    #[test]
+    fn keys_stay_the_same_when_another_motor_gets_some() {
+        let mut ed = opened();
+        let p = ed.play();
+        p.controls[1].good = Job::Other;
+        p.assign();
+        assert_eq!(p.by(Slot::Motor(1, 0)), keys::list("key:I,pad:up"));
+        p.controls[0].own.own = true;
+        p.assign();
+        assert!(p.by(Slot::Motor(1, 0)) == keys::list("key:I,pad:up") && p.by(Slot::Motor(0, 0)) == keys::list("key:U,pad:r1"));
+        // A key chosen for something else isn't given to a motor by itself.
+        p.give(Slot::Car(4), Input::Key(Key::I), Kind::Xbox);
+        assert!(!p.by(Slot::Motor(1, 0)).contains(&Input::Key(Key::I)));
     }
 
     #[test]
@@ -1166,15 +1197,21 @@ mod tests {
                 let w = p.wish(&now(what));
                 p.run(1.0 / 60.0, &w);
             }
-            p.controls[0].to.to_degrees()
+            p.controls[0].to.to_degrees() * if p.controls[0].back() { -1.0 } else { 1.0 }
         };
+        // One way lifts the arm, whichever way that turns the servo.
+        let arm = p.car.as_ref().unwrap().weight().1.y;
+        hold(p, "key:I", 0.3);
+        assert!(p.car.as_ref().unwrap().weight().1.y < arm - 0.5, "up is -y");
+        p.restart();
         // It turns while its key is held and stays there.
         let at = hold(p, "key:I", 0.2);
         assert!((at - 17.2).abs() < 2.0 && hold(p, "", 0.5) == at, "{at}");
         // It goes to its end while the key is held, and back.
         p.restart();
         let m = p.car.as_ref().unwrap().motors()[0].clone();
-        p.controls[0].own = Own { let_go: LetGo::Back, from: Some(m.built - 20.0), to: Some(m.built + 30.0), ..Own::default() };
+        p.controls[0].own = Own { let_go: LetGo::Back, from: Some(m.built - 20.0), to: Some(m.built + 30.0), turned: p.controls[0].back(), ..Own::default() };
+        let mut hold = |p: &mut Play, what: &str, seconds: f64| hold(p, what, seconds) * if p.controls[0].back() { -1.0 } else { 1.0 };
         assert!((hold(p, "key:I", 0.5) - 30.0).abs() < 0.01 && hold(p, "", 0.5).abs() < 0.01 && (hold(p, "key:K", 0.5) + 20.0).abs() < 0.01);
         // Half a trigger, half the way.
         let mut half = Now::default();

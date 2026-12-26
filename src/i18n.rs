@@ -836,7 +836,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("No motor steers it, so it only goes straight.", "Κανένας κινητήρας δεν το στρίβει, γι' αυτό πηγαίνει μόνο ευθεία."),
     ("No motor turns a wheel that stands on the floor.", "Κανένας κινητήρας δεν γυρίζει τροχό που πατάει στο πάτωμα."),
     ("On its wheels", "Στους τροχούς του"),
-    ("On parts that drag on the floor", "Σε όσα σέρνονται κάτω"),
+    ("On parts that drag", "Σε όσα σέρνονται κάτω"),
     ("On the front wheels", "Στους μπροστινούς τροχούς"),
     ("On the rear wheels", "Στους πίσω τροχούς"),
     ("On the wheels", "Στους τροχούς"),

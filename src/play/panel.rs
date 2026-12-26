@@ -309,7 +309,7 @@ impl App {
                     line(ui, "On the wheels", front + rear);
                 }
                 if body > 0.01 * all {
-                    line(ui, "On parts that drag on the floor", body);
+                    line(ui, "On parts that drag", body);
                 }
                 ui.checkbox(&mut p.show_middle, t("Show the middle of the weight")).on_hover_text(t("A black and white mark in the car. The higher it is, the sooner the car tips over."));
                 if p.guessed {

@@ -828,7 +828,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Lays the track under the car, as big as this and this way round (or as it was), or takes it away. There is only one.
+    /// Lays the track under the car, as big as this and this way round (or as it was), or takes it away. There is only
+    /// one, and nothing that stood there before is left on it.
     fn lay_track(&mut self, size: Option<usize>, layout: Option<usize>) -> Result<(), String> {
         let p = self.play();
         if p.car.is_none() {
@@ -838,7 +839,7 @@ impl Editor {
         p.ground.picked = None;
         match (size, p.ground.items.iter_mut().find(|i| i.kind == Kind::Track)) {
             (Some(s), Some(i)) => (i.size, i.layout) = (s, layout.unwrap_or(i.layout)),
-            (Some(s), None) => p.ground.items.push(Item { layout: layout.unwrap_or(0), turn: (-way.x).atan2(-way.z).to_degrees().rem_euclid(360.0), ..Item::new(Kind::Track, s) }),
+            (Some(s), None) => p.ground.items = vec![Item { layout: layout.unwrap_or(0), turn: (-way.x).atan2(-way.z).to_degrees().rem_euclid(360.0), ..Item::new(Kind::Track, s) }],
             (None, _) => p.ground.items.retain(|i| i.kind != Kind::Track),
         }
         self.make_things();
@@ -918,7 +919,7 @@ impl App {
                 wants = Some(Do::Playground);
             }
             let there = self.play().ground.track().is_some();
-            if big_button(ui, Icon::Track, &t("Track"), there, true, &t("Lays a kart track with a lap clock on the floor, with the car at its start")).clicked() {
+            if big_button(ui, Icon::Track, &t("Track"), there, true, &t("Lays a kart track with a lap clock on the floor, with the car at its start. What else stands there is taken away.")).clicked() {
                 wants = Some(if there { Do::NoTrack } else { Do::Add(Kind::Track) });
             }
             for three in Kind::ALL[..9].chunks(3) {
@@ -1238,6 +1239,25 @@ mod tests {
         assert!(p.from_start(i.at, i.turn).iter().zip([300.0, 40.0, 90.0]).all(|(a, b)| (a - b).abs() < 1e-6));
         let at = p.spot(0.0, 0.0, 0.0).0;
         assert!(ed.floor(Do::Put(Box::new(Item { at, ..Item::new(Kind::Wall, 1) }))).is_err() && ed.play().ground.count() == 1);
+    }
+
+    #[test]
+    fn the_track_lies_on_an_empty_floor() {
+        let mut ed = opened();
+        ed.floor(Do::Playground).unwrap();
+        ed.keep_controls();
+        assert!(ed.play().ground.count() > 10);
+        ed.floor(Do::Add(Kind::Track)).unwrap();
+        let g = &ed.play().ground;
+        assert!(g.count() == 0 && g.track().is_some() && g.meshes.is_empty());
+        // What is put on it afterwards stays there, also when it gets bigger.
+        ed.floor(Do::Add(Kind::Cone)).unwrap();
+        ed.floor(Do::Track(2)).unwrap();
+        assert!(ed.play().ground.count() == 1 && ed.play().ground.track().unwrap().size == 2);
+        // One step back, and the playground is there again.
+        ed.keep_controls();
+        ed.undo();
+        assert!(ed.play().ground.count() > 10 && ed.play().ground.track().is_none());
     }
 
     #[test]

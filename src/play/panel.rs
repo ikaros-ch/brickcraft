@@ -1,6 +1,6 @@
 //! Play's panel: why it doesn't drive, the keys of the car and of each motor, and its weight.
 
-use super::keys::{Input, Kind, LetGo, Now, Own, SLOWEST};
+use super::keys::{Axis, Input, Kind, LetGo, Now, Own, SLOWEST, axis_name};
 use super::{Ask, Play, Slot, draw_middle};
 use crate::App;
 use crate::i18n::t;
@@ -111,8 +111,49 @@ impl Play {
         });
     }
 
+    /// Which stick or trigger pushes these two by degrees, and how far it is pushed now.
+    fn axis_row(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, what: &str, pair: [Slot; 2], (kind, all): (Kind, &[Axis]), now: &Now) {
+        let is = self.axis(pair, kind);
+        let mut to = is;
+        let named = |a: Option<Axis>| a.map_or(t("None").to_string(), |a| axis_name(a, kind));
+        let also: Vec<String> = (is.iter().flat_map(|a| [Some(a.0), a.1]).flatten())
+            .flat_map(|i| self.slots().into_iter().filter(|s| !pair.contains(s) && self.by(*s).contains(&i)).map(|s| self.slot_name(s)).collect::<Vec<_>>())
+            .collect();
+        ui.horizontal(|ui| {
+            let wide = BOXES[0] + BOXES[1] + ui.spacing().item_spacing.x;
+            let w = (ui.available_width() - wide - ui.spacing().item_spacing.x).max(40.0);
+            ui.allocate_ui_with_layout(Vec2::new(w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(w);
+                ui.add(egui::Label::new(egui::RichText::new(t(what)).color(tk.text)).truncate());
+            });
+            let name = egui::RichText::new(named(is)).color(if !also.is_empty() { tk.warning } else if is.is_some() { tk.text } else { tk.text_dim });
+            let r = egui::ComboBox::from_id_salt(format!("axis {pair:?}")).selected_text(name).width(wide).truncate().show_ui(ui, |ui| {
+                ui.selectable_value(&mut to, None, named(None));
+                for a in all {
+                    ui.selectable_value(&mut to, Some(*a), named(Some(*a)));
+                }
+            });
+            let mut tip = t("The farther you push it, the more it does.").to_string();
+            if !also.is_empty() {
+                tip = format!("{} {}. {tip}", t("The same key also does this:"), also.join(", "));
+            }
+            if let Some((one, other)) = is {
+                // How far it is pushed, from the middle where it has two ways.
+                let r = r.response.rect;
+                let far = (now.of(&[one]) - other.map_or(0.0, |o| now.of(&[o]))) as f32;
+                let (from, half) = if other.is_some() { (r.center().x, r.width() / 2.0) } else { (r.left(), r.width()) };
+                let bar = Rect::from_two_pos(Pos2::new(from, r.bottom() - 3.0), Pos2::new(from + far * (half - 3.0), r.bottom()));
+                ui.painter().rect_filled(bar, 1.0, tk.accent);
+            }
+            r.response.on_hover_text(tip);
+        });
+        if to != is {
+            self.set_axis(pair, to, kind);
+        }
+    }
+
     /// What can be chosen for one motor.
-    fn motor_choices(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, k: usize, kind: Option<Kind>, now: &Now) {
+    fn motor_choices(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, k: usize, kind: Option<Kind>, axes: (Kind, &[Axis]), now: &Now) {
         let Some(m) = self.car.as_ref().and_then(|c| c.motors().get(k)).cloned() else { return };
         let (servo, good) = (m.servo, self.controls[k].good);
         if matches!(good, Job::Drives { .. } | Job::Steers { .. }) {
@@ -124,9 +165,10 @@ impl Play {
         }
         let other = self.controls[k].job() == Job::Other;
         if other {
-            self.key_row(ui, tk, "One way", Slot::Motor(k, 0), kind, now);
-            self.key_row(ui, tk, "Other way", Slot::Motor(k, 1), kind, now);
+            self.motor_keys(ui, tk, k, kind, axes, now);
         }
+        // (a servo either stands where the stick does or turns as fast as it says)
+        let sets = servo && self.axis([Slot::Motor(k, 0), Slot::Motor(k, 1)], axes.0).is_some();
         let reach = self.controls[k].reach(&m);
         let own = &mut self.controls[k].own;
         let line = |ui: &mut egui::Ui, what: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
@@ -146,8 +188,10 @@ impl Play {
         if !other {
             return;
         }
-        line(ui, "When let go", &mut |ui| {
-            let all: &[(LetGo, &str)] = if servo {
+        line(ui, if sets { "The stick sets" } else { "When let go" }, &mut |ui| {
+            let all: &[(LetGo, &str)] = if sets {
+                &[(LetGo::Back, "where it stands"), (LetGo::Stays, "how fast it turns")]
+            } else if servo {
                 &[(LetGo::Stays, "It stays there"), (LetGo::Back, "It goes back"), (LetGo::GoesOn, "It goes on to the end")]
             } else {
                 &[(LetGo::Stays, "It stops"), (LetGo::GoesOn, "It runs on")]
@@ -182,8 +226,15 @@ impl Play {
         ui.checkbox(&mut own.turned, t("Turn it the other way round"));
     }
 
-    fn controls_panel(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, pad: Option<(Kind, String)>, now: &Now) {
+    fn motor_keys(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, k: usize, kind: Option<Kind>, axes: (Kind, &[Axis]), now: &Now) {
+        self.key_row(ui, tk, "One way", Slot::Motor(k, 0), kind, now);
+        self.key_row(ui, tk, "Other way", Slot::Motor(k, 1), kind, now);
+        self.axis_row(ui, tk, "Stick, trigger", [Slot::Motor(k, 0), Slot::Motor(k, 1)], axes, now);
+    }
+
+    fn controls_panel(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, pad: Option<(Kind, String)>, (all, kept): (&[Axis], bool), now: &Now) {
         let kind = pad.as_ref().map(|p| p.0);
+        let axes = (kind.unwrap_or(Kind::Xbox), all);
         match &pad {
             Some((k, name)) => {
                 wrapped(ui, egui::RichText::new(format!("{} {}", t("Connected:"), called(*k, name))).color(tk.accent));
@@ -191,11 +242,20 @@ impl Play {
                     wrapped(ui, egui::RichText::new(t("BrickCraft doesn't know this controller: click a box and press what you want there.")).small().color(tk.text_dim));
                 }
             }
+            None if kept => wrapped(ui, egui::RichText::new(t("A controller is connected, but another program (HidHide or DS4Windows) hides it from BrickCraft.")).small().color(tk.warning)),
             None => wrapped(ui, egui::RichText::new(t("A controller works too: connect it by cable or Bluetooth.")).small().color(tk.text_dim)),
         }
         for s in self.slots().into_iter().filter(|s| matches!(s, Slot::Car(_))) {
             let Slot::Car(k) = s else { continue };
             self.key_row(ui, tk, CAR[k], s, kind, now);
+        }
+        if self.goes() {
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new(t("With a stick, a trigger or the mouse:")).small().color(tk.text_dim));
+            self.axis_row(ui, tk, "Ahead, back", [Slot::Car(0), Slot::Car(1)], axes, now);
+        }
+        if self.steers() {
+            self.axis_row(ui, tk, "Right, left", [Slot::Car(3), Slot::Car(2)], axes, now);
         }
         if self.drives && !self.goes() {
             wrapped(ui, egui::RichText::new(t("All of its motors have keys of their own.")).color(tk.text_dim));
@@ -245,12 +305,9 @@ impl Play {
                 self.open = if open { None } else { Some(k) };
             }
             if open {
-                ui.indent(("motor", k), |ui| self.motor_choices(ui, tk, k, kind, now));
+                ui.indent(("motor", k), |ui| self.motor_choices(ui, tk, k, kind, axes, now));
             } else if self.controls[k].job() == Job::Other {
-                ui.indent(("keys", k), |ui| {
-                    self.key_row(ui, tk, "One way", Slot::Motor(k, 0), kind, now);
-                    self.key_row(ui, tk, "Other way", Slot::Motor(k, 1), kind, now);
-                });
+                ui.indent(("keys", k), |ui| self.motor_keys(ui, tk, k, kind, axes, now));
             }
         }
         let changed = self.drive.by != super::Drive::default().by || self.controls.iter().any(|c| c.own != Own::default());
@@ -265,7 +322,10 @@ impl Play {
 impl App {
     pub(crate) fn play_side(&mut self, ui: &mut egui::Ui) {
         let tk = look::current(ui.ctx());
-        let pad = self.pads.as_ref().and_then(|p| p.all().into_iter().next()).map(|p| (p.kind, p.name));
+        let pad = self.pads.as_ref().and_then(|p| p.all().into_iter().next());
+        let kept = self.pads.as_ref().is_some_and(|p| p.kept());
+        let axes = super::keys::axes(pad.as_ref().map_or(Kind::Xbox, |p| p.kind), &pad.as_ref().map_or(vec![], |p| p.numbered()));
+        let pad = pad.map(|p| (p.kind, p.name));
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             // (beside the bar that comes up when it is longer than the window)
@@ -296,7 +356,7 @@ impl App {
             if p.controls.iter().any(|c| c.good != Job::Nothing) {
                 head(ui, "Controls");
                 let now = p.before.clone();
-                p.controls_panel(ui, &tk, pad, &now);
+                p.controls_panel(ui, &tk, pad, (&axes, kept), &now);
             }
             if let Some(car) = &p.car {
                 head(ui, "Weight");

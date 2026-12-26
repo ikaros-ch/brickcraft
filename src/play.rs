@@ -20,7 +20,7 @@ use crate::tools::Icon;
 use crate::{App, Mode};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{DVec3, Vec3};
-use keys::{Drive, Input, Kind, LetGo, Mouse, Now, Own, PadIn, Stick};
+use keys::{Axis, Drive, Input, Kind, LetGo, Mouse, Now, Own, PadIn, Stick};
 
 /// The workspace's name. (The Play of Movement and of the steps is another word in Greek.)
 pub fn title() -> &'static str {
@@ -295,9 +295,40 @@ impl Play {
         };
         self.take(s, i.pad().then_some(kind));
         self.set_by(s, [vec![i], self.by(s).to_vec()].concat());
+        if i.by_degrees() {
+            self.follow(s);
+        }
         if let (Some(o), Some(back)) = (other, i.opposite()) {
             self.take(o, i.pad().then_some(kind));
             self.set_by(o, [vec![back], self.by(o).to_vec()].concat());
+        }
+    }
+
+    /// A servo stands where its stick does, as long as nothing else was chosen.
+    fn follow(&mut self, s: Slot) {
+        if let Slot::Motor(k, _) = s {
+            let c = &mut self.controls[k];
+            if c.servo && c.own.let_go == LetGo::Stays {
+                c.own.let_go = LetGo::Back;
+            }
+        }
+    }
+
+    /// What pushes these two by degrees: a stick, triggers or the mouse.
+    pub fn axis(&self, pair: [Slot; 2], kind: Kind) -> Option<Axis> {
+        let of = |s: Slot| self.by(s).iter().copied().filter(|i| i.by_degrees() && (!i.pad() || i.on(kind))).collect::<Vec<_>>();
+        let (one, other) = (*of(pair[0]).first()?, of(pair[1]));
+        Some((one, other.iter().find(|o| one.opposite() == Some(**o)).or(other.first()).copied()))
+    }
+
+    /// Lets this stick, or these triggers, push them, or none. Their keys and buttons stay.
+    pub fn set_axis(&mut self, pair: [Slot; 2], to: Option<Axis>, kind: Kind) {
+        for (s, new) in pair.into_iter().zip([to.map(|a| a.0), to.and_then(|a| a.1)]) {
+            let left = self.by(s).iter().copied().filter(|i| !i.by_degrees() || i.pad() && !i.on(kind));
+            self.set_by(s, new.into_iter().chain(left).collect());
+        }
+        if to.is_some() {
+            self.follow(pair[0]);
         }
     }
 
@@ -1283,7 +1314,10 @@ pub mod tests {
 
     fn now(what: &str) -> Now {
         let mut n = Now::default();
-        what.split_whitespace().for_each(|w| n.add(Input::parse(w).unwrap(), 1.0));
+        for w in what.split_whitespace() {
+            let (w, far) = w.split_once('=').map_or((w, 1.0), |(w, x)| (w, x.parse().unwrap()));
+            n.add(Input::parse(w).unwrap(), far);
+        }
         n
     }
 
@@ -1317,6 +1351,35 @@ pub mod tests {
         assert_eq!((go(p, "pad:b5").0, go(p, "pad:r2").0), (1.0, 1.0));
         p.take(Slot::Car(4), None);
         assert_eq!((go(p, "key:Space").2, go(p, "pad:south").2), (false, true));
+    }
+
+    #[test]
+    fn a_stick_or_a_trigger_drives_by_degrees() {
+        let mut ed = playing(robot());
+        let p = ed.play();
+        let kind = Kind::DualSense;
+        let [go, turn] = [[Slot::Car(0), Slot::Car(1)], [Slot::Car(3), Slot::Car(2)]];
+        let named = |p: &Play, pair| p.axis(pair, kind).map(|a| keys::axis_name(a, kind));
+        assert_eq!((named(p, go).as_deref(), named(p, turn).as_deref()), (Some("R2, L2"), Some("Left stick → ←")));
+        // Another stick for going: its keys stay, and no trigger or stick of before does it any more.
+        let all = keys::axes(kind, &[]);
+        p.set_axis(go, Some(all[2]), kind);
+        assert_eq!((p.by(go[0]), p.by(go[1])), (&keys::list("pad:ry+,key:W,key:ArrowUp")[..], &keys::list("pad:ry-,key:S,key:ArrowDown")[..]));
+        assert_eq!((p.wish(&now("pad:r2=1")).ahead, p.wish(&now("pad:ry-=0.4")).ahead, p.wish(&now("key:W=1")).ahead), (0.0, -0.4, 1.0));
+        // Half as far is about half as fast.
+        let far = |p: &mut Play, s: &str| {
+            p.restart();
+            let w = p.wish(&now(s));
+            drive(p, &w, 3.0)[0]
+        };
+        let (half, full) = (far(p, "pad:ry+=0.5"), far(p, "pad:ry+=1"));
+        assert!((0.3..0.7).contains(&(half / full)), "{half} of {full}");
+        p.set_axis(go, None, kind);
+        assert_eq!((named(p, go), p.by(go[0]).len()), (None, 2));
+        // One trigger alone only goes ahead, and the mouse steers.
+        p.set_axis(go, Some(all[5]), kind);
+        p.set_axis(turn, all.last().copied(), kind);
+        assert_eq!((p.wish(&now("pad:r2=0.3")).ahead, p.wish(&now("pad:l2=1")).ahead, p.wish(&now("mouse:x-=0.7")).right), (0.3, 0.0, -0.7));
     }
 
     #[test]
@@ -1427,6 +1490,12 @@ pub mod tests {
             p.run(1.0 / 60.0, &w);
         }
         assert!((p.controls[0].to.to_degrees() - 15.0).abs() < 0.01);
+        // On a stick it stands where that does, without being told to.
+        p.restart();
+        p.controls[0].own.let_go = LetGo::Stays;
+        p.set_axis([Slot::Motor(0, 0), Slot::Motor(0, 1)], Some(keys::axes(Kind::Xbox, &[])[2]), Kind::Xbox);
+        assert_eq!(p.controls[0].own.let_go, LetGo::Back);
+        assert!((hold(p, "pad:ry+=0.5", 0.6) - 15.0).abs() < 0.01 && (hold(p, "pad:ry-=0.25", 0.6) + 5.0).abs() < 0.01 && (hold(p, "key:I", 0.6) - 30.0).abs() < 0.01 && hold(p, "", 0.6).abs() < 0.01);
         // With one press it goes all the way, with the next one back.
         p.restart();
         p.controls[0].own.let_go = LetGo::GoesOn;

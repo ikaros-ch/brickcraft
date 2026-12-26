@@ -217,6 +217,11 @@ impl Input {
         matches!(self, Input::Pad(_))
     }
 
+    /// Whether it can be pushed by degrees: a stick, a trigger, an axis or the place of the mouse.
+    pub fn by_degrees(&self) -> bool {
+        matches!(self, Input::Mouse(ToLeft | ToRight | ToTop | ToBottom) | Input::Pad(P::Stick(..) | P::Axis(..) | P::L2 | P::R2))
+    }
+
     /// Whether a controller of this kind has it.
     pub fn on(&self, kind: Kind) -> bool {
         match self {
@@ -250,6 +255,28 @@ impl Input {
             Input::Pad(P::Right) => Input::Pad(P::Left),
             _ => return None,
         })
+    }
+}
+
+/// A stick, a trigger or the like: what pushes one way, and what the other if there is such a thing.
+pub type Axis = (Input, Option<Input>);
+
+/// All that can be pushed by degrees: on a controller of this kind and its numbered ones, and with the mouse.
+pub fn axes(kind: Kind, numbered: &[(PadIn, Option<PadIn>)]) -> Vec<Axis> {
+    let stick = |s| (P::Stick(s, true), Some(P::Stick(s, false)));
+    let mut all = vec![stick(Stick::LeftY), stick(Stick::LeftX), stick(Stick::RightY), stick(Stick::RightX), (P::R2, Some(P::L2)), (P::R2, None), (P::L2, None)];
+    all.extend(numbered);
+    let pads = all.into_iter().map(|(a, b)| (Input::Pad(a), b.map(Input::Pad))).filter(|a| a.0.on(kind));
+    pads.chain([(Input::Mouse(ToTop), Some(Input::Mouse(ToBottom))), (Input::Mouse(ToRight), Some(Input::Mouse(ToLeft)))]).collect()
+}
+
+/// Its name with both of its ways: `Left stick ↑ ↓`, `R2, L2`.
+pub fn axis_name(a: Axis, kind: Kind) -> String {
+    let one = a.0.name(kind);
+    match a.1.map(|b| (b, b.name(kind))) {
+        None => one,
+        Some((b, name)) if a.0.opposite() == Some(b) => format!("{one} {}", name.rsplit(' ').next().unwrap_or("")),
+        Some((_, name)) => format!("{one}, {name}"),
     }
 }
 
@@ -483,6 +510,16 @@ mod tests {
         assert_eq!((name(P::South, Kind::Xbox), name(P::South, Kind::DualShock), name(P::South, Kind::Nintendo)), ("A".into(), "Cross".into(), "B".into()));
         assert_eq!((name(P::Select, Kind::DualShock), name(P::Select, Kind::DualSense)), ("Share".into(), "Create".into()));
         assert_eq!((name(P::R2, Kind::Xbox), name(P::R2, Kind::DualSense), name(P::Button(4), Kind::Unknown)), ("RT".into(), "R2".into(), "Button 5".into()));
+    }
+
+    #[test]
+    fn sticks_and_triggers_have_names_for_both_ways() {
+        let names = |k: Kind, n: &[(PadIn, Option<PadIn>)]| axes(k, n).into_iter().map(|a| axis_name(a, k)).collect::<Vec<_>>();
+        assert_eq!(names(Kind::DualSense, &[]), ["Left stick ↑ ↓", "Left stick → ←", "Right stick ↑ ↓", "Right stick → ←", "R2, L2", "R2", "L2", "Mouse ↑ ↓", "Mouse → ←"]);
+        // One that isn't known has its first stick and numbers.
+        let n = [(P::Axis(2, Way::Plus), Some(P::Axis(2, Way::Minus))), (P::Axis(5, Way::Whole), None)];
+        assert_eq!(names(Kind::Unknown, &n), ["Left stick ↑ ↓", "Left stick → ←", "Axis 3 + -", "Axis 6", "Mouse ↑ ↓", "Mouse → ←"]);
+        assert!(axes(Kind::Xbox, &[]).iter().all(|a| a.0.by_degrees() && a.1.is_none_or(|b| b.by_degrees())) && !Input::Pad(P::Up).by_degrees());
     }
 
     #[test]

@@ -65,6 +65,14 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.1.1
+
+- **Paste text from other programs:** up to 7.1.0, BrickCraft could only paste what was copied in BrickCraft itself. Ctrl+V now
+  works in every text box, in the *AI Assistant Chat* for one, and text copied in BrickCraft can be pasted elsewhere. The
+  chat's message box also has a menu with *Cut*, *Copy* and *Paste* on the right mouse button.
+- **A brick that turns with the view** replaces the X, Y and Z axes at the top right of the 3D view. The names of the sides are
+  printed on it, and a click on a side, the studs or the underside looks from there. Drag it to turn the view.
+
 ## What's new in 7.1.0
 
 - **Controllers no longer stay silent:** in 7.0.0 Xbox, DualShock, DualSense and generic controllers did nothing on

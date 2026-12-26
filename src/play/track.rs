@@ -3,6 +3,7 @@
 //! `floor.rs` keeps it in the model like everything else there, with the best times. What stands on it is in `circuit.rs`.
 
 use super::floor::Item;
+use super::sound::Ring;
 use crate::i18n::t;
 use crate::look;
 use crate::motion::things::{Kerbs, Turf};
@@ -842,6 +843,8 @@ pub struct Race {
     was: Option<DVec2>,
     wrong: f64,
     said: Option<(Say, f64)>,
+    /// What is to be heard of that.
+    pub ring: Option<Ring>,
 }
 
 impl Race {
@@ -884,8 +887,11 @@ impl Race {
                     done = Some((when - s, self.power));
                     self.laps.push(when - s);
                 }
-                Some(_) if self.next > 1 => self.said = Some((Say::Missed, self.time)),
-                _ => {}
+                Some(_) if self.next > 1 => {
+                    self.said = Some((Say::Missed, self.time));
+                    self.ring = Some(Ring::Missed);
+                }
+                _ => self.ring = Some(Ring::Start),
             }
             (self.since, self.next, self.missed, self.power) = (Some(when), 1, false, power);
         } else if self.since.is_some() {
@@ -906,6 +912,7 @@ impl Race {
     /// Says how long the lap was.
     pub fn tell(&mut self, seconds: f64, best: bool) {
         self.said = Some((Say::Lap(seconds, best), self.time));
+        self.ring = Some(if best { Ring::Best } else { Ring::Lap });
     }
 }
 
@@ -1087,12 +1094,19 @@ mod tests {
         // From behind the line, twice round.
         let done = all(&mut r, n - 6, 3 * n + 4, 0..0);
         assert_eq!((done.len(), r.laps.len(), r.says()), (2, 2, None));
+        // (the clock rings when it starts, and at the end of a lap as good as that was)
+        assert_eq!(r.ring.take(), Some(Ring::Start));
+        r.tell(20.0, false);
+        assert_eq!(r.ring.take(), Some(Ring::Lap));
+        r.tell(19.0, true);
+        assert_eq!(r.ring.take(), Some(Ring::Best));
         assert!(done.iter().all(|d| (d.0 - n as f64 * 0.1).abs() < 0.02 && d.1 == 1.0), "{done:?}");
         // Straight across the grass past some gates it doesn't count, and that is said.
         let mut r = Race::default();
         let far = plan(0).gates[4]..plan(0).gates[9];
         assert!(all(&mut r, n - 6, 2 * n - 5, far.clone()).is_empty() && r.missed && (4..9).contains(&r.next), "{r:?}");
         assert!(all(&mut r, 2 * n - 5, 2 * n + 5, 0..0).is_empty() && r.says() == Some(Say::Missed) && r.next == 1 && !r.missed);
+        assert_eq!(r.ring, Some(Ring::Missed));
         // The wrong way round.
         let mut r = Race::default();
         (0..60).for_each(|k| drop(r.go(&c, DVec3::new(c.line[200 - k].x, 0.0, c.line[200 - k].y), 0.1, 1.0)));

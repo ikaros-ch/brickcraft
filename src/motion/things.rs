@@ -3,6 +3,7 @@
 //! same steps as the car's own joints (`drive.rs`).
 
 use super::drive::{FALL, outermost, share};
+use super::heard::Knock;
 use glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3Swizzles};
 use parry3d_f64::math::{Pose, Rotation, Vector};
 use parry3d_f64::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
@@ -369,6 +370,8 @@ struct Touch {
     r: [DVec3; 2],
     grip: f64,
     want: f64,
+    /// How fast they came closer.
+    near: f64,
     gives: [f64; 3],
     push: [f64; 3],
     /// Which two pieces, and where on the first body.
@@ -510,6 +513,8 @@ pub struct World {
     pub things: Vec<Thing>,
     pub turf: Option<Arc<Turf>>,
     pressed: Pressed,
+    /// What knocked against what since it was last asked for.
+    pub knocks: Vec<Knock>,
 }
 
 impl World {
@@ -663,7 +668,7 @@ impl World {
         let gives = lines.map(|e| (a.gives(r[0], e) + b.map_or(0.0, |b| b.gives(r[1], e))) * 1.0001 + 1e-12);
         // (a ball always touches at the same place)
         let seat = if a.ball.is_some() { DVec3::ZERO } else { a.at.1.inverse() * r[0] };
-        out.push(Touch { one, two, lines, r, grip: GRIP, want: World::wanted(s.gap, closer, bounce, h), gives, push: self.pressed.at(s.id, seat), id: s.id, seat });
+        out.push(Touch { one, two, lines, r, grip: GRIP, want: World::wanted(s.gap, closer, bounce, h), near: closer, gives, push: self.pressed.at(s.id, seat), id: s.id, seat });
     }
 
     /// How fast a point at `r` from the middle of thing `n` goes along `e`.
@@ -742,6 +747,19 @@ impl Pushes {
 
     /// Everything moves on.
     pub fn done(self, w: &mut World, h: f64) {
+        // (what touches at some corners knocks once)
+        let mut last = None;
+        for t in &self.all {
+            let grams = t.two.map(|b| &w.things[b]).filter(|b| !b.fixed).map_or(f64::MAX, |b| b.grams);
+            let a = &w.things[t.one];
+            let Some(k) = Knock::new(t.push[0], t.near, if a.fixed { grams } else { grams.min(a.grams) }, false) else { continue };
+            match w.knocks.last_mut().filter(|_| last == Some((t.one, t.two))) {
+                Some(l) => l.joules += k.joules,
+                None => w.knocks.push(k),
+            }
+            last = Some((t.one, t.two));
+        }
+        super::heard::loudest(&mut w.knocks);
         w.pressed = Pressed::default();
         self.all.iter().for_each(|t| w.pressed.put(t.id, t.seat, t.push));
         for t in w.things.iter_mut().filter(|t| t.moves()) {

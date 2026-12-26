@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 pub mod breaks;
 pub mod drive;
+pub mod heard;
 mod hulls;
 pub mod things;
 

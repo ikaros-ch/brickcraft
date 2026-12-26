@@ -8,6 +8,7 @@ pub mod keys;
 pub mod pads;
 mod panel;
 pub mod photo;
+pub mod sound;
 pub mod bricks;
 pub mod land;
 pub mod track;
@@ -17,6 +18,7 @@ use crate::i18n::t;
 use crate::look;
 use crate::motion::breaks::{Crash, Web};
 use crate::motion::drive::{AHEAD, Car, Job, Order, ROUND, TRIAL};
+use crate::motion::heard::Heard;
 use crate::render::{self, Camera, Floor, Gpu};
 use crate::tools::Icon;
 use crate::{App, Mode};
@@ -245,6 +247,8 @@ pub struct Play {
     whole: Option<(Car, Vec<Control>)>,
     pub lost: Vec<usize>,
     fell: Option<std::time::Instant>,
+    /// What was to be heard since somebody last listened.
+    pub heard: Option<Heard>,
 }
 
 impl Play {
@@ -461,6 +465,7 @@ impl Play {
             return self.race.since.is_some();
         }
         car.run(dt, &orders);
+        self.heard.get_or_insert_default().add(car.hear());
         self.rest = if asked || car.moves() || car.world.moves() { 0.0 } else { self.rest + dt as f32 };
         if let Some(c) = &self.ground.course {
             if let Some((seconds, power)) = self.race.go(c, car.weight().1, dt, self.power) {
@@ -753,6 +758,7 @@ impl Editor {
         p.controls = rest.motors().iter().filter_map(|m| before.iter().find(|c| (c.part, c.side) == (rest.parts[m.part], side(m))).cloned()).collect();
         let was = p.car.replace(rest).unwrap();
         p.whole.get_or_insert((was, before));
+        p.heard.get_or_insert_default().snaps += loose.iter().map(|l| l.of.len()).sum::<usize>();
         let world = &mut p.car.as_mut().unwrap().world;
         world.stir();
         for l in loose {
@@ -901,6 +907,7 @@ impl Editor {
             whole: None,
             lost: vec![],
             fell: None,
+            heard: None,
         };
         if flipped {
             p.turn_round();
@@ -1002,6 +1009,8 @@ const BUTTONS: [(egui::PointerButton, Mouse); 5] = [
 pub struct Stage {
     gpu: Option<Gpu>,
     made: u64,
+    /// The volume is being changed.
+    louder: bool,
 }
 
 impl App {
@@ -1109,6 +1118,11 @@ impl App {
         if hit(p, Key::F) {
             p.settle();
         }
+        if hit(p, Key::M) {
+            self.sound.on ^= true;
+            self.sound.save();
+        }
+        let p = self.play();
         if p.ground.picked.is_some() {
             if hit(p, Key::Escape) {
                 p.ground.picked = None;
@@ -1145,18 +1159,46 @@ impl App {
             }
         });
         App::group_rule(ui, tk);
-        App::group_box(ui, "Motors", tk, |ui| {
+        let was = (self.sound.on, self.sound.volume);
+        App::group_box(ui, "Motors and sound", tk, |ui| {
             ui.vertical(|ui| {
-                ui.set_width(190.0);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(egui::RichText::new(t("Power")).size(12.0).color(tk.text));
-                ui.spacing_mut().slider_width = 120.0;
-                ui.add(egui::Slider::new(&mut p.power, POWER).step_by(0.1).fixed_decimals(1).suffix("x"))
-                    .on_hover_text(t("1x: as fast and strong as the real motors. More makes them stronger and faster."));
-                ui.checkbox(&mut p.brittle, egui::RichText::new(t("Parts can break off")).size(12.0))
+                ui.set_width(200.0);
+                (ui.spacing_mut().item_spacing.y, ui.spacing_mut().interact_size.y) = (3.0, 20.0);
+                ui.spacing_mut().slider_width = 84.0;
+                // (both sliders begin at the same place)
+                let small = |s: &str| egui::RichText::new(t(s)).size(12.0);
+                let wide = text_width(ui, &t("Sound"), 12.0) + ui.spacing().icon_width + ui.spacing().icon_spacing;
+                let wide = wide.max(text_width(ui, &t("Power"), 12.0)) + 4.0;
+                let row = |ui: &mut egui::Ui, first: &mut dyn FnMut(&mut egui::Ui), then: &mut dyn FnMut(&mut egui::Ui)| {
+                    ui.horizontal(|ui| {
+                        let from = ui.cursor().left();
+                        first(ui);
+                        ui.add_space((from + wide - ui.cursor().left()).max(0.0));
+                        then(ui);
+                    });
+                };
+                let p = self.play();
+                row(ui, &mut |ui| drop(ui.label(small("Power").color(tk.text))), &mut |ui| {
+                    ui.add(egui::Slider::new(&mut p.power, POWER).step_by(0.1).fixed_decimals(1).suffix("x"))
+                        .on_hover_text(t("1x: as fast and strong as the real motors. More makes them stronger and faster."));
+                });
+                let s = &mut self.sound;
+                let (mut on, mut volume) = (s.on, s.volume);
+                row(ui, &mut |ui| drop(ui.checkbox(&mut on, small("Sound")).on_hover_text(t("Motors, tyres, bricks that crash and the clock of a track (M)"))), &mut |ui| {
+                    ui.add_enabled(was.0, egui::Slider::new(&mut volume, 0.0..=100.0).step_by(5.0).show_value(false)).on_hover_text(t("Volume"));
+                });
+                (s.on, s.volume) = (on, volume);
+                let p = self.play();
+                ui.checkbox(&mut p.brittle, small("Parts can break off"))
                     .on_hover_text(t("In a hard crash, parts that are not held well fall off. R puts the car together again. Your model stays as it is."));
             });
         });
+        self.stage.louder |= was != (self.sound.on, self.sound.volume);
+        // (once the mouse lets go of the slider)
+        if self.stage.louder && !ui.input(|i| i.pointer.any_down()) {
+            self.stage.louder = false;
+            self.sound.save();
+        }
         App::group_rule(ui, tk);
         self.floor_ribbon(ui, tk);
         App::group_rule(ui, tk);
@@ -1296,6 +1338,13 @@ impl App {
         let wish = p.wish(&now);
         p.before = now;
         let goes = !p.paused && !poses && self.drive_on(dt as f64, &wish);
+        let p = self.play();
+        let (heard, ring, still) = (p.heard.take(), p.race.ring.take(), p.paused || poses);
+        match heard {
+            _ if still => self.sound.hush(),
+            Some(h) => self.sound.play(&h, ring),
+            None => {}
+        }
         let p = self.play();
         let (yaw, high) = (p.yaw, p.at.y);
         let mut cam = p.look(dt);

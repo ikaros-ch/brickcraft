@@ -32,6 +32,8 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   Put ramps, bumps, stairs, walls, cones, balls, loose bricks and other models of yours on the floor, or a whole
   playground at once: drag them where you want them, and the car climbs, hits, pushes and lifts them. Parts of the model
   that stand beside the car, such as a crate for a forklift, can be pushed and lifted too.
+  You hear the motors, the tyres, bricks that crash and the lap clock; *Sound* switches that off, and so does M.
+  *Render* makes a photo-real picture of the car as it stands, on its track, its course or the floor.
   *Track* lays a big kart track with a pit lane, escape roads, bumpy kerbs and five layouts, all of it built from parts.
   It has a lap clock and checkpoints, and the model keeps your best times. With *Parts can break off*, what is not held
   well falls off in a hard crash; R puts the car together again, and the model itself never changes. MCP: `play`.

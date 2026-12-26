@@ -5,6 +5,7 @@
 //!
 //! Lengths in LDU (y down, the floor at y = 0), weights in grams, time in seconds.
 
+use super::heard::Knock;
 use super::hulls::solid;
 use super::things::{Lump, Piece, Pressed, Place, Pushes, Thing, World, across, heap, on_floor, outside};
 use super::*;
@@ -97,16 +98,22 @@ impl Rigid {
 
 /// A round part that rolls: its middle and axis in the frame of its body.
 #[derive(Clone)]
-struct Wheel {
-    body: usize,
-    at: DVec3,
-    axis: DVec3,
-    radius: f64,
+pub(super) struct Wheel {
+    pub(super) body: usize,
+    pub(super) at: DVec3,
+    pub(super) axis: DVec3,
+    pub(super) radius: f64,
     half: f64,
     grip: f64,
     /// What it carries (grams) and how fast it slides over the floor.
-    load: f64,
-    slides: f64,
+    pub(super) load: f64,
+    pub(super) slides: f64,
+}
+
+impl Wheel {
+    pub(super) fn tyre(&self) -> bool {
+        self.grip > PLASTIC
+    }
 }
 
 /// A ball that a robot rolls on: its middle in the frame of its body, and what it carries.
@@ -132,12 +139,14 @@ pub(super) struct Rub {
 #[derive(Clone)]
 pub(super) struct Power {
     /// Radians a second, and torque.
-    free: f64,
+    pub(super) free: f64,
     stall: f64,
     /// How fast it turned last, how far off it was, and how many outputs it has.
     pub(super) pace: f64,
     pub(super) off: f64,
     outs: f64,
+    /// How much of its strength it needs (0 to 1).
+    pub(super) works: f64,
 }
 
 /// What of a body touches a thing.
@@ -181,7 +190,7 @@ pub struct Car {
     pub(super) inst: Arc<Vec<Instance>>,
     pub parts: Arc<Vec<usize>>,
     pub(super) rigid: Vec<Rigid>,
-    wheels: Vec<Wheel>,
+    pub(super) wheels: Vec<Wheel>,
     balls: Vec<Ball>,
     pub(super) rubs: Vec<Rub>,
     pub(super) power: Vec<Power>,
@@ -214,6 +223,9 @@ pub struct Car {
     pub(super) felt: Vec<(usize, DVec3, DVec3)>,
     pub(super) worst: Option<super::breaks::Crash>,
     pub(super) calm: Vec<(DVec3, DVec3)>,
+    /// What it knocked against since that was last asked for, and how hard its plastic drags (see `heard.rs`).
+    pub(super) knocks: Vec<Knock>,
+    pub(super) drags: f64,
 }
 
 /// What a motor is told.
@@ -692,11 +704,11 @@ impl Car {
             .enumerate()
             .map(|(k, m)| {
                 let (rpm, ncm) = m.strong.map_or_else(|| strength(&inst[m.part].name, m.servo), |[rpm, ncm]| (rpm as f64, ncm as f64));
-                Power { free: rpm * TAU / 60.0, stall: ncm * NCM, pace: 0.0, off: 0.0, outs: mech.joints.iter().filter(|j| j.drive == Some(k)).count().max(1) as f64 }
+                Power { free: rpm * TAU / 60.0, stall: ncm * NCM, pace: 0.0, off: 0.0, works: 0.0, outs: mech.joints.iter().filter(|j| j.drive == Some(k)).count().max(1) as f64 }
             })
             .collect();
         let matrix = Blocks::new(n, &pairs);
-        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL, brittle: false, crash: None, felt: vec![], worst: None, calm: vec![] };
+        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL, brittle: false, crash: None, felt: vec![], worst: None, calm: vec![], knocks: vec![], drags: 0.0 };
         car.rubs = car.friction();
         car.ahead = car.front();
         car.put(DVec3::ZERO, 0.0);
@@ -1244,6 +1256,13 @@ impl Car {
             }
             pushes = Some(Pushes::new(&mut self.world, h));
         }
+        // How fast each place comes closer.
+        let near: Vec<f64> = (touch.iter())
+            .map(|c| {
+                let r = &self.rigid[c.body];
+                c.hit.map_or(0.0, |t| self.world.along(t.thing, t.r, c.lines[0])) - (r.v + self.fall * h + r.w.cross(c.r)).dot(c.lines[0])
+            })
+            .collect();
         let k = touch.len() * 3;
         let mut push = vec![0.0f64; k];
         if k > 0 || pushes.is_some() {
@@ -1336,6 +1355,24 @@ impl Car {
         // On with it.
         let v: Vec<(DVec3, DVec3)> = a.row.iter().map(|r| (DVec3::from_slice(&y[*r][..3]).clamp_length_max(2e5), (DVec3::from_slice(&y[*r][3..]) / ARM).clamp_length_max(2e3))).collect();
         self.step = h;
+        let mut drags = 0.0;
+        let mut knocks: Vec<(usize, Knock)> = Vec::new();
+        for ((c, p), near) in touch.iter().zip(push.chunks(3)).zip(near) {
+            let slides = (0..3).skip(1).map(|e| (v[c.body].0 + v[c.body].1.cross(c.r)).dot(c.lines[e]) - c.hit.map_or(0.0, |t| self.world.along(t.thing, t.r, c.lines[e]))).fold(0.0, f64::hypot);
+            if c.wheel.is_none() && c.grip == PLASTIC {
+                drags += p[1].hypot(p[2]) / h * slides;
+            }
+            let other = c.hit.map(|t| &self.world.things[t.thing]).filter(|t| !t.fixed).map_or(f64::MAX, |t| t.grams);
+            let soft = c.wheel.is_some_and(|w| self.wheels[w].tyre());
+            let Some(k) = Knock::new(p[0], near, self.rigid[c.body].mass.min(other), soft) else { continue };
+            match knocks.iter_mut().find(|x| x.0 == c.body && x.1.soft == soft) {
+                Some((_, x)) => x.joules += k.joules,
+                None => knocks.push((c.body, k)),
+            }
+        }
+        self.drags += (drags - self.drags) * (h * 20.0).min(1.0);
+        self.knocks.extend(knocks.into_iter().map(|k| k.1));
+        super::heard::loudest(&mut self.knocks);
         (self.pressed, self.leaned) = (HashMap::new(), Pressed::default());
         for (c, p) in touch.iter().zip(push.chunks(3)) {
             let p = [p[0], p[1], p[2]];
@@ -1359,6 +1396,8 @@ impl Car {
             p.pace = self.mech.speed_of(k, &v).unwrap_or(0.0);
             let m = &mut self.mech.motors[k];
             p.off = (((order - m.angle) * 25.0).clamp(-p.free, p.free) - p.pace).abs();
+            let free = p.free * self.boost;
+            p.works = if m.servo { (p.off / p.free).min(1.0) } else if order == 0.0 { 0.0 } else { (order - p.pace / free).abs().min(1.0) };
             m.angle += p.pace * h;
         }
         for r in &mut self.rubs {

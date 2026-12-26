@@ -140,6 +140,7 @@ pub struct App {
     stage: play::Stage,
     /// The controllers, while Play is open.
     pads: Option<play::pads::Pads>,
+    sound: play::sound::Sound,
     scans: Vec<mpsc::Receiver<(Vec<Entry>, bool)>>,
     /// How many parts each open group shows (grows with "Show more").
     cat_limit: HashMap<String, usize>,
@@ -507,6 +508,7 @@ impl App {
         // The splash never runs in the automated modes, so their pictures and results don't change.
         let splash = (splash && shot.is_none() && selftest.is_none()).then(|| Splash::start(&cc.egui_ctx));
         let settings = load_settings();
+        let sound = play::sound::Sound::new(&settings, shot.is_some() || selftest.is_some());
         let theme = settings.get("theme").and_then(|v| v.as_str()).unwrap_or("dark");
         let dark = theme != "light";
         look::set_studio(theme == "studio");
@@ -541,6 +543,7 @@ impl App {
             gpu: None,
             stage: Default::default(),
             pads: None,
+            sound,
             scans,
             cat_limit: HashMap::new(),
             cat_h: 170.0,
@@ -1499,6 +1502,7 @@ impl eframe::App for App {
         self.frames += 1;
         if self.mode != Mode::Play {
             self.pads = None;
+            self.sound.stop();
         }
         // Tool calls from the MCP client run here, on the same Editor the window shows.
         if let Some(rx) = &self.mcp {
@@ -3320,7 +3324,8 @@ Other:
   --help                this text
 
 Settings and Brick Creator parts live in %APPDATA%\\brickcraft; set BRICKCRAFT_DATA_DIR
-to keep them somewhere else. LDRAWDIR points at an LDraw parts library.";
+to keep them somewhere else. LDRAWDIR points at an LDraw parts library.
+BRICKCRAFT_SILENT=1 keeps Play quiet.";
 
 fn main() -> eframe::Result {
     #[cfg(windows)]

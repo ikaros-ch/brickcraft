@@ -1400,10 +1400,11 @@ impl Places {
         }
         let own: std::collections::HashSet<String> = doc.submodels().iter().map(|s| norm_name(&s.name)).collect();
         for l in doc.lines.iter_mut() {
-            if let Line::Part(p) = l {
-                if !own.contains(&norm_name(&p.name)) {
-                    self.changed_part(to, p);
-                }
+            match l {
+                Line::Part(p) if !own.contains(&norm_name(&p.name)) => self.changed_part(to, p),
+                // (another model that stands on Play's floor)
+                Line::Raw(r) if r.starts_with(crate::play::floor::PART) => *r = crate::play::floor::moved(r, self, to).unwrap_or(std::mem::take(r)),
+                _ => {}
             }
         }
     }

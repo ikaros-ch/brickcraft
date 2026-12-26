@@ -266,7 +266,6 @@ impl App {
     pub(crate) fn play_side(&mut self, ui: &mut egui::Ui) {
         let tk = look::current(ui.ctx());
         let pad = self.pads.as_ref().and_then(|p| p.all().into_iter().next()).map(|p| (p.kind, p.name));
-        let p = self.play();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             // (beside the bar that comes up when it is longer than the window)
@@ -275,6 +274,12 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(t(s)).strong().size(14.0).color(tk.text));
             };
+            let g = &self.play().ground;
+            if g.count() > 0 || g.picked.is_some() {
+                head(ui, "On the floor");
+                self.floor_panel(ui, &tk);
+            }
+            let p = self.play();
             if !p.trouble.is_empty() {
                 head(ui, if p.drives { "Good to know" } else { "Why it doesn't drive" });
                 for s in &p.trouble {

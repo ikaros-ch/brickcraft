@@ -1,0 +1,784 @@
+//! Things on Play's floor that a car runs into: fixed ones such as ramps, and loose ones that it pushes, knocks over
+//! and lifts. Where shapes touch is worked out by parry3d; what they do to each other, and to the car, here, in the
+//! same steps as the car's own joints (`drive.rs`).
+
+use super::drive::{FALL, outermost, share};
+use glam::{DMat3, DMat4, DQuat, DVec3, Mat4};
+use parry3d_f64::math::{Pose, Rotation, Vector};
+use parry3d_f64::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
+use parry3d_f64::shape::SharedShape;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// How well plastic holds on plastic, and how much of its speed a ball keeps when it bounces.
+pub const GRIP: f64 = 0.45;
+const BOUNCE: f64 = 0.55;
+/// Slower than this (LDU a second) nothing bounces.
+const SOFT: f64 = 300.0;
+/// What stays within this (LDU) for so long (seconds), with all that touches it, lies still until something that
+/// doesn't comes to it.
+const STILL: f64 = 1.0;
+const SLEEPS: f64 = 0.4;
+/// How far apart (LDU) two shapes may be to be looked at.
+const NEAR: f64 = 2.0;
+/// How much of what is in something else comes out again in one step, and how fast at most (LDU a second).
+const MEND: f64 = 0.2;
+const OUT: f64 = 200.0;
+
+// (parry brings its own release of glam)
+fn to(v: DVec3) -> Vector {
+    Vector::new(v.x, v.y, v.z)
+}
+
+fn from(v: Vector) -> DVec3 {
+    DVec3::new(v.x, v.y, v.z)
+}
+
+fn pose(at: DVec3, q: DQuat) -> Pose {
+    Pose::from_parts(to(at), Rotation::from_xyzw(q.x, q.y, q.z, q.w))
+}
+
+/// A solid without hollows: a part of a body.
+#[derive(Clone)]
+pub struct Piece {
+    shape: SharedShape,
+    /// Where it is, seen from the middle of its body's weight; its own middle and how far it reaches from there.
+    at: (DVec3, DQuat),
+    mid: DVec3,
+    pub reach: f64,
+}
+
+impl Piece {
+    /// The solid around these points; what is flat gets a little thicker.
+    pub fn around(points: &[DVec3]) -> Option<Piece> {
+        let hull = |p: &[DVec3]| SharedShape::convex_hull(&p.iter().map(|p| to(*p)).collect::<Vec<_>>());
+        let (low, high) = points.iter().fold((DVec3::MAX, DVec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+        let thick = || hull(&points.iter().flat_map(|p| DVec3::AXES.into_iter().flat_map(move |e| [*p + e, *p - e])).collect::<Vec<_>>());
+        let shape = if points.len() > 3 && (high - low).min_element() > 0.5 { hull(points).or_else(thick) } else { thick() }?;
+        let mid = (low + high) / 2.0;
+        Some(Piece { shape, at: (DVec3::ZERO, DQuat::IDENTITY), mid, reach: points.iter().map(|p| p.distance(mid)).fold(0.0, f64::max) })
+    }
+
+    pub fn ball(mid: DVec3, radius: f64) -> Piece {
+        Piece { shape: SharedShape::ball(radius), at: (mid, DQuat::IDENTITY), mid, reach: radius }
+    }
+
+    pub fn wheel(mid: DVec3, axis: DVec3, radius: f64, half: f64) -> Piece {
+        Piece { shape: SharedShape::cylinder(half, radius), at: (mid, DQuat::from_rotation_arc(DVec3::Y, axis)), mid, reach: radius.hypot(half) }
+    }
+
+    pub fn moved(mut self, by: DVec3) -> Piece {
+        self.at.0 += by;
+        self.mid += by;
+        self
+    }
+
+    /// How far it reaches from the middle of its body's weight.
+    pub fn far(&self) -> f64 {
+        self.mid.length() + self.reach
+    }
+
+    /// How much room it takes.
+    pub fn room(&self) -> f64 {
+        self.shape.mass_properties(1.0).mass()
+    }
+
+    #[cfg(test)]
+    pub fn holds(&self, p: DVec3) -> bool {
+        self.shape.contains_point(&pose(self.at.0, self.at.1), to(p))
+    }
+}
+
+/// Those of the pieces that anything can touch: not what lies wholly inside another that is like a box.
+pub fn outside<T: Clone>(all: Vec<(Piece, T)>) -> Vec<(Piece, T)> {
+    let boxes: Vec<(DVec3, DVec3, f64)> = (all.iter())
+        .map(|(p, _)| p.shape.compute_aabb(&pose(p.at.0, p.at.1)))
+        .map(|b| (from(b.mins), from(b.maxs)))
+        .map(|(low, high)| (low, high, (high - low).element_product()))
+        .collect();
+    let like: Vec<bool> = all.iter().zip(&boxes).map(|(p, b)| p.0.room() > 0.85 * b.2).collect();
+    let hidden = |k: usize| {
+        let (low, high, room) = boxes[k];
+        (0..all.len()).any(|o| o != k && like[o] && (boxes[o].2, o) > (room, k) && low.cmpge(boxes[o].0 - 0.01).all() && high.cmple(boxes[o].1 + 0.01).all())
+    };
+    (0..all.len()).filter(|k| !hidden(*k)).map(|k| all[k].clone()).collect()
+}
+
+/// Where a body is: the middle of its weight and how it is turned.
+pub type Place = (DVec3, DQuat);
+
+/// Where two pieces touch or nearly: the point, how far they are apart, and which pieces they are.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub at: DVec3,
+    pub gap: f64,
+    /// Which way the first is pushed.
+    pub way: DVec3,
+    pub id: u64,
+}
+
+fn mixed(a: u64, b: u64) -> u64 {
+    (a.rotate_left(23) ^ b).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+/// Where these two bodies touch, at most four places for each two pieces. `far`: how far apart that may be.
+pub fn meet(a: &[Piece], pa: Place, b: &[Piece], pb: Place, far: f64, mut each: impl FnMut(usize, usize, &[Spot])) {
+    let mids: Vec<DVec3> = b.iter().map(|q| pb.0 + pb.1 * q.mid).collect();
+    let mut found: Vec<ContactManifold<(), ()>> = Vec::new();
+    for (i, p) in a.iter().enumerate() {
+        let mid = pa.0 + pa.1 * p.mid;
+        let mut here: Option<Pose> = None;
+        for (k, q) in b.iter().enumerate() {
+            if mid.distance_squared(mids[k]) > (p.reach + q.reach + far).powi(2) {
+                continue;
+            }
+            let one = *here.get_or_insert_with(|| pose(pa.0 + pa.1 * p.at.0, pa.1 * p.at.1));
+            let two = pose(pb.0 + pb.1 * q.at.0, pb.1 * q.at.1);
+            found.clear();
+            if DefaultQueryDispatcher.contact_manifolds(&one.inv_mul(&two), &*p.shape, &*q.shape, far, &mut found, &mut None).is_err() {
+                continue;
+            }
+            for m in &found {
+                let way = -from(one.rotation * m.local_n1);
+                let spots: Vec<Spot> = m
+                    .points
+                    .iter()
+                    .filter(|x| x.dist < far)
+                    .map(|x| Spot { at: (from(one.transform_point(x.local_p1)) + from(two.transform_point(x.local_p2))) / 2.0, gap: x.dist, way, id: (i as u64) << 32 | k as u64 })
+                    .collect();
+                if !spots.is_empty() {
+                    each(i, k, &fewer(spots));
+                }
+            }
+        }
+    }
+}
+
+/// Four of the places where it stands hold as well as all of them, and four of those that nearly touch.
+fn fewer(mut s: Vec<Spot>) -> Vec<Spot> {
+    // (the same place may have been found twice)
+    for k in (1..s.len()).rev() {
+        if s[..k].iter().any(|x| x.at.distance_squared(s[k].at) < 0.04) {
+            s.swap_remove(k);
+        }
+    }
+    if s.len() <= 4 {
+        return s;
+    }
+    let low = s.iter().map(|x| x.gap).fold(f64::MAX, f64::min) + 0.6;
+    let (on, above): (Vec<Spot>, Vec<Spot>) = s.into_iter().partition(|x| x.gap <= low);
+    [on, above].into_iter().flat_map(four).collect()
+}
+
+/// The deepest of them, and those farthest out.
+fn four(mut s: Vec<Spot>) -> Vec<Spot> {
+    if s.len() <= 4 {
+        return s;
+    }
+    let mut out = Vec::with_capacity(4);
+    let take = |s: &mut Vec<Spot>, worth: &dyn Fn(&Spot) -> f64| {
+        let k = (0..s.len()).max_by(|a, b| worth(&s[*a]).total_cmp(&worth(&s[*b]))).unwrap();
+        s.swap_remove(k)
+    };
+    out.push(take(&mut s, &|x| -x.gap));
+    let a: Spot = out[0];
+    out.push(take(&mut s, &|x| x.at.distance_squared(a.at)));
+    let b: Spot = out[1];
+    let side = |x: &Spot| (b.at - a.at).cross(x.at - a.at).dot(a.way);
+    out.push(take(&mut s, &side));
+    out.push(take(&mut s, &|x| -side(x)));
+    out
+}
+
+/// Two lines across `n`, always the same for the same `n`.
+pub fn across(n: DVec3) -> [DVec3; 3] {
+    let u = if n.y.abs() > 0.99 { DVec3::X } else { DVec3::Y };
+    let u = (u - n * u.dot(n)).normalize();
+    [n, u, n.cross(u)]
+}
+
+#[derive(Clone)]
+pub struct Thing {
+    pieces: Arc<Vec<Piece>>,
+    /// What of it can touch the floor, or how big a ball it is.
+    corners: Arc<Vec<DVec3>>,
+    ball: Option<f64>,
+    pub grams: f64,
+    /// How it resists turning, in its own frame.
+    inertia: DMat3,
+    /// The middle of its weight, in the frame it is drawn in.
+    pub com: DVec3,
+    reach: f64,
+    /// It stands fast.
+    pub fixed: bool,
+    pub at: Place,
+    pub v: DVec3,
+    pub w: DVec3,
+    /// Where it has been for how long.
+    since: (Place, f64),
+    asleep: bool,
+    /// One by its weight and its resistance to turning as it is now: nothing while it stands fast.
+    ease: f64,
+    turn: DMat3,
+}
+
+/// What something weighs: how much, where and how it resists turning about there.
+pub type Lump = (f64, DVec3, DMat3);
+
+/// All of them together.
+pub fn heap(lumps: &[Lump]) -> Lump {
+    let mass = lumps.iter().map(|l| l.0).sum::<f64>().max(0.05);
+    let com = lumps.iter().map(|l| l.1 * l.0).sum::<DVec3>() / mass;
+    let mut all = DMat3::from_diagonal(DVec3::splat(mass * 9.0));
+    for (m, at, i) in lumps {
+        let d = *at - com;
+        all += *i + DMat3::from_diagonal(DVec3::splat(m * d.length_squared())) - DMat3::from_cols(d * d.x, d * d.y, d * d.z) * *m;
+    }
+    (mass, com, all)
+}
+
+impl Thing {
+    /// Something of these solids, each given by its corners.
+    pub fn solid(hulls: &[Vec<DVec3>], grams: f64, fixed: bool) -> Thing {
+        let pieces: Vec<Piece> = hulls.iter().filter_map(|h| Piece::around(h)).collect();
+        let much: f64 = pieces.iter().map(|p| p.shape.mass_properties(1.0).mass()).sum::<f64>().max(1e-9);
+        let lumps: Vec<Lump> = pieces
+            .iter()
+            .map(|p| {
+                let m = p.shape.mass_properties(grams / much);
+                let i = m.reconstruct_inertia_matrix();
+                (m.mass(), from(m.local_com), DMat3::from_cols(from(i.x_axis), from(i.y_axis), from(i.z_axis)))
+            })
+            .collect();
+        Thing::of(pieces, hulls.concat(), &lumps, fixed)
+    }
+
+    pub fn ball(radius: f64, grams: f64) -> Thing {
+        let mid = DVec3::Y * -radius;
+        let mut t = Thing::of(vec![Piece::ball(mid, radius)], vec![], &[(grams, mid, DMat3::from_diagonal(DVec3::splat(0.4 * grams * radius * radius)))], false);
+        t.ball = Some(radius);
+        t.reach = radius;
+        t
+    }
+
+    /// Something of `pieces` with these `points` farthest out, all in the frame that it is drawn in.
+    pub fn of(pieces: Vec<Piece>, points: Vec<DVec3>, lumps: &[Lump], fixed: bool) -> Thing {
+        let (grams, com, inertia) = heap(lumps);
+        let out = outermost(&points.iter().map(|p| p.as_vec3()).collect::<Vec<_>>(), 60);
+        let corners: Vec<DVec3> = out.into_iter().map(|p| p.as_dvec3() - com).collect();
+        let reach = corners.iter().map(|c| c.length()).fold(0.0, f64::max);
+        let pieces: Vec<Piece> = pieces.into_iter().map(|p| p.moved(-com)).collect();
+        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO };
+        t.weigh();
+        t
+    }
+
+    fn weigh(&mut self) {
+        (self.ease, self.turn) = (0.0, DMat3::ZERO);
+        if !self.fixed && !self.asleep {
+            let r = DMat3::from_quat(self.at.1);
+            (self.ease, self.turn) = (1.0 / self.grams, r * self.inertia.inverse() * r.transpose());
+        }
+    }
+
+    /// Puts it down at rest: what is drawn at 0 comes to `at`, turned by `yaw`.
+    pub fn put(&mut self, at: DVec3, yaw: f64) {
+        let q = DQuat::from_rotation_y(yaw);
+        self.at = (at + q * self.com, q);
+        (self.v, self.w, self.since, self.asleep) = (DVec3::ZERO, DVec3::ZERO, (self.at, 0.0), false);
+        self.weigh();
+    }
+
+    /// How deep its lowest point is under the floor.
+    pub fn depth(&self) -> f64 {
+        match self.ball {
+            Some(r) => self.at.0.y + r,
+            None => self.corners.iter().map(|c| self.at.0.y + (self.at.1 * *c).y).fold(f64::MIN, f64::max),
+        }
+    }
+
+    /// Where it is of what it is drawn from.
+    pub fn origin(&self) -> DVec3 {
+        self.at.0 - self.at.1 * self.com
+    }
+
+    /// The points that stand out farthest, where they are now.
+    pub fn points(&self) -> Vec<DVec3> {
+        match self.ball {
+            Some(r) => DVec3::AXES.iter().flat_map(|e| [self.at.0 + *e * r, self.at.0 - *e * r]).collect(),
+            None => self.corners.iter().map(|c| self.at.0 + self.at.1 * *c).collect(),
+        }
+    }
+
+    /// The box around it as it stands now.
+    pub fn bounds(&self) -> (DVec3, DVec3) {
+        self.points().into_iter().fold((DVec3::MAX, DVec3::MIN), |(a, b), p| (a.min(p), b.max(p)))
+    }
+
+    /// How far it has gone from where it is drawn, seen from `base`.
+    pub fn pose(&self, base: DVec3) -> Mat4 {
+        (DMat4::from_rotation_translation(self.at.1, self.at.0 - base) * DMat4::from_translation(-self.com)).as_mat4()
+    }
+
+    /// How far along a line from `from` that goes `way` (one long) it is hit.
+    pub fn hit(&self, from: DVec3, way: DVec3) -> Option<f64> {
+        let d = self.at.0 - from;
+        if (d - way * d.dot(way)).length() > self.reach { None } else { hit(&self.pieces, self.at, from, way) }
+    }
+
+    pub fn moves(&self) -> bool {
+        !self.fixed && !self.asleep
+    }
+
+    fn wake(&mut self) {
+        if self.asleep {
+            (self.asleep, self.since.1) = (false, 0.0);
+            self.weigh();
+        }
+    }
+
+    fn speed(&self, r: DVec3) -> DVec3 {
+        self.v + self.w.cross(r)
+    }
+
+    /// Pushes it at `r` from its middle.
+    pub fn push(&mut self, r: DVec3, p: DVec3) {
+        self.v += p * self.ease;
+        self.w += self.turn * r.cross(p);
+    }
+
+    /// How easily it gives way to a push at `r` along `e`.
+    pub fn gives(&self, r: DVec3, e: DVec3) -> f64 {
+        let x = r.cross(e);
+        self.ease + x.dot(self.turn * x)
+    }
+}
+
+/// A place where a thing touches the floor or another thing.
+struct Touch {
+    one: usize,
+    two: Option<usize>,
+    lines: [DVec3; 3],
+    r: [DVec3; 2],
+    grip: f64,
+    want: f64,
+    gives: [f64; 3],
+    push: [f64; 3],
+    /// Which two pieces, and where on the first body.
+    id: u64,
+    seat: DVec3,
+}
+
+/// How hard each place pushed in the last step, by the pieces that touched there and where on the first one: what
+/// comes to the same place again begins with that.
+#[derive(Clone, Default)]
+pub struct Pressed(HashMap<u64, Vec<(DVec3, [f64; 3])>>);
+
+impl Pressed {
+    pub fn put(&mut self, id: u64, seat: DVec3, push: [f64; 3]) {
+        self.0.entry(id).or_default().push((seat, push));
+    }
+
+    pub fn at(&self, id: u64, seat: DVec3) -> [f64; 3] {
+        let near = self.0.get(&id).and_then(|all| all.iter().map(|x| (x.0.distance_squared(seat), x.1)).min_by(|a, b| a.0.total_cmp(&b.0)));
+        near.filter(|x| x.0 < 9.0).map_or([0.0; 3], |x| x.1)
+    }
+}
+
+/// A place where the car touches a thing: which of its bodies and pieces it is, and where.
+pub struct Bump {
+    pub body: usize,
+    pub piece: usize,
+    pub thing: usize,
+    pub spot: Spot,
+}
+
+/// Everything on the floor but the car.
+#[derive(Clone, Default)]
+pub struct World {
+    pub things: Vec<Thing>,
+    pressed: Pressed,
+}
+
+impl World {
+    /// How fast something must come apart at a place, `gap` wide, where it comes closer at `speed`.
+    pub fn wanted(gap: f64, speed: f64, bounce: f64, h: f64) -> f64 {
+        if bounce > 0.0 && speed > SOFT && gap < speed * h {
+            return bounce * speed;
+        }
+        if gap > 0.0 { -gap / h } else { ((-gap - 0.05).max(0.0) * MEND / h).min(OUT) }
+    }
+
+    pub fn bounce(&self, thing: usize) -> f64 {
+        if self.things[thing].ball.is_some() { BOUNCE } else { 0.0 }
+    }
+
+    /// Nothing is asleep.
+    pub fn stir(&mut self) {
+        self.things.iter_mut().for_each(|t| t.wake());
+    }
+
+    /// Whether anything that can be pushed still moves.
+    pub fn moves(&self) -> bool {
+        self.things.iter().any(|t| t.moves())
+    }
+
+    /// Everything goes on as it does, and falls.
+    pub fn fall(&mut self, fall: DVec3, h: f64) {
+        for t in self.things.iter_mut().filter(|t| t.moves()) {
+            // (a ball rolls out sooner or later)
+            let slows = if t.ball.is_some() { 0.6 } else { 0.3 };
+            (t.v, t.w) = (t.v * (1.0 - 0.05 * h) + fall * h, t.w * (1.0 - slows * h));
+            t.weigh();
+        }
+    }
+
+    /// Where the car's bodies touch things. Those lie still no longer if it `stirs`.
+    pub fn bumps(&mut self, solids: &[(Vec<Piece>, f64)], at: &[Place], v: &[(DVec3, DVec3)], h: f64, stirs: bool) -> Vec<Bump> {
+        let mut out = Vec::new();
+        for (n, t) in self.things.iter_mut().enumerate() {
+            for (b, (pieces, reach)) in solids.iter().enumerate() {
+                let far = NEAR + (v[b].0 - t.v).length() * h * 1.5;
+                if pieces.is_empty() || at[b].0.distance(t.at.0) > reach + t.reach + far {
+                    continue;
+                }
+                let from = out.len();
+                meet(pieces, at[b], &t.pieces, t.at, far, |piece, _, spots| {
+                    out.extend(spots.iter().map(|s| Bump { body: b, piece, thing: n, spot: Spot { id: mixed(s.id, (b as u64) << 32 | n as u64), ..*s } }));
+                });
+                if out.len() > from && stirs {
+                    t.wake();
+                    t.since.1 = 0.0;
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether anything of the car is in a thing.
+    pub fn in_the_way(&self, solids: &[(Vec<Piece>, f64)], at: &[Place]) -> bool {
+        self.things.iter().any(|t| solids.iter().zip(at).any(|((pieces, reach), p)| p.0.distance(t.at.0) < reach + t.reach && into(pieces, *p, t)))
+    }
+
+    /// Lifts thing `n` until it is in no other.
+    pub fn clear(&mut self, n: usize) {
+        for _ in 0..400 {
+            let t = &self.things[n];
+            if !self.things.iter().enumerate().any(|(k, o)| k != n && o.at.0.distance(t.at.0) < o.reach + t.reach && into(&t.pieces, t.at, o)) {
+                break;
+            }
+            self.things[n].at.0.y -= 4.0;
+        }
+    }
+
+    /// Where the things touch the floor and each other.
+    fn touches(&mut self, h: f64) -> Vec<Touch> {
+        let mut out: Vec<Touch> = Vec::new();
+        for n in 0..self.things.len() {
+            for k in n + 1..self.things.len() {
+                let (a, b) = (&self.things[n], &self.things[k]);
+                let far = NEAR + (a.v - b.v).length() * h * 1.5;
+                if !(a.moves() || b.moves()) || a.at.0.distance(b.at.0) > a.reach + b.reach + far {
+                    continue;
+                }
+                let mut found: Vec<Spot> = Vec::new();
+                meet(&a.pieces, a.at, &b.pieces, b.at, far, |_, _, s| found.extend(s.iter().map(|s| Spot { id: mixed(s.id, (n as u64) << 32 | k as u64), ..*s })));
+                if found.is_empty() {
+                    continue;
+                }
+                let stirs = |t: &Thing| t.moves() && t.since.1 < SLEEPS;
+                let (x, y) = (stirs(a), stirs(b));
+                if x { self.things[k].wake() }
+                if y { self.things[n].wake() }
+                let bounce = self.bounce(n).max(self.bounce(k));
+                for s in found {
+                    self.touch(&mut out, n, Some(k), s, bounce, h);
+                }
+            }
+            let t = &self.things[n];
+            if !t.moves() || t.at.0.y + t.reach + t.v.y.max(0.0) * h < -NEAR {
+                continue;
+            }
+            let floor = |p: DVec3| Spot { at: p, gap: -p.y, way: DVec3::NEG_Y, id: mixed(u64::MAX, n as u64) };
+            let far = NEAR + t.v.y.max(0.0) * h * 1.5;
+            let spots: Vec<Spot> = match t.ball {
+                Some(r) => vec![floor(t.at.0 + DVec3::Y * r)],
+                None => t.corners.iter().map(|c| floor(t.at.0 + t.at.1 * *c)).collect(),
+            };
+            let bounce = self.bounce(n);
+            for s in fewer(spots.into_iter().filter(|s| s.gap < far).collect()) {
+                self.touch(&mut out, n, None, s, bounce, h);
+            }
+        }
+        out
+    }
+
+    fn touch(&self, out: &mut Vec<Touch>, one: usize, two: Option<usize>, s: Spot, bounce: f64, h: f64) {
+        let (a, b) = (&self.things[one], two.map(|k| &self.things[k]));
+        let r = [s.at - a.at.0, b.map_or(DVec3::ZERO, |b| s.at - b.at.0)];
+        let lines = across(s.way);
+        let closer = -(a.speed(r[0]) - b.map_or(DVec3::ZERO, |b| b.speed(r[1]))).dot(s.way);
+        let gives = lines.map(|e| (a.gives(r[0], e) + b.map_or(0.0, |b| b.gives(r[1], e))) * 1.0001 + 1e-12);
+        // (a ball always touches at the same place)
+        let seat = if a.ball.is_some() { DVec3::ZERO } else { a.at.1.inverse() * r[0] };
+        out.push(Touch { one, two, lines, r, grip: GRIP, want: World::wanted(s.gap, closer, bounce, h), gives, push: self.pressed.at(s.id, seat), id: s.id, seat });
+    }
+
+    /// How fast a point at `r` from the middle of thing `n` goes along `e`.
+    pub fn along(&self, n: usize, r: DVec3, e: DVec3) -> f64 {
+        self.things[n].speed(r).dot(e)
+    }
+}
+
+fn into(pieces: &[Piece], at: Place, t: &Thing) -> bool {
+    let mut deep = false;
+    meet(pieces, at, &t.pieces, t.at, 0.0, |_, _, s| deep |= s.iter().any(|s| s.gap < -0.5));
+    deep
+}
+
+/// How far along a line one of the pieces is hit.
+pub fn hit(pieces: &[Piece], at: Place, from: DVec3, way: DVec3) -> Option<f64> {
+    let ray = parry3d_f64::query::Ray::new(to(from), to(way));
+    pieces.iter().filter_map(|p| p.shape.cast_ray(&pose(at.0 + at.1 * p.at.0, at.1 * p.at.1), &ray, 1e6, true)).min_by(f64::total_cmp)
+}
+
+/// What the things do to each other in one step, bit by bit.
+pub struct Pushes {
+    all: Vec<Touch>,
+    /// When less than this changes in a round it is done.
+    pub enough: f64,
+}
+
+impl Pushes {
+    /// Begins with what each place pushed with in the last step.
+    pub fn new(w: &mut World, h: f64) -> Pushes {
+        let light = w.things.iter().filter(|t| t.moves()).map(|t| t.grams).fold(1e3, f64::min);
+        let p = Pushes { all: w.touches(h), enough: 2e-5 * light * FALL * h };
+        for t in &p.all {
+            for k in 0..3 {
+                Self::give(w, t, k, t.push[k]);
+            }
+        }
+        p
+    }
+
+    fn give(w: &mut World, t: &Touch, k: usize, by: f64) {
+        w.things[t.one].push(t.r[0], t.lines[k] * by);
+        if let Some(b) = t.two {
+            w.things[b].push(t.r[1], t.lines[k] * -by);
+        }
+    }
+
+    /// How often to go round: fewer times where there is much to do.
+    pub fn rounds(&self) -> usize {
+        (6000 / self.all.len().max(1)).clamp(15, 100)
+    }
+
+    /// Once round; how much the pushes still changed.
+    pub fn round(&mut self, w: &mut World) -> f64 {
+        let mut most = 0.0f64;
+        // (there and back: a push gets through a stack in one go either way)
+        self.all.reverse();
+        for t in &mut self.all {
+            let speed = |w: &World, k: usize| w.along(t.one, t.r[0], t.lines[k]) - t.two.map_or(0.0, |b| w.along(b, t.r[1], t.lines[k]));
+            let up = (t.push[0] + (t.want - speed(w, 0)) / t.gives[0]).max(0.0);
+            let by = up - t.push[0];
+            t.push[0] = up;
+            Self::give(w, t, 0, by);
+            let soft = t.gives[1].max(t.gives[2]);
+            let side = share([1, 2].map(|k| t.push[k] - speed(w, k) / soft), up * t.grip);
+            let was = [t.push[1], t.push[2]];
+            (t.push[1], t.push[2]) = (side[0], side[1]);
+            for k in 0..2 {
+                Self::give(w, t, k + 1, side[k] - was[k]);
+                most = most.max((side[k] - was[k]).abs());
+            }
+            most = most.max(by.abs());
+        }
+        most
+    }
+
+    /// Everything moves on.
+    pub fn done(self, w: &mut World, h: f64) {
+        w.pressed = Pressed::default();
+        self.all.iter().for_each(|t| w.pressed.put(t.id, t.seat, t.push));
+        for t in w.things.iter_mut().filter(|t| t.moves()) {
+            (t.v, t.w) = (t.v.clamp_length_max(2e5), t.w.clamp_length_max(500.0));
+            t.at.0 += t.v * h;
+            t.at.1 = (DQuat::from_scaled_axis(t.w * h) * t.at.1).normalize();
+            let (at, q) = t.since.0;
+            let stays = at.distance(t.at.0) + q.angle_between(t.at.1) * t.reach < STILL;
+            t.since = if stays { (t.since.0, t.since.1 + h) } else { (t.at, 0.0) };
+        }
+        // Together with all that it touches.
+        let mut of: Vec<usize> = (0..w.things.len()).collect();
+        for t in &self.all {
+            if let Some(b) = t.two.filter(|b| !w.things[t.one].fixed && !w.things[*b].fixed) {
+                let (a, b) = (super::root(&mut of, t.one), super::root(&mut of, b));
+                of[a] = b;
+            }
+        }
+        let mut stirs = vec![false; of.len()];
+        for k in 0..of.len() {
+            stirs[super::root(&mut of, k)] |= w.things[k].moves() && w.things[k].since.1 < SLEEPS;
+        }
+        for k in 0..of.len() {
+            let still = !stirs[super::root(&mut of, k)];
+            let t = &mut w.things[k];
+            if still && t.moves() {
+                (t.asleep, t.v, t.w) = (true, DVec3::ZERO, DVec3::ZERO);
+                t.weigh();
+            }
+        }
+    }
+}
+
+/// The corners of a box: half its length and its width, its height, standing on 0.
+#[cfg(test)]
+pub fn block(half: [f64; 2], high: f64) -> Vec<DVec3> {
+    (0..8).map(|k| DVec3::new(if k & 1 > 0 { half[0] } else { -half[0] }, if k & 2 > 0 { -high } else { 0.0 }, if k & 4 > 0 { half[1] } else { -half[1] })).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const H: f64 = 1.0 / 240.0;
+
+    fn run(w: &mut World, seconds: f64) {
+        for _ in 0..(seconds / H).round() as usize {
+            w.fall(DVec3::Y * FALL, H);
+            let mut p = Pushes::new(w, H);
+            for _ in 0..p.rounds() {
+                if p.round(w) < p.enough {
+                    break;
+                }
+            }
+            p.done(w, H);
+        }
+    }
+
+    fn put(w: &mut World, mut t: Thing, at: [f64; 3], yaw: f64) -> usize {
+        t.put(DVec3::from_array(at), yaw);
+        w.things.push(t);
+        w.things.len() - 1
+    }
+
+    fn brick() -> Thing {
+        Thing::solid(&[block([40.0, 20.0], 24.0)], 2.3, false)
+    }
+
+    fn slope(degrees: f64) -> Thing {
+        let (l, z) = (400.0, 100.0);
+        let up = 2.0 * l * degrees.to_radians().tan();
+        Thing::solid(&[vec![DVec3::new(-l, 0.0, -z), DVec3::new(-l, 0.0, z), DVec3::new(l, 0.0, -z), DVec3::new(l, 0.0, z), DVec3::new(l, -up, -z), DVec3::new(l, -up, z)]], 1.0, true)
+    }
+
+    #[test]
+    fn bricks_fall_and_lie_still_on_each_other() {
+        let mut w = World::default();
+        for k in 0..6 {
+            put(&mut w, brick(), [0.0, -30.0 * k as f64 - 40.0, 0.0], 0.0);
+        }
+        run(&mut w, 1.5);
+        for (k, t) in w.things.iter().enumerate() {
+            let want = -24.0 * k as f64 - 12.0;
+            assert!((t.at.0.y - want).abs() < 0.5 && t.at.0.x.abs() < 1.0 && (t.at.1 * DVec3::Y).y > 0.9999, "{k}: {:?}", t.at);
+            assert!(!t.moves(), "{k} lies still");
+        }
+        // Whatever takes the lowest away, the others come down.
+        w.things[0].put(DVec3::new(500.0, 0.0, 0.0), 0.0);
+        w.things[1].wake();
+        run(&mut w, 2.0);
+        assert!((w.things[5].at.0.y + 24.0 * 4.0 + 12.0).abs() < 0.7, "{}", w.things[5].at.0.y);
+    }
+
+    #[test]
+    fn what_stands_on_feet_within_its_width_does_not_walk() {
+        // Feet at the corners of a plate that reaches out a little higher up.
+        let mut hulls = vec![block([70.0, 110.0], 20.0).into_iter().map(|p| p - DVec3::Y * 2.5).collect::<Vec<_>>()];
+        for (x, z) in [(-60.0, -100.0), (-60.0, 95.0), (60.0, -100.0), (60.0, 95.0)] {
+            hulls.push(block([3.0, 5.0], 10.0).into_iter().map(|p| p + DVec3::new(x, 0.0, z)).collect());
+        }
+        let mut w = World::default();
+        let mut t = Thing::solid(&hulls, 30.0, false);
+        t.put(DVec3::new(0.0, -6.0, 0.0), 0.7);
+        w.things.push(t);
+        run(&mut w, 0.6);
+        let was = w.things[0].at.0;
+        run(&mut w, 2.0);
+        assert!(w.things[0].at.0.distance(was) < 0.05 && !w.moves(), "{was} {}", w.things[0].at.0);
+    }
+
+    #[test]
+    fn a_brick_slides_only_where_it_is_steep_and_a_ball_rolls_anywhere() {
+        let angle = GRIP.atan().to_degrees();
+        for (more, slides) in [(-4.0, false), (4.0, true)] {
+            let mut w = World::default();
+            let deg = angle + more;
+            put(&mut w, slope(deg), [0.0; 3], 0.0);
+            let k = put(&mut w, brick(), [200.0, 0.0, 0.0], 0.0);
+            let q = DQuat::from_rotation_z(-deg.to_radians());
+            let high = (200.0 + 400.0) * deg.to_radians().tan();
+            w.things[k].at = (DVec3::new(200.0, -high, 0.0) + q * DVec3::new(0.0, -12.1, 0.0), q);
+            let was = w.things[k].at.0;
+            run(&mut w, 0.4);
+            assert_eq!(w.things[k].at.0.distance(was) > 20.0, slides, "{deg}: {}", w.things[k].at.0.distance(was));
+        }
+        // A ball that rolls gets five sevenths of what it would sliding.
+        let mut w = World::default();
+        put(&mut w, slope(10.0), [0.0; 3], 0.0);
+        let (sin, r) = (10f64.to_radians().sin(), 30.0);
+        let k = put(&mut w, Thing::ball(r, 20.0), [200.0, -600.0 * 10f64.to_radians().tan() - r * (1.0 / 10f64.to_radians().cos() - 1.0), 0.0], 0.0);
+        run(&mut w, 0.5);
+        let gone = (200.0 - w.things[k].at.0.x) / 10f64.to_radians().cos();
+        let want = 0.5 * 5.0 / 7.0 * FALL * sin * 0.25;
+        assert!((gone / want - 1.0).abs() < 0.06, "{gone} {want}");
+        // Dropped it bounces.
+        let mut w = World::default();
+        let k = put(&mut w, Thing::ball(r, 20.0), [0.0, -300.0, 0.0], 0.0);
+        let mut top = 0.0f64;
+        let mut down = false;
+        for _ in 0..200 {
+            run(&mut w, H);
+            down |= w.things[k].v.y < -10.0;
+            if down {
+                top = top.max(-w.things[k].depth());
+            }
+        }
+        assert!((top / 300.0 - BOUNCE * BOUNCE).abs() < 0.05, "{top}");
+    }
+
+    #[test]
+    fn nothing_goes_through_a_wall_however_fast() {
+        let mut w = World::default();
+        put(&mut w, Thing::solid(&[block([4.0, 200.0], 200.0)], 1.0, true), [0.0; 3], 0.0);
+        let k = put(&mut w, brick(), [300.0, -80.0, 0.0], 0.3);
+        w.things[k].v.x = -9000.0;
+        run(&mut w, 0.4);
+        assert!(w.things[k].at.0.x > 4.0, "{}", w.things[k].at.0.x);
+    }
+
+    /// How long a wall of bricks takes that falls over; for reports only.
+    #[test]
+    #[ignore]
+    fn how_fast() {
+        let mut w = World::default();
+        for row in 0..8 {
+            for k in 0..8 {
+                put(&mut w, brick(), [81.0 * k as f64 + if row % 2 == 1 { 40.0 } else { 0.0 }, -24.1 * row as f64, 0.0], 0.0);
+            }
+        }
+        for t in &mut w.things {
+            t.v.z = -t.at.0.y * 4.0;
+        }
+        let at = std::time::Instant::now();
+        let mut worst = 0.0f64;
+        for _ in 0..240 {
+            let one = std::time::Instant::now();
+            run(&mut w, H);
+            worst = worst.max(one.elapsed().as_secs_f64());
+        }
+        println!("{} bricks: {:.3} ms a step, at worst {:.3}", w.things.len(), at.elapsed().as_secs_f64() * 1000.0 / 240.0, worst * 1000.0);
+    }
+}

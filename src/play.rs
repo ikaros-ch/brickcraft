@@ -1,6 +1,7 @@
 //! The Play workspace: the model as something to drive about on an endless floor (`motion/drive.rs` is how it moves).
 //! Its motors get keys by themselves, as a trial run shows what each is good for; the driver can choose others.
 
+pub mod floor;
 pub mod keys;
 pub mod pads;
 mod panel;
@@ -196,6 +197,9 @@ pub struct Play {
     yaw: f32,
     /// Counts the cars, so that a new one is sent to the graphics card.
     made: u64,
+    /// What else stands on the floor, and the floor as it was last drawn.
+    pub ground: floor::Ground,
+    shown: Option<Floor>,
 }
 
 impl Play {
@@ -378,7 +382,7 @@ impl Play {
             return false;
         }
         car.run(dt, &orders);
-        self.rest = if asked || car.moves() { 0.0 } else { self.rest + dt as f32 };
+        self.rest = if asked || car.moves() || car.world.moves() { 0.0 } else { self.rest + dt as f32 };
         true
     }
 
@@ -406,8 +410,9 @@ impl Play {
         self.again(|c| c.upright());
     }
 
-    /// Back to where it began.
+    /// Back to where it began, and everything else too.
     pub fn restart(&mut self) {
+        self.lay();
         self.again(|c| c.put(DVec3::ZERO, 0.0));
         self.first = self.car.as_ref().map_or(self.first, |c| (c.weight().1, c.heading()));
     }
@@ -416,6 +421,7 @@ impl Play {
         self.car.iter_mut().for_each(|c| c.boost = self.power);
         if let Some(c) = &mut self.car {
             how(c);
+            c.clear();
             c.settle();
         }
         self.controls.iter_mut().for_each(|c| (c.to, c.on) = (0.0, 0.0));
@@ -477,7 +483,7 @@ impl Play {
         let back = look::viewport_rgb(dark);
         let colour = if dark { [0.43, 0.46, 0.52] } else { [0.74, 0.76, 0.79] };
         let floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far: cam.dist * 14.0 + 4000.0 };
-        (self.car.as_ref().map_or(vec![], |c| c.poses(base)), floor)
+        (self.car.as_ref().map_or(vec![], |c| c.poses(base).into_iter().chain(c.world.things.iter().map(|t| t.pose(base))).collect()), floor)
     }
 }
 
@@ -546,10 +552,6 @@ impl Editor {
             if !drives && loose == 0 && c.wheels() > 0 && jobs.iter().any(|j| *j != Job::Nothing) {
                 trouble.push(t("No motor turns a wheel that stands on the floor.").to_string());
             }
-            let left = inst.len() - c.parts.len();
-            if left > 0 {
-                trouble.push(format!("{} {left}", t("Parts that stand apart from it and stay behind:")));
-            }
         } else {
             trouble.push(t("There is nothing to drive yet. Build a car or open one.").to_string());
         }
@@ -585,14 +587,19 @@ impl Editor {
             at: DVec3::ZERO,
             yaw: 0.0,
             made,
+            ground: Default::default(),
+            shown: None,
         };
         if flipped {
             p.turn_round();
         }
         p.assign();
         p.restart();
-        p.settle();
         self.play = Some(p);
+        self.furnish();
+        let p = self.play.as_mut().unwrap();
+        p.restart();
+        p.settle();
     }
 
     /// Writes into the model what its motors are driven by, once that was changed. It is the same car still.
@@ -607,17 +614,20 @@ impl Editor {
             .collect();
         let drive = Drive { turned: p.flipped, ..p.drive.clone() };
         // (what is only in memory has nowhere to be written)
-        if new.is_empty() && (self.doc.drive(&sm) == drive || p.controls.iter().all(|c| c.line.is_none())) {
+        let same = new.is_empty() && (self.doc.drive(&sm) == drive || p.controls.iter().all(|c| c.line.is_none()));
+        let count = self.doc.lines.len();
+        if !same {
+            self.push_undo();
+            for (l, note) in new {
+                if let crate::ldraw::Line::Part(q) = &mut self.doc.lines[l] {
+                    q.play = note;
+                }
+            }
+            self.doc.set_drive(&sm, &drive);
+        }
+        if !self.keep_floor() && same {
             return;
         }
-        self.push_undo();
-        for (l, note) in new {
-            if let crate::ldraw::Line::Part(q) = &mut self.doc.lines[l] {
-                q.play = note;
-            }
-        }
-        let count = self.doc.lines.len();
-        self.doc.set_drive(&sm, &drive);
         self.dirty = true;
         self.edits += 1;
         if self.doc.lines.len() != count {
@@ -652,7 +662,8 @@ impl Editor {
 
     fn play_meshes(&mut self) -> Vec<render::Mesh> {
         let pieces = self.play().car.as_ref().map_or(vec![], |c| c.pieces());
-        pieces.into_iter().map(|p| render::build_mesh(&mut self.lib, &p.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true)).collect()
+        let car: Vec<render::Mesh> = pieces.into_iter().map(|p| render::build_mesh(&mut self.lib, &p.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true)).collect();
+        car.into_iter().chain(self.play().ground.meshes().cloned()).collect()
     }
 }
 
@@ -775,6 +786,17 @@ impl App {
         if hit(p, Key::F) {
             p.settle();
         }
+        if p.ground.picked.is_some() {
+            if hit(p, Key::Escape) {
+                p.ground.picked = None;
+                return;
+            }
+            if hit(p, Key::Delete) {
+                self.do_floor(floor::Do::Remove);
+                return;
+            }
+        }
+        let p = self.play();
         if hit(p, Key::Escape) {
             self.mode = Mode::Build;
             self.mesh_dirty = true;
@@ -811,6 +833,9 @@ impl App {
             });
         });
         App::group_rule(ui, tk);
+        self.floor_ribbon(ui, tk);
+        App::group_rule(ui, tk);
+        let p = self.play();
         App::group_box(ui, "Camera", tk, |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -898,6 +923,8 @@ impl App {
         if let Some(q) = p.quiet {
             if now.of(&[q]) > 0.1 { drop(now.0.remove(&q)) } else { p.quiet = None }
         }
+        let scroll = if self.hold_things(&ctx, rect, over, &mut now) { 0.0 } else { scroll };
+        let p = self.play();
         let free = |p: &Play, m: Mouse| !p.uses(Input::Mouse(m));
         let turns = resp.dragged_by(egui::PointerButton::Secondary) && free(p, Mouse::Right) || resp.dragged_by(egui::PointerButton::Middle) && free(p, Mouse::Middle);
         if turns {
@@ -925,8 +952,12 @@ impl App {
         if goes || stick != Vec2::ZERO || (p.yaw - yaw).abs() > 1e-4 || (p.at.y - high).abs() > 0.01 {
             ctx.request_repaint();
         }
+        if p.ground.says.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         let aspect = rect.width() / rect.height().max(1.0);
         let (at, floor) = p.scene(&mut cam, aspect, dark);
+        p.shown = Some(floor);
         let made = p.made;
         if let Some(rs) = frame.wgpu_render_state() {
             if self.stage.made != made {
@@ -949,6 +980,12 @@ impl App {
             let q = floor.view.project_point3((at - p.base()).as_vec3());
             Pos2::new(rect.left() + (q.x + 1.0) / 2.0 * rect.width(), rect.top() + (1.0 - q.y) / 2.0 * rect.height())
         };
+        let drives = car.speed().abs() > 0.03;
+        if let Some(o) = p.ground.picked.filter(|_| !drives || p.ground.held.is_some()) {
+            let round: Vec<Pos2> = p.outline(o).into_iter().map(seen).collect();
+            painter.add(egui::Shape::closed_line(round.clone(), Stroke::new(5.0, Color32::from_black_alpha(110))));
+            painter.add(egui::Shape::closed_line(round, Stroke::new(2.5, tk.accent)));
+        }
         if p.show_middle {
             draw_middle(&painter, seen(car.weight().1), 9.0);
         }
@@ -975,6 +1012,10 @@ impl App {
             Some(t("Press a key, click here with a mouse button, or press something on the controller. Esc: leave it as it is. Delete: none.").to_string())
         } else if p.paused {
             Some(t("Paused. Press P to go on.").to_string())
+        } else if let Some((s, _)) = p.ground.says.as_ref().filter(|s| s.1.elapsed().as_secs_f32() < 6.0) {
+            Some(s.clone())
+        } else if p.ground.held.is_some() {
+            Some(t("Drag it where you want it. The wheel turns it.").to_string())
         } else if !car.stands() {
             Some(t("Press R to put it back on its wheels.").to_string())
         } else if !p.drives {
@@ -1009,12 +1050,12 @@ fn draw_middle(p: &egui::Painter, c: Pos2, r: f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     use crate::motion::drive::tests::{model, robot};
 
-    fn playing((lib, parts, weights): (crate::ldraw::Library, Vec<crate::ldraw::Instance>, crate::clutch::Weights)) -> Editor {
+    pub fn playing((lib, parts, weights): (crate::ldraw::Library, Vec<crate::ldraw::Instance>, crate::clutch::Weights)) -> Editor {
         let mut ed = Editor::headless();
         (ed.lib, ed.instances) = (lib, parts);
         ed.clutch_weights = Some(std::sync::Arc::new(weights));
@@ -1082,7 +1123,7 @@ mod tests {
     }
 
     /// The robot in a file, as it is opened.
-    fn opened() -> Editor {
+    pub fn opened() -> Editor {
         let (lib, parts, weights) = robot();
         let mut ed = Editor::headless();
         ed.lib = lib;
@@ -1242,7 +1283,7 @@ mod tests {
         m.1.push(far);
         let mut ed = playing(m);
         let p = ed.play();
-        assert!(p.trouble.iter().any(|s| s.contains("not on an axle: 1.")) && p.trouble.iter().any(|s| s.ends_with("behind: 1")), "{:?}", p.trouble);
+        assert!(p.trouble.iter().any(|s| s.contains("not on an axle: 1.")) && p.ground.apart.len() == 1, "{:?}", p.trouble);
         // None on an axle: whatever the motor does, it doesn't drive.
         let mut m = model(40);
         m.1.iter_mut().filter(|i| i.name.starts_with("wheel")).for_each(|i| i.m.w_axis.y += 6.0);

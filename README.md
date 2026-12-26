@@ -27,7 +27,10 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   It shows the weight on each wheel, and says what is missing when a model can't drive.
   Every motor and servo can have keys of its own: click its box and press a key, a mouse button or something on a game
   controller (Xbox, DualShock, DualSense and generic ones, by cable or Bluetooth), and choose its speed, its direction and
-  what happens when you let go. The model keeps them. MCP: `play`.
+  what happens when you let go. The model keeps them.
+  Put ramps, bumps, stairs, walls, cones, balls, loose bricks and other models of yours on the floor, or a whole
+  playground at once: drag them where you want them, and the car climbs, hits, pushes and lifts them. Parts of the model
+  that stand beside the car, such as a crate for a forklift, can be pushed and lifted too. MCP: `play`.
 - Welcome screen at start (new, open, example, recent files with pictures and part counts; it
   can be turned off), reference images in the building area (Model > Add Reference Image; kept in
   the .io), and split view (View > Add Viewport: up to three more views with their own cameras).

@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod drive;
+mod hulls;
+pub mod things;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {

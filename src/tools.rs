@@ -323,6 +323,8 @@ pub(crate) enum Icon {
     Pause,
     Upright,
     Flip,
+    /// A ramp and a cone: things for Play's floor.
+    Ramp,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -428,6 +430,12 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             for x in [-0.42, 0.42] {
                 p.rect_filled(Rect::from_center_size(at(x, 0.0), EVec2::new(s * 0.36, s * 1.5)), 1.5, col);
             }
+        }
+        Icon::Ramp => {
+            p.add(egui::Shape::closed_line(vec![at(-1.0, 0.8), at(0.35, 0.8), at(0.35, -0.1)], st));
+            p.line_segment([at(0.5, 0.8), at(1.05, 0.8)], st);
+            p.add(egui::Shape::line(vec![at(0.58, 0.8), at(0.77, -0.8), at(0.97, 0.8)], st));
+            p.line_segment([at(0.68, 0.1), at(0.87, 0.1)], st);
         }
         Icon::Upright => {
             p.line_segment([at(-0.95, 0.9), at(0.95, 0.9)], st);

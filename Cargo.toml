@@ -13,6 +13,8 @@ flate2 = "1.1.11"
 # Game controllers, through Windows.Gaming.Input.
 gilrs = "0.11.2"
 glam = "0.34.3"
+# Where shapes touch, for the things that a car in Play runs into.
+parry3d-f64 = { version = "0.31.1", default-features = false, features = ["required-features", "std", "alloc"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "gif", "jpeg"] }
 rfd = "0.18.0"
 # Already built for egui: its bundled fonts and their outlines, for text on PNG pages.

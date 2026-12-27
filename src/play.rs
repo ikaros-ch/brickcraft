@@ -17,6 +17,7 @@ pub mod bricks;
 pub mod land;
 pub mod machines;
 pub mod track;
+pub mod two;
 
 use crate::editor::Editor;
 use crate::i18n::t;
@@ -43,6 +44,8 @@ pub const POWER: std::ops::RangeInclusive<f64> = 0.5..=5.0;
 const SPIN: f64 = 160.0;
 /// The keys of motors that neither drive nor steer, and what they have on a controller: one way and the other.
 const SPARE: [[&str; 2]; 5] = [["key:I,pad:up", "key:K,pad:down"], ["key:U,pad:r1", "key:J,pad:l1"], ["key:O,pad:right", "key:L,pad:left"], ["key:Y", "key:H"], ["key:T", "key:G"]];
+/// The same for the second of two players: the numbers, as they lie beside the arrows.
+const SPARE_TWO: [[&str; 2]; 5] = [["key:8,pad:up", "key:5,pad:down"], ["key:7,pad:r1", "key:4,pad:l1"], ["key:9,pad:right", "key:6,pad:left"], ["key:1", "key:2"], ["key:3", "key:."]];
 /// How fast a servo turns while its key is held (radians a second), and at most when it goes somewhere by itself.
 const SERVO: [f64; 2] = [1.5, 6.0];
 /// How far ahead of where it is a servo is told to go at most (radians).
@@ -99,8 +102,9 @@ pub struct Control {
     pub servo: bool,
     /// What the driver chose for it.
     pub own: Own,
-    /// Its own keys, when it has any.
+    /// Its own keys, when it has any, and those for the angles that it goes to (of the second player).
     pub by: [Vec<Input>; 2],
+    spots: Vec<Vec<Input>>,
     /// Its line in the model, and which wheel of its part it turns.
     line: Option<usize>,
     side: Option<&'static str>,
@@ -145,6 +149,11 @@ impl Control {
         let far = if m.dial.is_none() && self.own.let_go != LetGo::Stays { [m.built - 90.0, m.built + 90.0] } else { [low, high] };
         let from = self.own.from.unwrap_or(far[0]).clamp(low, high);
         [from, self.own.to.unwrap_or(far[1]).clamp(from, high)]
+    }
+
+    /// The keys that turn it to one of its angles, for the first or the second player.
+    fn spot(&self, n: usize, who: usize) -> &[Input] {
+        if who == 0 { self.own.spots.get(n).map_or(&[], |s| &s.by) } else { self.spots.get(n).map_or(&[], |s| s) }
     }
 
     /// Whether its keys change gear: one press for each.
@@ -216,9 +225,15 @@ struct Ask {
 pub struct Play {
     /// The model that it is made from.
     key: String,
+    /// Which player this is (0 or 1), and the other one when two play (`two`): everything that both have in common is
+    /// in the one that is not the other's mate.
+    who: usize,
+    mate: Option<Box<Play>>,
     pub car: Option<Car>,
     pub controls: Vec<Control>,
     pub drive: Drive,
+    /// What drives the whole car of this player: that of `drive` that is theirs.
+    ways: [Vec<Input>; 5],
     asks: Option<Ask>,
     /// The key just chosen, until it is let go.
     quiet: Option<Input>,
@@ -359,38 +374,68 @@ impl Play {
 
     /// Every motor with keys of its own has some: the first pairs that nothing else uses.
     pub fn assign(&mut self) {
-        let mut used: Vec<Input> = self.drive.by.iter().flatten().copied().collect();
-        used.extend(self.controls.iter().filter(|c| c.job() == Job::Other).flat_map(|c| c.own.by.iter().flatten().chain(c.own.spots.iter().map(|s| &s.by)).flatten().copied()));
-        let mut spare = SPARE.map(|p| p.map(keys::list)).into_iter().filter(|p| !p.iter().flatten().any(|i| !i.pad() && used.contains(i))).collect::<Vec<_>>().into_iter();
-        self.controls.iter_mut().for_each(|c| c.by = Default::default());
+        let (who, two) = (self.who, self.mate.is_some());
+        self.ways = self.drive.of(who).clone();
+        if two && who == 0 {
+            // (the arrows are for the second player, unless they were chosen)
+            let plain = Drive::default();
+            for (w, k) in self.ways.iter_mut().zip(0..5).filter(|x| *x.0 == plain.by[x.1]) {
+                w.retain(|i| !plain.second[k].contains(i) || i.pad());
+            }
+        }
+        let chosen = |c: &Control, who: usize| -> Vec<Input> {
+            let spots = c.own.spots.iter().flat_map(|s| if who == 0 { &s.by } else { &s.second });
+            c.own.of(who).iter().flatten().flatten().chain(spots).copied().collect()
+        };
+        let own = || self.controls.iter().filter(|c| c.job() == Job::Other);
+        let mut used: Vec<Input> = self.ways.iter().flatten().copied().collect();
+        used.extend(own().flat_map(|c| chosen(c, who)));
+        if two {
+            // (nobody gets a key that the other one has)
+            let other = self.drive.of(1 - who).iter().flatten().copied().chain(own().flat_map(|c| chosen(c, 1 - who)));
+            used.extend(other.filter(|i| !i.pad()));
+        }
+        let spare = if who == 0 { SPARE } else { SPARE_TWO };
+        let mut spare = spare.map(|p| p.map(keys::list)).into_iter().filter(|p| !p.iter().flatten().any(|i| !i.pad() && used.contains(i))).collect::<Vec<_>>().into_iter();
+        self.controls.iter_mut().for_each(|c| (c.by, c.spots) = Default::default());
         // Those that always have keys of their own come first: theirs don't change when another gets some.
         let mut own: Vec<&mut Control> = self.controls.iter_mut().filter(|c| c.job() == Job::Other).collect();
         own.sort_by_key(|c| c.good != Job::Other);
         for c in own {
-            let first = if c.own.by.iter().any(Option::is_none) { spare.next() } else { None };
+            let first = if c.own.of(who).iter().any(Option::is_none) { spare.next() } else { None };
             // (what was taken for something else on a controller isn't offered again)
             let first = first.unwrap_or_default().map(|v| v.into_iter().filter(|i| !used.contains(i)).collect::<Vec<_>>());
-            c.by = std::array::from_fn(|k| c.own.by[k].clone().unwrap_or_else(|| first[k].clone()));
+            // The second player has the same on a controller as the first, unless something else was chosen.
+            let pads = |v: &[Input]| v.iter().filter(|i| i.pad() && !self.ways.iter().flatten().any(|w| w == *i)).copied().collect::<Vec<_>>();
+            c.by = std::array::from_fn(|k| match (&c.own.of(who)[k], &c.own.by[k]) {
+                (Some(v), _) => v.clone(),
+                (None, Some(v)) => first[k].iter().filter(|i| !i.pad()).copied().chain(pads(v)).collect(),
+                _ => first[k].clone(),
+            });
+            if who == 1 {
+                c.spots = c.own.spots.iter().map(|s| if s.second.is_empty() { pads(&s.by) } else { s.second.clone() }).collect();
+            }
         }
     }
 
     pub fn by(&self, s: Slot) -> &[Input] {
         match s {
-            Slot::Car(k) => &self.drive.by[k],
+            Slot::Car(k) => &self.ways[k],
             Slot::Motor(k, way) => &self.controls[k].by[way],
-            Slot::Spot(k, n) => self.controls[k].own.spots.get(n).map_or(&[], |s| &s.by),
+            Slot::Spot(k, n) => self.controls[k].spot(n, self.who),
         }
     }
 
     fn set_by(&mut self, s: Slot, v: Vec<Input>) {
+        let who = self.who;
         match s {
-            Slot::Car(k) => self.drive.by[k] = v,
+            Slot::Car(k) => self.drive.of_mut(who)[k] = v,
             Slot::Motor(k, way) => {
                 // (its other key stays what it is)
                 let c = &mut self.controls[k];
-                c.own.by = std::array::from_fn(|w| Some(if w == way { v.clone() } else { c.by[w].clone() }));
+                *c.own.of_mut(who) = std::array::from_fn(|w| Some(if w == way { v.clone() } else { c.by[w].clone() }));
             }
-            Slot::Spot(k, n) => self.controls[k].own.spots.get_mut(n).into_iter().for_each(|s| s.by = v.clone()),
+            Slot::Spot(k, n) => self.controls[k].own.spots.get_mut(n).into_iter().for_each(|s| if who == 0 { s.by = v.clone() } else { s.second = v.clone() }),
         }
         self.assign();
     }
@@ -461,9 +506,9 @@ impl Play {
 
     /// What the driver asks for with what is pressed now.
     pub fn wish(&mut self, now: &Now) -> Wish {
-        let [ahead, back, left, right, brake] = self.drive.by.each_ref().map(|b| now.of(b));
+        let [ahead, back, left, right, brake] = self.ways.each_ref().map(|b| now.of(b));
         let built: Vec<f64> = self.car.iter().flat_map(|c| c.motors()).map(|m| m.built).collect();
-        let own = self.controls.iter_mut().enumerate().filter(|c| c.1.job() == Job::Other);
+        let (who, own) = (self.who, self.controls.iter_mut().enumerate().filter(|c| c.1.job() == Job::Other));
         let one = |(k, c): (usize, &mut Control)| {
             let (far, was) = ([now.of(&c.by[0]), now.of(&c.by[1])], c.was);
             let mut x = c.asked(far);
@@ -475,7 +520,7 @@ impl Play {
                     }
                 }
             }
-            match c.own.spots.iter().find(|s| now.of(&s.by) > 0.5).map(|s| s.at) {
+            match (0..c.own.spots.len()).find(|n| now.of(c.spot(*n, who)) > 0.5).map(|n| c.own.spots[n].at) {
                 Some(at) => {
                     c.turn_to(at);
                     (k, 0.0)
@@ -492,7 +537,7 @@ impl Play {
             Act::Upright => self.upright(),
             Act::Restart => {
                 self.restart();
-                self.settle();
+                self.each(Play::settle);
             }
             Act::Eye => {
                 let at = Eye::ALL.iter().position(|e| e.0 == self.eye).unwrap_or(0);
@@ -573,8 +618,8 @@ impl Play {
         out
     }
 
-    /// Lets `dt` seconds pass. Whether anything still moves.
-    pub fn run(&mut self, dt: f64, w: &Wish) -> bool {
+    /// What the motors are told when this is asked for, and whether anything is.
+    fn told(&mut self, dt: f64, w: &Wish) -> (Vec<Order>, bool) {
         // Keys are all or nothing: the pedal and the wheel follow them in a moment.
         let near = |now: f64, to: f64, by: f64| now + (to - now).clamp(-by, by);
         self.pedal = near(self.pedal, if w.brake { 0.0 } else { w.ahead.clamp(-1.0, 1.0) }, dt * 5.0);
@@ -582,40 +627,79 @@ impl Play {
         let asked = self.pedal != 0.0 || self.wheel != 0.0 || w.other.iter().any(|o| o.1 != 0.0);
         self.driven |= asked;
         let orders = self.orders(w, dt);
-        let asked = asked || self.going;
+        (orders, asked || self.going)
+    }
+
+    /// Lets `dt` seconds pass. Whether anything still moves.
+    pub fn run(&mut self, dt: f64, w: &Wish) -> bool {
+        self.run_both(dt, [w, &Wish::default()])
+    }
+
+    /// The same when two play: this one and the other ask for that. One that goes back in time isn't there meanwhile.
+    pub fn run_both(&mut self, dt: f64, w: [&Wish; 2]) -> bool {
+        let (orders, mut asked) = self.told(dt, w[0]);
+        let (second, too) = self.mate.as_mut().map_or((vec![], false), |m| m.told(dt, w[1]));
+        asked |= too;
+        let (power, brittle) = (self.power, self.brittle);
         let Some(car) = &mut self.car else { return false };
-        (car.boost, car.brittle) = (self.power, self.brittle);
-        if !asked && self.rest > 0.5 {
+        (car.boost, car.brittle) = (power, brittle);
+        if !asked && self.rest > 0.5 && self.mate.as_ref().is_none_or(|m| m.rest > 0.5) {
             // (the clock goes on all the same)
             self.race.waits(dt);
-            return self.race.since.is_some();
+            self.mate.iter_mut().for_each(|m| m.race.waits(dt));
+            return self.race.since.is_some() || self.mate.as_ref().is_some_and(|m| m.race.since.is_some());
         }
-        car.run(dt, &orders);
+        let mut world = std::mem::take(&mut car.world);
+        let mut all: Vec<(&mut Car, &[Order])> = Vec::with_capacity(2);
+        if self.mate.is_none() || !self.trail.holds() {
+            all.push((car, &orders));
+        }
+        if let Some(m) = self.mate.as_mut().filter(|m| !m.trail.holds()) {
+            if let Some(c) = &mut m.car {
+                (c.boost, c.brittle) = (power, brittle);
+                all.push((c, &second));
+            }
+        }
+        if !all.is_empty() {
+            crate::motion::drive::run(&mut world, &mut all, dt);
+        }
+        let moves = asked || all.iter().any(|c| c.0.moves()) || world.moves() || world.busy();
+        self.car.as_mut().unwrap().world = world;
+        self.each(|p| {
+            if p.mate.is_none() || !p.trail.holds() {
+                p.ran(dt, moves);
+            }
+        });
+        true
+    }
+
+    /// The car has driven on for `dt` seconds.
+    fn ran(&mut self, dt: f64, moves: bool) {
+        let Some(car) = &mut self.car else { return };
         let (heard, broken) = (car.hear(), std::mem::take(&mut car.world.broken));
-        let moves = car.moves() || car.world.moves() || car.world.busy();
         self.heard.get_or_insert_default().add(heard);
         if !broken.is_empty() {
             self.fell_apart(broken);
         }
-        self.rest = if asked || moves { 0.0 } else { self.rest + dt as f32 };
+        self.rest = if moves { 0.0 } else { self.rest + dt as f32 };
         self.count_up();
         let wheels = self.car.as_ref().map_or(vec![], |c| c.skids());
         self.mark(&wheels, dt);
         self.remember(dt);
-        let Some(car) = &self.car else { return false };
+        let Some(car) = &self.car else { return };
         if let Some(c) = &self.ground.course {
             if let Some((seconds, power)) = self.race.go(c, car.weight().1, dt, self.power) {
                 let best = !self.race.again && self.ground.items.iter_mut().find(|i| i.kind.ground()).is_some_and(|i| i.beaten(power, seconds));
                 self.race.tell(seconds, best);
             }
         }
-        true
     }
 
     /// Whether motors need power and cables can tear; then other parts can break off too, until that is switched off.
     pub fn make_real(&mut self, real: bool) {
         self.brittle |= real && !self.drive.real;
         self.drive.real = real;
+        self.mate.iter_mut().for_each(|m| m.drive.real = real);
     }
 
     /// Whether no motor that drives it has power.
@@ -632,8 +716,10 @@ impl Play {
 
     /// Its front is the other end.
     pub fn flip(&mut self) {
-        self.flipped = !self.flipped;
-        self.turn_round();
+        self.each(|p| {
+            p.flipped = !p.flipped;
+            p.turn_round();
+        });
     }
 
     fn turn_round(&mut self) {
@@ -656,16 +742,11 @@ impl Play {
     /// What fell off is on it again, and it stands where it was.
     fn mend(&mut self) {
         let Some((mut car, mut controls)) = self.whole.take() else { return };
-        if let Some(now) = self.car.take() {
-            car.world = now.world.clone();
-            // (what came off other things stays)
-            let first = car.world.things.len() - self.ground.fallen.len();
-            let mut own = self.ground.fallen.iter().map(|f| f.of.is_none());
-            let mut k = 0;
-            car.world.things.retain(|_| {
-                k += 1;
-                k <= first || !own.next().unwrap()
-            });
+        let who = self.who;
+        // (what came off other things stays)
+        self.sweep(|f| f.of.is_none() && f.who == who);
+        if let Some(mut now) = self.car.take() {
+            car.world = std::mem::take(&mut now.world);
             let way = now.heading();
             car.put(now.weight().1, way.x.atan2(way.z) - car.ahead.x.atan2(car.ahead.z));
         }
@@ -674,7 +755,6 @@ impl Play {
         (self.car, self.controls, self.web, self.fell) = (Some(car), controls, None, None);
         (self.open, self.pointed, self.asks) = (None, None, None);
         self.lost.clear();
-        self.ground.fallen.retain(|f| f.of.is_some());
         self.trail.shape = 0;
         self.made += 1;
     }
@@ -686,14 +766,19 @@ impl Play {
         self.mend();
         let turned: Vec<(usize, f64)> = gears.iter().filter_map(|g| Some((self.controls.iter().position(|c| (c.part, c.side) == (g.0, g.1))?, g.2))).collect();
         self.again(|c| c.upright(&turned));
+        self.make_room(&turned);
         for (k, to) in turned {
             self.controls[k].to = to;
         }
     }
 
-    /// Back to where it began, and everything else too.
+    /// Back to where it began, and everything else too (also the other player).
     pub fn restart(&mut self) {
         self.lay();
+        self.each(Play::line_up);
+    }
+
+    fn line_up(&mut self) {
         self.race.stop();
         // On a track it stands behind the line and looks along it.
         let start = self.ground.begin;
@@ -701,6 +786,9 @@ impl Play {
             Some((at, way)) => c.put(at, way.x.atan2(way.z) - c.ahead.x.atan2(c.ahead.z)),
             None => c.put(DVec3::ZERO, 0.0),
         });
+        if self.who == 1 {
+            self.beside();
+        }
         self.first = self.car.as_ref().map_or(self.first, |c| (c.weight().1, c.heading()));
         self.trail.forget();
         self.skids.stay();
@@ -892,16 +980,26 @@ impl Play {
     /// Where each piece is. `headless`: without the head of the minifig that drives; `eye`: without what hides the car
     /// from there.
     fn poses(&self, base: DVec3, headless: bool, eye: Option<DVec3>) -> Vec<(usize, glam::Mat4)> {
-        let Some(c) = &self.car else { return vec![] };
-        let mut at: Vec<(usize, glam::Mat4)> = c.poses(base).into_iter().enumerate().collect();
-        // The minifig's own head is the last piece, one for each it goes with. It doesn't see that itself.
-        let worn = c.with(self.worn());
-        let n = at.len() + worn.len();
-        if !headless {
-            at.extend(worn.iter().enumerate().map(|(k, b)| (n - worn.len() + k, at[*b].1)).collect::<Vec<_>>());
+        let Some(world) = self.car.as_ref().map(|c| &c.world) else { return vec![] };
+        let (mut at, mut n) = (Vec::new(), 0);
+        for p in self.players() {
+            let Some(c) = &p.car else { continue };
+            let (own, worn) = (c.poses(base), c.with(p.worn()));
+            at.extend(own.iter().enumerate().map(|(k, m)| (n + k, *m)));
+            n += own.len();
+            // The minifig's own head is the last piece, one for each it goes with. It doesn't see that itself.
+            if !headless || p.who != self.who {
+                at.extend(worn.iter().enumerate().map(|(k, b)| (n + k, own[*b])));
+            }
+            n += worn.len();
         }
-        at.extend(self.ground.poses(&c.world.things, base, eye.map(|e| (e, self.at))).into_iter().map(|(k, m)| (n + k, m)));
+        at.extend(self.ground.poses(&world.things, base, eye.map(|e| (e, self.at))).into_iter().map(|(k, m)| (n + k, m)));
         at
+    }
+
+    /// The parts of each of those pieces but the things: of one car after the other.
+    fn pieces(&self) -> Vec<Vec<crate::ldraw::Instance>> {
+        self.players().iter().flat_map(|p| p.car.as_ref().map_or(vec![], |c| c.pieces(p.worn()))).collect()
     }
 }
 
@@ -918,11 +1016,22 @@ impl Editor {
 
     /// Finds out which motors have power, whenever the car has other parts than before.
     fn wire_up(&mut self) {
+        let Some(p) = &self.play else { return };
+        let stale = |p: &Play| p.wired != Some((p.made, p.drive.real));
+        let (one, other) = (stale(p), p.mate.as_ref().is_some_and(|m| stale(m)));
+        if one {
+            self.wire_one();
+        }
+        if other {
+            self.change_seats();
+            self.wire_one();
+            self.change_seats();
+        }
+    }
+
+    fn wire_one(&mut self) {
         let Some(p) = &mut self.play else { return };
         let real = p.drive.real;
-        if p.wired == Some((p.made, real)) {
-            return;
-        }
         p.wired = Some((p.made, real));
         let Some(car) = &mut p.car else { return };
         let inst = car.built().to_vec();
@@ -935,12 +1044,28 @@ impl Editor {
 
     /// Lets `dt` seconds pass; what a crash breaks off falls off. Whether anything still moves.
     pub fn drive_on(&mut self, dt: f64, w: &Wish) -> bool {
+        self.drive_both(dt, [w, &Wish::default()])
+    }
+
+    /// The same when two play.
+    pub fn drive_both(&mut self, dt: f64, w: [&Wish; 2]) -> bool {
+        let moves = self.play().run_both(dt, w);
+        self.come_off();
+        if self.play().mate.is_some() {
+            self.change_seats();
+            self.come_off();
+            self.change_seats();
+        }
+        moves
+    }
+
+    /// What a crash broke off the car falls off, and cables that it pulled too far tear.
+    fn come_off(&mut self) {
         let p = self.play();
-        let moves = p.run(dt, w);
         let crash = p.car.as_mut().and_then(|c| c.crash.take());
         let (brittle, real) = (p.brittle, p.drive.real);
         if !brittle && !real {
-            return moves;
+            return;
         }
         if p.web.is_none() {
             let weights = self.part_weights();
@@ -956,7 +1081,6 @@ impl Editor {
         if !off.is_empty() && p.web.is_some() {
             self.break_off(|car, lib, weights, web| car.without(lib, weights, web, &off));
         }
-        moves
     }
 
     /// Takes off what comes off in this way. The model stays as it is.
@@ -1046,7 +1170,7 @@ impl Editor {
                 let b = self.lib.part(&i.name).bbox();
                 let line = lines.as_ref().map(|l| l[parts[k]]);
                 let own = Own::read(line.and_then(|l| self.doc.part(l)).and_then(|p| p.play.as_deref()), sides[k]);
-                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], stops: car.as_ref().map_or(vec![], |c| c.stops(k)), place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, goal: None, on: 0.0, was: [false; 2] }
+                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], spots: vec![], stops: car.as_ref().map_or(vec![], |c| c.stops(k)), place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, goal: None, on: 0.0, was: [false; 2] }
             })
             .collect();
         let geared: std::collections::BTreeSet<usize> = car.iter().flat_map(|c| c.in_gear()).flat_map(|g| g.gears).collect();
@@ -1077,63 +1201,11 @@ impl Editor {
         let needs_gear = car.as_ref().is_some_and(|c| c.needs_gear(&ahead));
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
         let sky = before.as_ref().map_or_else(|| sky::Sky::kept(&crate::load_settings()), |b| b.sky);
+        let two = before.as_ref().is_some_and(|b| b.mate.is_some());
         let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, drive.real), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle || drive.real && !b.drive.real));
         let flipped = drive.turned;
         let face = car.as_ref().and_then(|c| self.driver(c, flipped));
-        let mut p = Play {
-            key,
-            car,
-            teeth,
-            open: open.filter(|k| *k < controls.len()),
-            controls,
-            drive,
-            asks: None,
-            quiet: None,
-            before: Now::default(),
-            pointed: None,
-            trouble,
-            needs_gear,
-            drives,
-            guessed: weights.source.is_none(),
-            power,
-            flipped,
-            paused: false,
-            eye,
-            show_middle: middle,
-            first: (DVec3::ZERO, DVec3::X),
-            pedal: 0.0,
-            wheel: 0.0,
-            driven: false,
-            going: false,
-            rest: 0.0,
-            turn: Vec2::ZERO,
-            front: false,
-            lift: 0.0,
-            dist: 600.0,
-            at: DVec3::ZERO,
-            yaw: 0.0,
-            face,
-            held: DQuat::IDENTITY,
-            sight: SIGHT,
-            made,
-            ground: Default::default(),
-            shown: None,
-            far: None,
-            glance: None,
-            race: Default::default(),
-            brittle,
-            wires: None,
-            wired: None,
-            dead: vec![],
-            sky,
-            web: None,
-            whole: None,
-            lost: vec![],
-            fell: None,
-            heard: None,
-            trail: Default::default(),
-            skids: Default::default(),
-        };
+        let mut p = Play { key, car, teeth, open: open.filter(|k| *k < controls.len()), controls, drive, trouble, needs_gear, drives, guessed: weights.source.is_none(), power, flipped, eye, show_middle: middle, face, made, brittle, sky, ..Play::empty() };
         if flipped {
             p.turn_round();
         }
@@ -1144,6 +1216,9 @@ impl Editor {
         let p = self.play.as_mut().unwrap();
         p.restart();
         p.settle();
+        if two {
+            p.two_players(true);
+        }
     }
 
     /// Writes into the model what its motors are driven by, once that was changed. It is the same car still.
@@ -1188,11 +1263,27 @@ impl Editor {
             c.own = Own::read(c.line.and_then(|l| self.doc.part(l)).and_then(|q| q.play.as_deref()), c.side);
         }
         p.assign();
+        p.tell_mate();
     }
 
-    /// A picture of the car as it is now, from the camera that follows it.
+    /// A picture of the car as it is now, from the camera that follows it; of two players both, beside each other.
     pub fn play_picture(&mut self, size: [u32; 2]) -> Result<image::RgbaImage, String> {
         let meshes = self.play_meshes();
+        if self.play().mate.is_none() || self.play().glance.is_some() {
+            return self.one_picture(&meshes, size);
+        }
+        let half = [(size[0].saturating_sub(4) / 2).max(1), size[1]];
+        let one = self.one_picture(&meshes, half)?;
+        self.change_seats();
+        let other = self.one_picture(&meshes, half);
+        self.change_seats();
+        let mut all = image::RgbaImage::from_pixel(size[0], size[1], image::Rgba([0, 0, 0, 255]));
+        image::imageops::replace(&mut all, &one, 0, 0);
+        image::imageops::replace(&mut all, &other?, (size[0] - half[0]) as i64, 0);
+        Ok(all)
+    }
+
+    fn one_picture(&mut self, meshes: &[Arc<render::Mesh>], size: [u32; 2]) -> Result<image::RgbaImage, String> {
         let p = self.play();
         p.settle();
         let mut cam = p.look(0.0);
@@ -1207,8 +1298,8 @@ impl Editor {
         match self.offscreen.get_or_insert_with(render::Headless::new) {
             Ok(h) => {
                 let p = self.play.as_ref().unwrap();
-                h.mark(p.skids.lots(), p.base().as_vec3());
-                h.driven(&meshes, &at, &floor, size)
+                h.mark(p.lots(), p.base().as_vec3());
+                h.driven(meshes, &at, &floor, size)
             }
             Err(e) => Err(e.clone()),
         }
@@ -1216,10 +1307,9 @@ impl Editor {
 
     fn play_meshes(&mut self) -> Vec<Arc<render::Mesh>> {
         self.dress_track();
-        let p = self.play();
-        let pieces = p.car.as_ref().map_or(vec![], |c| c.pieces(p.worn()));
-        let car: Vec<Arc<render::Mesh>> = pieces.iter().map(|p| Arc::new(floor::seen(&mut self.lib, p))).collect();
-        car.into_iter().chain(self.play().ground.meshes().cloned()).collect()
+        let pieces = self.play().pieces();
+        let cars: Vec<Arc<render::Mesh>> = pieces.iter().map(|p| Arc::new(floor::seen(&mut self.lib, p))).collect();
+        cars.into_iter().chain(self.play().ground.meshes().cloned()).collect()
     }
 }
 
@@ -1596,7 +1686,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let aspect = rect.width() / rect.height().max(1.0);
-        let made = p.made;
+        let made = p.made_all();
         if let Some(rs) = frame.wgpu_render_state().filter(|_| self.stage.made != made) {
             let meshes = self.play_meshes();
             self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).set_pieces(&meshes);
@@ -1610,7 +1700,7 @@ impl App {
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
             let mut gpu = self.stage.gpu.take().unwrap_or_else(|| Gpu::new(rs));
             let p = self.play();
-            gpu.mark(&rs.device, &rs.queue, p.skids.lots(), p.base().as_vec3());
+            gpu.mark(&rs.device, &rs.queue, p.lots(), p.base().as_vec3());
             let id = gpu.render_driven(rs, size, &at, &floor);
             self.stage.gpu = Some(gpu);
             ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -2009,7 +2099,7 @@ pub mod tests {
         p.restart();
         p.controls[0].own.let_go = LetGo::Back;
         let turned = if p.controls[0].back() { -1.0 } else { 1.0 };
-        p.controls[0].own.spots = vec![keys::Spot { at: m.built + 25.0, by: keys::list("key:1") }, keys::Spot { at: m.built - 12.0, by: vec![] }];
+        p.controls[0].own.spots = vec![keys::Spot { at: m.built + 25.0, by: keys::list("key:1"), second: vec![] }, keys::Spot { at: m.built - 12.0, by: vec![], second: vec![] }];
         p.give(Slot::Spot(0, 1), Input::Key(Key::Num2), Kind::Xbox);
         assert_eq!(p.slots(), [Slot::Motor(0, 0), Slot::Motor(0, 1), Slot::Spot(0, 0), Slot::Spot(0, 1)]);
         assert!((hold(p, "key:1", 0.1), hold(p, "", 0.6)).1 * turned - 25.0 < 0.01 && (p.controls[0].to.to_degrees() - 25.0).abs() < 0.01);

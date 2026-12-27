@@ -2099,8 +2099,12 @@ impl Car {
 
     /// Whether any of it is in something on the floor.
     pub fn in_the_way(&self) -> bool {
+        self.in_the_way_of(&self.world)
+    }
+
+    pub fn in_the_way_of(&self, world: &World) -> bool {
         let at: Vec<Place> = (0..self.rigid.len()).map(|b| (self.com(b), self.mech.bodies[b].rot)).collect();
-        self.world.in_the_way(&self.solids, &at)
+        world.in_the_way(&self.solids, &at)
     }
 
     // ------------------------------------------------------------ what its motors are for

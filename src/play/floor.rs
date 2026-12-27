@@ -334,6 +334,9 @@ pub struct Fallen {
     pub of: Option<usize>,
     pub look: Look,
     pub parts: Arc<Vec<Instance>>,
+    /// Of what came off a car: which player's, and which of its shapes that car has had since then.
+    pub who: usize,
+    pub shape: u32,
 }
 
 impl Fallen {
@@ -505,7 +508,7 @@ impl Play {
     /// Something came off the car, or off thing `of`, and is a thing of its own now.
     pub(super) fn fell_off(&mut self, of: Option<usize>, look: Look, parts: Arc<Vec<Instance>>, thing: Thing) {
         self.ground.count += 1;
-        let f = Fallen { id: self.ground.count, of, look, parts };
+        let f = Fallen { id: self.ground.count, of, look, parts, who: self.who, shape: self.trail.next_shape() };
         self.trail.fell(&f, &thing);
         self.ground.fallen.push(f);
         self.car.iter_mut().for_each(|c| c.world.things.push(thing.clone()));
@@ -519,7 +522,7 @@ impl Play {
             let Some(b) = c.world.things[n].breaks else { continue };
             for k in b.first..b.first + b.count {
                 self.ground.count += 1;
-                let f = Fallen { id: self.ground.count, of: Some(n), look: Look::Shard(k), parts: Default::default() };
+                let f = Fallen { id: self.ground.count, of: Some(n), look: Look::Shard(k), parts: Default::default(), who: 0, shape: 0 };
                 self.trail.fell(&f, &c.world.things[first + self.ground.fallen.len()]);
                 self.ground.fallen.push(f);
             }
@@ -546,6 +549,17 @@ impl Play {
         });
     }
 
+    /// These that fell off are gone.
+    pub(super) fn sweep(&mut self, goes: impl Fn(&Fallen) -> bool) {
+        let Some(c) = &mut self.car else { return };
+        let mut k = c.world.things.len() - self.ground.fallen.len();
+        self.ground.fallen.retain(|f| {
+            let goes = goes(f);
+            if goes { drop(c.world.things.remove(k)) } else { k += 1 }
+            !goes
+        });
+    }
+
     /// What fell off lies there again as it did, with its things, after the others were made anew.
     fn bring_back(&mut self, fallen: Vec<Fallen>, things: impl Iterator<Item = Thing>) {
         self.ground.fallen = fallen;
@@ -556,7 +570,7 @@ impl Play {
 
     /// Puts everything where it is at the start.
     pub fn lay(&mut self) {
-        self.mend();
+        self.each(Play::mend);
         self.ground.fallen.clear();
         self.trail.laid();
         let things: Vec<Thing> = (self.ground.all())
@@ -655,7 +669,7 @@ impl Play {
         }
         set(self, to);
         self.put(o);
-        if self.car.as_ref().is_some_and(|c| c.in_the_way()) {
+        if self.in_the_way() {
             set(self, was);
             self.put(o);
             return false;
@@ -706,6 +720,7 @@ impl Play {
             .map(|t| t.bounds())
             .map(|(a, b)| ((a + b) / 2.0, (b - a).length() / 2.0))
             .chain([(self.first.0, c.size())])
+            .chain(self.mate.iter().filter_map(|m| m.car.as_ref()).map(|o| (o.weight().1, o.size())))
             .collect();
         let first = c.size() + reach + 60.0;
         let sides: &[f64] = if beside { &[1.0, -1.0] } else { &[0.0, 1.0, -1.0, 2.0, -2.0] };
@@ -1025,7 +1040,7 @@ impl Editor {
         }
         self.lay_ground(Some(new.clone()), things.clone())?;
         self.play().ground.picked = None;
-        if !self.play().car.as_ref().is_some_and(|c| c.in_the_way()) {
+        if !self.play().in_the_way() {
             return Ok(());
         }
         // (one after another, to find the one that is where the car stands)
@@ -1167,7 +1182,7 @@ impl Editor {
                 }
                 p.put(o);
                 p.ground.picked = Some(o);
-                if p.car.as_ref().is_some_and(|c| c.in_the_way()) {
+                if p.in_the_way() {
                     self.floor(Do::Remove)?;
                     return Err(t("The car stands there.").into());
                 }
@@ -1189,7 +1204,7 @@ impl Editor {
             let com = glam::DQuat::from_rotation_y(p.ground.apart[g].turn.to_radians()) * p.car.as_ref().unwrap().world.things[n].com;
             (p.ground.apart[g].at.x, p.ground.apart[g].at.z) = (mid[0] - com.x, mid[1] - com.z);
             p.put(o);
-            if p.car.as_ref().is_some_and(|c| c.in_the_way()) {
+            if p.in_the_way() {
                 p.ground.apart[g] = old;
                 p.put(o);
             }
@@ -1202,7 +1217,7 @@ impl Editor {
             Do::Turn(by) => {
                 i.turn = (i.turn + by).rem_euclid(360.0);
                 p.put(Owner::Item(n));
-                if p.car.as_ref().is_some_and(|c| c.in_the_way()) {
+                if p.in_the_way() {
                     p.ground.items[n] = old;
                     p.put(Owner::Item(n));
                 }
@@ -1236,7 +1251,7 @@ impl Editor {
         if !gone {
             p.put(Owner::Item(n));
             // (a bigger one may no longer have room before the car)
-            if p.car.as_ref().is_some_and(|c| c.in_the_way()) {
+            if p.in_the_way() {
                 let reach = p.outline(Owner::Item(n)).first().map_or(200.0, |a| a.distance(p.outline(Owner::Item(n))[2]) / 2.0);
                 let was = std::mem::replace(&mut p.ground.items[n].at, [1e5, 1e5]);
                 p.put(Owner::Item(n));

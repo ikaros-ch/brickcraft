@@ -1774,10 +1774,10 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     };
     let p = ed.play();
     for (k, x) in a.get("controls").and_then(Value::as_object).into_iter().flatten() {
-        if k == "car" {
+        if let Some(who) = ["car", "car2"].iter().position(|c| k == c) {
             for (way, v) in x.as_object().into_iter().flatten() {
-                let at = WAYS.iter().position(|w| w == way).ok_or(format!("car: ahead, back, left, right or brake, not {way}"))?;
-                p.drive.by[at] = keys(v)?;
+                let at = WAYS.iter().position(|w| w == way).ok_or(format!("{k}: ahead, back, left, right or brake, not {way}"))?;
+                p.drive.of_mut(who)[at] = keys(v)?;
             }
             continue;
         }
@@ -1791,6 +1791,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         c.own = Own {
             own,
             by: [by("one_way", &old.by[0])?, by("other_way", &old.by[1])?],
+            second: [by("one_way2", &old.second[0])?, by("other_way2", &old.second[1])?],
             speed: far("speed", Some(old.speed)).unwrap_or(1.0).clamp(SLOWEST, 1.0),
             turned: flag(x, "turned").unwrap_or(old.turned),
             let_go: match text(x, "let_go") {
@@ -1805,17 +1806,19 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
             spots: match x.get("angles").and_then(Value::as_array) {
                 None => old.spots,
                 Some(all) => {
-                    let one = |s: &Value| Ok::<_, String>(Spot { at: s["at"].as_f64().ok_or("angles: each has at (degrees) and keys")?, by: s.get("keys").map_or(Ok(vec![]), keys)? });
+                    let own = |s: &Value, k: &str| s.get(k).map_or(Ok(vec![]), &keys);
+                    let one = |s: &Value| Ok::<_, String>(Spot { at: s["at"].as_f64().ok_or("angles: each has at (degrees) and keys")?, by: own(s, "keys")?, second: own(s, "keys2")? });
                     all.iter().take(SPOTS).map(one).collect::<Result<_, _>>()?
                 }
             },
         };
     }
     if flag(a, "first_controls") == Some(true) {
-        p.drive.by = Drive::default().by;
+        (p.drive.by, p.drive.second) = (Drive::default().by, Drive::default().second);
         p.controls.iter_mut().for_each(|c| c.own = Own::default());
     }
     p.assign();
+    p.tell_mate();
     use crate::play::floor::{Do, Item, Kind, Owner};
     use crate::play::track::LAYOUTS;
     let p = ed.play();

@@ -242,6 +242,11 @@ impl Skids {
         (self.lots, self.last) = Default::default();
     }
 
+    /// Marks of the second of two players: other ones than those of the first.
+    pub fn second() -> Skids {
+        Skids { count: 1 << 32, ..Skids::default() }
+    }
+
     pub fn lots(&self) -> impl Iterator<Item = &Marks> {
         self.lots.iter().map(|l| &l.0)
     }

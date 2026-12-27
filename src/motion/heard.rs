@@ -68,6 +68,17 @@ impl Heard {
         self.snaps += later.snaps;
         self.blow = self.blow.max(later.blow);
     }
+
+    /// Another car beside it.
+    pub fn beside(&mut self, other: Heard) {
+        self.motors.extend(other.motors);
+        self.wheels.extend(other.wheels);
+        self.drags += other.drags;
+        self.knocks.extend(other.knocks);
+        loudest(&mut self.knocks);
+        self.snaps += other.snaps;
+        self.blow = self.blow.max(other.blow);
+    }
 }
 
 /// Only the hardest ones, if there are many.

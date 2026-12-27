@@ -333,6 +333,8 @@ impl Now {
 pub struct Drive {
     /// Ahead, back, left, right and the brake.
     pub by: [Vec<Input>; 5],
+    /// The same for the second of two players.
+    pub second: [Vec<Input>; 5],
     /// Its other end is the front.
     pub turned: bool,
     /// The project is realistic: motors need power (`wiring`), and cables can tear.
@@ -344,14 +346,25 @@ pub const WAYS: [&str; 5] = ["ahead", "back", "left", "right", "brake"];
 impl Default for Drive {
     fn default() -> Drive {
         let by = ["key:W,key:ArrowUp,pad:r2,pad:ly+", "key:S,key:ArrowDown,pad:l2,pad:ly-", "key:A,key:ArrowLeft,pad:lx-", "key:D,key:ArrowRight,pad:lx+", "key:Space,pad:south"];
-        Drive { by: by.map(list), turned: false, real: false }
+        let second = ["key:ArrowUp,pad:r2,pad:ly+", "key:ArrowDown,pad:l2,pad:ly-", "key:ArrowLeft,pad:lx-", "key:ArrowRight,pad:lx+", "key:0,key:/,pad:south"];
+        Drive { by: by.map(list), second: second.map(list), turned: false, real: false }
     }
 }
 
 impl Drive {
+    /// Those of the first (0) or the second player (1).
+    pub fn of(&self, who: usize) -> &[Vec<Input>; 5] {
+        if who == 0 { &self.by } else { &self.second }
+    }
+
+    pub fn of_mut(&mut self, who: usize) -> &mut [Vec<Input>; 5] {
+        if who == 0 { &mut self.by } else { &mut self.second }
+    }
+
     fn text(&self) -> String {
         let plain = Drive::default();
         let mut out: Vec<String> = (0..5).filter(|k| self.by[*k] != plain.by[*k]).map(|k| format!("{}={}", WAYS[k], listed(&self.by[k]))).collect();
+        out.extend((0..5).filter(|k| self.second[*k] != plain.second[*k]).map(|k| format!("second-{}={}", WAYS[k], listed(&self.second[k]))));
         out.extend(self.turned.then(|| "turned".to_string()));
         out.extend(self.real.then(|| "realistic".to_string()));
         out.join(" ")
@@ -362,8 +375,9 @@ impl Drive {
         for w in s.split_whitespace() {
             match w.split_once('=') {
                 Some((k, v)) => {
+                    let (who, k) = k.strip_prefix("second-").map_or((0, k), |k| (1, k));
                     if let Some(k) = WAYS.iter().position(|x| *x == k) {
-                        d.by[k] = list(v);
+                        d.of_mut(who)[k] = list(v);
                     }
                 }
                 None => {
@@ -395,6 +409,8 @@ pub struct Own {
     pub own: bool,
     /// For one way and the other, where they were chosen.
     pub by: [Option<Vec<Input>>; 2],
+    /// The same for the second of two players.
+    pub second: [Option<Vec<Input>>; 2],
     /// How much of its speed, or of the way it steers, it uses.
     pub speed: f64,
     pub turned: bool,
@@ -411,6 +427,7 @@ pub struct Own {
 pub struct Spot {
     pub at: f64,
     pub by: Vec<Input>,
+    pub second: Vec<Input>,
 }
 
 /// The most of them for one motor.
@@ -418,7 +435,7 @@ pub const SPOTS: usize = 12;
 
 impl Default for Own {
     fn default() -> Own {
-        Own { own: false, by: [None, None], speed: 1.0, turned: false, let_go: LetGo::Stays, from: None, to: None, spots: vec![] }
+        Own { own: false, by: [None, None], second: [None, None], speed: 1.0, turned: false, let_go: LetGo::Stays, from: None, to: None, spots: vec![] }
     }
 }
 
@@ -426,10 +443,22 @@ impl Default for Own {
 pub const SLOWEST: f64 = 0.05;
 
 impl Own {
+    /// The keys chosen by the first (0) or the second player (1).
+    pub fn of(&self, who: usize) -> &[Option<Vec<Input>>; 2] {
+        if who == 0 { &self.by } else { &self.second }
+    }
+
+    pub fn of_mut(&mut self, who: usize) -> &mut [Option<Vec<Input>>; 2] {
+        if who == 0 { &mut self.by } else { &mut self.second }
+    }
+
     pub fn text(&self) -> String {
         let mut out = Vec::new();
         out.extend(self.own.then(|| "own".to_string()));
         for (name, by) in ["one", "other"].iter().zip(&self.by) {
+            out.extend(by.as_ref().map(|v| format!("{name}={}", listed(v))));
+        }
+        for (name, by) in ["one2", "other2"].iter().zip(&self.second) {
             out.extend(by.as_ref().map(|v| format!("{name}={}", listed(v))));
         }
         if (self.speed - 1.0).abs() > 0.001 {
@@ -446,6 +475,9 @@ impl Own {
         if !self.spots.is_empty() {
             out.push(format!("at={}", self.spots.iter().map(|s| format!("{:.0}@{}", s.at, listed(&s.by))).collect::<Vec<_>>().join(";")));
         }
+        if self.spots.iter().any(|s| !s.second.is_empty()) {
+            out.push(format!("at2={}", self.spots.iter().map(|s| listed(&s.second)).collect::<Vec<_>>().join(";")));
+        }
         out.join(" ")
     }
 
@@ -456,6 +488,8 @@ impl Own {
             match w.split_once('=') {
                 Some(("one", v)) => o.by[0] = Some(list(v)),
                 Some(("other", v)) => o.by[1] = Some(list(v)),
+                Some(("one2", v)) => o.second[0] = Some(list(v)),
+                Some(("other2", v)) => o.second[1] = Some(list(v)),
                 Some(("speed", v)) => o.speed = num(v).map_or(1.0, |x| x.clamp(SLOWEST, 1.0)),
                 Some(("let-go", v)) => {
                     o.let_go = match v {
@@ -466,7 +500,8 @@ impl Own {
                 }
                 Some(("from", v)) => o.from = num(v),
                 Some(("to", v)) => o.to = num(v),
-                Some(("at", v)) => o.spots = v.split(';').filter_map(|s| s.split_once('@')).filter_map(|(at, by)| Some(Spot { at: num(at)?, by: list(by) })).take(SPOTS).collect(),
+                Some(("at", v)) => o.spots = v.split(';').filter_map(|s| s.split_once('@')).filter_map(|(at, by)| Some(Spot { at: num(at)?, by: list(by), second: vec![] })).take(SPOTS).collect(),
+                Some(("at2", v)) => o.spots.iter_mut().zip(v.split(';')).for_each(|(s, v)| s.second = list(v)),
                 _ => {
                     o.own |= w == "own";
                     o.turned |= w == "turned";
@@ -571,7 +606,7 @@ mod tests {
         o.by = [Some(list("key:I,pad:up")), Some(vec![])];
         assert_eq!(o.text(), "own one=key:I,pad:up other= speed=0.50 turned let-go=back from=-40 to=35");
         assert_eq!(Own::parse(&o.text()), o);
-        o.spots = vec![Spot { at: 45.0, by: list("key:1,pad:up") }, Spot { at: -90.0, by: vec![] }];
+        o.spots = vec![Spot { at: 45.0, by: list("key:1,pad:up"), second: vec![] }, Spot { at: -90.0, by: vec![], second: vec![] }];
         assert!(o.text().ends_with(" to=35 at=45@key:1,pad:up;-90@"), "{}", o.text());
         assert_eq!(Own::parse(&o.text()), o);
         assert!(Own::parse("at=@;x@key:I;45;nan@key:I").spots.is_empty());
@@ -580,6 +615,14 @@ mod tests {
         let mut d = Drive { turned: true, ..Drive::default() };
         d.by[4] = list("key:B");
         assert_eq!((d.text().as_str(), Drive::parse(&d.text())), ("brake=key:B turned", d));
+        // What the second of two players chose.
+        o.second = [None, Some(list("key:8"))];
+        o.spots[1].second = list("key:9");
+        assert!(o.text().contains(" other2=key:8 ") && o.text().ends_with(" at2=;key:9"), "{}", o.text());
+        assert_eq!(Own::parse(&o.text()), o);
+        let mut d = Drive::default();
+        d.second[0] = list("key:Home");
+        assert_eq!((d.text().as_str(), Drive::parse(&d.text())), ("second-ahead=key:Home", d));
         // A part with a motor on each side.
         let plain = Own::default();
         let both = Own::write(&[(Some("left"), &plain), (Some("right"), &o)]).unwrap();

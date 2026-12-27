@@ -117,6 +117,16 @@ impl Trail {
         self.all.back().map_or(0.0, |m| m.when) + self.due
     }
 
+    /// Whether the button for it is held.
+    pub(super) fn holds(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The shape that the car has once it loses parts the next time.
+    pub(super) fn next_shape(&self) -> u32 {
+        self.shapes.last().map_or(1, |s| s.id + 1)
+    }
+
     /// While it goes back: how many seconds are left.
     pub fn left(&self) -> Option<f64> {
         Some((self.at? - self.all.front()?.when).max(0.0))
@@ -127,7 +137,7 @@ impl Play {
     /// The car has lost parts: it has another shape from now on.
     pub(super) fn reshaped(&mut self) {
         let Some(c) = &self.car else { return };
-        let id = self.trail.shapes.last().map_or(1, |s| s.id + 1);
+        let id = self.trail.next_shape();
         let mut car = c.clone();
         car.world = Default::default();
         self.trail.shapes.push(Shape { id, car, controls: self.controls.clone(), lost: self.lost.clone() });
@@ -144,9 +154,12 @@ impl Play {
         }
         let car: Vec<Spot> = c.stand().iter().map(spot).collect();
         let w = &c.world.things;
-        let lie = Lie { at: w.iter().filter(|x| !x.fixed).map(|x| spot(&x.at)).collect(), gone: (0..w.len()).filter(|k| w[*k].gone).collect(), loose: self.ground.fallen.iter().map(|f| f.id).collect(), machines: c.world.machines.iter().map(|m| m.state).collect() };
+        // (when two play the things stay as they lie, whoever goes back)
+        let (alone, laid) = if self.mate.is_none() { (true, t.laid) } else { (false, u32::MAX) };
+        let lie = || Lie { at: w.iter().filter(|x| !x.fixed).map(|x| spot(&x.at)).collect(), gone: (0..w.len()).filter(|k| w[*k].gone).collect(), loose: self.ground.fallen.iter().map(|f| f.id).collect(), machines: c.world.machines.iter().map(|m| m.state).collect() };
+        let lie = if alone { lie() } else { Lie { at: vec![], gone: vec![], loose: vec![], machines: vec![] } };
         let last = t.all.back();
-        let lie = last.filter(|m| m.laid == t.laid && m.things.same(&lie)).map_or_else(|| Arc::new(lie), |m| m.things.clone());
+        let lie = last.filter(|m| m.laid == laid && m.things.same(&lie)).map_or_else(|| Arc::new(lie), |m| m.things.clone());
         // (a wheel that only spins is on the spot too)
         let [far, turned] = STIRS[0];
         let on = |(was, things): &(Vec<Spot>, Arc<Lie>)| was.len() == car.len() && same(&was[0], &car[0], [far, turned]) && was.iter().zip(&car).all(|(a, b)| same(a, b, [far, 360.0])) && (Arc::ptr_eq(things, &lie) || things.same(&lie));
@@ -161,7 +174,7 @@ impl Play {
         }
         let when = last.map_or(0.0, |m| m.when + t.due);
         let most = (MOST / (car.len() + lie.at.len()).max(1)).max(100);
-        t.all.push_back(Moment { when, car, shape: t.shape, things: lie, laid: t.laid, lap: self.race.lap() });
+        t.all.push_back(Moment { when, car, shape: t.shape, things: lie, laid, lap: self.race.lap() });
         while t.all.len() > most || t.all[0].when < when - LONG {
             t.all.pop_front();
         }
@@ -237,6 +250,11 @@ impl Play {
         (self.car, self.controls, self.lost, self.web) = (Some(car), controls, lost, None);
         (self.open, self.pointed, self.asks) = (None, None, None);
         self.trail.shape = id;
+        if self.mate.is_some() {
+            // (what has come off since then is on it again)
+            let who = self.who;
+            self.sweep(|f| f.of.is_none() && f.who == who && f.shape > id);
+        }
         self.made += 1;
     }
 
@@ -279,7 +297,7 @@ impl Play {
 pub(super) fn keep_keys(now: &[Control], then: &mut [Control]) {
     for c in then {
         if let Some(n) = now.iter().find(|n| (n.part, n.side) == (c.part, c.side)) {
-            (c.own, c.by, c.line) = (n.own.clone(), n.by.clone(), n.line);
+            (c.own, c.by, c.spots, c.line) = (n.own.clone(), n.by.clone(), n.spots.clone(), n.line);
         }
     }
 }

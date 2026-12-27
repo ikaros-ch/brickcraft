@@ -93,7 +93,8 @@ impl Play {
     pub fn stand(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.made, self.skids.stamp()).hash(&mut h);
+        self.made_all().hash(&mut h);
+        self.players().iter().for_each(|p| p.skids.stamp().hash(&mut h));
         for (k, m) in self.poses(self.base(), false, None) {
             (k, m.to_cols_array().map(f32::to_bits)).hash(&mut h);
         }
@@ -109,7 +110,7 @@ impl Editor {
 
     /// The quick view of Play from `cam`. `gpu` keeps what was sent to the graphics card before, for as long as `made` stays.
     pub fn play_quick(&mut self, cam: &Camera, set: &Settings, size: [u32; 2], last: &mut Option<(render::Headless, u64)>) -> Result<image::RgbaImage, String> {
-        let made = self.play().made;
+        let made = self.play().made_all();
         if last.as_ref().is_none_or(|l| l.1 != made) {
             let meshes = self.play_meshes();
             let mut h = match last.take() {
@@ -123,7 +124,7 @@ impl Editor {
         let floor = p.floor_for(cam, size[0] as f32 / size[1].max(1) as f32, set);
         let at = p.poses(p.base(), p.in_head(cam.eye()), p.from(cam));
         let h = &mut last.as_mut().unwrap().0;
-        h.mark(p.skids.lots(), p.base().as_vec3());
+        h.mark(p.lots(), p.base().as_vec3());
         h.kept(&at, &floor, size)
     }
 
@@ -134,7 +135,7 @@ impl Editor {
         let p = self.play();
         let headless = p.in_head(cam.eye());
         let at = p.poses(p.base(), headless, p.from(cam));
-        let car = p.car.as_ref().map_or(vec![], |c| c.pieces(p.worn()));
+        let car = p.pieces();
         let n = car.len();
         // What is only known by its look is taken from there.
         let mut parts: Vec<Vec<Instance>> = car;
@@ -214,10 +215,12 @@ impl Editor {
             let one = (x >= 0.0 && y >= 0.0 && x < c.wide as f32).then(|| c.cells.get(y as usize * c.wide as usize + x as usize)).flatten()?;
             (one[3] & render::LIES != 0).then_some([one[0], one[1], one[2]])
         };
-        let marks = p.skids.seen(base, 30_000.0, p.ground.steps().as_ref(), grey, cell);
-        if !marks.opaque.is_empty() {
-            let m = made.mesh(&marks);
-            made.put(&m, &Mat4::IDENTITY);
+        for q in p.players() {
+            let marks = q.skids.seen(base, 30_000.0, p.ground.steps().as_ref(), grey, &cell);
+            if !marks.opaque.is_empty() {
+                let m = made.mesh(&marks);
+                made.put(&m, &Mat4::IDENTITY);
+            }
         }
         let plates = at.iter().find_map(|(k, m)| {
             let look = look(*k)?;

@@ -281,11 +281,13 @@ impl Play {
             self.asks = None;
             self.controls[k].own.spots.remove(n);
             self.assign();
+            self.assign();
         }
         let count = self.controls[k].own.spots.len();
         if count < SPOTS && ui.button(t("+ Key for an angle")).on_hover_text(t("One press turns it to exactly that angle. It begins with where it stands now: then press the key.")).clicked() {
             let at = (m.built + m.angle.to_degrees()).clamp(low, high).round();
-            self.controls[k].own.spots.push(Spot { at, by: vec![] });
+            self.controls[k].own.spots.push(Spot { at, by: vec![], second: vec![] });
+            self.assign();
             self.asks = Some(Ask { slot: Slot::Spot(k, count), held: now.clone() });
         }
     }

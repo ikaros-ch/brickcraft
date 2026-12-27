@@ -71,6 +71,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.6.1
+
+- **Gears snap into differentials:** small gears go into every LEGO differential, turned the right way, and the big gear
+  goes onto the open one (65414). A differential that you build this way turns in *Movement* and *Play*.
+- **Gear Ratios finds more gears:** it now knows bevel gears, chains, gearboxes and differentials. In a model with only a
+  differential it used to say that there are no gears.
+- **No more red where nothing overlaps:** the end of a pin in the open middle of a frame, or a stud beside a hollow part, was
+  said to push into it. Real overlaps are still shown.
+- **Three more parts without Stud.io:** 57029c01, 62821b and 65151c01 were missing in models and palettes.
+
 ## What's new in 7.6.0
 
 - **Two players in Play:** press *Two players* and the screen is split, with a car for each of you in the same place. The cars

@@ -305,6 +305,24 @@ impl Mechanism {
         out
     }
 
+    /// Turns motor `k` alone to that angle (radians from how it is built), bit by bit, as far as it goes.
+    pub(super) fn sweep(&mut self, k: usize, to: f64, mut each: impl FnMut(&Mechanism, f64)) {
+        let left = to - self.motors[k].angle;
+        let way = if left < 0.0 { -1.0 } else { 1.0 };
+        let want: Vec<f64> = (0..self.motors.len()).map(|j| if j == k { way } else { 0.0 }).collect();
+        while (to - self.motors[k].angle) * way > 1e-6 {
+            let v = self.settle(&want, 0.05).0;
+            let speed = self.speed_of(k, &v).unwrap_or(0.0) * way;
+            if speed < 0.5 {
+                break;
+            }
+            let h = SWEEP.min((to - self.motors[k].angle).abs()) / speed;
+            self.go(&v, h);
+            self.motors[k].angle += way * speed * h;
+            each(self, self.motors[k].angle);
+        }
+    }
+
     /// Where servo `k` has to turn to (radians from how it is built) for each gear that it can put in and to be out of
     /// gear, from one end of its way to the other, and the gears that are in there. Empty when it pushes no ring.
     pub fn stops(&self, k: usize) -> Vec<(f64, Vec<usize>)> {
@@ -324,20 +342,8 @@ impl Mechanism {
             let mut m = self.clone();
             m.reset();
             m.told = None;
-            let want: Vec<f64> = (0..m.motors.len()).map(|j| if j == k { way } else { 0.0 }).collect();
-            let mut angle = 0.0f64;
             let mut side = Vec::new();
-            while angle < end.abs() - 1e-6 {
-                let v = m.settle(&want, 0.05).0;
-                let speed = m.speed_of(k, &v).unwrap_or(0.0) * way;
-                if speed < 0.5 {
-                    break;
-                }
-                let h = SWEEP.min(end.abs() - angle) / speed;
-                m.go(&v, h);
-                angle += speed * h;
-                side.push(stands(&m, angle * way));
-            }
+            m.sweep(k, way * end.abs(), |m, angle| side.push(stands(m, angle)));
             if way < 0.0 {
                 side.reverse();
                 side.push(stands(&self.at_rest(), 0.0));
@@ -741,6 +747,37 @@ pub mod tests {
         let seen = [0, 0, 1, 1, 1].map(|way| press(p, way));
         let (one, two) = if seen[0].starts_with("16") { ("16 teeth", "24 teeth") } else { ("24 teeth", "16 teeth") };
         assert_eq!(seen, [one, one, "out of gear", two, two]);
+    }
+
+    /// Put back on its wheels it stays in the gear that it is in, and gone back in time it is in the one that it had.
+    #[test]
+    fn it_keeps_its_gear_when_it_is_put_back() {
+        let (l, i) = gearbox();
+        let mut ed = crate::play::tests::playing((l, i, Default::default()));
+        let servo = ed.play().controls.iter().position(|c| c.servo).unwrap();
+        // It was built out of gear, and that is said.
+        assert!(ed.play().notes().iter().any(|t| t.contains("out of gear") && t.contains("I, K")), "{:?}", ed.play().notes());
+        let go = |ed: &mut crate::editor::Editor, way: Option<usize>, seconds: f64| {
+            for n in 0..(seconds * 60.0) as i32 {
+                let p = ed.play();
+                let mut now = crate::play::keys::Now::default();
+                way.into_iter().filter(|_| n < 10).for_each(|w| now.add(p.controls[servo].by[w][0], 1.0));
+                let w = p.wish(&now);
+                ed.drive_on(1.0 / 60.0, &w);
+            }
+            ed.play().gear(servo).unwrap()
+        };
+        let first = go(&mut ed, Some(0), 2.0);
+        assert!(first.ends_with("teeth"), "{first}");
+        assert!(ed.play().notes().is_empty(), "{:?}", ed.play().notes());
+        ed.play().upright();
+        assert_eq!(go(&mut ed, None, 1.0), first);
+        assert_eq!(go(&mut ed, Some(1), 1.0), "out of gear");
+        let other = go(&mut ed, Some(1), 1.0);
+        assert!(other.ends_with("teeth") && other != first, "{other}");
+        ed.play().rewind(2.2);
+        assert_eq!(go(&mut ed, None, 1.0), first);
+        assert_eq!(go(&mut ed, Some(1), 1.0), "out of gear");
     }
 
     /// Turned slowly by hand or by a servo, a rotary catch has its gears a quarter turn apart.

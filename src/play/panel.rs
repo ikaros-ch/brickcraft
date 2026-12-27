@@ -42,6 +42,18 @@ impl Play {
         }
     }
 
+    /// That it is out of gear, and which keys (or buttons of the controller) change gear.
+    pub(super) fn gear_note(&self, kind: Option<Kind>) -> String {
+        let s = t("It is out of gear: no motor turns its wheels now.");
+        let own = |k: Option<Kind>| -> Vec<String> {
+            let c = self.controls.iter().filter(|c| c.shifts());
+            c.flat_map(|c| &c.by).filter_map(|b| b.iter().find(|i| k.map_or(!i.pad(), |k| i.on(k)))).map(|i| i.name(k.unwrap_or(Kind::Xbox))).collect()
+        };
+        let mut all = own(None);
+        kind.into_iter().for_each(|k| all.extend(own(Some(k))));
+        if all.is_empty() { s.to_string() } else { format!("{s} {} {}.", t("Change gear with"), all.join(", ")) }
+    }
+
     /// What drives it, in words, as long as nobody has.
     pub(super) fn how_to_drive(&self, kind: Option<Kind>) -> String {
         let steers = self.steers();
@@ -388,9 +400,10 @@ impl App {
                 self.floor_panel(ui, &tk);
             }
             let p = self.play();
-            if !p.trouble.is_empty() {
+            let notes = p.notes();
+            if !notes.is_empty() {
                 head(ui, if p.drives { "Good to know" } else { "Why it doesn't drive" });
-                for s in &p.trouble {
+                for s in &notes {
                     ui.horizontal_top(|ui| {
                         ui.colored_label(if p.drives { tk.text_dim } else { tk.warning }, "•");
                         ui.add(egui::Label::new(egui::RichText::new(s).color(tk.text)).wrap());

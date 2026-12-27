@@ -1940,7 +1940,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     p.wish(&Now::default());
     let round = |x: f64, by: f64| (x * by).round() / by;
     let named = |b: &[Input]| b.iter().map(Input::text).collect::<Vec<_>>();
-    let mut out = json!({ "drives": p.drives, "steers": p.steers(), "trouble": p.trouble, "power": p.power, "realistic": p.drive.real });
+    let mut out = json!({ "drives": p.drives, "steers": p.steers(), "trouble": p.notes(), "power": p.power, "realistic": p.drive.real });
     if let Some(f) = sound {
         // (until the last of it has died away)
         listen(p, 0.6);

@@ -744,6 +744,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("gears at", "ταχύτητες στις"),
     ("There a driving ring goes into a gear. In between it is out of gear.", "Εκεί ένας δακτύλιος κίνησης μπαίνει σε γρανάζι. Ανάμεσα είναι νεκρά."),
     ("out of gear", "νεκρά"),
+    ("It is out of gear: no motor turns its wheels now.", "Είναι στη νεκρά: κανένας κινητήρας δεν γυρίζει τώρα τους τροχούς του."),
+    ("Change gear with", "Άλλαξε ταχύτητα με"),
     ("teeth", "δόντια"),
     ("It changes gear: each press goes one gear on.", "Αλλάζει ταχύτητα: κάθε πάτημα πάει στην επόμενη."),
     ("free all the way round", "ελεύθερο σε όλο τον κύκλο"),

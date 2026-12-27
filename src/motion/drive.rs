@@ -963,10 +963,16 @@ impl Car {
 
     /// Puts it down at rest as it is built, on its wheels, with the middle of its weight over `at`, turned by `yaw`.
     pub fn put(&mut self, at: DVec3, yaw: f64) {
+        self.put_with(at, yaw, &[]);
+    }
+
+    /// The same, with some of its motors turned to an angle (radians from how it is built), and all that hangs on them.
+    pub fn put_with(&mut self, at: DVec3, yaw: f64, turned: &[(usize, f64)]) {
         self.mech.reset();
+        turned.iter().for_each(|(k, to)| self.mech.sweep(*k, *to, |_, _| {}));
         let turn = DQuat::from_rotation_y(yaw);
         for (b, r) in self.mech.bodies.iter_mut().zip(&mut self.rigid) {
-            (b.pos, b.rot) = (turn * b.from, turn);
+            (b.pos, b.rot) = (turn * b.pos, turn * b.rot);
             (r.v, r.w) = (DVec3::ZERO, DVec3::ZERO);
         }
         let mid = self.weight().1;
@@ -1023,13 +1029,13 @@ impl Car {
         }
     }
 
-    /// Puts it back on its wheels where it is.
-    pub fn upright(&mut self) {
+    /// Puts it back on its wheels where it is, with some of its motors turned to an angle (radians from how it is built).
+    pub fn upright(&mut self, turned: &[(usize, f64)]) {
         let (at, way) = (self.weight().1, self.heading());
         // (on what it stood on, if that stands fast: a ramp, a block, a lift)
         let under = self.world.things.iter().filter(|t| t.fixed && !t.gone).filter_map(|t| t.hit(at, DVec3::Y)).fold(f64::MAX, f64::min);
         let up = -at.y - under - self.world.turf.as_ref().map_or(0.0, |t| t.high(at));
-        self.put(at, way.x.atan2(way.z) - self.ahead.x.atan2(self.ahead.z));
+        self.put_with(at, way.x.atan2(way.z) - self.ahead.x.atan2(self.ahead.z), turned);
         if up > 2.0 {
             self.mech.bodies.iter_mut().for_each(|b| b.pos.y -= up);
         }
@@ -1911,7 +1917,8 @@ impl Car {
 
     /// Lets it sink onto its wheels, its motors held.
     pub fn settle(&mut self) {
-        self.run(0.6, &vec![Order { to: 0.0, hold: true }; self.power.len()]);
+        let held: Vec<Order> = self.mech.motors.iter().map(|m| Order { to: if m.servo { m.angle } else { 0.0 }, hold: true }).collect();
+        self.run(0.6, &held);
         // (what the wheels carry is shown a little late: here as it is)
         for (k, w) in self.wheels.iter_mut().enumerate() {
             w.load = self.pressed.iter().filter(|x| *x.0 / 4 == k).map(|x| x.1[0]).sum::<f64>() / self.step / FALL;
@@ -1953,20 +1960,27 @@ impl Car {
 
     /// The gears in which motor `k` turns the wheels, the fastest first.
     fn gears_for(&self, k: usize) -> Vec<Vec<Option<usize>>> {
-        let mut m = self.mech.clone();
-        let want: Vec<f64> = (0..m.motors.len()).map(|n| if n == k { 1.0 } else { 0.0 }).collect();
-        let slips: HashMap<_, _> = (0..m.joints.len()).flat_map(|k| (0..3).map(move |e| ((k, e), 0.0))).collect();
-        let mut out: Vec<(f64, Vec<Option<usize>>)> = Vec::new();
-        for told in m.ways().into_iter().skip(1) {
-            m.told = Some(told.clone());
-            let v = m.solve(&want, &Given { slips: slips.clone(), ..Given::default() });
-            let fast = self.wheels.iter().map(|w| (v[w.body].1 - v[0].1).length()).fold(0.0, f64::max);
-            if m.speed_of(k, &v).unwrap_or(0.0) > 0.5 && fast > 0.01 {
-                out.push((fast, told));
-            }
-        }
+        let ways = self.mech.ways().into_iter().skip(1);
+        let mut out: Vec<(f64, Vec<Option<usize>>)> = ways.filter_map(|w| Some((self.turns_wheels(k, &w)?, w))).collect();
         out.sort_by(|a, b| b.0.total_cmp(&a.0));
         out.into_iter().map(|x| x.1).collect()
+    }
+
+    /// How fast motor `k` turns a wheel with its rings in those gears, if it does.
+    fn turns_wheels(&self, k: usize, gears: &[Option<usize>]) -> Option<f64> {
+        let mut m = self.mech.clone();
+        m.told = Some(gears.to_vec());
+        let want: Vec<f64> = (0..m.motors.len()).map(|n| if n == k { 1.0 } else { 0.0 }).collect();
+        let slips = (0..m.joints.len()).flat_map(|k| (0..3).map(move |e| ((k, e), 0.0))).collect();
+        let v = m.solve(&want, &Given { slips, ..Given::default() });
+        let fast = self.wheels.iter().map(|w| (v[w.body].1 - v[0].1).length()).fold(0.0, f64::max);
+        (m.speed_of(k, &v).unwrap_or(0.0) > 0.5 && fast > 0.01).then_some(fast)
+    }
+
+    /// Whether none of those motors turns a wheel as long as all of its driving rings are out of gear.
+    pub fn needs_gear(&self, motors: &[usize]) -> bool {
+        let none = &self.mech.ways()[0];
+        !none.is_empty() && !motors.is_empty() && motors.iter().all(|k| self.turns_wheels(*k, none).is_none())
     }
 
     /// Tries each motor on the floor to see what it does. One that is out of gear is tried in its gears.
@@ -2294,7 +2308,7 @@ pub mod tests {
             assert_eq!(!c.stands(), over, "at {degrees:.0} of {tips:.0} degrees");
             if over {
                 c.fall = DVec3::Y * FALL;
-                c.upright();
+                c.upright(&[]);
                 on_a_slope(&mut c, 0.0, DVec3::ZERO, STILL, 0.5);
                 assert!(c.stands() && !c.moves());
             }

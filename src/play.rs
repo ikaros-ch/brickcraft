@@ -231,6 +231,8 @@ pub struct Play {
     pub teeth: std::collections::HashMap<usize, u32>,
     /// Why it can't drive, or what is not as it should be.
     pub trouble: Vec<String>,
+    /// It only drives with a driving ring in a gear.
+    needs_gear: bool,
     /// Whether anything makes it drive.
     pub drives: bool,
     /// The weights are guessed from the size of the parts.
@@ -306,6 +308,37 @@ impl Play {
         let named = |p: usize| self.teeth.get(&p).map_or("?".to_string(), |n| n.to_string());
         let v: Vec<String> = mine.iter().flatten().map(|p| named(*p)).collect();
         (!mine.is_empty()).then(|| if v.is_empty() { t("out of gear").to_string() } else { format!("{} {}", v.join(" + "), t("teeth")) })
+    }
+
+    /// It could drive, but all of its driving rings are out of gear.
+    pub fn out_of_gear(&self) -> bool {
+        self.drives && self.needs_gear && self.car.as_ref().is_some_and(|c| c.in_gear().iter().all(|g| g.now.is_none()))
+    }
+
+    /// What keeps it from driving, and what is good to know.
+    pub fn notes(&self) -> Vec<String> {
+        self.trouble.iter().cloned().chain(self.out_of_gear().then(|| self.gear_note(None))).collect()
+    }
+
+    /// The angles (radians from how it is built) of the servos that change gear, for the gears that it is in now.
+    fn shifted(&self) -> Vec<(usize, Option<&'static str>, f64)> {
+        let Some(c) = &self.car else { return vec![] };
+        let now = c.in_gear();
+        let one = |(k, x): (usize, &Control)| {
+            let m = &c.motors()[k];
+            let own: Vec<usize> = x.stops.iter().flat_map(|s| s.1.iter().copied()).collect();
+            let mut mine: Vec<usize> = now.iter().filter_map(|g| g.now).filter(|p| own.contains(p)).collect();
+            mine.sort();
+            let alike = |s: &&(f64, Vec<usize>)| {
+                let mut v = s.1.clone();
+                v.sort();
+                v == mine
+            };
+            let to = |s: &(f64, Vec<usize>)| (s.0 - m.built).to_radians();
+            let at = x.stops.iter().filter(alike).map(to).min_by(|a, b| (a - m.angle).abs().total_cmp(&(b - m.angle).abs()))?;
+            Some((x.part, x.side, at))
+        };
+        self.controls.iter().enumerate().filter(|c| c.1.shifts()).filter_map(one).collect()
     }
 
     /// Whether two motors turn it like a tank: one on each side.
@@ -648,8 +681,14 @@ impl Play {
 
     /// Back on its wheels where it is, and whole.
     pub fn upright(&mut self) {
+        // (it stays in its gear, also when the car has all its parts again)
+        let gears = self.shifted();
         self.mend();
-        self.again(|c| c.upright());
+        let turned: Vec<(usize, f64)> = gears.iter().filter_map(|g| Some((self.controls.iter().position(|c| (c.part, c.side) == (g.0, g.1))?, g.2))).collect();
+        self.again(|c| c.upright(&turned));
+        for (k, to) in turned {
+            self.controls[k].to = to;
+        }
     }
 
     /// Back to where it began, and everything else too.
@@ -1034,6 +1073,8 @@ impl Editor {
         } else {
             trouble.push(t("There is nothing to drive yet. Build a car or open one.").to_string());
         }
+        let ahead: Vec<usize> = controls.iter().enumerate().filter(|c| matches!(c.1.good, Job::Drives { .. })).map(|c| c.0).collect();
+        let needs_gear = car.as_ref().is_some_and(|c| c.needs_gear(&ahead));
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
         let sky = before.as_ref().map_or_else(|| sky::Sky::kept(&crate::load_settings()), |b| b.sky);
         let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, drive.real), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle || drive.real && !b.drive.real));
@@ -1051,6 +1092,7 @@ impl Editor {
             before: Now::default(),
             pointed: None,
             trouble,
+            needs_gear,
             drives,
             guessed: weights.source.is_none(),
             power,
@@ -1664,6 +1706,8 @@ impl App {
             Some(t("It can't drive yet: see on the right what is missing.").to_string())
         } else if p.powerless() {
             Some(t("Its motors have no power: see on the right why.").to_string())
+        } else if p.out_of_gear() && (!p.driven || p.pedal != 0.0 && car.speed().abs() < 0.05) {
+            Some(p.gear_note(kind))
         } else if !p.driven {
             Some(p.how_to_drive(kind))
         } else {

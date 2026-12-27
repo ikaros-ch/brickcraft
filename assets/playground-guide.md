@@ -9,7 +9,7 @@ The tool is `make_playground`. It needs a car in the open model (`open_model`, o
 
 ## The way to work
 1. **Ask at most one question**, and only if you can't guess: what is it for? Otherwise decide yourself.
-2. **Start from an example** when it helps: `{"example": "off-road"}` or `{"example": "showroom"}` lays one and gives
+2. **Start from an example** when it helps: `{"example": "off-road"}` `{"example": "playground"}` or `{"example": "showroom"}` lays one and gives
    you its whole description to change.
 3. **Make a plan on the map first.** Write down the size, the line of the road with a height at every place, and one
    idea for each part of it. A place is good when every stretch has something of its own.
@@ -65,7 +65,7 @@ The tool is `make_playground`. It needs a car in the open model (`open_model`, o
 | `level` | `at`, `size`, `round`, `turn`, `high` (exactly so high), `soft` (how wide the slope round it is), `paint`: pads, ponds, stages |
 | `rough` | `at`, `size`, `round`, `high`, `grain`, `seed`: uneven ground. `grain` 6 to 10 shakes a car, 40 and more rocks it |
 | `waves` | `at`, `size`, `turn`, `high`, `every`: ridges across the way ahead (washboard) |
-| `jump` | `at`, `size`, `turn`, `high`, `paint`: rises the way it is turned, and ends there |
+| `jump` | `at`, `size`, `turn`, `high`, `paint`: rises the way it is turned, and ends there. It begins gently; with `"even": true` it is as steep everywhere |
 | `paint` | `paint`, with `at` and `size` (`round`, `turn`), or with `through` and `wide` for a line |
 | `road` | `through`, `wide`, `paint`, `edge` (another paint along both sides), `soft` (how wide the slope beside it is), `rough`, `closed`, `lap` |
 
@@ -91,7 +91,7 @@ or keeps pushing it; `"firm": true` makes one stay whole (walls of a hall, cliff
 | `start` | where the car begins, when there is no lap |
 
 `things` are loose or for driving over, as in `play`: `{"kind": "ball", "at": [10, 5], "turn": 0, "size": 1}` with `ramp`,
-`bumps`, `stairs`, `wall`, `cone`, `ball`, `brick`, `brick-wall`, `light` (bricks that shine) or `model` (with `file`, and `loose`). Their places are from the
+`bumps`, `stairs`, `wall`, `cone`, `ball`, `brick`, `brick-wall`, `light` (bricks that shine), `pallet` (with a load, for forklifts), `barrel` or `model` (with `file`, and `loose`). Their places are from the
 middle of the ground too.
 
 ### Paints

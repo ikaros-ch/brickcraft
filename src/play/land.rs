@@ -170,7 +170,8 @@ enum Piece {
     Rough { on: Area, high: f64, grain: f64, seed: i64 },
     Waves { on: Area, high: f64, every: f64 },
     /// Rises along the way it is turned, and ends there.
-    Jump { on: Area, high: f64, paint: Option<Paint> },
+    /// `even`: as steep everywhere, or else it begins gently.
+    Jump { on: Area, high: f64, even: bool, paint: Option<Paint> },
     Paint { on: Area, paint: Paint },
     Line { path: Path, paint: Paint },
     Road { path: Path, soft: f64, rough: f64, lap: bool, paint: Paint, edge: Option<Paint> },
@@ -355,7 +356,7 @@ impl Piece {
             "level" => Piece::Level { on: r.area()?, high: high(None)?, soft: r.num("soft", Some(8.0), 0.0, 200.0)?, paint: r.paint("paint")? },
             "rough" => Piece::Rough { on: r.area()?, high: high(None)?, grain: r.num("grain", Some(8.0), 2.0, 400.0)?, seed: r.num("seed", Some(1.0), 0.0, 1e6)? as i64 },
             "waves" => Piece::Waves { on: r.area()?, high: high(None)?, every: r.num("every", Some(12.0), 3.0, 400.0)? },
-            "jump" => Piece::Jump { on: r.area()?, high: high(None)?, paint: r.paint("paint")? },
+            "jump" => Piece::Jump { on: r.area()?, high: high(None)?, even: r.flag("even")?, paint: r.paint("paint")? },
             "paint" => {
                 let paint = r.paint("paint")?.ok_or("paint: paint is missing")?;
                 if m.contains_key("through") { Piece::Line { path: r.path(2)?, paint } } else { Piece::Paint { on: r.area()?, paint } }
@@ -494,6 +495,7 @@ impl Land {
         (b.size, b.high, b.rough, b.grain) = ((b.size * by).round(), (b.high * by).max(1.0), b.rough * by, b.grain * by);
         let stuff = |s: &mut Stuff| match s {
             Stuff::What(_, size) => *size = if by < 0.75 { size.saturating_sub(1) } else if by > 1.25 { (*size + 1).min(2) } else { *size },
+            Stuff::Block { size, rows, .. } => (*size, *rows) = (size.map(|s| ((s as f64 * by).round() as usize).max(1)), ((*rows as f64 * by).round() as usize).max(1)),
             Stuff::Sign { point, wide, .. } => (*point, *wide) = (((*point as f64 * by).round() as usize).clamp(1, 4), wide.map(|w| (w as f64 * by).ceil() as usize)),
             _ => {}
         };
@@ -525,17 +527,24 @@ impl Land {
 // ---------------------------------------------------------------- those that BrickCraft has
 
 /// The lands of its own: the word in a file, the name, what it does, and what it is made of.
-pub const OWN: [(&str, &str, &str, &str); 2] = [
+pub const OWN: [(&str, &str, &str, &str); 3] = [
     ("off-road", "Off-road", "An off-road course with a lap clock: hills, ruts, mud, stones and logs.", include_str!("../../assets/off-road.json")),
     ("showroom", "Showroom", "A hall with a stage to show a model on.", include_str!("../../assets/showroom.json")),
+    ("playground", "Playground", "Something to try for every car: a yard for forklifts, slopes, bumps, ice and mud, a slalom, a football pitch, and walls to crash through.", include_str!("../../assets/playground.json")),
 ];
+pub const PLAYGROUND: usize = 2;
+
+/// The loose things on one of its own, as they are described.
+pub fn things(n: usize) -> Vec<Value> {
+    OWN.get(n).and_then(|o| serde_json::from_str::<Value>(o.3).ok()).and_then(|v| v["things"].as_array().cloned()).unwrap_or_default()
+}
 
 pub fn own(word: &str) -> Option<usize> {
     OWN.iter().position(|o| o.0 == word)
 }
 
 /// How much bigger or smaller its own lands are on each size.
-const SCALE: [f64; 3] = [0.85, 1.0, 1.6];
+pub const SCALE: [f64; 3] = [0.85, 1.0, 1.6];
 
 /// One of its own.
 pub fn of(n: usize) -> &'static Arc<Land> {
@@ -811,13 +820,12 @@ impl Made {
                     }
                 });
             }
-            Piece::Jump { on, high, paint } => {
+            Piece::Jump { on, high, even, paint } => {
                 let c = paint.as_ref().map(|p| self.colour(p));
                 g.each(on.cells(&g, 0.0), |k, q| {
                     if on.off(q) <= 0.0 {
                         let t = 0.5 - on.own(q).y / on.half.y / 2.0;
-                        // (it begins gently)
-                        h[k] += (high * t * (0.4 + 0.6 * t)) as f32;
+                        h[k] += (high * t * if *even { 1.0 } else { 0.4 + 0.6 * t }) as f32;
                         if let Some(c) = c {
                             self.paint[k] = c;
                         }

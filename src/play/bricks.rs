@@ -535,6 +535,61 @@ pub fn kit(i: &Item) -> Option<(Kit, f64, Option<f64>)> {
             ball = Some(r);
             [2.0, 9.0, 40.0][n]
         }
+        Kind::Pallet => {
+            // A deck on two runners, with room for forks between them, and bricks on it.
+            let (half, runner, plate, deck) = [(60.0, "3009.dat", "3666.dat", "3958.dat"), (80.0, "3008.dat", "3460.dat", "41539.dat"), (120.0, "6112.dat", "60479.dat", "3028.dat")][n];
+            let (rows, flats) = [(1, 1), (1, 2), (2, 1)][n];
+            let under = rows as f64 * BRICK + flats as f64 * FLAT;
+            for x in [10.0 - half, half - 10.0] {
+                let mut put = |name: &str, up: f64| {
+                    k.part(name, 84, [x, up, 0.0], 1);
+                };
+                (0..rows).for_each(|r| put(runner, (r + 1) as f64 * BRICK));
+                (0..flats).for_each(|r| put(plate, rows as f64 * BRICK + (r + 1) as f64 * FLAT));
+                k.fills([x - 10.0, 0.0, -half], [x + 10.0, under, half], 84);
+            }
+            match n {
+                2 => [-60.0, 60.0].iter().for_each(|z| k.part(deck, 84, [0.0, under + FLAT, *z], 0)),
+                _ => k.part(deck, 84, [0.0, under + FLAT, 0.0], 0),
+            }
+            k.fills([-half, under, -half], [half, under + FLAT, half], 84);
+            // (the load: rows that lie across each other, and tiles)
+            let (wide, high, brick, long) = [(40.0, 2, "3001.dat", 80.0), (60.0, 3, "2456.dat", 120.0), (80.0, 4, "3007.dat", 160.0)][n];
+            let (low, lines) = (under + FLAT, (wide / 20.0) as usize);
+            for r in 0..high {
+                for w in 0..lines {
+                    let off = 40.0 * (w as f64 + 0.5) - wide;
+                    k.part(brick, c, [if r % 2 == 0 { 0.0 } else { off }, low + (r + 1) as f64 * BRICK, if r % 2 == 0 { off } else { 0.0 }], r % 2);
+                }
+            }
+            let top = low + high as f64 * BRICK;
+            for w in 0..lines {
+                let off = 40.0 * (w as f64 + 0.5) - wide;
+                match n {
+                    1 => k.part("69729.dat", 15, [0.0, top + FLAT, off], 0),
+                    _ => (0..(long / 80.0) as usize).for_each(|b| k.part("87079.dat", 15, [80.0 * (b as f64 + 0.5) - wide, top + FLAT, off], 0)),
+                }
+            }
+            k.fills([-wide, low, -wide], [wide, top, wide], c);
+            k.fills([-wide, top, -wide], [wide, top + FLAT, wide], 15);
+            [16.0, 45.0, 120.0][n]
+        }
+        Kind::Barrel => {
+            let (r, high) = [(22.0, 40.0), (46.0, 80.0), (80.0, 128.0)][n];
+            match n {
+                0 => k.part("2489.dat", c, [0.0, high, 0.0], 0),
+                1 => k.part("30139.dat", c, [0.0, 0.0, 0.0], 0),
+                _ => {
+                    for row in 0..5 {
+                        (0..4).for_each(|q| k.part("48092.dat", if row == 2 { 15 } else { c }, [0.0, (row + 1) as f64 * BRICK, 0.0], q));
+                    }
+                    k.part("74611.dat", c, [0.0, high, 0.0], 0);
+                }
+            }
+            k.plain.round([r, 0.0], [r, high], 16, c);
+            k.plain.post([r, 0.0], [r, high]);
+            [2.0, 10.0, 60.0][n]
+        }
         Kind::Light => {
             // Bricks that shine, between a black plate and black tiles.
             let (foot, brick, tile, half, rows) = [("3022.dat", "3003.dat", "3068b.dat", 20.0, 1), ("3020.dat", "3001.dat", "87079.dat", 40.0, 2), ("3034.dat", "3007.dat", "87079.dat", 80.0, 4)][n];

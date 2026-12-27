@@ -298,8 +298,9 @@ pub enum Owner {
 pub struct Laid {
     pub owner: Owner,
     thing: Thing,
-    /// Where it is from the middle of its item.
+    /// Where it is from the middle of its item, and how it is turned there.
     off: DVec3,
+    turn: f64,
 }
 
 /// A group of the model's parts that stands beside the car.
@@ -362,6 +363,8 @@ pub struct Ground {
     pub turf: Option<Arc<Turf>>,
     pub begin: Option<(DVec3, DVec3)>,
     pub land: Option<Arc<Made>>,
+    /// The machines on it.
+    pub machines: Vec<super::machines::Installed>,
     /// The box round each item, in its own frame.
     boxes: Vec<[DVec3; 2]>,
     /// The items as the model has them.
@@ -421,7 +424,7 @@ impl Ground {
                 let (it, yaw) = (&self.items[i], self.items[i].turn.to_radians());
                 let at = DVec3::new(it.at[0], 0.0, it.at[1]);
                 let up = if it.kind.ground() { 0.0 } else { self.level(self.boxes[i], at, yaw, it.kind.fixed() && !it.loose) };
-                (at - DVec3::Y * up + glam::DQuat::from_rotation_y(yaw) * l.off, yaw)
+                (at - DVec3::Y * up + glam::DQuat::from_rotation_y(yaw) * l.off, yaw + l.turn)
             }
             Owner::Apart(g) => {
                 let (at, yaw) = (self.apart[g].at, self.apart[g].turn.to_radians());
@@ -480,6 +483,12 @@ impl Ground {
         let mut own = m..;
         out.extend(things[first..].iter().zip(&self.fallen).map(|(t, f)| (if let Look::Shard(k) = f.look { n + k } else { own.next().unwrap() }, t.pose(base))));
         out
+    }
+
+    /// Which of the meshes a laid thing has now (for tests).
+    #[cfg(test)]
+    pub fn look_of(&self, laid: usize) -> usize {
+        self.looks[laid]
     }
 
     /// Which of the things in the car's world are its.
@@ -563,8 +572,32 @@ impl Play {
             c.world.things = things;
             c.world.shards = self.ground.broken.as_ref().map_or_else(Default::default, |b| b.things.clone());
             c.world.turf = self.ground.turf.clone();
+            let first = self.ground.apart_laid.len();
+            let under = self.ground.under().map(|i| (DVec3::new(i.at[0], 0.0, i.at[1]), glam::DQuat::from_rotation_y(i.turn.to_radians())));
+            let all = self.ground.machines.iter().zip(self.ground.land.iter().flat_map(|m| &m.machines)).zip(std::iter::repeat(under));
+            let all = all.filter_map(|((m, s), under)| {
+                let ((to, q), (at, turn)) = (under?, s.place());
+                let mut x = m.machine.clone();
+                let from = first + m.first;
+                x.parts.iter_mut().for_each(|n| *n += from);
+                (x.shots, x.at, x.turn) = (x.shots.start + from..x.shots.end + from, to + q * at, q * turn);
+                Some(x)
+            });
+            let all = all.collect();
+            c.world.install(all);
         }
+        self.count_up();
         self.rest = 0.0;
+    }
+
+    /// The boards of the machines show what those have to tell now.
+    pub(super) fn count_up(&mut self) {
+        let Some(c) = &self.car else { return };
+        for (m, w) in self.ground.machines.iter().zip(&c.world.machines) {
+            for (n, d) in m.numbers.iter().zip(super::machines::shown(w.state.reads)) {
+                self.ground.looks[*n] = m.digits + d;
+            }
+        }
     }
 
     /// Puts what is this one's there again, over what lies there now.
@@ -776,7 +809,7 @@ impl Editor {
                 continue;
             }
             let mesh = seen(&mut self.lib, &parts);
-            ground.apart_laid.push((Laid { owner: Owner::Apart(ground.apart.len()), thing: t, off: DVec3::ZERO }, mesh, parts));
+            ground.apart_laid.push((Laid { owner: Owner::Apart(ground.apart.len()), thing: t, off: DVec3::ZERO, turn: 0.0 }, mesh, parts));
             ground.apart.push(Apart { parts: g.len(), at, turn: 0.0 });
         }
         let p = self.play.as_mut().unwrap();
@@ -795,6 +828,7 @@ impl Editor {
         let (mut laid, mut meshes, mut made_of, mut walls, mut under, mut broken) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None, None);
         // (which mesh each thing has: those that look the same share one)
         let (mut looks, mut same) = (Vec::new(), std::collections::HashMap::new());
+        let mut built = Vec::new();
         for (n, i) in items.iter().enumerate() {
             let owner = Owner::Item(n);
             if i.kind.ground() {
@@ -802,12 +836,54 @@ impl Editor {
                 let of = under.clone().map_or(super::bricks::Of::Track(i.layout, i.size), super::bricks::Of::Land);
                 let (all, b) = super::bricks::solids(&mut self.lib, &weights, &of, last.clone());
                 broken = Some(b);
-                walls = all.into_iter().map(|thing| Laid { owner, thing, off: DVec3::ZERO }).collect();
+                walls = all.into_iter().map(|thing| Laid { owner, thing, off: DVec3::ZERO, turn: 0.0 }).collect();
+                let mut digits = std::collections::HashMap::new();
+                for s in under.iter().flat_map(|m| &m.machines) {
+                    let (all, machine) = super::machines::built(s);
+                    let (at, q) = s.place();
+                    let first = laid.len();
+                    let ahead = s.kind == crate::motion::machines::Kind::Cannon;
+                    let zero = *digits.entry((s.size.min(1), ahead)).or_insert_with(|| {
+                        let from = meshes.len();
+                        for k in super::machines::numbers(s.size, ahead) {
+                            meshes.push(k.mesh(&mut self.lib));
+                            made_of.push(vec![]);
+                        }
+                        from
+                    });
+                    let mut m = super::machines::Installed { machine, first, numbers: [0; 4], digits: zero };
+                    for (n, p) in all.into_iter().enumerate() {
+                        use super::machines::Role;
+                        laid.push(Laid { owner, thing: p.thing, off: at + q * p.at, turn: s.yaw });
+                        match p.role {
+                            Role::Number(k) => {
+                                m.numbers[k] = first + n;
+                                looks.push(zero + 10);
+                                continue;
+                            }
+                            Role::Moves => m.machine.parts.push(n),
+                            Role::Shot if m.machine.shots.is_empty() => m.machine.shots = n..n + 1,
+                            Role::Shot => m.machine.shots.end = n + 1,
+                            Role::Stands => {}
+                        }
+                        // (bricks of one colour look the same)
+                        let of = if p.role == Role::Shot { Some((usize::MAX, n % 5, 0)) } else { None };
+                        if let Some(k) = of.and_then(|o| same.get(&o)) {
+                            looks.push(*k);
+                            continue;
+                        }
+                        of.into_iter().for_each(|o| _ = same.insert(o, meshes.len()));
+                        looks.push(meshes.len());
+                        meshes.push(p.kit.mesh(&mut self.lib));
+                        made_of.push(vec![]);
+                    }
+                    built.push(m);
+                }
                 continue;
             }
             if let Some((k, grams, ball)) = super::bricks::kit(i) {
                 let thing = if let Some(r) = ball { Thing::ball(r, grams) } else { Thing::solid(&k.plain.solids, grams, i.kind.fixed()) };
-                laid.push(Laid { owner, thing, off: DVec3::ZERO });
+                laid.push(Laid { owner, thing, off: DVec3::ZERO, turn: 0.0 });
                 looks.push(*same.entry((i.kind as usize, i.size, i.colour)).or_insert_with(|| {
                     meshes.push(k.mesh(&mut self.lib));
                     made_of.push(vec![]);
@@ -820,7 +896,7 @@ impl Editor {
                 // It stands on the floor, or as high as it is said to.
                 thing.put(DVec3::ZERO, 0.0);
                 let off = off - DVec3::Y * thing.depth();
-                laid.push(Laid { owner, thing, off });
+                laid.push(Laid { owner, thing, off, turn: 0.0 });
                 looks.push(meshes.len());
                 meshes.push(seen(&mut self.lib, &parts));
                 made_of.push(parts);
@@ -831,6 +907,7 @@ impl Editor {
         if p.ground.broken.as_ref().map(Arc::as_ptr) != broken.as_ref().map(Arc::as_ptr) {
             (p.ground.broken, p.ground.shards) = (broken, vec![]);
         }
+        p.ground.machines = built;
         p.ground.boxes = vec![[DVec3::ZERO; 2]; p.ground.items.len()];
         let mut seen = vec![false; p.ground.items.len()];
         for l in &p.ground.laid {
@@ -1478,7 +1555,7 @@ impl App {
                 });
             });
         }
-        let mut keep = false;
+        let (mut keep, mut visit) = (false, None);
         if let Some(i) = g.under().filter(|i| i.kind == Kind::Land) {
             ui.add(egui::Label::new(egui::RichText::new(i.called()).strong().color(tk.text)).truncate());
             if i.land.is_none() {
@@ -1506,6 +1583,23 @@ impl App {
                     }
                 });
             });
+        }
+        // The machines on it: what each shows now, and a way to them.
+        let all = self.play().car.as_ref().map_or(vec![], |c| c.world.machines.iter().map(|m| (m.kind, m.state.reads, m.does())).collect());
+        if !all.is_empty() {
+            egui::Grid::new("machines").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                for (k, (kind, reads, does)) in all.into_iter().enumerate() {
+                    ui.label(egui::RichText::new(t(kind.name())).color(tk.text)).on_hover_text(t(kind.tip()));
+                    ui.add_sized([72.0, 18.0], egui::Label::new(dim(format!("{reads:.0} {}", t(kind.unit()))))).on_hover_text(t(does));
+                    if ui.button(t("Go there")).on_hover_text(t("Puts the car before it.")).clicked() {
+                        visit = Some(k);
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(k) = visit {
+            self.play().visit(k);
         }
         if keep {
             let done = self.playground().zip(land::folder()).ok_or_else(String::new).and_then(|(mut v, f)| {

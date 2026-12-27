@@ -90,6 +90,21 @@ or keeps pushing it; `"firm": true` makes one stay whole (walls of a hall, cliff
 | `scatter` | `of` (a name or a list), `count`, `scale`, `seed`, `clear` (studs it keeps from roads), and `at` with `size` for only a part of the ground. It keeps off roads, water, mud and the car's start |
 | `start` | where the car begins, when there is no lap |
 
+### Machines
+They move by themselves, and a board on each shows a number. All have `at`, `turn` and `scale` 0, 1 or 2; the ground under
+them becomes level by itself. A car drives on from behind (against `turn`) and stops in the middle. At most 12.
+
+| what | what it does |
+|---|---|
+| `scales` | shows the grams on it |
+| `lift` | takes the car up to `high` (30 to 600 plates), waits, and falls away under it: a free fall. The number is the height in cm |
+| `press` | two walls press the car from both sides with 30, 60 or 120 N by `scale`. The number is the force |
+| `shaker` | four plates shake it: all together, left against right, front against rear. The number says how much of the shaking gets through to the car (100 %: all; good springs make it less) |
+| `cannon` | shoots bricks at a car up to 100 studs ahead of it, and counts the hits |
+
+They need room: 50 to 100 studs from one middle to the next. `play` with `visit` puts the car before one, and `machines` in
+its answer tells what each shows. With `break_off` on, weak cars come apart in them.
+
 `things` are loose or for driving over, as in `play`: `{"kind": "ball", "at": [10, 5], "turn": 0, "size": 1}` with `ramp`,
 `bumps`, `stairs`, `wall`, `cone`, `ball`, `brick`, `brick-wall`, `light` (bricks that shine), `pallet` (with a load, for forklifts), `barrel` or `model` (with `file`, and `loose`). Their places are from the
 middle of the ground too.
@@ -121,6 +136,10 @@ houses of `block` in two or three colours, lamps in a `row` every 40 studs, ramp
 **Night.** At night (`"sky": "night"` in `play`) everything that shines lights up what is round it: lamps, lanterns, `glow` 6 to
 20 on signs and blocks. Lanterns in a `row` every 30 studs along a road and one large shining sign look best, above all in a
 photo-real picture.
+
+**Test ground.** `concrete`, level, with the machines in a row on each side and room to turn between them. A moose test: a
+lane of cones 26 wide and 70 long, 55 studs further on one of 28 beside it and 26 long, and after another 55 the first
+lane again. See the example `stress-test`.
 
 **Colours.** Two or three paints that belong together and one bright colour for what matters (gates, jumps, the
 stage). Trees in groups with room between them look better than an even spread: use several `scatter` with `at` and `size`.

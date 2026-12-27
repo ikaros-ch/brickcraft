@@ -15,6 +15,7 @@ pub mod sky;
 pub mod sound;
 pub mod bricks;
 pub mod land;
+pub mod machines;
 pub mod track;
 
 use crate::editor::Editor;
@@ -477,12 +478,13 @@ impl Play {
         }
         car.run(dt, &orders);
         let (heard, broken) = (car.hear(), std::mem::take(&mut car.world.broken));
-        let moves = car.moves() || car.world.moves();
+        let moves = car.moves() || car.world.moves() || car.world.busy();
         self.heard.get_or_insert_default().add(heard);
         if !broken.is_empty() {
             self.fell_apart(broken);
         }
         self.rest = if asked || moves { 0.0 } else { self.rest + dt as f32 };
+        self.count_up();
         let wheels = self.car.as_ref().map_or(vec![], |c| c.skids());
         self.mark(&wheels, dt);
         self.remember(dt);
@@ -570,6 +572,25 @@ impl Play {
         self.first = self.car.as_ref().map_or(self.first, |c| (c.weight().1, c.heading()));
         self.trail.forget();
         self.skids.stay();
+    }
+
+    /// Puts the car before one of the machines, where it only has to drive on.
+    pub fn visit(&mut self, k: usize) -> Option<()> {
+        use crate::motion::machines::Kind;
+        self.mend();
+        let c = self.car.as_ref()?;
+        let m = c.world.machines.get(k)?;
+        // (the cannon looks at it, from as far as its bricks fly well)
+        let (off, way) = match m.kind {
+            Kind::Cannon => (DVec3::NEG_Z * 1100.0, DVec3::Z),
+            _ => (DVec3::Z * (m.half.y + c.size() + 60.0), DVec3::NEG_Z),
+        };
+        let (at, way) = (m.at + m.turn * off, m.turn * way);
+        self.race.stop();
+        self.again(|c| c.put(at, way.x.atan2(way.z) - c.ahead.x.atan2(c.ahead.z)));
+        self.trail.forget();
+        self.skids.stay();
+        Some(())
     }
 
     fn again(&mut self, how: impl FnOnce(&mut Car)) {

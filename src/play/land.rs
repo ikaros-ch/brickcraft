@@ -6,7 +6,9 @@
 //! its middle, heights are plates, and turns are degrees to the right.
 
 use super::bricks::{cloud, hash, What};
+use super::machines::{self, Site};
 use super::track;
+use crate::motion::machines::Kind as Machine;
 use crate::motion::things::{Kerbs, Turf};
 use crate::render::{Hills, Lot, Mosaic, ABOVE, LEFT, LIES, STUD};
 use glam::{DQuat, DVec2, DVec3};
@@ -24,8 +26,11 @@ const ROOM: f64 = 1_500_000.0;
 /// The highest it can be, and how many plates it can rise from one stud to the next.
 const TALL: f64 = 500.0;
 const STEEP: i32 = 2;
-/// The most things that can be built on it.
+/// The most things that can be built on it, and the most machines.
 const MOST: usize = 1500;
+const MACHINES: usize = 12;
+/// How high a lift goes at least and at most (plates).
+const LIFTS: [f64; 2] = [30.0, 600.0];
 
 // ---------------------------------------------------------------- what it is made of
 
@@ -180,6 +185,8 @@ enum Piece {
     Row { what: Stuff, path: Path, every: f64, up: f64 },
     Scatter { of: Vec<Stuff>, on: Option<Area>, count: usize, seed: i64, clear: f64 },
     Start { at: DVec2, yaw: f64 },
+    /// `high`: how high a lift goes (plates).
+    Machine { kind: Machine, size: usize, high: f64, at: DVec2, yaw: f64 },
 }
 
 /// Something that is built of parts.
@@ -412,10 +419,15 @@ impl Piece {
                 Piece::Scatter { of: list, on: if m.contains_key("size") { Some(r.area()?) } else { None }, count: r.num("count", None, 1.0, MOST as f64)? as usize, seed: r.num("seed", Some(1.0), 0.0, 1e6)? as i64, clear: r.num("clear", Some(6.0), 0.0, 200.0)? }
             }
             "start" => Piece::Start { at: r.at()?, yaw: r.yaw()? },
+            _ if Machine::ALL.iter().any(|k| k.word() == what) => {
+                let kind = *Machine::ALL.iter().find(|k| k.word() == what).unwrap();
+                let high = if kind == Machine::Lift { r.num("high", Some(300.0), LIFTS[0], LIFTS[1])? } else { 0.0 };
+                Piece::Machine { kind, size: size(1.0)?, high, at: r.at()?.round(), yaw: r.yaw()? }
+            }
             _ => match stand(what, 1) {
                 Some(_) => Piece::Stand { what: stand(what, size(1.0)?).unwrap(), at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), -TALL, TALL)?, firm: r.flag("firm")? },
                 None => {
-                    return Err(format!("there is no {what:?} to build. There are: hill, ridge, level, rough, waves, jump, paint, road, start, block, sign, gate, part, row, scatter, {}", STANDS.map(|s| s.0).join(", ")));
+                    return Err(format!("there is no {what:?} to build. There are: hill, ridge, level, rough, waves, jump, paint, road, start, block, sign, gate, part, row, scatter, {}, {}", Machine::ALL.map(|k| k.word()).join(", "), STANDS.map(|s| s.0).join(", ")));
                 }
             },
         };
@@ -518,6 +530,10 @@ impl Land {
                     *clear *= by;
                 }
                 Piece::Start { at, .. } => *at *= by,
+                Piece::Machine { size, high, at, .. } => {
+                    *size = if by < 0.75 { size.saturating_sub(1) } else if by > 1.25 { (*size + 1).min(2) } else { *size };
+                    (*at, *high) = ((*at * by).round(), (*high * by).min(LIFTS[1]));
+                }
             }
         }
         l
@@ -527,10 +543,11 @@ impl Land {
 // ---------------------------------------------------------------- those that BrickCraft has
 
 /// The lands of its own: the word in a file, the name, what it does, and what it is made of.
-pub const OWN: [(&str, &str, &str, &str); 3] = [
+pub const OWN: [(&str, &str, &str, &str); 4] = [
     ("off-road", "Off-road", "An off-road course with a lap clock: hills, ruts, mud, stones and logs.", include_str!("../../assets/off-road.json")),
     ("showroom", "Showroom", "A hall with a stage to show a model on.", include_str!("../../assets/showroom.json")),
     ("playground", "Playground", "Something to try for every car: a yard for forklifts, slopes, bumps, ice and mud, a slalom, a football pitch, and walls to crash through.", include_str!("../../assets/playground.json")),
+    ("stress-test", "Stress test", "Machines that test a car: scales, a lift that lets it fall, walls that press it, plates that shake it, a brick cannon, a moose test and a road for springs.", include_str!("../../assets/stress-test.json")),
 ];
 pub const PLAYGROUND: usize = 2;
 
@@ -628,6 +645,7 @@ pub struct Made {
     pub stuff: Vec<Stuff>,
     pub placed: Vec<Placed>,
     pub start: Option<(DVec2, f64)>,
+    pub machines: Vec<Site>,
     /// What didn't go as it was described.
     pub notes: Vec<String>,
 }
@@ -715,7 +733,7 @@ impl Made {
         let b = &l.base;
         let [wide, deep] = b.size.as_usizevec2().to_array();
         let grid = Grid { low: -(b.size / 2.0).floor(), wide, deep };
-        let mut m = Made { grid, high: vec![], paint: vec![0; wide * deep], paints: vec![b.paint.clone()], ways: vec![], stuff: vec![], placed: vec![], start: None, notes: vec![] };
+        let mut m = Made { grid, high: vec![], paint: vec![0; wide * deep], paints: vec![b.paint.clone()], ways: vec![], stuff: vec![], placed: vec![], start: None, machines: vec![], notes: vec![] };
         let mut h = vec![b.high as f32; wide * deep];
         if b.rough > 0.0 {
             grid.each([0, wide, 0, deep], |k, p| h[k] += (noise(p, b.grain, b.seed) * b.rough) as f32);
@@ -729,6 +747,10 @@ impl Made {
         l.pieces.iter().filter(first).chain(l.pieces.iter().filter(|p| !first(p))).for_each(|p| m.build(p));
         if m.start.is_none() && !m.ways.iter().any(|w| w.lap) {
             m.start = Some((DVec2::ZERO, 0.0));
+        }
+        if m.machines.len() > MACHINES {
+            m.notes.push(format!("There are {} machines on it; only the first {MACHINES} are built.", m.machines.len()));
+            m.machines.truncate(MACHINES);
         }
         if m.placed.len() > MOST {
             m.notes.push(format!("There are {} things on it; only the first {MOST} are built.", m.placed.len()));
@@ -892,6 +914,20 @@ impl Made {
                 let steep = (0..if path.closed { n } else { n.saturating_sub(over) }).map(rise).fold(0.0, f64::max);
                 self.ways.push(Way { at: line, half: path.half, closed: path.closed, lap: *lap, steep });
             }
+            // It stands on level ground, which is dug out where its plates are.
+            Piece::Machine { kind, size, at, yaw, .. } => {
+                let on = Area { at: *at, half: machines::half(*kind, *size), yaw: *yaw, round: false };
+                let high = g.cell(*at).map_or(1.0, |k| h[k]).round().max(1.0 + machines::pit(*kind) as f32);
+                g.each(on.cells(&g, 12.0), |k, q| {
+                    let off = on.off(q);
+                    if off < 0.0 {
+                        h[k] = high - machines::pit(*kind) as f32;
+                    } else if off < 12.0 {
+                        h[k] += (high - h[k]) * soft((12.0 - off) / 9.0) as f32;
+                    }
+                });
+                self.machines.push(Site { kind: *kind, size: *size, high: 0.0, at: *at, yaw: *yaw, up: high as f64 * 8.0 });
+            }
             _ => {}
         }
     }
@@ -986,7 +1022,7 @@ impl Made {
                 let g = self.grid;
                 let on = on.unwrap_or(Area { at: g.low + DVec2::new(g.wide as f64, g.deep as f64) / 2.0, half: DVec2::new(g.wide as f64, g.deep as f64) / 2.0 - 6.0, yaw: 0.0, round: false });
                 let (mut done, mut tries) = (0, 0i64);
-                let mut own: Vec<(DVec2, f64)> = self.placed.iter().map(|p| (p.at, self.stuff[p.of].reach())).collect();
+                let mut own: Vec<(DVec2, f64)> = self.placed.iter().map(|p| (p.at, self.stuff[p.of].reach())).chain(self.machines.iter().map(|s| (s.at, machines::reach(s.kind, s.size)))).collect();
                 while done < *count && tries < *count as i64 * 12 {
                     tries += 1;
                     let r = |k: i64| hash(tries * 31 + seed * 1009, k + seed * 77);
@@ -1016,6 +1052,11 @@ impl Made {
                 }
             }
             Piece::Start { at, yaw } => self.start = Some((*at, *yaw)),
+            Piece::Machine { kind, size, high, at, yaw } => {
+                if let Some(s) = self.machines.iter_mut().find(|s| (s.kind, s.size, s.at, s.yaw) == (*kind, *size, *at, *yaw)) {
+                    s.high = high * 8.0;
+                }
+            }
             _ => {}
         }
     }
@@ -1281,6 +1322,19 @@ impl Made {
             if !list.is_empty() {
                 let more = if list.len() > 8 { format!(" and {} more", list.len() - 8) } else { String::new() };
                 look.push(format!("{what}: {}{more}.", list[..list.len().min(8)].join(", ")));
+            }
+        }
+        for s in &self.machines {
+            let n = count.get(s.kind.word()).and_then(Value::as_u64).unwrap_or(0);
+            count.insert(s.kind.word().into(), json!(n + 1));
+            let reach = machines::reach(s.kind, s.size);
+            if (g.cell(s.at - reach * 0.8).is_none()) || g.cell(s.at + reach * 0.8).is_none() {
+                look.push(format!("The {} at {} stands too near the edge of the ground.", s.kind.word(), said(s.at)));
+            }
+            for o in self.machines.iter().take_while(|o| *o != s) {
+                if o.at.distance(s.at) < (reach + machines::reach(o.kind, o.size)) * 0.8 {
+                    look.push(format!("The {} and the {} at {} are very near each other.", o.kind.word(), s.kind.word(), said(s.at)));
+                }
             }
         }
         let (at, way) = begin(self);

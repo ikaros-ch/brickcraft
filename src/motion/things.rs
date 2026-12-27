@@ -224,6 +224,10 @@ pub struct Thing {
     /// One by its weight and its resistance to turning as it is now: nothing while it stands fast.
     ease: f64,
     turn: DMat3,
+    /// How hard it was pushed in the last step, each way (whichever side it came from).
+    pub felt: DVec3,
+    /// It stands fast, but gives way along this line, with so many grams (a machine drives it).
+    glides: Option<(DVec3, f64)>,
 }
 
 /// How something that stands fast falls apart when it is hit hard: into which of its world's `shards`, where the whole
@@ -294,13 +298,13 @@ impl Thing {
         let corners: Vec<DVec3> = out.into_iter().map(|p| p.as_dvec3() - com).collect();
         let reach = corners.iter().map(|c| c.length()).fold(0.0, f64::max);
         let pieces: Vec<Piece> = pieces.into_iter().map(|p| p.moved(-com)).collect();
-        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, breaks: None, gone: false, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO };
+        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, breaks: None, gone: false, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO, felt: DVec3::ZERO, glides: None };
         t.weigh();
         t
     }
 
     fn weigh(&mut self) {
-        (self.ease, self.turn) = (0.0, DMat3::ZERO);
+        (self.ease, self.turn) = (self.glides.map_or(0.0, |g| 1.0 / g.1), DMat3::ZERO);
         if !self.fixed && !self.asleep {
             let r = DMat3::from_quat(self.at.1);
             (self.ease, self.turn) = (1.0 / self.grams, r * self.inertia.inverse() * r.transpose());
@@ -363,7 +367,26 @@ impl Thing {
         !self.fixed && !self.asleep && !self.gone
     }
 
-    fn wake(&mut self) {
+    pub(super) fn asleep(&self) -> bool {
+        !self.fixed && self.asleep && !self.gone
+    }
+
+    pub(super) fn reach(&self) -> f64 {
+        self.reach
+    }
+
+    pub(super) fn gliding(&self) -> bool {
+        self.glides.is_some()
+    }
+
+    pub(super) fn glides(&mut self, how: Option<(DVec3, f64)>) {
+        if self.glides != how {
+            self.glides = how;
+            self.weigh();
+        }
+    }
+
+    pub(super) fn wake(&mut self) {
         if self.asleep {
             (self.asleep, self.since.1) = (false, 0.0);
             self.weigh();
@@ -376,12 +399,19 @@ impl Thing {
 
     /// Pushes it at `r` from its middle.
     pub fn push(&mut self, r: DVec3, p: DVec3) {
+        if let Some((e, _)) = self.glides {
+            self.v += e * (p.dot(e) * self.ease);
+            return;
+        }
         self.v += p * self.ease;
         self.w += self.turn * r.cross(p);
     }
 
     /// How easily it gives way to a push at `r` along `e`.
     pub fn gives(&self, r: DVec3, e: DVec3) -> f64 {
+        if let Some((line, _)) = self.glides {
+            return self.ease * line.dot(e).powi(2);
+        }
         let x = r.cross(e);
         self.ease + x.dot(self.turn * x)
     }
@@ -546,6 +576,7 @@ pub struct World {
     pub broken: Vec<usize>,
     /// What is being pushed, and how hard and long.
     strained: Vec<(usize, f64)>,
+    pub machines: Vec<super::machines::Machine>,
 }
 
 impl World {
@@ -576,6 +607,7 @@ impl World {
 
     /// Something pushes against thing `n`.
     pub fn lean(&mut self, n: usize, push: DVec3) {
+        self.things[n].felt += push.abs();
         // (what only lies on it doesn't count)
         let push = push.x.hypot(push.z);
         if push > 0.0 && self.things[n].breaks.is_some() {
@@ -907,6 +939,7 @@ impl Pushes {
                 t.weigh();
             }
         }
+        w.carry(h);
         breaks.into_iter().for_each(|n| w.smash(n));
     }
 }

@@ -4,6 +4,7 @@
 
 use super::floor::Fallen;
 use super::*;
+use crate::motion::machines::State;
 use crate::motion::things::{Place, Thing};
 use glam::Quat;
 use std::collections::{HashSet, VecDeque};
@@ -44,11 +45,13 @@ struct Lie {
     at: Vec<Spot>,
     gone: Vec<usize>,
     loose: Vec<u32>,
+    /// How far each machine had got.
+    machines: Vec<State>,
 }
 
 impl Lie {
     fn same(&self, o: &Lie) -> bool {
-        self.gone == o.gone && self.loose == o.loose && self.at.len() == o.at.len() && self.at.iter().zip(&o.at).all(|(a, b)| same(a, b, STIRS[1]))
+        self.gone == o.gone && self.loose == o.loose && self.machines == o.machines && self.at.len() == o.at.len() && self.at.iter().zip(&o.at).all(|(a, b)| same(a, b, STIRS[1]))
     }
 }
 
@@ -141,7 +144,7 @@ impl Play {
         }
         let car: Vec<Spot> = c.stand().iter().map(spot).collect();
         let w = &c.world.things;
-        let lie = Lie { at: w.iter().filter(|x| !x.fixed).map(|x| spot(&x.at)).collect(), gone: (0..w.len()).filter(|k| w[*k].gone).collect(), loose: self.ground.fallen.iter().map(|f| f.id).collect() };
+        let lie = Lie { at: w.iter().filter(|x| !x.fixed).map(|x| spot(&x.at)).collect(), gone: (0..w.len()).filter(|k| w[*k].gone).collect(), loose: self.ground.fallen.iter().map(|f| f.id).collect(), machines: c.world.machines.iter().map(|m| m.state).collect() };
         let last = t.all.back();
         let lie = last.filter(|m| m.laid == t.laid && m.things.same(&lie)).map_or_else(|| Arc::new(lie), |m| m.things.clone());
         // (a wheel that only spins is on the spot too)
@@ -214,6 +217,7 @@ impl Play {
             self.lie_as(&l, &at);
         }
         self.car.iter_mut().for_each(|c| c.stand_as(&car));
+        self.count_up();
         self.race.back(&lap);
         self.skids.back(at);
     }
@@ -255,6 +259,7 @@ impl Play {
             t.gone = l.gone.contains(&k);
         }
         w.lie(at);
+        w.machines_as(&l.machines);
     }
 
     /// It stands where it is now, or where it has gone back to, and what came after that is forgotten.

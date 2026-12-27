@@ -1,0 +1,56 @@
+{
+  "name": "Stress test",
+  "ground": { "size": [480, 470], "high": 6, "paint": "concrete" },
+  "build": [
+    { "what": "paint", "at": [0, -152], "size": [456, 142], "paint": { "colours": [72, 72, 8], "laid": "tiles" }, "note": "left: scales, lift, press" },
+    { "what": "paint", "at": [0, 152], "size": [456, 142], "paint": { "colours": [72, 72, 8], "laid": "tiles" }, "note": "right: shaker, springs, cannon" },
+
+    { "what": "paint", "at": [28, 0], "size": [330, 100], "paint": "asphalt", "note": "the moose test" },
+    { "what": "gate", "at": [-150, 0], "wide": 60, "text": "MOOSE TEST", "colour": 14, "back": 0, "firm": true },
+    { "what": "paint", "wide": 1, "paint": 15, "through": [[-140, -13], [-68, -13]] },
+    { "what": "paint", "wide": 1, "paint": 15, "through": [[-140, 13], [-68, 13]] },
+    { "what": "paint", "wide": 1, "paint": 14, "through": [[-14, -44], [40, -44]] },
+    { "what": "paint", "wide": 1, "paint": 14, "through": [[-14, -16], [40, -16]] },
+    { "what": "paint", "wide": 1, "paint": 15, "through": [[92, -14], [164, -14]] },
+    { "what": "paint", "wide": 1, "paint": 15, "through": [[92, 14], [164, 14]] },
+    { "what": "paint", "at": [178, 0], "size": [12, 28], "paint": { "colours": [15, 0], "laid": "checks", "every": 2 } },
+    { "what": "block", "at": [14, 0], "size": [6, 24], "high": 9, "colours": [4, 15, 4], "top": 4, "note": "the moose" },
+
+    { "what": "scales", "at": [-120, -152] },
+    { "what": "lift", "at": [20, -152], "high": 300 },
+    { "what": "press", "at": [160, -152] },
+    { "what": "shaker", "at": [-120, 152] },
+    { "what": "cannon", "at": [166, 152], "turn": 180 },
+
+    { "what": "gate", "at": [-62, 152], "wide": 56, "text": "SPRINGS", "colour": 15, "back": 2, "firm": true },
+    { "what": "waves", "at": [-30, 141], "size": [42, 22], "high": 3, "every": 14, "note": "left and right by turns" },
+    { "what": "waves", "at": [-23, 163], "size": [42, 22], "high": 3, "every": 14 },
+    { "what": "paint", "at": [-27, 152], "size": [50, 46], "paint": { "colours": [2, 10], "laid": "studs" } },
+    { "what": "waves", "at": [22, 152], "size": [32, 46], "high": 3, "every": 8, "note": "washboard" },
+    { "what": "paint", "at": [22, 152], "size": [34, 46], "paint": { "colours": [191, 14], "laid": "studs" } },
+    { "what": "hill", "at": [48, 142], "size": [10, 14], "high": -4, "note": "potholes" },
+    { "what": "hill", "at": [58, 160], "size": [10, 14], "high": -4 },
+    { "what": "hill", "at": [68, 144], "size": [10, 14], "high": -4 },
+
+    { "what": "paint", "at": [106, 152], "size": [72, 60], "paint": { "colours": [4, 15], "laid": "checks", "every": 6 }, "note": "where the cannon sees a car" },
+    { "what": "gate", "at": [-214, 0], "wide": 40, "text": "STRESS TEST", "colour": 14, "back": 4, "glow": 2, "firm": true },
+    { "what": "row", "of": "lantern", "every": 50, "through": [[-200, -76], [200, -76]] },
+    { "what": "row", "of": "lantern", "every": 50, "through": [[-200, 76], [200, 76]] },
+    { "what": "spectators", "at": [224, -30], "turn": 180, "scale": 1 },
+    { "what": "spectators", "at": [224, 30], "turn": 180, "scale": 1 },
+    { "what": "start", "at": [-196, 0] }
+  ],
+  "things": [
+    { "kind": "cone", "at": [-138, -13] }, { "kind": "cone", "at": [-138, 13] },
+    { "kind": "cone", "at": [-115, -13] }, { "kind": "cone", "at": [-115, 13] },
+    { "kind": "cone", "at": [-92, -13] }, { "kind": "cone", "at": [-92, 13] },
+    { "kind": "cone", "at": [-69, -13] }, { "kind": "cone", "at": [-69, 13] },
+    { "kind": "cone", "at": [-13, -44] }, { "kind": "cone", "at": [-13, -16] },
+    { "kind": "cone", "at": [13, -44] }, { "kind": "cone", "at": [13, -16] },
+    { "kind": "cone", "at": [39, -44] }, { "kind": "cone", "at": [39, -16] },
+    { "kind": "cone", "at": [93, -14] }, { "kind": "cone", "at": [93, 14] },
+    { "kind": "cone", "at": [116, -14] }, { "kind": "cone", "at": [116, 14] },
+    { "kind": "cone", "at": [139, -14] }, { "kind": "cone", "at": [139, 14] },
+    { "kind": "cone", "at": [162, -14] }, { "kind": "cone", "at": [162, 14] }
+  ]
+}

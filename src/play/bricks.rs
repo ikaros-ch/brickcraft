@@ -41,8 +41,13 @@ impl Shape {
         }
     }
 
+    /// One flat face.
+    pub(super) fn face(&mut self, corners: [DVec3; 4], colour: u32) {
+        self.faces.push((corners.to_vec(), colour));
+    }
+
     /// A box between two corners (to the side, up, back).
-    fn block(&mut self, low: [f64; 3], high: [f64; 3], colour: u32) {
+    pub(super) fn block(&mut self, low: [f64; 3], high: [f64; 3], colour: u32) {
         let c = |k: usize| DVec3::new([low, high][k & 1][0], -[low, high][k >> 1 & 1][1], [low, high][k >> 2 & 1][2]);
         for f in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] {
             self.faces.push((f.map(c).to_vec(), colour));
@@ -137,9 +142,19 @@ const BRICK: f64 = 24.0;
 const FLAT: f64 = 8.0;
 
 impl Kit {
+    /// One whose edges shorter than that are left out.
+    pub(super) fn fine(shortest: f32) -> Kit {
+        Kit { shortest, ..Kit::default() }
+    }
+
     /// A part whose own frame lies so far to the side, up and back, turned by so many quarters.
-    fn part(&mut self, name: &str, colour: u32, [x, up, z]: [f64; 3], quarters: i32) {
+    pub(super) fn part(&mut self, name: &str, colour: u32, [x, up, z]: [f64; 3], quarters: i32) {
         let m = Mat4::from_translation(Vec3::new(x as f32, -up as f32, z as f32)) * Mat4::from_rotation_y(quarters as f32 * std::f32::consts::FRAC_PI_2);
+        self.parts.push((colour, m, name.to_string()));
+    }
+
+    /// A part turned in any way.
+    pub(super) fn lying(&mut self, name: &str, colour: u32, m: Mat4) {
         self.parts.push((colour, m, name.to_string()));
     }
 
@@ -150,12 +165,12 @@ impl Kit {
     }
 
     /// How many parts and faces there are.
-    fn count(&self) -> [usize; 2] {
+    pub(super) fn count(&self) -> [usize; 2] {
         [self.parts.len(), self.plain.faces.len()]
     }
 
     /// What was added since there were so many gives off light.
-    fn glows(&mut self, [parts, faces]: [usize; 2], strength: f32) {
+    pub(super) fn glows(&mut self, [parts, faces]: [usize; 2], strength: f32) {
         self.glow.push((parts..self.parts.len(), strength));
         self.plain.glow.push((faces..self.plain.faces.len(), strength));
     }
@@ -175,13 +190,13 @@ impl Kit {
     }
 
     /// Its parts fill this box, which looks and is solid like that.
-    fn fills(&mut self, low: [f64; 3], high: [f64; 3], colour: u32) {
+    pub(super) fn fills(&mut self, low: [f64; 3], high: [f64; 3], colour: u32) {
         self.plain.block(low, high, colour);
         self.solid(low, high);
         self.hides(low, high);
     }
 
-    fn solid(&mut self, low: [f64; 3], high: [f64; 3]) {
+    pub(super) fn solid(&mut self, low: [f64; 3], high: [f64; 3]) {
         let c = |k: usize| DVec3::new([low, high][k & 1][0], -[low, high][k >> 1 & 1][1], [low, high][k >> 2 & 1][2]);
         self.plain.solids.push((0..8).map(c).collect());
     }
@@ -192,7 +207,7 @@ impl Kit {
 
     /// A row of 1 wide bricks to the side from `x`, so many studs long, on the height `up`; the first one is at most
     /// `first` long, so that the joints of two rows are not over each other.
-    fn row(&mut self, [mut x, up, z]: [f64; 3], mut studs: usize, first: usize, colour: u32) {
+    pub(super) fn row(&mut self, [mut x, up, z]: [f64; 3], mut studs: usize, first: usize, colour: u32) {
         const LONG: [(usize, &str); 6] = [(8, "3008.dat"), (6, "3009.dat"), (4, "3010.dat"), (3, "3622.dat"), (2, "3004.dat"), (1, "3005.dat")];
         let mut most = first;
         while studs > 0 {
@@ -203,7 +218,7 @@ impl Kit {
     }
 
     /// The same the other way.
-    fn file(&mut self, [x, up, z]: [f64; 3], studs: usize, first: usize, colour: u32) {
+    pub(super) fn file(&mut self, [x, up, z]: [f64; 3], studs: usize, first: usize, colour: u32) {
         let from = self.parts.len();
         self.row([0.0, up, 0.0], studs, first, colour);
         let to = Mat4::from_translation(Vec3::new(x as f32, 0.0, z as f32)) * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2);
@@ -707,7 +722,7 @@ const TYRES: [(f64, f64, usize); 3] = [(25.0, 28.0, 2), (54.0, 32.0, 3), (71.0, 
 const BLOCKS: [f64; 3] = [240.0, 480.0, 480.0];
 
 /// What letters are laid from, five across and seven high.
-const LETTERS: [(char, [u8; 7]); 57] = [
+const LETTERS: [(char, [u8; 7]); 58] = [
     ('A', [14, 17, 17, 31, 17, 17, 17]),
     ('B', [30, 17, 17, 30, 17, 17, 30]),
     ('C', [15, 16, 16, 16, 16, 16, 15]),
@@ -764,6 +779,7 @@ const LETTERS: [(char, [u8; 7]); 57] = [
     (':', [0, 12, 12, 0, 12, 12, 0]),
     ('/', [1, 1, 2, 4, 8, 16, 16]),
     ('&', [12, 18, 20, 8, 21, 18, 13]),
+    ('%', [24, 25, 2, 4, 8, 19, 3]),
     ('\'', [4, 4, 8, 0, 0, 0, 0]),
 ];
 
@@ -828,7 +844,7 @@ fn crowd(k: &mut Kit, size: usize, other: bool) {
 }
 
 /// The points of a letter. The Greek ones that look like Latin ones share theirs, with or without an accent.
-fn letter(c: char) -> Option<&'static [u8; 7]> {
+pub(super) fn letter(c: char) -> Option<&'static [u8; 7]> {
     const ALIKE: [(&str, char); 17] = [
         ("ΑΆ", 'A'), ("Β", 'B'), ("ΕΈ", 'E'), ("Ζ", 'Z'), ("ΗΉ", 'H'), ("ΙΊΪ", 'I'), ("Κ", 'K'), ("Μ", 'M'), ("Ν", 'N'), ("ΟΌ", 'O'), ("Ρ", 'P'), ("Τ", 'T'), ("ΥΎΫ", 'Y'), ("Χ", 'X'), ("ΏΩ", 'Ω'), ("Σς", 'Σ'), ("_", '-'),
     ];
@@ -1133,7 +1149,7 @@ fn built(s: &Stuff) -> Kit {
 }
 
 /// A block of bricks: a ring of them, and on top what covers it.
-fn block([wide, deep]: [usize; 2], rows: usize, colours: &[u32], top: Option<u32>, glow: f32) -> Kit {
+pub(super) fn block([wide, deep]: [usize; 2], rows: usize, colours: &[u32], top: Option<u32>, glow: f32) -> Kit {
     let mut k = Kit { shortest: 4.0, ..Kit::default() };
     let (x, z) = (wide as f64 * 10.0, deep as f64 * 10.0);
     let high = rows as f64 * BRICK;
@@ -1209,7 +1225,7 @@ fn gantry(k: &mut Kit, size: usize) {
 }
 
 /// The two towers, each `far` from the middle and so many parts high.
-fn posts(k: &mut Kit, far: f64, towers: usize, thick: bool) {
+pub(super) fn posts(k: &mut Kit, far: f64, towers: usize, thick: bool) {
     let foot = 240.0 * towers as f64;
     for s in [-1.0, 1.0] {
         for z in if thick { vec![-40.0, 0.0, 40.0] } else { vec![0.0] } {
@@ -1224,7 +1240,7 @@ fn posts(k: &mut Kit, far: f64, towers: usize, thick: bool) {
 
 /// A wall of bricks with letters on both sides, `foot` over the ground. A point of them is so many studs wide and bricks
 /// high, and they shine with the strength `glow`.
-fn board(k: &mut Kit, text: &str, [px, tall]: [usize; 2], studs: usize, foot: f64, [front, back]: [u32; 2], glow: f32) {
+pub(super) fn board(k: &mut Kit, text: &str, [px, tall]: [usize; 2], studs: usize, foot: f64, [front, back]: [u32; 2], glow: f32) {
     // The picture, row by row from below: a border, the letters with one row round them, a border.
     let word: Vec<&[u8; 7]> = text.chars().filter_map(letter).collect();
     let across = (word.len() * 6).saturating_sub(1) * px;

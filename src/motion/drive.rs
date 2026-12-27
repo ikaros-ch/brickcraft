@@ -929,7 +929,13 @@ impl Car {
     /// Puts it back on its wheels where it is.
     pub fn upright(&mut self) {
         let (at, way) = (self.weight().1, self.heading());
+        // (on what it stood on, if that stands fast: a ramp, a block, a lift)
+        let under = self.world.things.iter().filter(|t| t.fixed && !t.gone).filter_map(|t| t.hit(at, DVec3::Y)).fold(f64::MAX, f64::min);
+        let up = -at.y - under - self.world.turf.as_ref().map_or(0.0, |t| t.high(at));
         self.put(at, way.x.atan2(way.z) - self.ahead.x.atan2(self.ahead.z));
+        if up > 2.0 {
+            self.mech.bodies.iter_mut().for_each(|b| b.pos.y -= up);
+        }
     }
 
     /// The way it looks, level with the floor.
@@ -1090,6 +1096,17 @@ impl Car {
     }
 
     /// Whether anything in it still moves.
+    /// How fast its heaviest body falls, and how fast any goes (for tests).
+    #[cfg(test)]
+    pub fn speed_down(&self) -> f64 {
+        self.rigid.iter().max_by(|a, b| a.mass.total_cmp(&b.mass)).map_or(0.0, |r| r.v.y)
+    }
+
+    #[cfg(test)]
+    pub fn fastest(&self) -> f64 {
+        self.rigid.iter().map(|r| r.v.length()).fold(0.0, f64::max)
+    }
+
     pub fn moves(&self) -> bool {
         self.rigid.iter().any(|r| r.v.length() > 1.0 || r.w.length() * ARM > 2.0)
     }
@@ -1343,6 +1360,10 @@ impl Car {
         let mut bounce = vec![0.0f64; touch.len()];
         let mut pushes = None;
         if !self.world.things.is_empty() {
+            let heavy = self.rigid.iter().max_by(|a, b| a.mass.total_cmp(&b.mass)).map_or(DVec3::ZERO, |r| r.v);
+            let mid = self.weight().1;
+            let v = self.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>() / all;
+            self.world.work(h, &super::machines::Rider { at: mid, v, bobs: heavy.y });
             self.world.fall(self.fall, h);
             let found = self.bumps(&com, h, stirs);
             for c in self.smash(found, h) {
@@ -1476,6 +1497,9 @@ impl Car {
                 Some(x) => {
                     self.leaned.put(x.key, x.seat, p);
                     self.world.lean(x.thing, c.lines[0] * p[0]);
+                    if p[0] > 0.0 {
+                        self.world.struck(x.thing);
+                    }
                 }
                 None => drop(self.pressed.insert(c.id, p)),
             }

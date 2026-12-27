@@ -45,7 +45,7 @@ const SPIN: f64 = 160.0;
 /// The keys of motors that neither drive nor steer, and what they have on a controller: one way and the other.
 const SPARE: [[&str; 2]; 5] = [["key:I,pad:up", "key:K,pad:down"], ["key:U,pad:r1", "key:J,pad:l1"], ["key:O,pad:right", "key:L,pad:left"], ["key:Y", "key:H"], ["key:T", "key:G"]];
 /// The same for the second of two players: the numbers, as they lie beside the arrows.
-const SPARE_TWO: [[&str; 2]; 5] = [["key:8,pad:up", "key:5,pad:down"], ["key:7,pad:r1", "key:4,pad:l1"], ["key:9,pad:right", "key:6,pad:left"], ["key:1", "key:2"], ["key:3", "key:."]];
+const SPARE_TWO: [[&str; 2]; 5] = [["key:8,pad:up", "key:5,pad:down"], ["key:7,pad:r1", "key:4,pad:l1"], ["key:9,pad:right", "key:6,pad:left"], ["key:1", "key:2"], ["key:3", "key:-"]];
 /// How fast a servo turns while its key is held (radians a second), and at most when it goes somewhere by itself.
 const SERVO: [f64; 2] = [1.5, 6.0];
 /// How far ahead of where it is a servo is told to go at most (radians).
@@ -214,6 +214,16 @@ const ACTS: [(Act, Key, PadIn, &str); 4] = [
     (Act::Eye, Key::C, PadIn::West, "camera"),
     (Act::Pause, Key::P, PadIn::Start, "pause"),
 ];
+
+/// The key of the first or the second player for that. What is for both has only one.
+fn act_key(a: Act, key: Key, who: usize) -> Option<Key> {
+    match (who, a) {
+        (0, _) => Some(key),
+        (_, Act::Upright) => Some(Key::Enter),
+        (_, Act::Eye) => Some(Key::Period),
+        _ => None,
+    }
+}
 
 /// A key is being chosen.
 struct Ask {
@@ -1138,7 +1148,7 @@ impl Editor {
     }
 
     fn make_play(&mut self, key: String) {
-        let before = self.play.take();
+        let mut before = self.play.take();
         let weights = self.part_weights();
         let inst = self.instances.clone();
         let car = Car::new(&mut self.lib, &inst, &weights);
@@ -1199,9 +1209,10 @@ impl Editor {
         }
         let ahead: Vec<usize> = controls.iter().enumerate().filter(|c| matches!(c.1.good, Job::Drives { .. })).map(|c| c.0).collect();
         let needs_gear = car.as_ref().is_some_and(|c| c.needs_gear(&ahead));
+        before.iter_mut().filter(|b| b.who == 1).for_each(|b| b.change_seats());
+        let two = before.as_ref().is_some_and(|b| b.mate.is_some());
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
         let sky = before.as_ref().map_or_else(|| sky::Sky::kept(&crate::load_settings()), |b| b.sky);
-        let two = before.as_ref().is_some_and(|b| b.mate.is_some());
         let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, drive.real), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle || drive.real && !b.drive.real));
         let flipped = drive.turned;
         let face = car.as_ref().and_then(|c| self.driver(c, flipped));
@@ -1330,12 +1341,36 @@ pub struct Stage {
     made: u64,
     /// The volume is being changed.
     louder: bool,
+    /// Whose controls the panel shows, and whose view the mouse is in, when two play.
+    pub(super) shows: usize,
+    hand: usize,
+    /// Since when it fills the screen.
+    full: Option<std::time::Instant>,
+}
+
+/// The colours of the two players.
+const PLAYERS: [Color32; 2] = [Color32::from_rgb(18, 122, 214), Color32::from_rgb(208, 42, 34)];
+
+/// The views of one or two players: side by side, or one above the other in a narrow window.
+fn views(all: Rect, two: bool) -> Vec<Rect> {
+    if !two {
+        return vec![all];
+    }
+    let (mid, half) = (all.center(), 1.0);
+    if all.width() > all.height() * 1.25 {
+        vec![Rect::from_min_max(all.min, Pos2::new(mid.x - half, all.bottom())), Rect::from_min_max(Pos2::new(mid.x + half, all.top()), all.max)]
+    } else {
+        vec![Rect::from_min_max(all.min, Pos2::new(all.right(), mid.y - half)), Rect::from_min_max(Pos2::new(all.left(), mid.y + half), all.max)]
+    }
 }
 
 impl App {
     /// All that is pressed now: on the keyboard, with the mouse over the picture and on the controllers.
-    fn play_pressed(&mut self, ctx: &egui::Context, view: Rect, over: bool) -> Now {
-        let pads = self.pads.get_or_insert_with(|| pads::Pads::watch(ctx.clone())).all();
+    fn play_pressed(&mut self, ctx: &egui::Context, who: usize, view: Rect, over: bool) -> Now {
+        let two = self.play().two();
+        let pads = self.pads.get_or_insert_with(|| pads::Pads::watch(ctx.clone()));
+        // (alone one can drive with any of them)
+        let pads = if two { pads.hands()[who].take().into_iter().collect() } else { pads.all() };
         let mut now = Now::default();
         let typing = ctx.text_edit_focused();
         ctx.input(|i| {
@@ -1365,15 +1400,21 @@ impl App {
         now
     }
 
+    /// The controller that this player drives with.
+    pub(super) fn pad_of(&mut self, who: usize) -> Option<pads::Pad> {
+        let two = self.play().two();
+        let pads = self.pads.as_mut()?;
+        if two { pads.hands()[who].take() } else { pads.all().into_iter().next() }
+    }
+
     /// The kind of controller whose names are shown, if there is one.
-    fn pad_kind(&self) -> Option<Kind> {
-        self.pads.as_ref()?.all().first().map(|p| p.kind)
+    fn pad_kind(&mut self, who: usize) -> Option<Kind> {
+        self.pad_of(who).map(|p| p.kind)
     }
 
     /// While a key is being chosen: takes what is pressed next.
-    fn play_asks(&mut self, ctx: &egui::Context, now: &Now) {
+    fn play_asks(&mut self, ctx: &egui::Context, now: &Now, kind: Kind) {
         let view = self.view_rect;
-        let kind = self.pad_kind().unwrap_or(Kind::Xbox);
         let p = self.play();
         let Some(ask) = &mut p.asks else { return };
         let mut got = now.new_since(&ask.held).filter(Input::pad);
@@ -1404,15 +1445,17 @@ impl App {
             p.take(slot, None);
             p.take(slot, Some(kind));
             p.asks = None;
+            p.tell_mate();
         } else if let Some(i) = got {
             p.give(slot, i, kind);
             (p.asks, p.quiet) = (None, Some(i));
+            p.tell_mate();
         }
     }
 
     /// The keys that do something once.
     pub(crate) fn play_keys(&mut self, ctx: &egui::Context) {
-        if ctx.text_edit_focused() || self.play().asks.is_some() {
+        if ctx.text_edit_focused() || self.play().players().iter().any(|p| p.asks.is_some()) {
             return;
         }
         let ctrl = |k: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
@@ -1428,16 +1471,22 @@ impl App {
         }
         let p = self.play();
         // (a motor may have been given one of them)
-        let hit = |p: &Play, k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt) && !p.uses(Input::Key(k));
+        let hit = |p: &Play, k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt) && !p.taken(Input::Key(k));
         // (whether R is held is seen where the car drives)
-        for (a, key, ..) in ACTS.into_iter().filter(|a| a.0 != Act::Upright) {
-            if hit(p, key) {
-                p.act(a);
+        p.each(|p| {
+            for (a, key, ..) in ACTS.into_iter().filter(|a| a.0 != Act::Upright) {
+                if act_key(a, key, p.who).is_some_and(|k| hit(p, k)) {
+                    p.act(a);
+                }
             }
-        }
+        });
         if hit(p, Key::F) {
-            p.settle();
+            p.each(Play::settle);
         }
+        if hit(p, Key::F11) {
+            self.fill_screen(ctx, !self.view.fullscreen);
+        }
+        let p = self.play();
         if hit(p, Key::M) {
             self.sound.on ^= true;
             self.sound.save();
@@ -1455,9 +1504,19 @@ impl App {
         }
         let p = self.play();
         if hit(p, Key::Escape) {
+            if self.view.fullscreen {
+                return self.fill_screen(ctx, false);
+            }
             self.mode = Mode::Build;
             self.mesh_dirty = true;
         }
+    }
+
+    /// Only the game on the whole screen, or in the window again with all that is round it.
+    fn fill_screen(&mut self, ctx: &egui::Context, on: bool) {
+        self.view.fullscreen = on;
+        self.stage.full = on.then(std::time::Instant::now);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
     }
 
     pub(crate) fn play_ribbon(&mut self, ui: &mut egui::Ui, tk: &look::Tokens) {
@@ -1469,7 +1528,14 @@ impl App {
                 p.paused = !p.paused;
             }
             if big_button(ui, Icon::Upright, &t("On its wheels"), false, true, &t("Put the car back on its wheels where it is, with all its parts (R). Hold R and it goes back the way it came.")).clicked() {
-                p.upright();
+                // (of two the one that has to be, or both)
+                let fine = |p: &Play| p.lost.is_empty() && p.car.as_ref().is_none_or(|c| c.stands());
+                let all = p.players().iter().all(|p| fine(p));
+                p.each(|p| {
+                    if all || !fine(p) {
+                        p.upright();
+                    }
+                });
             }
             if big_button(ui, Icon::Home, &t("To the start"), false, true, &t("Put the car back where it began (Backspace)")).clicked() {
                 p.act(Act::Restart);
@@ -1528,30 +1594,51 @@ impl App {
         App::group_rule(ui, tk);
         self.floor_ribbon(ui, tk);
         App::group_rule(ui, tk);
-        let mut render = false;
+        let (mut render, mut two, mut full) = (false, false, false);
         let shows = self.photo.ui.open;
         App::group_box(ui, "Camera", tk, |ui| {
             render = big_button(ui, Icon::Render, &t("Render"), shows, true, &t("A photo-real picture of the car as it stands now, with all that is around it")).clicked();
             let p = self.play();
+            let ring = |ui: &egui::Ui, r: &egui::Response| ui.painter().rect_stroke(r.rect.shrink(1.0), 5.0, Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
             for three in Eye::ALL.chunks(3) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let w = three.iter().map(|e| text_width(ui, &t(e.1), 12.0)).fold(80.0, f32::max) + 18.0;
+                    let last = three.len() < 3;
+                    let more: &[&str] = if last { &["Two players", "Full screen"] } else { &[] };
+                    let w = three.iter().map(|e| e.1).chain(more.iter().copied()).map(|e| text_width(ui, &t(e), 12.0)).fold(80.0, f32::max) + 18.0;
                     for &(eye, name) in three {
                         let can = eye != Eye::Driver || p.face().is_some();
                         let tip = if can { "C: the next one. Right-drag turns it, the wheel zooms." } else { "Put a minifig on the car, and you can drive with its eyes." };
                         let r = small_button(ui, &t(name), w, can, &t(tip));
                         if p.eye == eye {
-                            ui.painter().rect_stroke(r.rect.shrink(1.0), 5.0, Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
+                            ring(ui, &r);
                         }
                         if r.clicked() {
-                            p.eye = eye;
-                            p.settle();
+                            p.each(|p| {
+                                p.eye = eye;
+                                p.settle();
+                            });
                         }
+                    }
+                    if last {
+                        let r = small_button(ui, &t("Two players"), w, p.car.is_some(), &t("Two people play: each has a car, half of the screen and keys or a controller of their own."));
+                        if p.two() {
+                            ring(ui, &r);
+                        }
+                        two = r.clicked();
+                        full = small_button(ui, &t("Full screen"), w, true, &t("Only the game, on the whole screen (F11)")).clicked();
                     }
                 });
             }
         });
+        if two {
+            let p = self.play();
+            p.two_players(!p.two());
+            self.stage.shows = 0;
+        }
+        if full {
+            self.fill_screen(&ui.ctx().clone(), true);
+        }
         if render {
             self.open_render_window();
         }
@@ -1559,14 +1646,21 @@ impl App {
 
     pub(crate) fn play_bar(&mut self, ui: &mut egui::Ui) {
         let tk = look::current(ui.ctx());
-        let kind = self.pad_kind();
+        let kind = self.pad_kind(0);
         let p = self.play();
         let (grams, lost) = (p.car.as_ref().map(|c| c.weight().0), p.lost.len());
-        let named = |i: Input| (!p.uses(i)).then(|| i.name(kind.unwrap_or(Kind::Xbox)));
-        let brake = p.goes().then(|| p.by(Slot::Car(4)).iter().find(|i| !i.pad()).map(|i| (i.name(Kind::Xbox), "brake"))).flatten();
+        let two = p.two();
+        let named = |i: Input| (!p.taken(i)).then(|| i.name(kind.unwrap_or(Kind::Xbox)));
+        let brakes = p.players().iter().filter_map(|p| p.by(Slot::Car(4)).iter().find(|i| !i.pad()).map(|i| i.name(Kind::Xbox))).collect::<Vec<_>>().join(" / ");
+        let brake = (p.goes() && !brakes.is_empty()).then_some((brakes, "brake"));
         // On a controller too, when there is one.
         let keys = |with_pad: bool| -> Vec<(String, &str)> {
-            let acts = ACTS.iter().filter_map(|(_, key, pad, what)| {
+            let acts = ACTS.iter().filter_map(|(a, key, pad, what)| {
+                if two {
+                    // (those of both players)
+                    let both = (0..2).filter_map(|w| act_key(*a, *key, w)).filter_map(|k| named(Input::Key(k)));
+                    return Some((both.collect::<Vec<_>>().join(" / "), *what)).filter(|a| !a.0.is_empty());
+                }
                 let on = kind.filter(|k| with_pad && Input::Pad(*pad).on(*k)).and_then(|_| named(Input::Pad(*pad)));
                 Some(([named(Input::Key(*key)), on].into_iter().flatten().collect::<Vec<_>>().join(" / "), *what)).filter(|a| !a.0.is_empty())
             });
@@ -1602,36 +1696,115 @@ impl App {
             });
     }
 
-    /// The car on the endless floor.
+    /// The cars on the endless floor, each player's view of them.
     pub(crate) fn play_view(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        let rect = ui.available_rect_before_wrap();
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        self.view_rect = rect;
+        let all = ui.available_rect_before_wrap();
+        self.view_rect = all;
         self.hud.viewport = true;
+        self.take_seat(0);
         let ctx = ui.ctx().clone();
-        let tk = look::current(&ctx);
-        let dark = self.dark;
-        let over = resp.contains_pointer();
+        let two = self.play().two();
+        let halves = views(all, two);
+        let resps: Vec<egui::Response> = halves.iter().map(|r| ui.allocate_rect(*r, Sense::click_and_drag())).collect();
         // (while a picture is made of this moment, nothing is pressed and nothing moves)
         let poses = self.play_poses();
-        let mut now = if poses { Now::default() } else { self.play_pressed(&ctx, rect, over) };
-        self.play_asks(&ctx, &now);
-        let kind = self.pad_kind();
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
-        let scroll = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
-        if resp.clicked() || resp.drag_started() {
+        if resps.iter().any(|r| r.clicked() || r.drag_started()) {
             // (a number typed above no longer takes the keys)
             ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
         }
+        // Whose view the mouse is in: as long as it holds something, the one where it took that.
+        let place = ctx.input(|i| if i.pointer.any_down() { i.pointer.press_origin() } else { i.pointer.latest_pos() });
+        if let Some(k) = place.and_then(|m| halves.iter().position(|h| h.contains(m))) {
+            self.stage.hand = k;
+        }
+        self.stage.hand = self.stage.hand.min(halves.len() - 1);
+        let kinds: Vec<Option<Kind>> = (0..halves.len()).map(|k| self.pad_kind(k)).collect();
+        let mut wishes = [Wish::default(), Wish::default()];
+        let (mut back, mut turns) = (vec![], vec![]);
+        for (k, r) in resps.iter().enumerate() {
+            self.take_seat(k);
+            let (wish, b, t) = self.play_input(&ctx, r, poses, dt, kinds[k]);
+            wishes[k] = wish;
+            back.push(b);
+            turns.push(t);
+        }
+        self.take_seat(0);
+        let still = back.iter().all(|b| *b);
+        let goes = !self.play().paused && !poses && !still && self.drive_both(dt as f64, [&wishes[0], &wishes[1]]);
+        let goes = goes || back.contains(&true);
+        // What was to be heard of both, and felt by each.
+        let still = still || poses || self.play().paused;
+        let (mut heard, mut ring): (Option<crate::motion::heard::Heard>, _) = (None, None);
+        for k in 0..halves.len() {
+            self.take_seat(k);
+            let p = self.play();
+            if ring.is_none() {
+                ring = p.race.ring.take();
+            }
+            let Some(h) = p.heard.take() else { continue };
+            if !still {
+                self.pads.iter_mut().for_each(|p| p.shake(two.then_some(k), rumble::felt(h.blow)));
+            }
+            match &mut heard {
+                Some(all) => all.beside(h),
+                None => heard = Some(h),
+            }
+        }
+        self.take_seat(0);
+        match heard {
+            _ if still => self.sound.hush(),
+            Some(h) => self.sound.play(&h, ring),
+            None => {}
+        }
+        let made = self.play().made_all();
+        if let Some(rs) = frame.wgpu_render_state().filter(|_| self.stage.made != made) {
+            let meshes = self.play_meshes();
+            self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).set_pieces(&meshes);
+            self.stage.made = made;
+        }
+        for (k, r) in halves.iter().enumerate() {
+            self.take_seat(k);
+            self.play_half(ui, frame, *r, kinds[k], goes || turns[k], dt);
+        }
+        self.take_seat(0);
+        if let Some(rs) = frame.wgpu_render_state().filter(|_| !two) {
+            self.stage.gpu.iter_mut().for_each(|g| g.only_one(rs));
+        }
+        if self.view.fullscreen {
+            // How to get out of it, for a while, and no mouse in the way.
+            let since = self.stage.full.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32();
+            if since < 6.0 {
+                note(&ui.painter_at(all), &look::current(&ctx), t("Esc or F11: leave the full screen."), Pos2::new(all.center().x, if two { all.top() + 34.0 } else { all.bottom() - 34.0 }), all.width() - 60.0);
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            if ctx.input(|i| i.pointer.time_since_last_movement() > 2.5 && !i.pointer.any_down()) && resps.iter().any(|r| r.hovered()) {
+                ctx.set_cursor_icon(egui::CursorIcon::None);
+            }
+        }
+        // (not while something is still being dragged)
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.keep_controls();
+        }
+    }
+
+    /// What this player presses, turns and holds. What they want of the car, whether it goes back in time, and whether
+    /// the camera is turned by a stick.
+    fn play_input(&mut self, ctx: &egui::Context, resp: &egui::Response, poses: bool, dt: f32, kind: Option<Kind>) -> (Wish, bool, bool) {
+        let (rect, over, who) = (resp.rect, resp.contains_pointer(), self.play().who);
+        let mut now = if poses { Now::default() } else { self.play_pressed(ctx, who, rect, over) };
+        self.play_asks(ctx, &now, kind.unwrap_or(Kind::Xbox));
+        let scroll = if resp.hovered() { ctx.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         let p = self.play();
-        if p.asks.is_some() {
+        if p.players().iter().any(|p| p.asks.is_some()) {
             now = Now::default();
         }
         // The key just chosen drives only once it is pressed again.
         if let Some(q) = p.quiet {
             if now.of(&[q]) > 0.1 { drop(now.0.remove(&q)) } else { p.quiet = None }
         }
-        let scroll = if self.hold_things(&ctx, rect, over, &mut now) { 0.0 } else { scroll };
+        let holds = self.stage.hand == who && self.hold_things(ctx, rect, over, &mut now);
+        let scroll = if holds { 0.0 } else { scroll };
         let p = self.play();
         let free = |p: &Play, m: Mouse| !p.uses(Input::Mouse(m));
         let turns = resp.dragged_by(egui::PointerButton::Secondary) && free(p, Mouse::Right) || resp.dragged_by(egui::PointerButton::Middle) && free(p, Mouse::Middle);
@@ -1646,7 +1819,7 @@ impl App {
         p.turn += stick;
         p.front &= stick == Vec2::ZERO;
         p.turn.y = p.turn.y.clamp(-1.5, 1.5);
-        let held = ACTS.iter().filter(|a| a.0 == Act::Upright).flat_map(|a| [Input::Key(a.1), Input::Pad(a.2)]).any(|i| now.of(&[i]) > 0.6 && !p.uses(i));
+        let held = ACTS.iter().filter(|a| a.0 == Act::Upright).flat_map(|a| [act_key(a.0, a.1, who).map(Input::Key), Some(Input::Pad(a.2))]).flatten().any(|i| now.of(&[i]) > 0.6 && !p.taken(i));
         for (a, _, pad, _) in ACTS.into_iter().filter(|a| a.0 != Act::Upright) {
             let i = [Input::Pad(pad)];
             if now.of(&i) > 0.6 && p.before.of(&i) <= 0.6 && !p.uses(i[0]) {
@@ -1665,33 +1838,23 @@ impl App {
         let wish = p.wish(&now);
         p.before = now;
         let back = p.hold_back(held, dt as f64);
-        let goes = back || !p.paused && !poses && self.drive_on(dt as f64, &wish);
-        let p = self.play();
-        let (heard, ring, still) = (p.heard.take(), p.race.ring.take(), p.paused || poses || back);
-        match heard {
-            _ if still => self.sound.hush(),
-            Some(h) => {
-                self.pads.iter().for_each(|p| p.shake(rumble::felt(h.blow)));
-                self.sound.play(&h, ring);
-            }
-            None => {}
-        }
+        (wish, back, stick != Vec2::ZERO)
+    }
+
+    /// One player's view, with all that is written on it.
+    fn play_half(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, rect: Rect, kind: Option<Kind>, goes: bool, dt: f32) {
+        let ctx = ui.ctx().clone();
+        let (tk, dark, poses) = (look::current(&ctx), self.dark, self.play_poses());
         let p = self.play();
         let (yaw, high) = (p.yaw, p.at.y);
         let mut cam = p.look(dt);
-        if goes || stick != Vec2::ZERO || (p.yaw - yaw).abs() > 1e-4 || (p.at.y - high).abs() > 0.01 {
+        if goes || (p.yaw - yaw).abs() > 1e-4 || (p.at.y - high).abs() > 0.01 {
             ctx.request_repaint();
         }
         if p.ground.says.is_some() || p.fell.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let aspect = rect.width() / rect.height().max(1.0);
-        let made = p.made_all();
-        if let Some(rs) = frame.wgpu_render_state().filter(|_| self.stage.made != made) {
-            let meshes = self.play_meshes();
-            self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).set_pieces(&meshes);
-            self.stage.made = made;
-        }
         let p = self.play();
         let (at, floor) = p.scene(&mut cam, aspect, dark);
         p.shown = Some(floor);
@@ -1701,7 +1864,14 @@ impl App {
             let mut gpu = self.stage.gpu.take().unwrap_or_else(|| Gpu::new(rs));
             let p = self.play();
             gpu.mark(&rs.device, &rs.queue, p.lots(), p.base().as_vec3());
+            let second = p.who == 1;
+            if second {
+                gpu.other_view();
+            }
             let id = gpu.render_driven(rs, size, &at, &floor);
+            if second {
+                gpu.other_view();
+            }
             self.stage.gpu = Some(gpu);
             ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
@@ -1743,7 +1913,10 @@ impl App {
                 }
             }
             let best = p.ground.under().and_then(|i| i.best(p.power));
-            track::draw(&painter, rect, &tk, c, &p.race, best, p.power, car.weight().1);
+            let dot = |p: &Play| p.car.as_ref().map(|c| (c.weight().1, if p.two() || p.who == 1 { PLAYERS[p.who] } else { Color32::from_rgb(255, 196, 0) }));
+            // (the own one on top)
+            let cars: Vec<_> = p.mate.as_deref().into_iter().chain([&*p]).filter_map(dot).collect();
+            track::draw(&painter, rect, &tk, c, &p.race, best, p.power, &cars);
         }
         // Which motor it is that the panel speaks of.
         if let Some(c) = p.pointed.and_then(|k| p.controls.get(k)).filter(|c| before(car.now_at(c.part, c.place))) {
@@ -1760,10 +1933,21 @@ impl App {
         let big = painter.layout_no_wrap(format!("{v:.2}"), FontId::proportional(36.0), tk.text);
         let small = painter.layout_no_wrap(format!("{}\n{:.1} {}", t("m/s"), v * 3.6, t("km/h")), FontId::proportional(13.0), tk.text);
         // (as wide for any speed)
-        let r = Rect::from_min_size(rect.left_bottom() + Vec2::new(14.0, -66.0), Vec2::new(112.0 + small.size().x, 52.0));
+        let aside = if p.two() { 50.0 } else { 0.0 };
+        let r = Rect::from_min_size(rect.left_bottom() + Vec2::new(14.0 + aside, -66.0), Vec2::new(112.0 + small.size().x, 52.0));
         painter.rect_filled(r, 10.0, tk.panel.gamma_multiply(0.94));
         painter.galley(Pos2::new(r.left() + 92.0 - big.size().x, r.center().y - big.size().y / 2.0), big, tk.text);
         painter.galley(Pos2::new(r.left() + 100.0, r.center().y - small.size().y / 2.0), small, tk.text);
+        if p.two() {
+            sign(&painter, Pos2::new(rect.left() + 38.0, r.center().y), p.who, 20.0);
+            // Whose car the other one is.
+            if let Some(c) = p.mate.as_ref().and_then(|m| m.car.as_ref()) {
+                let at = c.weight().1 - DVec3::Y * (c.size() + 24.0);
+                if before(at) {
+                    sign(&painter, seen(at), 1 - p.who, 12.0);
+                }
+            }
+        }
         let say = if p.asks.is_some() {
             Some(t("Press a key, click here with a mouse button, or press something on the controller. Esc: leave it as it is. Delete: none.").to_string())
         } else if poses {
@@ -1804,16 +1988,24 @@ impl App {
             None
         };
         if let Some(s) = say {
-            let g = painter.layout(s, FontId::proportional(15.0), tk.text, rect.width() - 60.0);
-            let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 34.0), g.size() + Vec2::new(28.0, 14.0));
-            painter.rect_filled(r, 10.0, tk.panel.gamma_multiply(0.94));
-            painter.galley(r.center() - g.size() / 2.0, g, tk.text);
-        }
-        // (not while something is still being dragged)
-        if !ctx.input(|i| i.pointer.any_down()) {
-            self.keep_controls();
+            note(&painter, &tk, &s, Pos2::new(rect.center().x, rect.top() + 34.0), rect.width() - 60.0);
         }
     }
+}
+
+/// A few words on a panel of their own, in the middle of `at`.
+fn note(p: &egui::Painter, tk: &look::Tokens, s: &str, at: Pos2, wide: f32) {
+    let g = p.layout(s.to_string(), FontId::proportional(15.0), tk.text, wide);
+    let r = Rect::from_center_size(at, g.size() + Vec2::new(28.0, 14.0));
+    p.rect_filled(r, 10.0, tk.panel.gamma_multiply(0.94));
+    p.galley(r.center() - g.size() / 2.0, g, tk.text);
+}
+
+/// The number of a player in their colour.
+fn sign(p: &egui::Painter, at: Pos2, who: usize, r: f32) {
+    p.circle_filled(at, r + 2.0, Color32::from_black_alpha(150));
+    p.circle_filled(at, r, PLAYERS[who]);
+    p.text(at, Align2::CENTER_CENTER, format!("{}", who + 1), FontId::proportional(r * 1.3), Color32::WHITE);
 }
 
 /// The sign for the middle of the weight: a disc in four quarters.

@@ -681,6 +681,8 @@ pub struct Gpu {
     bind: wgpu::BindGroup,
     targets: Option<Targets>,
     tex_id: Option<egui::TextureId>,
+    /// The same of a second view.
+    second: (Option<Targets>, Option<egui::TextureId>),
     /// Solid, line and see-through vertices, each split into buffers under the card's
     /// largest buffer size (a big model's mesh is several hundred MB).
     vb: Buffers,
@@ -911,7 +913,7 @@ impl Gpu {
         });
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex { pos: [x, 0.0, z], nrm: [0.0; 3], col: [1.0; 4] });
         let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
-        Gpu { tri, tri_blend, line, floor, sky, air, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, marks, marked: vec![], apart: Vec3::ZERO, pieces: vec![], spare: (vec![], vec![]), sent: 0, places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
+        Gpu { tri, tri_blend, line, floor, sky, air, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, marks, marked: vec![], apart: Vec3::ZERO, pieces: vec![], spare: (vec![], vec![]), sent: 0, places: 0, ubuf, bind, targets: None, tex_id: None, second: (None, None), vb: Default::default(), moving: Default::default() }
     }
 
     /// Room for the numbers of `n` pieces.
@@ -1105,6 +1107,18 @@ impl Gpu {
         let id = self.shown_as(rs, size);
         self.draw_driven(&rs.device, &rs.queue, at, floor);
         id
+    }
+
+    /// Draws into the picture of the other view from now on, until this is called again.
+    pub fn other_view(&mut self) {
+        std::mem::swap(&mut self.targets, &mut self.second.0);
+        std::mem::swap(&mut self.tex_id, &mut self.second.1);
+    }
+
+    /// There is no second view any more.
+    pub fn only_one(&mut self, rs: &egui_wgpu::RenderState) {
+        self.second.0 = None;
+        self.second.1.take().iter().for_each(|id| rs.renderer.write().free_texture(id));
     }
 
     /// The picture that egui shows, `size` pixels big.

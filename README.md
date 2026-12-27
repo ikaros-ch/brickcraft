@@ -39,7 +39,8 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   well falls off in a hard crash; R puts the car together again, and the model itself never changes. With *Realistic*,
   motors need a cable to a hub, a battery box or a board that runs, and cables can tear. Hold R (Triangle or
   Y on a controller) and the car goes back the way it came, faster and faster, with all that it pushed; let go, and it
-  stands there on its wheels. MCP: `play`.
+  stands there on its wheels. With *Two players*, two people drive on a split screen, each with a car, a lap clock and
+  keys or a controller of their own; F11 fills the whole screen. MCP: `play`.
 - Welcome screen at start (new, open, two examples, recent files with pictures and part counts; it
   can be turned off), reference images in the building area (Model > Add Reference Image; kept in
   the .io), and split view (View > Add Viewport: up to three more views with their own cameras).

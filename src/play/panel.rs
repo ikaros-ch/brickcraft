@@ -60,14 +60,22 @@ impl Play {
         let ways: &[usize] = if steers { &[0, 2, 1, 3] } else { &[0, 1] };
         let plain = super::Drive::default();
         let keys = |b: &[Input]| b.iter().filter(|i| !i.pad()).copied().collect::<Vec<_>>();
-        let mut s = if ways.iter().all(|k| keys(&self.drive.by[*k]) == keys(&plain.by[*k])) {
-            t(if steers { "Drive with W, A, S and D or the arrows." } else { "Drive with W and S or the arrows." }).to_string()
+        let who = self.who();
+        let mut s = if ways.iter().all(|k| keys(&self.drive.of(who)[*k]) == keys(&plain.of(who)[*k])) {
+            t(match (self.two(), who, steers) {
+                (true, 1, _) => "Drive with the arrows.",
+                (true, _, true) => "Drive with W, A, S and D.",
+                (true, _, false) => "Drive with W and S.",
+                (false, _, true) => "Drive with W, A, S and D or the arrows.",
+                _ => "Drive with W and S or the arrows.",
+            })
+            .to_string()
         } else {
-            let own: Vec<String> = ways.iter().filter_map(|k| keys(&self.drive.by[*k]).first().map(|i| i.name(Kind::Xbox))).collect();
+            let own: Vec<String> = ways.iter().filter_map(|k| keys(&self.by(Slot::Car(*k))).first().map(|i| i.name(Kind::Xbox))).collect();
             if own.is_empty() { String::new() } else { format!("{} {}.", t("Drive with"), own.join(", ")) }
         };
         if let Some(k) = kind {
-            let first = |w: usize| self.drive.by[w].iter().find(|i| i.on(k)).map(|i| i.name(k));
+            let first = |w: usize| self.by(Slot::Car(w)).iter().find(|i| i.on(k)).map(|i| i.name(k));
             let own: Vec<String> = ways.iter().filter_map(|w| first(*w)).collect();
             if !own.is_empty() {
                 s = format!("{s}\n{} {}.", t("On the controller:"), own.join(", ")).trim().to_string();
@@ -292,11 +300,12 @@ impl Play {
         }
     }
 
-    fn controls_panel(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, pad: Option<(Kind, String)>, (all, kept): (&[Axis], bool), now: &Now) {
+    fn controls_panel(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, pad: Option<(Kind, String)>, (all, (kept, unsure)): (&[Axis], (bool, bool)), now: &Now) {
         let kind = pad.as_ref().map(|p| p.0);
         let axes = (kind.unwrap_or(Kind::Xbox), all);
         match &pad {
             Some(_) => {}
+            None if unsure => wrapped(ui, egui::RichText::new(t("Press something on the second controller, and it is this player's.")).small().color(tk.text_dim)),
             None if kept => wrapped(ui, egui::RichText::new(t("A controller is connected, but another program (HidHide or DS4Windows) hides it from BrickCraft.")).small().color(tk.warning)),
             None => wrapped(ui, egui::RichText::new(t("A controller works too: connect it by cable or Bluetooth.")).small().color(tk.text_dim)),
         }
@@ -372,9 +381,10 @@ impl Play {
                 });
             }
         }
-        let changed = self.drive.by != super::Drive::default().by || self.controls.iter().any(|c| c.own != Own::default());
+        let plain = super::Drive::default();
+        let changed = self.drive.by != plain.by || self.drive.second != plain.second || self.controls.iter().any(|c| c.own != Own::default());
         if changed && ui.button(t("As they were at first")).on_hover_text(t("Gives all motors the keys and settings they had at first.")).clicked() {
-            self.drive.by = super::Drive::default().by;
+            (self.drive.by, self.drive.second) = (plain.by, plain.second);
             self.controls.iter_mut().for_each(|c| c.own = Own::default());
             self.assign();
         }
@@ -383,11 +393,27 @@ impl Play {
 
 impl App {
     pub(crate) fn play_side(&mut self, ui: &mut egui::Ui) {
+        // (all that it shows and changes is of the player who was chosen there)
+        let shows = self.stage.shows;
+        self.take_seat(shows);
+        self.player_side(ui);
+        let p = self.play();
+        if p.knows_more() {
+            p.tell_mate();
+        }
+        self.take_seat(0);
+    }
+
+    fn player_side(&mut self, ui: &mut egui::Ui) {
         let tk = look::current(ui.ctx());
-        let pad = self.pads.as_ref().and_then(|p| p.all().into_iter().next());
+        let who = self.play().who();
+        let pad = self.pad_of(who);
         let kept = self.pads.as_ref().is_some_and(|p| p.kept());
         let axes = super::keys::axes(pad.as_ref().map_or(Kind::Xbox, |p| p.kind), &pad.as_ref().map_or(vec![], |p| p.numbered()));
+        let own = pad.clone();
         let pad = pad.map(|p| (p.kind, p.name));
+        // (one that may only be the other's copy is found once it does something of its own)
+        let kept = (kept, who == 1 && self.pads.as_ref().is_some_and(|p| p.unsure()));
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             // (beside the bar that comes up when it is longer than the window)
@@ -400,6 +426,16 @@ impl App {
             if g.count() > 0 || g.picked.is_some() || g.under().is_some() {
                 head(ui, "On the floor");
                 self.floor_panel(ui, &tk);
+            }
+            if self.play().two() {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    for (k, name) in ["Player 1", "Player 2"].into_iter().enumerate() {
+                        if ui.selectable_label(who == k, egui::RichText::new(t(name)).strong().size(14.0)).on_hover_text(t("Whose car, keys and controller are shown here")).clicked() {
+                            self.stage.shows = k;
+                        }
+                    }
+                });
             }
             let p = self.play();
             let notes = p.notes();
@@ -430,8 +466,12 @@ impl App {
             let p = self.play();
             if p.controls.iter().any(|c| c.good != Job::Nothing) {
                 head(ui, "Controls");
+                let two = self.play().two();
                 if let Some(p) = &mut self.pads {
-                    pad_choices(ui, &tk, p);
+                    pad_choices(ui, &tk, p, own);
+                    if two && !p.all().is_empty() && ui.button(t("Swap the controllers")).on_hover_text(t("The first controller is for player 1 and the second for player 2. This changes that round.")).clicked() {
+                        p.swap();
+                    }
                 }
                 let p = self.play();
                 let now = p.before.clone();
@@ -475,8 +515,8 @@ impl App {
 }
 
 /// How far a steering wheel is turned, and whether the controller shakes.
-fn pad_choices(ui: &mut egui::Ui, tk: &look::Tokens, pads: &mut super::pads::Pads) {
-    let Some(pad) = pads.all().into_iter().next() else { return };
+fn pad_choices(ui: &mut egui::Ui, tk: &look::Tokens, pads: &mut super::pads::Pads, pad: Option<super::pads::Pad>) {
+    let Some(pad) = pad else { return };
     let was = pads.set.clone();
     let id = egui::Id::new("pad-choices");
     wrapped(ui, egui::RichText::new(format!("{} {}", t("Connected:"), called(pad.kind, &pad.name))).color(tk.accent));

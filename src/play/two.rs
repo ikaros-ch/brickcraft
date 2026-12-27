@@ -12,6 +12,17 @@ const GAP: f64 = 40.0;
 /// In how big steps that is found.
 const STEP: f64 = 10.0;
 
+/// The second car is the same, but what is most of one bright colour on it has another: so nobody mixes them up.
+fn others(inst: &mut [crate::ldraw::Instance]) {
+    const PLAIN: [u32; 11] = [0, 7, 8, 15, 16, 24, 71, 72, 151, 503, 47];
+    const BLUES: [u32; 9] = [1, 9, 73, 89, 212, 272, 313, 321, 33];
+    let mut count = std::collections::BTreeMap::<u32, usize>::new();
+    inst.iter().filter(|i| !PLAIN.contains(&i.color)).for_each(|i| *count.entry(i.color).or_default() += 1);
+    let Some(most) = count.iter().max_by_key(|c| c.1).map(|c| *c.0) else { return };
+    let new = if BLUES.contains(&most) { 4 } else { 1 };
+    inst.iter_mut().filter(|i| i.color == most).for_each(|i| i.color = new);
+}
+
 impl Play {
     /// A player without a car.
     pub(super) fn empty() -> Play {
@@ -146,6 +157,7 @@ impl Play {
         let (car, controls) = self.whole.as_ref().map_or((self.car.as_ref(), &self.controls), |w| (Some(&w.0), &w.1));
         let mut car = car.unwrap().clone();
         car.world = Default::default();
+        car.repaint(others);
         let mut controls = controls.clone();
         controls.iter_mut().for_each(|c| (c.to, c.on, c.goal, c.was) = (0.0, 0.0, None, [false; 2]));
         self.mate = Some(Box::new(Play {
@@ -191,10 +203,36 @@ impl Play {
         m.drive != self.drive || !self.controls.iter().all(alike)
     }
 
+    /// Whether either player has this key for something.
+    pub(super) fn taken(&self, i: Input) -> bool {
+        self.players().iter().any(|p| p.uses(i))
+    }
+
     /// Whether a car stands in something on the floor.
     pub fn in_the_way(&self) -> bool {
         let Some(c) = &self.car else { return false };
         c.in_the_way() || self.mate.as_ref().and_then(|m| m.car.as_ref()).is_some_and(|o| o.in_the_way_of(&c.world))
+    }
+
+    /// What was to be heard of both, and of a lap clock.
+    pub fn hear_all(&mut self) -> (Option<crate::motion::heard::Heard>, Option<sound::Ring>) {
+        let take = |p: &mut Play| (p.heard.take(), p.race.ring.take());
+        let (mut heard, ring) = take(self);
+        let (other, second) = self.mate.as_mut().map_or((None, None), |m| take(m));
+        match (&mut heard, other) {
+            (Some(all), Some(h)) => all.beside(h),
+            (all @ None, Some(h)) => *all = Some(h),
+            _ => {}
+        }
+        (heard, ring.or(second))
+    }
+
+    /// How far the other car is from where this one began: ahead and to the right (LDU), and which way it looks (degrees).
+    pub fn other_gone(&self) -> Option<[f64; 3]> {
+        let c = self.mate.as_ref()?.car.as_ref()?;
+        let (way, now, d) = (self.first.1, c.heading(), c.weight().1 - self.first.0);
+        let right = way.cross(DVec3::NEG_Y);
+        Some([d.dot(way), d.dot(right), now.dot(right).atan2(now.dot(way)).to_degrees()])
     }
 
     /// How far the cars are from each other.
@@ -258,6 +296,11 @@ impl Editor {
     /// The other player is the one that `play` gives, until this is called again.
     pub fn change_seats(&mut self) {
         self.play.iter_mut().for_each(|p| p.change_seats());
+    }
+
+    /// The first (0) or the second player (1), if there are two, is the one that `play` gives from now on.
+    pub fn take_seat(&mut self, who: usize) {
+        self.play.iter_mut().filter(|p| p.who != who).for_each(|p| p.change_seats());
     }
 }
 

@@ -7,6 +7,7 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// How far a stick may be from its middle at rest.
 const REST: f32 = 0.15;
@@ -308,6 +309,17 @@ impl Pad {
     }
 
     /// Whether both pedals of a wheel are on this axis: then it counts as a stick.
+    /// Whether both have the same pressed, of what every controller has.
+    fn like(&self, o: &Pad) -> bool {
+        use PadIn::{Down, East, L1, L2, Left, North, R1, R2, Right, South, Up, West};
+        let [mut a, mut b] = [Now::default(), Now::default()];
+        self.now(&mut a);
+        o.now(&mut b);
+        let sticks = [Stick::LeftX, Stick::LeftY, Stick::RightX, Stick::RightY].into_iter().flat_map(|s| [PadIn::Stick(s, true), PadIn::Stick(s, false)]);
+        let all = [South, East, West, North, L1, R1, L2, R2, Up, Down, Left, Right].into_iter().chain(sticks);
+        all.map(|i| [a.of(&[Input::Pad(i)]), b.of(&[Input::Pad(i)])]).all(|[x, y]| x.max(y) < 0.7 || x.min(y) > 0.3)
+    }
+
     fn pedals(&self, (n, [first, _]): &(&u16, &[f32; 2])) -> bool {
         self.wheel.is_some() && **n == 1 && first.abs() <= 0.7
     }
@@ -399,7 +411,21 @@ pub struct Pads {
     pub set: Set,
     /// (none in tests and pictures: nothing shakes there)
     shaker: Option<Rumble>,
+    /// Which controller each of two players has.
+    held: [Option<usize>; 2],
+    pairs: Vec<Pair>,
 }
+
+/// Two controllers that may be only one: programs such as DS4Windows add an Xbox controller that does what a DualSense
+/// does. As soon as one does something that the other doesn't, they are two.
+struct Pair {
+    ids: [usize; 2],
+    differ: Option<Instant>,
+    two: bool,
+}
+
+/// For how long they have to differ: a copy is a little behind.
+const BEHIND: Duration = Duration::from_millis(120);
 
 impl Drop for Pads {
     fn drop(&mut self) {
@@ -413,7 +439,7 @@ impl Pads {
         #[cfg(windows)]
         super::hid::watch(s.clone());
         let quiet = cfg!(test) || std::env::var_os("BRICKCRAFT_SILENT").is_some();
-        Pads { s, set: Set::of(&crate::load_settings()), shaker: (!quiet).then(Rumble::new) }
+        Pads { s, set: Set::of(&crate::load_settings()), shaker: (!quiet).then(Rumble::new), held: [None; 2], pairs: vec![] }
     }
 
     pub fn save(&self) {
@@ -422,16 +448,83 @@ impl Pads {
         crate::save_settings(&s);
     }
 
-    /// The car was hit so hard (0 to 1): whoever drives it feels that.
-    pub fn shake(&self, hard: f32) {
-        let on = self.shaker.as_ref().filter(|_| self.set.rumble && hard > 0.0);
-        if let (Some(r), Some(p)) = (on, self.all().first().and_then(|p| p.shakes.clone())) {
+    /// The car was hit so hard (0 to 1): whoever drives it feels that, of two players this one.
+    pub fn shake(&mut self, who: Option<usize>, hard: f32) {
+        if !self.set.rumble || hard <= 0.0 || self.shaker.is_none() {
+            return;
+        }
+        let pad = match who {
+            Some(w) => self.hands()[w].take(),
+            None => self.all().into_iter().next(),
+        };
+        if let Some((r, p)) = self.shaker.as_ref().zip(pad.and_then(|p| p.shakes)) {
             r.shake(&p, hard);
         }
     }
 
-    /// One that isn't there, for pictures and tests: `dualsense r2=1 lx-=0.5`.
+    /// The controllers of two players: each keeps theirs, whichever was used last. The first is for the first player, and
+    /// one that is pressed takes the place of one that never was.
+    pub fn hands(&mut self) -> [Option<Pad>; 2] {
+        self.hands_at(Instant::now())
+    }
+
+    /// Whether there is one more that may only be a copy of the other.
+    pub fn unsure(&self) -> bool {
+        self.pairs.iter().any(|p| !p.two)
+    }
+
+    /// All but those that are only another one once more, as far as is known.
+    fn single(&mut self, now: Instant) -> Vec<Pad> {
+        let mut all = self.all();
+        self.pairs.retain(|p| p.ids.iter().all(|id| all.iter().any(|a| a.id == *id)));
+        for real in all.iter().filter(|p| p.kind != Kind::Xbox) {
+            for copy in all.iter().filter(|p| p.kind == Kind::Xbox) {
+                let ids = [real.id, copy.id];
+                let k = self.pairs.iter().position(|p| p.ids == ids).unwrap_or_else(|| {
+                    self.pairs.push(Pair { ids, differ: None, two: false });
+                    self.pairs.len() - 1
+                });
+                let since = if real.like(copy) { None } else { Some(self.pairs[k].differ.unwrap_or(now)) };
+                self.pairs[k].differ = since;
+                self.pairs[k].two |= since.is_some_and(|s| now - s >= BEHIND);
+            }
+        }
+        all.retain(|p| !self.pairs.iter().any(|x| !x.two && x.ids[1] == p.id));
+        all
+    }
+
+    fn hands_at(&mut self, now: Instant) -> [Option<Pad>; 2] {
+        let all = self.single(now);
+        let used = |id: usize| all.iter().find(|p| p.id == id).map(|p| p.used);
+        for h in &mut self.held {
+            *h = h.filter(|id| used(*id).is_some());
+        }
+        for p in &all {
+            if self.held.contains(&Some(p.id)) {
+                continue;
+            }
+            let free = self.held.iter().position(|h| h.is_none());
+            let idle = self.held.iter().position(|h| p.used > 0 && h.and_then(&used) == Some(0));
+            if let Some(k) = free.or(idle) {
+                self.held[k] = Some(p.id);
+            }
+        }
+        self.held.map(|h| h.and_then(|id| all.iter().find(|p| p.id == id).cloned()))
+    }
+
+    /// Each player gets the controller of the other one.
+    pub fn swap(&mut self) {
+        self.held.swap(0, 1);
+    }
+
+    /// Some that aren't there, for pictures and tests: `dualsense r2=1 lx-=0.5 + xbox r2=1`.
     pub fn pretend(&self, spec: &str) {
+        let all = spec.split(" + ").enumerate().map(|(k, s)| Pads::made_up(k, s)).collect();
+        // (the real ones don't matter then)
+        *self.s.all.lock().unwrap() = all;
+    }
+
+    fn made_up(n: usize, spec: &str) -> Pad {
         let mut words = spec.split_whitespace();
         let (name, kind) = match words.next() {
             Some("xbox") => ("Xbox Controller", Kind::Xbox),
@@ -440,7 +533,7 @@ impl Pads {
             Some("wheel") => ("G27 Racing Wheel", Kind::Wheel),
             _ => ("USB Gamepad", Kind::Unknown),
         };
-        let mut p = Pad::new(usize::MAX, name, kind);
+        let mut p = Pad::new(usize::MAX - n, name, kind);
         p.wheel = (kind == Kind::Wheel).then_some(900.0);
         p.shakes = (kind != Kind::Unknown).then_some(Shakes::Xbox(u32::MAX));
         for (what, far) in words.filter_map(|w| w.rsplit_once('=')) {
@@ -453,9 +546,8 @@ impl Pads {
                 _ => {}
             }
         }
-        // (the real ones don't matter then)
-        p.used = u64::MAX;
-        *self.s.all.lock().unwrap() = vec![p];
+        p.used = u64::MAX - n as u64;
+        p
     }
 
     /// All of them, the one that was used last first.
@@ -499,6 +591,69 @@ mod tests {
         assert_eq!(k(0x0f0d, 0x0066, &Layout::of(0x0f0d, 0x0066).unwrap().name), Kind::DualShock);
         assert_eq!(k(0x046d, 0xc216, "Logitech Dual Action"), Kind::Other);
         assert_eq!(k(0xfeed, 0x0006, "USB Gamepad"), Kind::Unknown);
+    }
+
+    #[test]
+    fn two_players_keep_their_controllers() {
+        let mut p = Pads { s: Shared::default(), set: Set::of(&serde_json::json!({})), shaker: None, held: [None; 2], pairs: vec![] };
+        let pad = |id: usize| Pad::new(id, "Pad", Kind::Xbox);
+        let press = |p: &Pads, id: usize, far: f32| {
+            let mut one = pad(id);
+            one.buttons.insert(PadIn::R2, far);
+            p.s.put(one);
+        };
+        let ids = |p: &mut Pads| p.hands().map(|h| h.map(|p| p.id));
+        assert_eq!(ids(&mut p), [None, None]);
+        p.s.put(pad(5));
+        assert_eq!(ids(&mut p), [Some(5), None]);
+        // The only one can go to the second player.
+        p.swap();
+        assert_eq!(ids(&mut p), [None, Some(5)]);
+        p.s.put(pad(7));
+        assert_eq!(ids(&mut p), [Some(7), Some(5)]);
+        // Whoever presses last changes nothing, once both have pressed.
+        for id in [5, 7, 5] {
+            press(&p, id, 1.0);
+            press(&p, id, 0.0);
+            assert_eq!(ids(&mut p), [Some(7), Some(5)]);
+        }
+        // A third one is nobody's, until one is gone.
+        press(&p, 9, 1.0);
+        assert_eq!(ids(&mut p), [Some(7), Some(5)]);
+        p.s.gone(7);
+        assert_eq!(ids(&mut p), [Some(9), Some(5)]);
+    }
+
+    /// DS4Windows shows a DualSense and an Xbox controller that does the same: that is one controller.
+    #[test]
+    fn a_copy_is_no_second_controller() {
+        let mut p = Pads { s: Shared::default(), set: Set::of(&serde_json::json!({})), shaker: None, held: [None; 2], pairs: vec![] };
+        let from = Instant::now();
+        let press = |p: &Pads, id: usize, what: PadIn, far: f32| {
+            let mut one = Pad::new(id, "Pad", if id == 1 { Kind::Xbox } else { Kind::DualSense });
+            one.buttons.insert(what, far);
+            p.s.put(one);
+        };
+        let ids = |p: &mut Pads, ms: u64| p.hands_at(from + Duration::from_millis(ms)).map(|h| h.map(|p| p.id));
+        press(&p, 1, PadIn::R2, 0.0);
+        press(&p, 2, PadIn::R2, 0.0);
+        assert_eq!(ids(&mut p, 0), [Some(2), None]);
+        assert!(p.unsure());
+        // The copy is a moment behind, and not quite as far.
+        for k in 0..6 {
+            let far = if k % 2 == 0 { 1.0 } else { 0.0 };
+            press(&p, 2, PadIn::R2, far);
+            assert_eq!(ids(&mut p, 1000 * k + 1000), [Some(2), None]);
+            press(&p, 1, PadIn::R2, far * 0.8);
+            assert_eq!(ids(&mut p, 1000 * k + 1030), [Some(2), None]);
+        }
+        // Someone else presses theirs: it is a second one after all, and stays that.
+        press(&p, 1, PadIn::South, 1.0);
+        ids(&mut p, 9000);
+        assert_eq!(ids(&mut p, 9200), [Some(2), Some(1)]);
+        press(&p, 1, PadIn::South, 0.0);
+        assert_eq!(ids(&mut p, 9300), [Some(2), Some(1)]);
+        assert!(!p.unsure());
     }
 
     #[test]
@@ -630,7 +785,7 @@ mod tests {
         // Turned by so many degrees, with both pedals on one axis.
         let turned = |p: &mut Pad, by: f32, pedals: f32| p.read(&Raw { axes: vec![by / 450.0, pedals, 0.0, 0.0], hat: None, buttons: vec![] }, None);
         turned(&mut p, 0.0, 0.0);
-        let mut pads = Pads { s: s.clone(), set: Set::of(&serde_json::Value::Null), shaker: None };
+        let mut pads = Pads { s: s.clone(), set: Set::of(&serde_json::Value::Null), shaker: None, held: [None; 2], pairs: vec![] };
         let steers = |pads: &Pads, p: &Pad, what: &str| {
             s.put(p.clone());
             far(&pads.all()[0], what)
@@ -672,7 +827,7 @@ mod tests {
         let s = Shared::default();
         let [mut a, mut b] = [Pad::new(1, "a", Kind::Xbox), Pad::new(2, "b", Kind::DualSense)];
         (s.put(a.clone()), s.put(b.clone()));
-        let pads = Pads { s: s.clone(), set: Set::of(&serde_json::Value::Null), shaker: None };
+        let pads = Pads { s: s.clone(), set: Set::of(&serde_json::Value::Null), shaker: None, held: [None; 2], pairs: vec![] };
         let first = || pads.all()[0].id;
         a.xbox(0x1000, [0; 2], [0; 4]);
         s.put(a.clone());

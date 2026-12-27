@@ -1780,6 +1780,10 @@ impl eframe::App for App {
 
 impl App {
     fn main_panels(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, ctx: &egui::Context) {
+        if self.mode == Mode::Play && self.view.fullscreen {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.play_view(ui, frame));
+            return;
+        }
         self.chrome(ui);
         let w = ctx.content_rect().width();
         if self.mode == Mode::Play {

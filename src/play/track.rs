@@ -986,7 +986,7 @@ impl Item {
 // ---------------------------------------------------------------- in the window
 
 /// A small map with the car on it, and the clock.
-pub fn draw(painter: &egui::Painter, view: Rect, tk: &look::Tokens, c: &Course, race: &Race, best: Option<f64>, power: f64, car: DVec3) {
+pub fn draw(painter: &egui::Painter, view: Rect, tk: &look::Tokens, c: &Course, race: &Race, best: Option<f64>, power: f64, cars: &[(DVec3, Color32)]) {
     let flat = |l: &[DVec2]| l.iter().map(|p| c.on_map(*p)).collect::<Vec<_>>();
     let line = flat(&c.line);
     // (all roads fit, whichever layout it is, but not the street and the small one)
@@ -1013,9 +1013,11 @@ pub fn draw(painter: &egui::Painter, view: Rect, tk: &look::Tokens, c: &Course, 
     if race.since.is_some() && race.next < c.gates.len() {
         painter.line_segment(across(race.next), Stroke::new(3.0, tk.accent));
     }
-    let at = on(c.on_map(car.xz()));
-    painter.circle_filled(at, 6.0, Color32::BLACK);
-    painter.circle_filled(at, 4.5, Color32::from_rgb(255, 196, 0));
+    for (car, colour) in cars {
+        let at = on(c.on_map(car.xz()));
+        painter.circle_filled(at, 6.0, Color32::BLACK);
+        painter.circle_filled(at, 4.5, *colour);
+    }
     let y = r.top() + map.y + 20.0;
     let lap = format!("{} {}", t("Lap"), race.laps.len() + 1);
     painter.text(Pos2::new(r.left() + 14.0, y + 17.0), egui::Align2::LEFT_CENTER, lap, FontId::proportional(14.0), tk.text_dim);

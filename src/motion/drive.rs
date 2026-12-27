@@ -1425,6 +1425,11 @@ impl Car {
         self.mech.motors.iter_mut().zip(dead).for_each(|(m, d)| m.dead = d);
     }
 
+    /// Gives its parts other colours.
+    pub fn repaint(&mut self, how: impl FnOnce(&mut [Instance])) {
+        how(Arc::make_mut(&mut self.inst).as_mut_slice());
+    }
+
     /// Its parts, as the model has them.
     pub fn built(&self) -> &[Instance] {
         &self.inst

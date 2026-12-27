@@ -71,6 +71,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.6.3
+
+- **Motors as fast and strong as the real ones:** in *Play*, the three SPIKE motors, the E-motor, the train motor and the
+  buggy motor, whose two holes turn at different speeds, now have the numbers that LEGO gives or that others measured.
+  Stud.io's Geekservo has those of the grey servo, and those of the red motor where it drives wheels. A bundle can say how
+  fast and strong its own motors are ([how](docs/bundles.md)).
+- **A differential lets its sides turn at their own speed:** where its axles didn't lead straight to a wheel, such as with
+  gears or joints in between, it worked like one axle in *Play*. Now the side that turns more easily turns more, and the
+  other gets no more strength than that one.
+
 ## What's new in 7.6.2
 
 - **Two motors on the same gears drive a car:** in *Play* the car went, but the panel said that no motor turns a wheel. It now

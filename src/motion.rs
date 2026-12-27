@@ -100,6 +100,36 @@ impl Ring {
     }
 }
 
+/// The turns a minute of a motor with nothing to push, and the newton centimetres at which it stops: its own, and those
+/// of the motor that a servo stands for when it goes round and round (a red Geekservo has the shape of the grey one).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Strength {
+    own: [f32; 2],
+    round: [f32; 2],
+}
+
+impl Strength {
+    /// `160 7`, or for such a servo `71 16  160 7`.
+    pub fn read(text: &str) -> Option<Strength> {
+        let f: Vec<f32> = text.split_whitespace().map(|v| v.parse().ok().filter(|v: &f32| *v > 0.0 && v.is_finite())).collect::<Option<_>>()?;
+        match f[..] {
+            [a, b] => Some([a, b].into()),
+            [a, b, c, d] => Some(Strength { own: [a, b], round: [c, d] }),
+            _ => None,
+        }
+    }
+
+    pub fn of(&self, servo: bool) -> [f32; 2] {
+        if servo { self.own } else { self.round }
+    }
+}
+
+impl From<[f32; 2]> for Strength {
+    fn from(own: [f32; 2]) -> Strength {
+        Strength { own, round: own }
+    }
+}
+
 /// What turns in a part: as listed for it, else read from its name.
 pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     let n = lib.now_called(name);
@@ -326,8 +356,8 @@ pub struct Motor {
     pub by_hand: bool,
     /// It turns a wheel of the same part, on this side.
     pub wheel: Option<Side>,
-    /// Its turns a minute and its strength (newton centimetres), where the part says so itself.
-    pub strong: Option<[f32; 2]>,
+    /// How fast and strong it is, where the part says so itself.
+    pub strong: Option<Strength>,
     /// What it is told: on or off, turns a minute (below 0: the other way round), and from which angle
     /// to which a servo turns (degrees; `built` is how the model is built).
     pub on: bool,
@@ -365,6 +395,9 @@ pub struct Mechanism {
     joints: Vec<Joint>,
     meshes: Vec<Mesh>,
     differentials: Vec<Differential>,
+    /// All bodies of each differential, also of one whose small gears are parts of their own: they turn in one another
+    /// as soon as one side is slower than the other.
+    cased: Vec<Vec<usize>>,
     belts: Vec<Belt>,
     shifters: Vec<shift::Shifter>,
     /// Which gears its rings are taken to be in, wherever they stand (to try them out).
@@ -835,12 +868,15 @@ impl Mechanism {
         let mut motors: Vec<Motor> = Vec::new();
         let mut out: Vec<(usize, usize, Ring)> = Vec::new();
         for (p, i) in inst.iter().enumerate() {
+            let mut strong = lib.extra(&i.name, |x| !x.motors.is_empty()).map_or(&[][..], |x| &x.motors);
             for r in rings(lib, &i.name) {
                 let r = Ring { at: i.m.transform_point3(r.at), axis: i.m.transform_vector3(r.axis).normalize_or_zero(), ..r };
                 if r.drives() {
                     out.push((motors.len(), p, r));
                     let servo = r.kind == Kind::Servo;
-                    motors.push(Motor::new(p, servo, r.dial));
+                    motors.push(Motor { strong: strong.first().copied(), ..Motor::new(p, servo, r.dial) });
+                    // (the last one is for all the outputs that are left)
+                    strong = if strong.len() > 1 { &strong[1..] } else { strong };
                 } else {
                     teeth.push((p, r));
                 }
@@ -861,7 +897,7 @@ impl Mechanism {
                     let axis = i.m.transform_vector3(w.axis).normalize_or_zero();
                     out.push((motors.len(), part, Ring { kind: Kind::Motor, teeth: 0.0, at, axis, radius: 0.0, dial: None }));
                     let side = if (w.at - middle).dot(w.axis) < 0.0 { Side::Right } else { Side::Left };
-                    motors.push(Motor { wheel: Some(side), strong: Some(strong), ..Motor::new(part, false, None) });
+                    motors.push(Motor { wheel: Some(side), strong: Some(strong.into()), ..Motor::new(part, false, None) });
                     Some(motors.len() - 1)
                 });
                 let own = own.collect();
@@ -872,6 +908,7 @@ impl Mechanism {
         let mut links = links(lib, inst, &inside, &out);
         let (cases, frames) = differentials(lib, inst, &teeth, &mut links);
         // (those whose gears are there turn by their teeth)
+        let cased: Vec<Vec<usize>> = cases.iter().map(|c| [&[c.case][..], &c.sides, &c.between, &c.within].concat()).collect();
         let cases: Vec<([usize; 3], Vec3)> = cases.iter().filter(|c| c.between.is_empty()).map(|c| ([c.case, c.sides[0], c.sides[1]], c.axis)).collect();
         links.extend(guides(&teeth, &links));
         let shifts = shift::find(lib, inst);
@@ -1096,6 +1133,7 @@ impl Mechanism {
             .filter(|(body, _)| body[0] != body[1])
             .map(|(body, ring)| Mesh { body, ring: [0, 1].map(|k| Ring { at: own(body[k], ring[k].at).as_vec3(), ..ring[k] }) })
             .collect();
+        let cased = cased.iter().map(|c| c.iter().map(|p| of[*p]).collect()).collect();
         let differentials = cases
             .iter()
             .map(|(parts, axis)| Differential { body: parts.map(|p| of[p]), axis: axis.as_dvec3() })
@@ -1154,7 +1192,7 @@ impl Mechanism {
                 o.let_in(shifts.iter().flat_map(|s| s.others().map(|p| (s.ring, p))));
                 Arc::new(o)
             });
-            let mut m = Mechanism { bodies, of, joints, meshes, differentials, belts, shifters: vec![], told: None, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
+            let mut m = Mechanism { bodies, of, joints, meshes, differentials, cased, belts, shifters: vec![], told: None, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
             m.set_shifters(shifts, &on_joiners);
             m.loosen();
             m
@@ -2417,6 +2455,29 @@ pub mod tests {
     }
 
     #[test]
+    fn each_hole_of_a_motor_has_its_own_numbers() {
+        // The buggy motor turns the hole nearer to its middle faster. (Its lines are in part-extras.txt.)
+        let hole = |x: i32| format!("0 !BC_CONN AxleHole {x} 0 10 0 0 1 0 20");
+        let mut l = kit();
+        l.put_virtual("42908.dat", format!("0 Test Motor\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN Stud 20 0 10 0 0 -1\n{}\n{}\n", hole(0), hole(-40)).into_bytes());
+        let axles = |of: &str| [at("frame", 0.0, 0.0, 0.0, 0.0), at(of, 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, 60.0, 0.0), at("axle", -40.0, 0.0, 60.0, 0.0)];
+        let m = Mechanism::new(&mut l, &axles("42908"), &[]).unwrap();
+        assert_eq!(m.motors.iter().map(|m| m.strong).collect::<Vec<_>>(), [Some([1730.0, 6.0].into()), Some([1250.0, 13.0].into())]);
+        let m = Mechanism::new(&mut l, &axles("motor"), &[]).unwrap();
+        assert_eq!(m.motors.iter().map(|m| m.strong).collect::<Vec<_>>(), [None], "one that says nothing of itself");
+        // Stud.io's one Geekservo is the grey servo, and the red motor when it drives wheels.
+        l.put_virtual("geekservo2.dat", b"0 Electric Servo Motor  5 x  3 x  3\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN AxleHole 0 -30 0 0 -1 0 0 20\n".to_vec());
+        l.put_virtual("rim.dat", b"0 Wheel Rim 20 x 30\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n".to_vec());
+        let up = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let on = |n: &str, y: f32| Instance { m: Mat4::from_translation(Vec3::new(0.0, y, 0.0)) * up, ..at(n, 0.0, 0.0, 0.0, 0.0) };
+        for (more, servo, own) in [(vec![], true, [71.0, 16.0]), (vec![on("rim", -100.0)], false, [160.0, 7.0])] {
+            let i: Vec<Instance> = [at("geekservo2", 0.0, 0.0, 0.0, 0.0), on("axle", -70.0)].into_iter().chain(more).collect();
+            let m = Mechanism::new(&mut l, &i, &[]).unwrap();
+            assert_eq!(m.motors.iter().map(|m| (m.servo, m.strong.unwrap().of(m.servo))).collect::<Vec<_>>(), [(servo, own)]);
+        }
+    }
+
+    #[test]
     fn a_chain_turns_the_other_gear_and_goes_round() {
         let (mut l, i) = chained();
         let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
@@ -2665,7 +2726,7 @@ pub mod tests {
     }
 
     /// A differential's case between two axles with a wheel each, and a small gear that turns the case.
-    fn halves() -> (Library, Vec<Instance>) {
+    pub fn halves() -> (Library, Vec<Instance>) {
         let mut l = kit();
         let mut put = |n: &str, t: &str| l.put_virtual(&format!("{n}.dat"), format!("0 {t}").into_bytes());
         put("case", "Technic Differential with One Gear 24 Tooth\n3 16 -30 -30 -30 30 30 -30 0 0 30\n0 !BC_CONN PinHole 0 0 -30 0 0 1 0 10\n0 !BC_CONN PinHole 0 0 20 0 0 1 0 10\n");

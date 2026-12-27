@@ -45,14 +45,16 @@ const SLIDES: f64 = 0.5 * N;
 const BUMPS: usize = 32;
 
 /// Turns a minute with nothing to push, and the newton centimetres at which it stops, by the number of a motor's part.
-/// The first four as measured by others (Philo's comparison); the rest about right.
+/// Measured by others, or from LEGO's own data sheets (54675, 54696, 68488); the Powered Up L and XL (bb0959, bb0960) about
+/// right. What a part says of itself (`motor` in a part-extras.txt) goes first.
 fn strength(name: &str, servo: bool) -> (f64, f64) {
     match number(name).trim_start_matches("bl_").split('c').next().unwrap_or_default() {
         "58120" => (405.0, 11.0),
         "99499" => (390.0, 18.0),
         "58121" => (220.0, 40.0),
-        "54675" | "54696" | "54696p01" => (175.0, 40.0),
-        "68488" => (185.0, 18.0),
+        "54675" => (175.0, 25.0),
+        "54696" | "54696p01" => (185.0, 18.0),
+        "68488" => (110.0, 5.0),
         "21980" => (380.0, 15.0),
         "26913" => (255.0, 15.0),
         "26910" => (200.0, 15.0),
@@ -63,9 +65,9 @@ fn strength(name: &str, servo: bool) -> (f64, f64) {
         "53787" => (170.0, 50.0),
         "71427" | "74569" => (360.0, 6.0),
         "47154" => (480.0, 9.0),
-        "42908" => (1200.0, 10.0),
-        "87577" => (420.0, 5.0),
-        "87574" | "2894" => (1500.0, 3.5),
+        "87577" => (780.0, 3.4),
+        "87574" => (1900.0, 3.6),
+        "2894" => (1500.0, 3.5),
         "99498" => (60.0, 25.0),
         _ if servo => (60.0, 10.0),
         _ => (150.0, 10.0),
@@ -1030,7 +1032,7 @@ impl Car {
             .iter()
             .enumerate()
             .map(|(k, m)| {
-                let (rpm, ncm) = m.strong.map_or_else(|| strength(&inst[m.part].name, m.servo), |[rpm, ncm]| (rpm as f64, ncm as f64));
+                let (rpm, ncm) = m.strong.map_or_else(|| strength(&inst[m.part].name, m.servo), |s| s.of(m.servo).map(f64::from).into());
                 Power { free: rpm * TAU / 60.0, stall: ncm * NCM, pace: 0.0, off: 0.0, works: 0.0, outs: mech.joints.iter().filter(|j| j.drive == Some(k)).count().max(1) as f64 }
             })
             .collect();
@@ -1094,6 +1096,9 @@ impl Car {
             } else if self.wheels.iter().any(|w| on(w, j)) {
                 AXLE
             } else if moves[k] {
+                if j.rub >= PIN { ROUGH } else { AXLE }
+            } else if self.mech.cased.iter().any(|d| d.contains(&j.a) && d.contains(&j.b)) {
+                // (no motor shows that: straight ahead both sides turn with the case)
                 if j.rub >= PIN { ROUGH } else { AXLE }
             } else if j.rub < PIN && castor(j) {
                 AXLE
@@ -2599,6 +2604,167 @@ pub mod tests {
         fast.boost = 2.0;
         on_a_slope(&mut fast, 0.0, DVec3::ZERO, go, 2.0);
         assert!((fast.speed() - 0.5).abs() < 0.04, "{}", fast.speed());
+    }
+
+    /// A heavy stand with a motor, what `more` puts on it, and arms that weigh `grams` and lie level. Gears and arms are
+    /// `(part, x, z, grams)`; each stands on its axle at that x.
+    fn bench(more: &[(&str, f32, f32, f64)], axles: &[(f32, f32)]) -> (Car, Library, Vec<Instance>) {
+        let hole = |x: i32| format!("0 !BC_CONN PinHole {x} 0 -10 0 0 1 0 20\n");
+        let stand = format!("Stand\n{}{}0 !BC_CONN AntiStud 0 0 10 0 0 1\n", solid([-400, 300, -300], [400, 310, 300]), [0, 40, 80, 100].map(hole).concat());
+        let arm = format!("Arm\n{}0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16\n", solid([-8, -4, -8], [200, 4, 8]));
+        let mut l = lib(&[
+            ("stand", &stand),
+            ("motor", "Test Motor\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20"),
+            ("axle", "Axle\n0 !BC_CONN Axle 0 0 -60 0 0 1 0 90"),
+            ("g8", "Technic Gear  8 Tooth\n0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16"),
+            ("g24", "Technic Gear 24 Tooth\n0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16"),
+            ("arm", &arm),
+        ]);
+        for (n, t) in crate::chain::tests::parts().custom {
+            l.put_virtual(&n, t);
+        }
+        let mut i = vec![at("stand", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0)];
+        i.extend(axles.iter().map(|(x, z)| at("axle", *x, 0.0, *z, 0.0)));
+        i.extend(more.iter().map(|(n, x, z, _)| at(n, *x, 0.0, *z, 0.0)));
+        if more.iter().any(|m| m.0 == "gear8") {
+            let on: Vec<Instance> = i.iter().filter(|p| p.name.starts_with("gear")).cloned().collect();
+            let (name, places) = crate::chain::laid(&mut l, &on, None).unwrap();
+            i.extend(places.into_iter().map(|m| Instance { m, name: name.clone(), ..on[0].clone() }));
+        }
+        let arm = more.iter().find(|m| m.0 == "arm").map_or(1.0, |m| m.3);
+        (weighed(&mut l, &i, &[("arm", arm)]), l, i)
+    }
+
+    /// The car these parts make, where all but the named ones weigh next to nothing and the stand a lot.
+    fn weighed(l: &mut Library, i: &[Instance], grams: &[(&str, f64)]) -> Car {
+        let by_part = i.iter().map(|p| {
+            let n = p.name.trim_end_matches(".dat");
+            (crate::splittable::norm(&p.name), grams.iter().find(|g| g.0 == n).map_or(if n == "stand" { 20000.0 } else { 0.1 }, |g| g.1 as f32))
+        });
+        Car::new(l, i, &crate::clutch::Weights { by_part: by_part.collect(), source: None }).unwrap()
+    }
+
+    /// How hard its weight turns the body of part `k` about the line through `on` along `axis` (newton centimetres).
+    fn load(c: &Car, k: usize, on: DVec3, axis: DVec3) -> f64 {
+        let b = c.mech.of[k];
+        let start = c.mech.bodies[b].pos - c.mech.bodies[b].from;
+        ((c.com(b) - on - start).cross(c.fall * c.rigid[b].mass).dot(axis) / NCM).abs()
+    }
+
+    /// Whether the motor, with `ncm` of strength, lifts part `k`; `way` round.
+    fn lifts(c: &Car, k: usize, ncm: f64, way: f64) -> bool {
+        let mut c = c.clone();
+        c.boost = ncm * NCM / c.power[0].stall;
+        let (b, was) = (c.mech.of[k], c.com(c.mech.of[k]).y);
+        // (its first move tells: a strong motor soon has it over the top and down again)
+        for _ in 0..24 {
+            c.run(1.0 / 60.0, &[Order { to: way, hold: true }]);
+            if (c.com(b).y - was).abs() > 2.0 {
+                break;
+            }
+        }
+        c.com(b).y < was
+    }
+
+    /// The least strength (newton centimetres) with which the motor lifts part `k`, and the way round it has to turn.
+    fn least(c: &Car, k: usize) -> (f64, f64) {
+        let way = if lifts(c, k, 60.0, 1.0) { 1.0 } else { -1.0 };
+        assert!(lifts(c, k, 60.0, way) && !lifts(c, k, 60.0, -way), "one way up, the other down");
+        let (mut low, mut high) = (0.0, 60.0);
+        for _ in 0..12 {
+            let mid = (low + high) / 2.0;
+            if lifts(c, k, mid, way) { high = mid } else { low = mid }
+        }
+        (high, way)
+    }
+
+    /// Gears make a motor as much stronger as they make it slower: what it needs to lift a weight goes by their teeth.
+    #[test]
+    fn gears_multiply_the_strength_of_a_motor() {
+        let g = |n, x, z| (n, x, z, 0.1);
+        // (what is on the stand, its axles, how many times stronger)
+        let ways: [(&str, Vec<(&str, f32, f32, f64)>, Vec<(f32, f32)>, f64); 5] = [
+            ("straight", vec![("arm", 0.0, -40.0, 100.0)], vec![(0.0, 0.0)], 1.0),
+            ("8 to 24", vec![("arm", 40.0, -40.0, 300.0), g("g8", 0.0, -20.0), g("g24", 40.0, -20.0)], vec![(0.0, 0.0), (40.0, 0.0)], 3.0),
+            ("24 to 8", vec![("arm", 40.0, -40.0, 100.0), g("g24", 0.0, -20.0), g("g8", 40.0, -20.0)], vec![(0.0, 0.0), (40.0, 0.0)], 1.0 / 3.0),
+            ("8 to 24, twice", vec![("arm", 80.0, -56.0, 900.0), g("g8", 0.0, -20.0), g("g24", 40.0, -20.0), g("g8", 40.0, -38.0), g("g24", 80.0, -38.0)], vec![(0.0, 0.0), (40.0, 0.0), (80.0, -10.0)], 9.0),
+            ("a chain, 8 to 24", vec![("arm", 100.0, -40.0, 300.0), g("gear8", 0.0, -20.0), g("gear24", 100.0, -20.0)], vec![(0.0, 0.0), (100.0, 0.0)], 3.0),
+        ];
+        for (what, more, axles, times) in ways {
+            let (c, mut l, i) = bench(&more, &axles);
+            let k = i.iter().position(|p| p.name == "arm.dat").unwrap();
+            let heavy = load(&c, k, i[k].m.w_axis.truncate().as_dvec3(), DVec3::Z);
+            let (needs, _) = least(&c, k);
+            println!("{what}: the arm {heavy:.2} N cm, the motor {needs:.2}: {:.3} times, by the teeth {times:.3}", heavy / needs);
+            assert!(heavy > 3.0 && (heavy / needs / times - 1.0).abs() < 0.08, "{what}: {heavy} N cm with {needs}: {}", c.about(&mut l));
+        }
+    }
+
+    /// A worm: one tooth a turn, so 24 times as strong. A bevel gear on a differential's case: by their teeth, half to
+    /// each side; and what has nothing to push on one side has no strength on the other.
+    #[test]
+    fn a_worm_and_a_differential_share_out_the_strength() {
+        use std::f32::consts::FRAC_PI_2;
+        let turned = |n: &str, m: Mat4| Instance { m, ..at(n, 0.0, 0.0, 0.0, 0.0) };
+        let mut l = lib(&[
+            ("stand", &format!("Stand\n{}0 !BC_CONN AntiStud 0 0 10 0 0 1\n0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20\n0 !BC_CONN PinHole 30 40 -40 1 0 0 0 20\n", solid([-400, 400, -400], [400, 410, 400]))),
+            ("motor", "Test Motor\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20"),
+            ("axle", "Axle\n0 !BC_CONN Axle 0 0 -60 0 0 1 0 90"),
+            ("4716", "Technic Worm Gear\n0 !BC_CONN AxleHole 0 0 -20 0 0 1 0 40"),
+            ("g24", "Technic Gear 24 Tooth\n0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16"),
+            ("arm", &format!("Arm\n{}0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16\n", solid([-8, -4, -8], [200, 4, 8]))),
+        ]);
+        // (the gear's axle lies along x below the worm, and the arm points along z)
+        let across = |x: f32| Mat4::from_translation(Vec3::new(x, 40.0, -40.0)) * Mat4::from_rotation_y(FRAC_PI_2);
+        let i = [at("stand", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, 0.0, 0.0), at("4716", 0.0, 0.0, -40.0, 0.0), turned("axle", across(20.0)), turned("g24", across(0.0)), turned("arm", across(-25.0))];
+        let c = weighed(&mut l, &i, &[("arm", 1500.0)]);
+        let heavy = load(&c, 6, DVec3::new(0.0, 40.0, -40.0), DVec3::X);
+        let (needs, _) = least(&c, 6);
+        println!("a worm on 24: the arm {heavy:.2} N cm, the motor {needs:.2}: {:.2} times", heavy / needs);
+        assert!((heavy / needs / 24.0 - 1.0).abs() < 0.12, "{heavy} N cm with {needs}: {}", c.about(&mut l));
+
+        // The differentials of the Movement tests, with an arm on either axle: 8 teeth on a case with 24, and 14 on the one
+        // with 22 that has its small gears as parts of their own.
+        let arms = |l: &mut Library| {
+            for n in ["Left", "Right"] {
+                l.put_virtual(&format!("{}.dat", n.to_lowercase()), format!("0 {n}\n{}0 !BC_CONN AxleHole 0 0 0 0 0 1 0 8\n", solid([-8, -4, 0], [200, 4, 8])).into_bytes());
+            }
+        };
+        let open = |left: f64, right: f64| {
+            let (mut l, mut i) = super::super::tests::open_case();
+            arms(&mut l);
+            l.put_virtual("stand.dat", format!("0 Stand\n{}0 !BC_CONN PinHole 0 0 -60 0 0 1 0 10\n0 !BC_CONN PinHole 0 0 60 0 0 1 0 10\n0 !BC_CONN PinHole 70 0 20 1 0 0 0 10\n0 !BC_CONN AntiStud 120 50 20 0 -1 0\n", solid([-400, 300, -300], [400, 310, 300])).into_bytes());
+            l.put_virtual("motor.dat", b"0 Test Motor\n0 !BC_CONN Stud 120 50 20 0 1 0\n0 !BC_CONN AxleHole 120 0 20 1 0 0 0 20\n".to_vec());
+            i[11].name = "stand.dat".into();
+            i.extend([at("left", 0.0, 0.0, 100.0, 0.0), at("right", 0.0, 0.0, -90.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0)]);
+            (weighed(&mut l, &i, &[("left", left), ("right", right)]), l, [12, 13])
+        };
+        let closed = |left: f64, right: f64| {
+            let (mut l, mut i) = super::super::tests::halves();
+            arms(&mut l);
+            l.put_virtual("stand.dat", format!("0 Stand\n{}0 !BC_CONN PinHole 0 0 -60 0 0 1 0 10\n0 !BC_CONN PinHole 0 0 50 0 0 1 0 10\n0 !BC_CONN PinHole 40 0 -60 0 0 1 0 110\n0 !BC_CONN AntiStud 40 0 30 0 0 1\n", solid([-400, 300, -300], [400, 310, 300])).into_bytes());
+            (i[0].name, i[4].name, i[5].name) = ("stand.dat".into(), "left.dat".into(), "right.dat".into());
+            i.push(at("motor", 40.0, 0.0, 20.0, 0.0));
+            (weighed(&mut l, &i, &[("left", left), ("right", right)]), l, [4, 5])
+        };
+        let ways: [(&str, &dyn Fn(f64, f64) -> (Car, Library, [usize; 2]), f64); 2] = [("8 on a case with 24", &closed, 3.0), ("14 on 22, small gears of its own", &open, 22.0 / 14.0)];
+        for (what, sides, times) in ways {
+            let (c, mut l, [left, right]) = sides(150.0, 150.0);
+            let each = load(&c, left, DVec3::ZERO, DVec3::Z);
+            assert!((load(&c, right, DVec3::ZERO, DVec3::Z) - each).abs() < 0.01 * each && each > 4.0, "{each}");
+            let (needs, way) = least(&c, left);
+            println!("{what}: two arms of {each:.2} N cm, the motor {needs:.2}: {:.3} times for both, by the teeth {times:.3}", 2.0 * each / needs);
+            assert!((2.0 * each / needs / times - 1.0).abs() < 0.1 && lifts(&c, right, needs * 1.1, way), "{what}, {each} N cm each with {needs}: {}", c.about(&mut l));
+            // Twice as heavy on one side: that one only gets as much as the other gives to push against, so it stays down
+            // while the other goes up. One axle through both would drop both, and lift both with twice the strength.
+            let (c, ..) = sides(300.0, 150.0);
+            let up = |ncm: f64| [left, right].map(|k| lifts(&c, k, ncm, way));
+            println!("{what}: the left arm twice as heavy, up with a third more, and with 2.3 times: {:?} {:?}", up(needs * 1.33), up(needs * 2.3));
+            assert_eq!((up(needs * 1.33), up(needs * 2.3)), ([false, true], [false, true]), "{what}: {}", c.about(&mut l));
+            // Next to nothing on one side: that axle spins, and the arm on the other stays down.
+            let (c, ..) = sides(150.0, 1.0);
+            assert!(!lifts(&c, left, needs, way) && lifts(&c, right, needs, way), "{what}: a wheel in the air takes all of it");
+        }
     }
 
     #[test]

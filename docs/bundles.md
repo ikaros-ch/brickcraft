@@ -95,6 +95,7 @@ color <part> = <LDraw colour>  x y z  x y z
 lamp <part> = <faces>  [x y z  x y z]  <red> <green> <blue> <strength> [on] <Name>
 turn <part> = <gear> teeth  x y z  ax ay az  radius
 turn <part> = motor | servo  x y z  ax ay az  [from to [built]]
+motor <part> = speed strength  [speed strength]
 wheel <part> = x y z  ax ay az  radius width  [speed strength]
 ball <part> = x y z  radius
 grams <part> = weight
@@ -141,6 +142,11 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   the number of teeth, the middle of its teeth, its axis and the radius at which it meets others (1.25 for each tooth
   of a usual LEGO gear). A part needs no line when its name says it: one with an axle hole and `motor`, `servo` or
   `gear … tooth` in its name.
+- **`motor`**: how fast a motor or servo turns and how strong it is, for *Play*: its turns a minute with nothing to push,
+  and the newton centimetres at which it stops (1 kg·cm is 9.8). One line counts for all its outputs; where they differ,
+  write one for each, in the order of the part's `turn` lines. A servo whose axle leads to a wheel goes round and round; if
+  it then stands for another motor of the same shape, that one's speed and strength come after its own. Without it a motor has 150 and 10, a servo 60 and 10. Since
+  BrickCraft 7.6.3; older ones skip the line.
 - **`wheel`**: a wheel that is drawn in the part itself and has a motor of its own, as in a robot that is a single part.
   It then drives in *Play*, and its wheels turn in *Movement*. `x y z` is the middle of the wheel and `ax ay az` its
   axle, pointing so that the wheel turns clockwise when you look along it and the robot goes ahead. All faces of the

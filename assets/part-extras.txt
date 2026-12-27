@@ -168,9 +168,18 @@ turn 58121 = motor 0 0 0 0 0 1
 turn 99499 = motor 0 0 0 0 0 1
 turn 99498 = servo 0 0 0 0 0 1
 turn geekservo2 = servo 0 -30 0 0 -1 0 0 360
+# It stands for the grey servo, and for the red motor and the green servo where it drives wheels: those numbers come after
+# its own (`motor`: turns a minute with nothing to push, and the newton centimetres at which it stops).
+motor geekservo2 = 71 16  160 7
 turn 87574 = motor 0 42 60 1 0 0
 turn 87574 = motor 0 42 -60 1 0 0
 turn 87577 = motor 0 42 0 0 0 1
+# The buggy motor's hole nearer to its middle, which is the faster one, and the one at its end. (The other motors' numbers
+# are in the program.)
+turn 42908 = motor 0 0 0 0 0 1
+turn 42908 = motor -40 0 0 0 0 1
+motor 42908 = 1730 6
+motor 42908 = 1250 13
 turn 21980 = motor 0 26 0 0 0 1
 turn 21980c01 = motor 0 26 0 0 0 1
 turn 26913 = motor 0 34 0 0 0 1

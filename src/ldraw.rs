@@ -986,6 +986,8 @@ pub struct PartExtra {
     pub lamps: Vec<Lamp>,
     /// Its rings of teeth, or the lines a motor's outputs turn about.
     pub turns: Vec<crate::motion::Ring>,
+    /// How fast and strong the motor is: for each of its outputs in the order of `turns`, or once for all.
+    pub motors: Vec<crate::motion::Strength>,
     /// What it does in a gearbox.
     pub shifts: Vec<crate::motion::shift::Shift>,
     /// Its own wheels, each with a motor, and the balls it rolls on: of a robot that is a single part.
@@ -1114,6 +1116,12 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 x.turns.extend(r.filter(|r| !x.turns.contains(r)));
                 r.is_some()
             }
+            Some(("motor", desc, v)) => {
+                let n = crate::motion::Strength::read(v);
+                let x = m.entry(desc.to_string()).or_default();
+                x.motors.extend(n.filter(|n| !x.motors.contains(n)));
+                n.is_some()
+            }
             Some(("shift", desc, v)) => {
                 let s = crate::motion::shift::Shift::read(v);
                 let ok = s.is_some();
@@ -1165,6 +1173,18 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
         }
     }
     odd
+}
+
+#[cfg(test)]
+#[test]
+fn a_motors_numbers_are_read() {
+    let mut m = Extras::new();
+    let bad = ["motor x = 0 5", "motor x = 160", "motor x = 160 -7", "motor x = 160 7 1", "motor x = 71 16 160 0", "motor x = fast 7", "motor x = inf 7"];
+    let odd = read_extras(&format!("motor A Motor = 160 7\nmotor b = 1730 6\nmotor b = 1250 13.5\nmotor b = 1730 6\nmotor c = 71 16  160 7\n{}", bad.join("\n")), Some(&mut m));
+    assert_eq!(odd, bad);
+    let of = |n: &str, servo: bool| m[n].motors.iter().map(|s| s.of(servo)).collect::<Vec<_>>();
+    assert_eq!((of("A Motor", false), of("b", false)), (vec![[160.0, 7.0]], vec![[1730.0, 6.0], [1250.0, 13.5]]));
+    assert_eq!((of("c", true), of("c", false)), (vec![[71.0, 16.0]], vec![[160.0, 7.0]]), "a servo, and one that drives wheels");
 }
 
 /// A Brick Creator connection marker (`!BC_CONN Clip 0 -8 0 0 -1 0 0 8`), placed by `m`.

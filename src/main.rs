@@ -1158,7 +1158,7 @@ impl App {
             } else {
                 base.iter().filter(|it| catalogue_match(&(it.part.clone(), it.desc.clone(), String::new()), &q)).cloned().collect()
             };
-            let mut groups = self.ed.group_palette(&items, self.pal.bl);
+            let mut groups = self.ed.group_palette(&self.pal.name, &items, self.pal.bl);
             if !q.is_empty() {
                 // Best matches first: the exact part number, then the whole phrase, then the rest;
                 // the group holding the best match comes first too.

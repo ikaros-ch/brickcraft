@@ -259,6 +259,24 @@ impl crate::editor::Editor {
         out
     }
 
+    /// Where custom parts stand outside of a palette file: by part, the palette whose name is their sub category, which
+    /// of those it is, and their place in it. Only palettes made of nothing but custom parts count; the first has a part.
+    fn custom_places(&mut self, palette: &str) -> HashMap<String, (String, i32, usize)> {
+        let own: std::collections::HashSet<String> = self.catalogue.iter().filter(|e| e.2 == CUSTOM_GROUP).map(|e| e.0.to_lowercase()).collect();
+        let list = self.studio_palette_list();
+        let mut out = HashMap::new();
+        if list.iter().any(|p| p.name.eq_ignore_ascii_case(palette)) {
+            return out;
+        }
+        let all_own = |p: &&Palette| p.kind == Kind::Set && !p.items.is_empty() && p.items.iter().all(|i| own.contains(&i.part.to_lowercase()));
+        for (k, p) in list.iter().filter(all_own).enumerate() {
+            for (n, i) in p.items.iter().enumerate() {
+                out.entry(i.part.to_lowercase()).or_insert_with(|| (p.name.clone(), k as i32, n));
+            }
+        }
+        out
+    }
+
     /// The tiles of one palette, with Studio's part names where it has them.
     pub fn palette_items(&mut self, name: &str) -> Result<Vec<Item>, String> {
         self.ensure_catalogue(true);
@@ -283,10 +301,13 @@ impl crate::editor::Editor {
         Ok(items)
     }
 
-    /// Tiles grouped under Studio's headings: its Shapes categories, or BrickLink's (`bl`).
-    /// Parts Studio doesn't list keep the palette's own category ("Custom", "Other"...).
-    pub fn group_palette(&mut self, items: &[Item], bl: bool) -> Vec<Group> {
+    /// The tiles of palette `palette` grouped under Studio's headings: its Shapes categories, or BrickLink's (`bl`).
+    /// Parts Studio doesn't list keep the palette's own category ("Custom", "Other"...). Under each heading they are
+    /// sorted by name and size (`Place`). Custom parts are not: a palette file keeps them as somebody arranged them, and
+    /// elsewhere they stand under the names of the palettes made of nothing else, arranged as there.
+    pub fn group_palette(&mut self, palette: &str, items: &[Item], bl: bool) -> Vec<Group> {
         let cat = self.studio_catalog();
+        let arranged = self.custom_places(palette);
         let own: HashMap<String, &str> = self.catalogue.iter().map(|e| (e.0.to_lowercase(), e.2.as_str())).collect();
         let mut groups: Vec<Group> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
@@ -304,6 +325,10 @@ impl crate::editor::Editor {
             });
             let g = &mut groups[k];
             g.order = g.order.min(order);
+            let (sub, sub_order) = match arranged.get(&it.part.to_lowercase()).filter(|_| name == CUSTOM_GROUP) {
+                Some((s, nth, _)) => (s.clone(), *nth),
+                None => (sub, sub_order),
+            };
             if !sub.is_empty() {
                 match g.subs.iter_mut().find(|s| s.0 == sub) {
                     Some(s) => s.1 += 1,
@@ -314,21 +339,115 @@ impl crate::editor::Editor {
         }
         // Gears get a heading of their own near the top (they stay in their own category too):
         // spur gears, bevels, worms, racks and differentials, sorted by tooth count.
-        let mut gears: Vec<(Item, String)> = items.iter().filter(|it| is_gear_part(&it.desc)).map(|it| (it.clone(), String::new())).collect();
+        let gears: Vec<(Item, String)> = items.iter().filter(|it| is_gear_part(&it.desc)).map(|it| (it.clone(), String::new())).collect();
         if !gears.is_empty() {
-            gears.sort_by_key(|g| (crate::ldraw::gear_teeth(&g.0.desc).unwrap_or(999), g.0.desc.clone()));
             groups.push(Group { name: GEARS.to_string(), order: i32::MIN + 1, subs: Vec::new(), items: gears });
         }
+        let file = self.studio_palette_list().iter().any(|p| p.name.eq_ignore_ascii_case(palette));
         for g in &mut groups {
             g.subs.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+            if g.name == CUSTOM_GROUP && file {
+                continue;
+            }
+            // What has no sub category comes after those that do.
+            let nth = |sub: &str| g.subs.iter().position(|s| s.0 == sub).unwrap_or(usize::MAX);
+            g.items.sort_by_cached_key(|(it, sub)| {
+                let at = arranged.get(&it.part.to_lowercase()).filter(|_| g.name == CUSTOM_GROUP).map_or(0, |a| a.2);
+                (nth(sub), at, Place::of(it, if sub.is_empty() { &g.name } else { sub }))
+            });
         }
         groups.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.name.cmp(&b.name)));
         groups
     }
 }
 
-/// The palette heading that gathers every gear.
+/// The palette heading that gathers every gear, and the one of the custom parts.
 pub const GEARS: &str = "Gears";
+const CUSTOM_GROUP: &str = "Custom";
+
+/// One word of a part's name, in the order they sort in: numbers by their value and before words ("Brick 1 x 2", "Brick
+/// 1 x 10", "Brick Arch"), and "Modified" after the plain shapes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Word {
+    /// In thousandths.
+    Number(u64),
+    Text(String),
+    Modified,
+}
+
+fn words(name: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    let s: Vec<char> = name.to_lowercase().replace('×', " x ").chars().collect();
+    let number = |i: &mut usize| {
+        let from = *i;
+        while *i < s.len() && (s[*i].is_ascii_digit() || s[*i] == '.' && s.get(*i + 1).is_some_and(char::is_ascii_digit)) {
+            *i += 1;
+        }
+        s[from..*i].iter().collect::<String>().parse::<f64>().unwrap_or(0.0)
+    };
+    let mut i = 0;
+    while i < s.len() {
+        if s[i].is_ascii_digit() {
+            let mut n = number(&mut i);
+            // 2/3 is less than one, and 1 1/3 more.
+            if s.get(i) == Some(&'/') && s.get(i + 1).is_some_and(char::is_ascii_digit) {
+                i += 1;
+                n /= number(&mut i).max(1.0);
+            }
+            out.push(Word::Number((n * 1000.0).round() as u64));
+        } else if s[i].is_alphabetic() {
+            let from = i;
+            while i < s.len() && s[i].is_alphabetic() {
+                i += 1;
+            }
+            let w: String = s[from..i].iter().collect();
+            out.push(if w == "modified" { Word::Modified } else { Word::Text(w) });
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Whether a part is a printed or stickered copy of a plain one, by its number (3005p01, 3005pb001) or its name.
+fn is_printed(part: &str, desc: &str) -> bool {
+    let stem = part.to_lowercase();
+    let after = stem.trim_end_matches(".dat").trim_start_matches('x').trim_start_matches(|c: char| c.is_ascii_digit());
+    let after = after.strip_prefix(|c: char| c.is_ascii_lowercase() && c != 'p').unwrap_or(after);
+    let numbered = stem.starts_with(|c: char| c == 'x' || c.is_ascii_digit()) && after.strip_prefix('p').is_some_and(|p| p.len() > 1 && p.chars().all(|c| c.is_ascii_alphanumeric()));
+    numbered || desc.to_lowercase().split(|c: char| !c.is_alphabetic()).any(|w| matches!(w, "pattern" | "print" | "printed" | "sticker"))
+}
+
+/// Where a part stands among the others under its heading: the plain ones of that kind first, by name and size; then what
+/// else is there, the printed ones, and the big bricks for small children.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    big: bool,
+    printed: bool,
+    other: bool,
+    teeth: u32,
+    name: Vec<Word>,
+    part: String,
+    colour: Option<u32>,
+}
+
+impl Place {
+    fn of(it: &Item, heading: &str) -> Place {
+        let name = words(it.desc.trim_start_matches(['=', '~', '_', '|', ' ']));
+        let first = |of: &[&str]| matches!(name.first(), Some(Word::Text(w)) if of.contains(&w.as_str()));
+        let gears = heading == GEARS;
+        let kind = if gears { words("Technic Gear") } else { words(heading) };
+        Place {
+            big: first(&["duplo", "quatro", "primo", "scala", "fabuland", "znap", "modulex", "clikits", "mursten"]),
+            printed: is_printed(&it.part, &it.desc),
+            other: !name.starts_with(&kind),
+            teeth: if gears { crate::ldraw::gear_teeth(&it.desc).unwrap_or(999) as u32 } else { 0 },
+            name,
+            part: it.part.to_lowercase(),
+            colour: it.colour,
+        }
+    }
+}
 
 /// Whether a part is a gear of some kind (by its name).
 pub fn is_gear_part(desc: &str) -> bool {
@@ -373,6 +492,55 @@ mod tests {
         assert!(ed.palette_names().contains(&(name.to_string(), 2)));
         let tiles = ed.palette_items(name).unwrap();
         assert_eq!((tiles.len(), tiles[1].part.as_str(), tiles[1].colour, tiles[1].qty), (2, "3001.dat", Some(4), Some(10)));
+    }
+
+    fn sorted(heading: &str, names: &[&str]) -> Vec<String> {
+        let mut v: Vec<Item> = names.iter().map(|n| n.split_once(" = ").unwrap()).map(|(p, d)| Item { part: format!("{p}.dat"), desc: d.into(), colour: None, qty: None }).collect();
+        v.sort_by_cached_key(|it| Place::of(it, heading));
+        v.into_iter().map(|it| it.part.trim_end_matches(".dat").to_string()).collect()
+    }
+
+    /// Small before large by number, not by letter; plain before printed; the heading's own kind before strangers; and
+    /// the big bricks for small children last.
+    #[test]
+    fn parts_are_sorted_by_kind_and_size() {
+        let bricks = ["3437 = Duplo Brick  2 x  2", "3005pb001 = Brick 1 x 1 with Blue Number 0 Pattern", "3006 = Brick 2 x 10", "3001 = Brick 2 x  4", "3004 = Brick  1 x  2", "3007 = Brick 2 x 8", "3005 = Brick 1 x 1", "30145 = Brick 2 x 2 x 3", "3003 = Brick 2 x 2", "88 = Car Brick Holder"];
+        assert_eq!(sorted("Brick", &bricks), ["3005", "3004", "3003", "30145", "3001", "3007", "3006", "88", "3005pb001", "3437"]);
+        let beams = ["32525 = Technic, Liftarm Thick 1 x 11", "32140 = Technic, Liftarm, Modified Bent Thick L-Shape 2 x 4", "32523 = Technic, Liftarm Thick 1 x 3", "32316 = Technic, Liftarm Thick 1 x 5", "32449 = Technic, Liftarm Thin 1 x 4"];
+        assert_eq!(sorted("Technic, Liftarm", &beams), ["32523", "32316", "32525", "32449", "32140"]);
+        let slopes = ["a = Slope 30 1 x 1 x 2/3", "b = Slope 45 2 x 1", "c = Slope 30 1 x 2 x 2/3", "d = Slope 30 1 x 1 x 1 1/3"];
+        assert_eq!(sorted("Slope", &slopes), ["a", "d", "c", "b"]);
+        let gears = ["a = Plate, Round 2 x 2 Gear 6 Tooth", "b = Technic, Gear 40 Tooth", "c = Technic, Gear 8 Tooth", "d = Technic Gear 16 Tooth", "e = Technic, Gear Rack 1 x 4", "f = Duplo Axle 5 with Gear 8 Tooth"];
+        assert_eq!(sorted(GEARS, &gears), ["c", "d", "b", "e", "a", "f"]);
+    }
+
+    #[test]
+    fn printed_parts_are_told_from_plain_ones() {
+        for (part, desc) in [("3005p01.dat", "Brick 1 x 1"), ("3626bpb0123.dat", "Minifigure, Head"), ("973pta.dat", "Torso"), ("1.dat", "Tile 1 x 1 with Clock Pattern"), ("2.dat", "Tile 1 x 2 (Sticker)")] {
+            assert!(is_printed(part, desc), "{part}");
+        }
+        for (part, desc) in [("3005.dat", "Brick 1 x 1"), ("3626b.dat", "Minifigure, Head Plain"), ("32316.dat", "Technic Beam 5"), ("pump.dat", "Air Pump"), ("54696c01.dat", "Motor"), ("x346.dat", "Hose")] {
+            assert!(!is_printed(part, desc), "{part}");
+        }
+    }
+
+    /// A palette file keeps its custom parts as they were arranged, and sorts the rest.
+    #[test]
+    fn a_palette_is_sorted_but_its_custom_parts_stay_as_arranged() {
+        let mut ed = crate::editor::Editor::new(crate::ldraw::Library::new(None), None, crate::creator::Creator::new(None, None));
+        let own = |p: &str, d: &str| (p.to_string(), d.to_string(), CUSTOM_GROUP.to_string());
+        ed.catalogue = vec![own("a.dat", "Zebra"), own("b.dat", "Antenna"), own("c.dat", "Motor 10"), own("d.dat", "Motor 9")];
+        ed.studio_cat = Some(std::sync::Arc::new(Catalog::default()));
+        let tile = |p: &str, d: &str| Item { part: p.into(), desc: d.into(), colour: None, qty: None };
+        let set = Palette { name: "Animals".into(), kind: Kind::Set, items: vec![tile("a.dat", ""), tile("b.dat", "")], file: PathBuf::new() };
+        let mixed = Palette { name: "Mixed".into(), kind: Kind::Set, items: vec![tile("c.dat", ""), tile("3001.dat", "")], file: PathBuf::new() };
+        ed.studio_palettes = Some(vec![mixed, set]);
+        let all: Vec<Item> = ed.catalogue.iter().map(|e| tile(&e.0, &e.1)).collect();
+        let order = |g: &[Group]| g[0].items.iter().map(|(i, s)| format!("{}{s}", i.part)).collect::<Vec<_>>();
+        // The palette of custom parts gives its name and its order; the one with a LEGO brick in it does not.
+        assert_eq!(order(&ed.group_palette(MAIN, &all, false)), ["a.datAnimals", "b.datAnimals", "d.dat", "c.dat"]);
+        assert_eq!(order(&ed.group_palette("Animals", &all[..2], false)), ["a.dat", "b.dat"]);
+        assert_eq!(order(&ed.group_palette("Mixed", &[all[2].clone(), all[3].clone()], false)), ["c.dat", "d.dat"]);
     }
 
     /// The person's Studio install, when there is one: every Studio part gets a named category.

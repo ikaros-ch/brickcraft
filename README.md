@@ -75,6 +75,9 @@ or only the library: `brickcraft --download-library <folder>`.
 
 - **Two motors on the same gears drive a car:** in *Play* the car went, but the panel said that no motor turns a wheel. It now
   sees that both drive.
+- **The parts are in order in every palette:** under each heading by name and size (a beam with 3 holes, 5, 7, then 11), the
+  plain ones first, then the printed ones. *Custom* in the Main palette opens into the palettes of a bundle, such as its boards
+  and its sensors.
 
 ## What's new in 7.6.1
 

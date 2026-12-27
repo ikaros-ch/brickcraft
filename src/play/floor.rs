@@ -443,7 +443,13 @@ impl Ground {
     }
 
     /// Where each thing and all of the track is, seen from `base`, and which of the meshes it has.
-    pub fn poses(&self, things: &[Thing], base: DVec3) -> Vec<(usize, Mat4)> {
+    /// (`view`: from where to where it is looked at; what is in the way there is left out.)
+    pub fn poses(&self, things: &[Thing], base: DVec3, view: Option<(DVec3, DVec3)>) -> Vec<(usize, Mat4)> {
+        let hides = |t: &Thing| {
+            let Some((eye, to)) = view else { return false };
+            let (far, way) = (eye.distance(to), (to - eye).normalize_or(DVec3::Y));
+            t.hit(eye, way).is_some_and(|d| d < far * 0.9 && t.bounds().1.distance(t.bounds().0) > 150.0)
+        };
         let n = self.apart_laid.len() + self.meshes.len();
         let mut out: Vec<(usize, Mat4)> = things.iter().take(n).enumerate().filter(|t| !t.1.gone).map(|(k, t)| (k, t.pose(base))).collect();
         if let (Some(s), Some(i)) = (&self.scenery, self.under()) {
@@ -451,7 +457,7 @@ impl Ground {
             out.extend(s.at.iter().map(|(k, m)| (n + k, to * *m)));
             // (what is broken is drawn in its pieces)
             let walls = things.get(self.apart_laid.len() + self.laid.len()..).unwrap_or_default();
-            out.extend(s.props.iter().zip(walls).filter(|x| !x.1.gone).map(|((k, m), _)| (n + k, to * *m)));
+            out.extend(s.props.iter().zip(walls).filter(|x| !x.1.gone && !hides(x.1)).map(|((k, m), _)| (n + k, to * *m)));
         }
         let n = n + self.scenery.as_ref().map_or(0, |s| s.meshes.len());
         let m = n + self.shards.len();
@@ -1582,7 +1588,7 @@ mod tests {
         let count = p.ground.meshes().count();
         assert_eq!(count, p.ground.parts().count());
         let c = p.car.as_ref().unwrap();
-        let at = p.ground.poses(&c.world.things, DVec3::ZERO);
+        let at = p.ground.poses(&c.world.things, DVec3::ZERO, None);
         assert!(at.iter().all(|x| x.0 < count));
         let of: Vec<&Mesh> = p.ground.meshes().collect();
         assert!(at[at.len() - pieces..].iter().all(|x| !of[x.0].opaque.is_empty()));
@@ -1590,6 +1596,46 @@ mod tests {
         p.rewind(3.0);
         assert!(!p.car.as_ref().unwrap().world.things[n].gone && p.ground.fallen.is_empty());
         assert_eq!(p.car.as_ref().unwrap().world.things.len(), whole);
+    }
+
+    /// How long the looks of each ground take to make, and how many faces they have.
+    #[test]
+    #[ignore]
+    fn how_long_dressing_takes() {
+        let mut ed = Editor::new(crate::ldraw::Library::new(std::env::var("LDRAWDIR").ok().map(Into::into)), None, crate::creator::Creator::new(None, None));
+        ed.add_part("3001.dat", Mat4::IDENTITY, 4);
+        for n in 0..3 {
+            let t = std::time::Instant::now();
+            match n {
+                0 => ed.floor(Do::Track(1)).unwrap(),
+                1 => _ = ed.lay_playground(&serde_json::from_str(land::OWN[0].3).unwrap()).unwrap(),
+                _ => _ = ed.lay_playground(&serde_json::from_str(land::OWN[1].3).unwrap()).unwrap(),
+            }
+            let laid = t.elapsed();
+            let t = std::time::Instant::now();
+            ed.dress_track();
+            let g = &ed.play().ground;
+            let faces: Vec<usize> = g.scenery.as_ref().unwrap().meshes.iter().map(|m| m.opaque.len() / 3).collect();
+            println!("laid {laid:.2?}, dressed {:.2?}, {} pieces of {} faces, props {faces:?}", t.elapsed(), g.shards.len(), g.shards.iter().map(|m| m.opaque.len() / 3).sum::<usize>());
+        }
+    }
+
+    #[test]
+    fn what_hides_the_car_is_left_out() {
+        let mut ed = super::super::tests::opened();
+        ed.floor(Do::Track(0)).unwrap();
+        ed.dress_track();
+        let p = ed.play();
+        let c = p.car.as_ref().unwrap();
+        let first = p.ground.apart_laid.len() + p.ground.laid.len();
+        let (low, high) = c.world.things[first + 3].bounds();
+        let mid = (low + high) / 2.0;
+        let count = |view| p.ground.poses(&c.world.things, DVec3::ZERO, view).len();
+        let all = count(None);
+        // From inside of it, from behind it, and with it behind the car.
+        let far = DVec3::new(0.0, 0.0, 400.0);
+        assert!(count(Some((mid, mid + far))) < all && count(Some((mid - far, mid + far))) < all);
+        assert_eq!(count(Some((mid - DVec3::Y * 3000.0, mid - DVec3::Y * 2000.0))), all);
     }
 
     #[test]

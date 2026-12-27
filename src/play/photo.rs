@@ -47,6 +47,11 @@ impl Play {
         (c.now_at(f.head, f.eyes) - self.base()).as_vec3().distance(eye) < 14.0
     }
 
+    /// Where this camera is, if it looks at the car from outside.
+    fn from(&self, cam: &Camera) -> Option<glam::DVec3> {
+        Some(cam.eye().as_dvec3() + self.base()).filter(|_| self.sees().is_none())
+    }
+
     /// The floor for the quick view, in about the colours of that light.
     fn floor_for(&self, cam: &Camera, aspect: f32, set: &Settings) -> Floor {
         let (colour, mut back, mut air) = match set.lighting {
@@ -88,7 +93,7 @@ impl Play {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.made.hash(&mut h);
-        for (k, m) in self.poses(self.base(), false) {
+        for (k, m) in self.poses(self.base(), false, None) {
             (k, m.to_cols_array().map(f32::to_bits)).hash(&mut h);
         }
         h.finish()
@@ -115,7 +120,7 @@ impl Editor {
         }
         let p = self.play();
         let floor = p.floor_for(cam, size[0] as f32 / size[1].max(1) as f32, set);
-        let at = p.poses(p.base(), p.in_head(cam.eye()));
+        let at = p.poses(p.base(), p.in_head(cam.eye()), p.from(cam));
         last.as_mut().unwrap().0.kept(&at, &floor, size)
     }
 
@@ -125,7 +130,7 @@ impl Editor {
         self.dress_track();
         let p = self.play();
         let headless = p.in_head(cam.eye());
-        let at = p.poses(p.base(), headless);
+        let at = p.poses(p.base(), headless, p.from(cam));
         let car = p.car.as_ref().map_or(vec![], |c| c.pieces(p.worn()));
         let n = car.len();
         // What is only known by its look is taken from there.

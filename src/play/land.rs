@@ -312,7 +312,7 @@ impl<'a> Read<'a> {
 }
 
 /// What can stand somewhere by its name alone.
-const STANDS: [(&str, What); 14] = [
+const STANDS: [(&str, What); 18] = [
     ("tree", What::Tree),
     ("cypress", What::Cypress),
     ("stone", What::Stone),
@@ -327,6 +327,10 @@ const STANDS: [(&str, What); 14] = [
     ("lantern", What::Lantern),
     ("blue-light", What::Blue),
     ("orange-light", What::Orange),
+    ("spectators", What::Crowd),
+    ("fans", What::Fans),
+    ("oak", What::Oak),
+    ("fir", What::Fir),
 ];
 
 fn stand(name: &str, size: usize) -> Option<Stuff> {

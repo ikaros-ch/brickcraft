@@ -1096,7 +1096,10 @@ impl Gpu {
                 continue;
             }
             let far = (far - p.reach).max(1.0);
-            seen.push(Shown { piece: p, at: *m, simple: p.far.is_some() && (p.reach * zoom < 0.045 * far || stud < 1.8 * far), small: stud < 4.5 * far, seen: inside, casts });
+            // (what has very many faces gets simple sooner)
+            let heavy = p.near[0].iter().map(|b| b.1).sum::<u32>() > 120_000;
+            let least = if heavy { 3.4 } else { 1.8 };
+            seen.push(Shown { piece: p, at: *m, simple: p.far.is_some() && (p.reach * zoom < 0.045 * far || stud < least * far), small: stud < 4.5 * far, seen: inside, casts });
         }
         if hilly && self.suns.is_none() {
             self.suns = Some(Self::sunlit(dev, &self.sun));

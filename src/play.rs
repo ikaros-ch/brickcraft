@@ -720,11 +720,13 @@ impl Play {
             let wide = glam::camera::rh::proj::directx::perspective(self.sight.to_radians(), aspect.max(0.01), 1.5, far);
             (floor.view, floor.eye) = (wide * glam::camera::rh::view::look_at_mat4(eye, eye + way, up), eye);
         }
-        (self.poses(base, self.drives_itself()), floor)
+        let eye = floor.eye.as_dvec3() + base;
+        (self.poses(base, self.drives_itself(), Some(eye).filter(|_| self.sees().is_none())), floor)
     }
 
-    /// Where each piece is. `headless`: without the head of the minifig that drives.
-    fn poses(&self, base: DVec3, headless: bool) -> Vec<(usize, glam::Mat4)> {
+    /// Where each piece is. `headless`: without the head of the minifig that drives; `eye`: without what hides the car
+    /// from there.
+    fn poses(&self, base: DVec3, headless: bool, eye: Option<DVec3>) -> Vec<(usize, glam::Mat4)> {
         let Some(c) = &self.car else { return vec![] };
         let mut at: Vec<(usize, glam::Mat4)> = c.poses(base).into_iter().enumerate().collect();
         // The minifig's own head is the last piece, one for each it goes with. It doesn't see that itself.
@@ -733,7 +735,7 @@ impl Play {
         if !headless {
             at.extend(worn.iter().enumerate().map(|(k, b)| (n - worn.len() + k, at[*b].1)).collect::<Vec<_>>());
         }
-        at.extend(self.ground.poses(&c.world.things, base).into_iter().map(|(k, m)| (n + k, m)));
+        at.extend(self.ground.poses(&c.world.things, base, eye.map(|e| (e, self.at))).into_iter().map(|(k, m)| (n + k, m)));
         at
     }
 }

@@ -65,8 +65,9 @@
     { "what": "stone", "at": [140, -92], "scale": 0, "turn": 10 },
     { "what": "scatter", "of": ["stone"], "scale": 2, "count": 22, "seed": 5, "at": [-205, 285], "size": [170, 170], "clear": 6 },
     { "what": "scatter", "of": ["stone"], "scale": 1, "count": 36, "seed": 8, "clear": 5 },
-    { "what": "scatter", "of": ["tree", "tree", "cypress"], "scale": 2, "count": 110, "seed": 2, "clear": 9 },
-    { "what": "scatter", "of": ["tree", "cypress"], "scale": 1, "count": 60, "seed": 3, "clear": 8 },
+    { "what": "scatter", "of": ["oak", "fir", "fir"], "scale": 2, "count": 34, "seed": 2, "clear": 5 },
+    { "what": "scatter", "of": ["oak", "fir"], "scale": 1, "count": 56, "seed": 3, "clear": 5 },
+    { "what": "scatter", "of": ["oak", "fir", "tree"], "scale": 0, "count": 60, "seed": 7, "clear": 5 },
     { "what": "scatter", "of": ["bush"], "count": 90, "seed": 6, "clear": 4 }
   ]
 }

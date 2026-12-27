@@ -83,6 +83,8 @@ or keeps pushing it; `"firm": true` makes one stay whole (walls of a hall, cliff
 | `sign` | `text` (up to 24 letters, Latin or Greek, and digits), `scale` 1 to 4, `colour`, `back`, `glow` (of the letters) |
 | `gate` | the same with `wide` (studs between its towers): a car drives through |
 | `tree`, `cypress`, `bush`, `stone`, `log`, `lamp`, `lantern`, `blue-light`, `orange-light`, `tyres`, `barrier`, `fence`, `pillar`, `garage` | `scale` 0, 1 or 2 |
+| `oak`, `fir` | large trees built of bricks; `scale` 0, 1 or 2: 13, 19 or 28 studs high and more. Give them `clear` 5 beside roads |
+| `spectators`, `fans` | minifigs on a scaffolding with lamps, 8, 16 or 24 studs wide by `scale`; they look ahead, so turn them to the road |
 | `part` | `part` (any part of the library, e.g. `"3062b.dat"`), `colour` |
 | `row` | `of` (one of the names above), `through`, `every` (studs from one to the next; 0: one after another), `scale`, `up` |
 | `scatter` | `of` (a name or a list), `count`, `scale`, `seed`, `clear` (studs it keeps from roads), and `at` with `size` for only a part of the ground. It keeps off roads, water, mud and the car's start |

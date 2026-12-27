@@ -696,6 +696,12 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Whether a place (units) is on one of the plates.
+    pub fn there(&self, p: DVec2) -> bool {
+        let q = ((p - self.low) / self.plate).floor();
+        q.min_element() >= 0.0 && (q.x as usize) < self.across && self.plates.get(q.y as usize * self.across + q.x as usize) == Some(&true)
+    }
+
     /// Cells of so many studs.
     pub fn new(plan: &Plan, size: usize, studs: f64) -> Grid {
         let (cell, plate) = (20.0 * studs / unit(size), 640.0 / unit(size));

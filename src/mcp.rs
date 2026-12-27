@@ -1938,7 +1938,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         out["floor"] = (things.chain(apart))
             .map(|(o, kind, turn)| {
                 let [ahead, right, turn] = p.from_start(p.middle(o), turn);
-                json!({ "kind": kind, "at": [round(ahead / 20.0, 10.0), round(right / 20.0, 10.0)], "turn": round(turn, 1.0) % 360.0, "upset": p.upset(o) })
+                json!({ "kind": kind, "at": [round(ahead / 20.0, 10.0), round(right / 20.0, 10.0)], "up": round(p.lifted(o) / 20.0, 10.0), "turn": round(turn, 1.0) % 360.0, "upset": p.upset(o) })
             })
             .collect();
         if let (Some(c), Some(i)) = (&p.ground.course, p.ground.under()) {

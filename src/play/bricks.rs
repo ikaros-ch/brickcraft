@@ -537,10 +537,11 @@ pub fn kit(i: &Item) -> Option<(Kit, f64, Option<f64>)> {
         }
         Kind::Pallet => {
             // A deck on two runners, with room for forks between them, and bricks on it.
-            let (half, runner, plate, deck) = [(60.0, "3009.dat", "3666.dat", "3958.dat"), (80.0, "3008.dat", "3460.dat", "41539.dat"), (120.0, "6112.dat", "60479.dat", "3028.dat")][n];
-            let (rows, flats) = [(1, 1), (1, 2), (2, 1)][n];
+            // (wide enough for forks of 4, 8 and 10 studs)
+            let (side, half, runner, plate, deck) = [(60.0, 60.0, "3009.dat", "3666.dat", "3958.dat"), (100.0, 80.0, "3008.dat", "3460.dat", "3030.dat"), (120.0, 120.0, "6112.dat", "60479.dat", "3028.dat")][n];
+            let (rows, flats) = [(1, 1), (2, 0), (2, 2)][n];
             let under = rows as f64 * BRICK + flats as f64 * FLAT;
-            for x in [10.0 - half, half - 10.0] {
+            for x in [10.0 - side, side - 10.0] {
                 let mut put = |name: &str, up: f64| {
                     k.part(name, 84, [x, up, 0.0], 1);
                 };
@@ -549,10 +550,10 @@ pub fn kit(i: &Item) -> Option<(Kit, f64, Option<f64>)> {
                 k.fills([x - 10.0, 0.0, -half], [x + 10.0, under, half], 84);
             }
             match n {
-                2 => [-60.0, 60.0].iter().for_each(|z| k.part(deck, 84, [0.0, under + FLAT, *z], 0)),
-                _ => k.part(deck, 84, [0.0, under + FLAT, 0.0], 0),
+                0 => k.part(deck, 84, [0.0, under + FLAT, 0.0], 0),
+                _ => [-0.5, 0.5].iter().for_each(|z| k.part(deck, 84, [0.0, under + FLAT, half * z], 0)),
             }
-            k.fills([-half, under, -half], [half, under + FLAT, half], 84);
+            k.fills([-side, under, -half], [side, under + FLAT, half], 84);
             // (the load: rows that lie across each other, and tiles)
             let (wide, high, brick, long) = [(40.0, 2, "3001.dat", 80.0), (60.0, 3, "2456.dat", 120.0), (80.0, 4, "3007.dat", 160.0)][n];
             let (low, lines) = (under + FLAT, (wide / 20.0) as usize);
@@ -674,7 +675,7 @@ const FIRS: [(f64, usize); 3] = [(105.0, 16), (150.0, 26), (205.0, 40)];
 const LOGS: [(&str, f64, usize); 3] = [("3062b.dat", 10.0, 8), ("3941.dat", 20.0, 12), ("87081.dat", 40.0, 12)];
 
 /// Those that stand on the track.
-const ALL: [What; 14] = [
+const ALL: [What; 16] = [
     What::Tyres,
     What::Barrier,
     What::Gantry,
@@ -689,6 +690,8 @@ const ALL: [What; 14] = [
     What::Orange,
     What::Crowd,
     What::Fans,
+    What::Oak,
+    What::Fir,
 ];
 
 /// One of them: where it is in the frame of the track (LDU), and how it is turned.
@@ -1272,6 +1275,9 @@ pub(super) fn hash(x: i64, y: i64) -> f64 {
     ((h ^ h >> 32) & 0xffff) as f64 / 65535.0
 }
 
+/// How many large trees stand by the track.
+const LARGE: usize = 170;
+
 /// Everything that stands on the track, whichever way round it is driven.
 pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
     let (p, u) = (plan(layout), unit(size));
@@ -1354,12 +1360,44 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
             add(What::Fence, map(98.0, from + way * (n as f64 + 0.5) * long), yaw(down));
         }
     }
+    // Large trees wherever there is room for one, inside of the track too, a few together.
+    let g = track::Grid::new(p, size, 4.0);
+    let mut large = Vec::<(DVec2, f64)>::new();
+    let far = DVec2::new(g.wide as f64, g.high as f64) * g.cell;
+    let step = What::Oak.half(size)[0] * 20.0 / u * 2.3;
+    let mut spots: Vec<(i64, i64)> = (0..(far.y / step) as i64).flat_map(|y| (0..(far.x / step) as i64).map(move |x| (x, y))).collect();
+    // (one group after the other, until there are enough: those near the road first, but for every fourth)
+    spots.sort_by_key(|(x, y)| {
+        let (gx, gy) = (x / 3, y / 3);
+        let q = g.low + (DVec2::new(gx as f64, gy as f64) + 0.5) * 3.0 * step;
+        let near = p.off(q) < 40.0 || hash(gx, gy + 20) < 0.25;
+        (!near, (hash(gx, gy + 40) * 65535.0) as i64, gy, gx)
+    });
+    for (x, y) in spots {
+        if large.len() >= LARGE {
+            break;
+        }
+        let what = if hash(x + 7, y + 90) < 0.45 { What::Oak } else { What::Fir };
+        let r = what.half(size)[0] * 20.0 / u;
+        let q = g.low + (DVec2::new(x as f64, y as f64) + 0.5 + (DVec2::new(hash(x, y + 60), hash(x, y + 70)) - 0.5) * 0.7) * step;
+        // (they stand in groups, and none hides a bend)
+        let group = hash(x, y + 80) < 0.75;
+        let round = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::NEG_X, DVec2::NEG_Y].map(|d| q + d * r);
+        let clear = p.off(q) > r + 5.0 && crowds.iter().all(|c| c.distance(q) > w.hypot(d) + r + 1.0) && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > r + 2.0 + 60.0 / u);
+        let pit = [[60.0, 930.0], [150.0, 1160.0]].map(|c| p.from_map(c));
+        let house = (q.cmpgt(pit[0].min(pit[1]) - r - 2.0) & q.cmplt(pit[0].max(pit[1]) + r + 2.0)).all();
+        let lamp = track::LAMPS.iter().any(|l| p.from_map(*l).distance(q) < r + 4.0);
+        if group && clear && !house && !lamp && round.iter().all(|q| g.there(*q)) && large.iter().all(|(o, s)| o.distance(q) > r + s) {
+            large.push((q, r));
+            add(what, q, hash(x, y + 50) * TAU);
+        }
+    }
     for (row, line) in track::TREES.iter().enumerate() {
         let line: Vec<DVec2> = line.iter().map(|q| p.from_map(*q)).collect();
         for (n, q) in track::spaced(&line, 2.6).into_iter().enumerate() {
             let (n, row) = (n as i64, row as i64);
             let q = q + (DVec2::new(hash(n, row), hash(n, row + 9)) - 0.5) * 7.0;
-            if p.off(q) > 4.5 && crowds.iter().all(|c| c.distance(q) > w.hypot(d) + 2.0) && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > 1.6 + 60.0 / u) && hash(n, row + 20) > 0.2 {
+            if p.off(q) > 4.5 && large.iter().all(|(o, r)| o.distance(q) > r + 1.0) && crowds.iter().all(|c| c.distance(q) > w.hypot(d) + 2.0) && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > 1.6 + 60.0 / u) && hash(n, row + 20) > 0.2 {
                 add(if hash(n, row + 30) < 0.4 { What::Cypress } else { What::Tree }, q, hash(n, row + 40) * TAU);
             }
         }
@@ -1615,7 +1653,8 @@ mod tests {
             let (p, u) = (plan(layout), unit(size));
             let all = stands(layout, size);
             assert!(ALL.iter().all(|w| all.iter().any(|s| s.what == *w)), "{layout} {size}");
-            assert!((100..1900).contains(&all.len()), "{layout} {size}: {}", all.len());
+            let large = all.iter().filter(|s| matches!(s.what, What::Oak | What::Fir)).count();
+            assert!((100..1950).contains(&all.len()) && (60..=LARGE).contains(&large), "{layout} {size}: {}, {large} large trees", all.len());
             for (n, t) in solids(&mut library(), &Default::default(), &Of::Track(layout, size), None).0.iter().enumerate().filter(|t| all[t.0].what != What::Gantry) {
                 for q in t.points() {
                     let far = p.main.near(DVec2::new(q.x, q.z) / u).1;
@@ -1631,7 +1670,7 @@ mod tests {
         let real = !lib.part("3001.dat").tris.is_empty();
         let weights = Default::default();
         for size in 0..3 {
-            for w in ALL.into_iter().chain([What::Stone, What::Log, What::Bush, What::Oak, What::Fir]) {
+            for w in ALL.into_iter().chain([What::Stone, What::Log, What::Bush]) {
                 let k = build(w, size);
                 let all = k.shards(&mut lib, &weights);
                 assert!((1..=64).contains(&all.len()) && (!real || all.len() <= SHARDS + k.stay.len()), "{w:?} {size}: {}", all.len());

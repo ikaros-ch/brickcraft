@@ -695,6 +695,14 @@ impl Play {
         [d.dot(way), d.dot(way.cross(DVec3::NEG_Y)), (turn - (-way.x).atan2(-way.z).to_degrees()).rem_euclid(360.0)]
     }
 
+    /// How much higher than the ground something is now (LDU).
+    pub fn lifted(&self, o: Owner) -> f64 {
+        let Some(c) = &self.car else { return 0.0 };
+        let own = self.ground.of(o).into_iter().map(|n| &c.world.things[n]).filter(|t| !t.fixed);
+        let far = |t: &Thing| { let (low, high) = t.bounds(); -high.y - self.ground.high((low + high) / 2.0) };
+        own.map(far).fold(f64::MAX, f64::min).clamp(0.0, 1e6) % 1e6
+    }
+
     /// Whether something that was put there fell over or was pushed away.
     pub fn upset(&self, o: Owner) -> bool {
         let Some(c) = &self.car else { return false };

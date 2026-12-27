@@ -4,11 +4,13 @@
 use super::floor::{Item, Kind};
 use super::land::{Made, Placed, Stuff};
 use super::track::{self, on, plan, unit, Grid, HALF, KERB};
-use crate::ldraw::{ColourTable, Instance, Library};
-use crate::motion::things::Thing;
+use crate::ldraw::{ColourTable, Glow, Instance, Library};
+use crate::motion::drive;
+use crate::motion::things::{Breaks, Thing};
 use crate::render::{Mesh, Mosaic, Vertex, ABOVE, LEFT, LIES, STUD};
 use glam::{DVec2, DVec3, Mat4, Vec3};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 // ---------------------------------------------------------------- shapes
@@ -19,6 +21,8 @@ pub struct Shape {
     pub solids: Vec<Vec<DVec3>>,
     faces: Vec<(Vec<DVec3>, u32)>,
     lines: Vec<[DVec3; 2]>,
+    /// Which of the faces give off light, and how strongly.
+    glow: Vec<(Range<usize>, f32)>,
 }
 
 impl Shape {
@@ -96,8 +100,9 @@ impl Shape {
     fn mesh(&self, colours: &ColourTable) -> Mesh {
         let of = |c: u32| colours.get(c).rgba.map(|x| x as f32 / 255.0);
         let mut m = Mesh::default();
-        for (f, c) in &self.faces {
-            let n = (f[1] - f[0]).cross(f[2] - f[0]).normalize_or_zero();
+        for (k, (f, c)) in self.faces.iter().enumerate() {
+            let long = self.glow.iter().find(|g| g.0.contains(&k)).map_or(1.0, |g| crate::render::glowing(g.1));
+            let n = (f[1] - f[0]).cross(f[2] - f[0]).normalize_or_zero() * long as f64;
             for k in 1..f.len() - 1 {
                 m.opaque.extend([f[0], f[k], f[k + 1]].map(|p| Vertex { pos: p.as_vec3().into(), nrm: n.as_vec3().into(), col: of(*c) }));
             }
@@ -118,6 +123,8 @@ pub struct Kit {
     full: Vec<[Vec3; 2]>,
     /// Lines along edges shorter than this are left out: so many so close together are only dark.
     shortest: f32,
+    /// Which of its parts give off light, and how strongly.
+    glow: Vec<(Range<usize>, f32)>,
 }
 
 /// How high a brick and a plate are.
@@ -135,6 +142,31 @@ impl Kit {
     fn over(&mut self, name: &str, colour: u32, [x, up, z]: [f64; 3]) {
         let m = Mat4::from_translation(Vec3::new(x as f32, -up as f32, z as f32)) * Mat4::from_rotation_x(std::f32::consts::PI);
         self.parts.push((colour, m, name.to_string()));
+    }
+
+    /// How many parts and faces there are.
+    fn count(&self) -> [usize; 2] {
+        [self.parts.len(), self.plain.faces.len()]
+    }
+
+    /// What was added since there were so many gives off light.
+    fn glows(&mut self, [parts, faces]: [usize; 2], strength: f32) {
+        self.glow.push((parts..self.parts.len(), strength));
+        self.plain.glow.push((faces..self.plain.faces.len(), strength));
+    }
+
+    /// Its parts, unless the library lacks one of them.
+    fn built(&self, lib: &mut Library) -> Vec<Instance> {
+        if self.parts.iter().any(|p| lib.part(&p.2).tris.is_empty()) {
+            return vec![];
+        }
+        let glow = |n: usize, colour: u32| {
+            let strength = self.glow.iter().find(|g| g.0.contains(&n))?.1;
+            // (what is white shines like a bulb)
+            let [r, g, b, _] = if colour == 15 { [255, 240, 208, 255] } else { lib.colours.get(colour).rgba };
+            Some(Arc::new(crate::lamp::Lights { whole: Some(Glow { color: [r, g, b], strength }), lamps: vec![] }))
+        };
+        self.parts.iter().enumerate().map(|(line, p)| Instance { line, step: 0, m: p.1, color: p.0, name: p.2.clone(), glow: glow(line, p.0), glue: None }).collect()
     }
 
     /// Its parts fill this box, which looks and is solid like that.
@@ -175,11 +207,10 @@ impl Kit {
 
     pub fn mesh(&self, lib: &mut Library) -> Mesh {
         let plain = self.plain.mesh(&lib.colours);
-        if self.parts.is_empty() || self.parts.iter().any(|p| lib.part(&p.2).tris.is_empty()) {
+        let parts: Vec<_> = self.built(lib).into_iter().map(|i| (i, crate::render::Look::Lit)).collect();
+        if parts.is_empty() {
             return plain;
         }
-        let of = |(line, p): (usize, &(u32, Mat4, String))| Instance { line, step: 0, m: p.1, color: p.0, name: p.2.clone(), glow: None, glue: None };
-        let parts: Vec<_> = self.parts.iter().enumerate().map(of).map(|i| (i, crate::render::Look::Lit)).collect();
         let mut m = crate::render::build_mesh(lib, &parts, true);
         let deep = |v: &[Vertex]| {
             let mid = v.iter().map(|v| Vec3::from(v.pos)).sum::<Vec3>() / v.len() as f32;
@@ -190,6 +221,137 @@ impl Kit {
         m.lines = m.lines.chunks(2).filter(|l| Vec3::from(l[0].pos).distance(l[1].pos.into()) >= self.shortest).flatten().copied().collect();
         m.far = Some(Box::new(plain));
         m
+    }
+}
+
+// ---------------------------------------------------------------- how it falls apart
+
+/// Into so many pieces at most.
+const SHARDS: usize = 14;
+
+/// One of the pieces that something falls apart into, as it lies in the whole.
+pub struct Shard {
+    pub thing: Thing,
+    pub parts: Arc<Vec<Instance>>,
+    plain: Shape,
+}
+
+impl Shard {
+    pub fn mesh(&self, lib: &mut Library) -> Mesh {
+        if self.parts.is_empty() { self.plain.mesh(&lib.colours) } else { super::floor::seen(lib, &self.parts) }
+    }
+}
+
+type Room = [DVec3; 2];
+
+fn both(a: Room, b: Room) -> Room {
+    [a[0].min(b[0]), a[1].max(b[1])]
+}
+
+fn much(r: Room) -> f64 {
+    (r[1] - r[0]).max(DVec3::ZERO).element_product()
+}
+
+fn corners([low, high]: Room) -> Vec<DVec3> {
+    (0..8).map(|k| DVec3::new([low, high][k & 1].x, [low, high][k >> 1 & 1].y, [low, high][k >> 2 & 1].z)).collect()
+}
+
+/// Which of the parts in these boxes stay together: at most so many groups, each as much like a box as can be.
+fn split(boxes: &[Room], most: usize) -> Vec<Vec<usize>> {
+    let round = |g: &[usize]| g.iter().map(|k| boxes[*k]).reduce(both).unwrap();
+    let mut all = vec![(0..boxes.len()).collect::<Vec<_>>()];
+    while all.len() < most {
+        // The largest first, and rather what is hollow.
+        let worth = |g: &Vec<usize>| if g.len() < 2 { 0.0 } else { much(round(g)) * (1.3 - (g.iter().map(|k| much(boxes[*k])).sum::<f64>() / much(round(g))).min(1.0)) };
+        let n = (0..all.len()).max_by(|a, b| worth(&all[*a]).total_cmp(&worth(&all[*b]))).unwrap();
+        if all[n].len() < 2 {
+            break;
+        }
+        let g = all.swap_remove(n);
+        let whole = much(round(&g)).max(1e-9);
+        let mut best: Option<(f64, Vec<usize>, usize)> = None;
+        for axis in 0..3 {
+            let mut g = g.clone();
+            g.sort_by(|a, b| (boxes[*a][0][axis] + boxes[*a][1][axis]).total_cmp(&(boxes[*b][0][axis] + boxes[*b][1][axis])));
+            let after: Vec<Room> = g.iter().rev().scan(None, |r: &mut Option<Room>, k| { *r = Some(r.map_or(boxes[*k], |r| both(r, boxes[*k]))); *r }).collect();
+            let mut before = boxes[g[0]];
+            for k in 1..g.len() {
+                let cost = (much(before) + much(after[g.len() - 1 - k])) / whole + 0.4 * (k as f64 / g.len() as f64 - 0.5).abs();
+                if best.as_ref().is_none_or(|b| cost < b.0) {
+                    best = Some((cost, g.clone(), k));
+                }
+                before = both(before, boxes[g[k]]);
+            }
+        }
+        let (_, g, k) = best.unwrap();
+        all.extend([g[..k].to_vec(), g[k..].to_vec()]);
+    }
+    all
+}
+
+/// Makes these boxes smaller until none is in another.
+fn clear(rooms: &mut [Room]) {
+    for a in 0..rooms.len() {
+        for b in a + 1..rooms.len() {
+            let over = rooms[a][1].min(rooms[b][1]) - rooms[a][0].max(rooms[b][0]);
+            if over.min_element() < 0.01 {
+                continue;
+            }
+            let axis = (0..3).min_by(|x, y| over[*x].total_cmp(&over[*y])).unwrap();
+            let (low, high) = if rooms[a][0][axis] + rooms[a][1][axis] < rooms[b][0][axis] + rooms[b][1][axis] { (a, b) } else { (b, a) };
+            let mid = (rooms[low][1][axis] + rooms[high][0][axis]) / 2.0;
+            // (one inside the other stays as it is)
+            if mid > rooms[low][0][axis] + 1.0 && mid < rooms[high][1][axis] - 1.0 {
+                (rooms[low][1][axis], rooms[high][0][axis]) = (mid, mid);
+            }
+        }
+    }
+}
+
+impl Kit {
+    /// What it falls apart into.
+    pub fn shards(&self, lib: &mut Library, weights: &crate::clutch::Weights) -> Vec<Shard> {
+        let inst = self.built(lib);
+        if inst.is_empty() {
+            return self.lumps();
+        }
+        let room = |b: crate::ldraw::Aabb| [b.min.as_dvec3(), b.max.as_dvec3()];
+        let boxes: Vec<Room> = inst.iter().map(|i| room(lib.part(&i.name).body().transformed(&i.m))).collect();
+        let groups = split(&boxes, SHARDS);
+        let mut rooms: Vec<Room> = groups.iter().map(|g| g.iter().map(|k| boxes[*k]).reduce(both).unwrap()).collect();
+        clear(&mut rooms);
+        (groups.iter().zip(rooms))
+            .map(|(g, room)| {
+                let parts: Vec<Instance> = g.iter().map(|k| inst[*k].clone()).collect();
+                let thing = if parts.len() < 3 { drive::thing(lib, &parts, weights, false) } else { drive::thing_in(lib, &parts, weights, &[corners(room)]) };
+                Shard { thing, parts: Arc::new(parts), plain: Shape::default() }
+            })
+            .collect()
+    }
+
+    /// What has no parts falls into blocks.
+    fn lumps(&self) -> Vec<Shard> {
+        let mut out = Vec::new();
+        for s in &self.plain.solids {
+            let [low, high] = s.iter().fold([DVec3::MAX, DVec3::MIN], |r, p| both(r, [*p, *p]));
+            let size = high - low;
+            let n = [size.x, size.y, size.z].map(|x| (x / (much([low, high]) / 8.0).cbrt()).round().clamp(1.0, 4.0) as usize);
+            for k in 0..n[0] * n[1] * n[2] {
+                let at = |d: usize| {
+                    let i = [k % n[0] + d, k / n[0] % n[1] + d, k / n[0] / n[1] + d];
+                    low + size * DVec3::new(i[0] as f64 / n[0] as f64, i[1] as f64 / n[1] as f64, i[2] as f64 / n[2] as f64)
+                };
+                let (a, b) = (at(0), at(1));
+                let near = |f: &&(Vec<DVec3>, u32)| (f.0.iter().sum::<DVec3>() / f.0.len() as f64).distance((a + b) / 2.0);
+                let colour = self.plain.faces.iter().min_by(|x, y| near(x).total_cmp(&near(y))).map_or(71, |f| f.1);
+                let mut plain = Shape::default();
+                plain.block([a.x, -b.y, a.z], [b.x, -a.y, b.z], colour);
+                // (hollow, as things of bricks are)
+                let grams = (much([a, b]) * 1e-5).clamp(1.0, 400.0);
+                out.push(Shard { thing: Thing::solid(&[corners([a, b])], grams, false), parts: Arc::default(), plain });
+            }
+        }
+        out
     }
 }
 
@@ -286,6 +448,23 @@ pub fn kit(i: &Item) -> Option<(Kit, f64, Option<f64>)> {
             ball = Some(r);
             [2.0, 9.0, 40.0][n]
         }
+        Kind::Light => {
+            // Bricks that shine, between a black plate and black tiles.
+            let (foot, brick, tile, half, rows) = [("3022.dat", "3003.dat", "3068b.dat", 20.0, 1), ("3020.dat", "3001.dat", "87079.dat", 40.0, 2), ("3034.dat", "3007.dat", "87079.dat", 80.0, 4)][n];
+            let top = FLAT + rows as f64 * BRICK;
+            k.part(foot, 0, [0.0, FLAT, 0.0], 0);
+            k.plain.block([-half, 0.0, -20.0], [half, FLAT, 20.0], 0);
+            let from = k.count();
+            (0..rows).for_each(|r| k.part(brick, c, [0.0, FLAT + (r + 1) as f64 * BRICK, 0.0], 0));
+            k.plain.block([-half, FLAT, -20.0], [half, top, 20.0], c);
+            k.glows(from, 6.0);
+            for x in [vec![0.0], vec![0.0], vec![-40.0, 40.0]][n].iter() {
+                k.part(tile, 0, [*x, top + FLAT, 0.0], 0);
+            }
+            k.plain.block([-half, top, -20.0], [half, top + FLAT, 20.0], 0);
+            k.solid([-half, 0.0, -20.0], [half, top + FLAT, 20.0]);
+            [2.0, 7.0, 25.0][n]
+        }
         _ => return None,
     };
     Some((k, grams, ball))
@@ -308,6 +487,10 @@ pub enum What {
     Stone,
     Log,
     Bush,
+    Lantern,
+    /// Blocks like the barrier's that shine.
+    Blue,
+    Orange,
 }
 
 impl What {
@@ -316,7 +499,8 @@ impl What {
         let size = size.min(2);
         match self {
             What::Tyres => [TYRES[size].0 / 20.0; 2],
-            What::Barrier => [BLOCKS[size] / 40.0, 1.0],
+            What::Barrier | What::Blue | What::Orange => [BLOCKS[size] / 40.0, 1.0],
+            What::Lantern => [1.0, 1.0],
             What::Gantry => [span(size) as f64 + 2.0, 1.0],
             What::Mast => [1.0, 1.0],
             What::Garage => [16.0, 8.0],
@@ -333,7 +517,20 @@ impl What {
 const LOGS: [(&str, f64, usize); 3] = [("3062b.dat", 10.0, 8), ("3941.dat", 20.0, 12), ("87081.dat", 40.0, 12)];
 
 /// Those that stand on the track.
-const ALL: [What; 9] = [What::Tyres, What::Barrier, What::Gantry, What::Mast, What::Garage, What::Tree, What::Cypress, What::Pillar, What::Fence];
+const ALL: [What; 12] = [
+    What::Tyres,
+    What::Barrier,
+    What::Gantry,
+    What::Mast,
+    What::Garage,
+    What::Tree,
+    What::Cypress,
+    What::Pillar,
+    What::Fence,
+    What::Lantern,
+    What::Blue,
+    What::Orange,
+];
 
 /// One of them: where it is in the frame of the track (LDU), and how it is turned.
 pub struct Stand {
@@ -482,14 +679,48 @@ fn build(what: What, size: usize) -> Kit {
             // Lamps on both sides of a beam on top.
             k.part("3034.dat", 71, [0.0, top + FLAT, 0.0], 0);
             k.plain.block([-80.0, top, -20.0], [80.0, top + FLAT, 20.0], 71);
+            [-60.0, -20.0, 20.0, 60.0].iter().for_each(|x| k.part("3003.dat", 0, [*x, top + FLAT + BRICK, 0.0], 0));
+            let from = k.count();
             for x in [-60.0, -20.0, 20.0, 60.0] {
-                k.part("3003.dat", 0, [x, top + FLAT + BRICK, 0.0], 0);
                 for (side, z) in [(1.0, 20.0), (-1.0, -20.0)] {
                     let m = Mat4::from_translation(Vec3::new(x as f32, -(top + FLAT + 12.0) as f32, z)) * Mat4::from_rotation_x(side * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(Vec3::Y * -8.0);
                     k.parts.push((15, m, "4740.dat".to_string()));
                 }
             }
             k.plain.block([-80.0, top + FLAT, -26.0], [80.0, top + FLAT + BRICK, 26.0], 15);
+            k.glows(from, [12.0, 20.0, 30.0][size]);
+        }
+        What::Lantern => {
+            // A round post with a bright brick near its top.
+            let n = [2, 4, 7][size];
+            let top = FLAT + BRICK * n as f64;
+            k.part("3022.dat", 72, [0.0, FLAT, 0.0], 0);
+            (0..n).for_each(|j| k.part("3941.dat", 72, [0.0, FLAT + BRICK * (j + 1) as f64, 0.0], 0));
+            k.plain.block([-20.0, 0.0, -20.0], [20.0, FLAT, 20.0], 72);
+            k.plain.round([20.0, FLAT], [20.0, top], 10, 72);
+            let from = k.count();
+            k.part("3941.dat", 226, [0.0, top + BRICK, 0.0], 0);
+            k.plain.round([20.0, top], [20.0, top + BRICK], 10, 226);
+            k.glows(from, [12.0, 25.0, 40.0][size]);
+            k.part("4032b.dat", 0, [0.0, top + BRICK + FLAT, 0.0], 0);
+            k.plain.round([20.0, top + BRICK], [20.0, top + BRICK + FLAT], 10, 0);
+            k.plain.post([20.0, 0.0], [20.0, top + BRICK + FLAT]);
+        }
+        What::Blue | What::Orange => {
+            let half = BLOCKS[size] / 2.0;
+            let (block, wide, plate) = [("3001.dat", 80.0, "3795.dat"), ("3007.dat", 160.0, "2445.dat"), ("3007.dat", 160.0, "2445.dat")][size];
+            let (rows, c) = ([1, 2, 3][size], if what == What::Blue { 322 } else { 25 });
+            let top = FLAT + BRICK * rows as f64;
+            [-1.0, 1.0].iter().for_each(|s| k.part(plate, 0, [s * half / 2.0, FLAT, 0.0], 0));
+            k.plain.block([-half, 0.0, -20.0], [half, FLAT, 20.0], 0);
+            let from = k.count();
+            for x in [-wide, 0.0, wide] {
+                (0..rows).for_each(|r| k.part(block, c, [x, FLAT + BRICK * (r + 1) as f64, 0.0], 0));
+            }
+            k.plain.block([-half, FLAT, -20.0], [half, top, 20.0], c);
+            k.glows(from, [5.0, 5.0, 4.0][size]);
+            k.solid([-half, 0.0, -20.0], [half, top, 20.0]);
+            k.hides([-half, 0.0, -20.0], [half, top, 20.0]);
         }
         What::Garage => {
             // Open in front, 32 studs wide and 16 deep, with a red roof.
@@ -515,6 +746,13 @@ fn build(what: What, size: usize) -> Kit {
             for x in [-160.0, 160.0] {
                 k.part("91405.dat", 4, [x, top + FLAT, 0.0], 0);
             }
+            // A lamp under the roof of each half.
+            let from = k.count();
+            for x in [-160.0, 160.0] {
+                k.part("3001.dat", 15, [x, top, 120.0], 0);
+                k.plain.block([x - 40.0, top - BRICK, 100.0], [x + 40.0, top, 140.0], 15);
+            }
+            k.glows(from, 6.0);
             k.fills([-320.0, top, -160.0], [320.0, top + FLAT, 160.0], 4);
         }
         What::Tree | What::Cypress => {
@@ -626,8 +864,8 @@ fn build(what: What, size: usize) -> Kit {
 fn built(s: &Stuff) -> Kit {
     match s {
         Stuff::What(w, size) => build(*w, *size),
-        Stuff::Block { size, rows, colours, top } => block(*size, *rows, colours, *top),
-        Stuff::Sign { text, point, colour, back, wide } => {
+        Stuff::Block { size, rows, colours, top, glow } => block(*size, *rows, colours, *top, *glow),
+        Stuff::Sign { text, point, colour, back, wide, glow } => {
             let mut k = Kit::default();
             let (p, studs) = board_of(text, *point, *wide);
             let mut foot = 0.0;
@@ -637,7 +875,7 @@ fn built(s: &Stuff) -> Kit {
                 foot = 240.0 * towers as f64;
                 posts(&mut k, studs as f64 * 10.0 - 40.0, towers, towers > 2);
             }
-            board(&mut k, text, [p, p], studs, foot, [*colour, *back]);
+            board(&mut k, text, [p, p], studs, foot, [*colour, *back], *glow);
             k
         }
         Stuff::Part { name, colour } => Kit { parts: vec![(*colour, Mat4::IDENTITY, name.clone())], ..Kit::default() },
@@ -645,7 +883,7 @@ fn built(s: &Stuff) -> Kit {
 }
 
 /// A block of bricks: a ring of them, and on top what covers it.
-fn block([wide, deep]: [usize; 2], rows: usize, colours: &[u32], top: Option<u32>) -> Kit {
+fn block([wide, deep]: [usize; 2], rows: usize, colours: &[u32], top: Option<u32>, glow: f32) -> Kit {
     let mut k = Kit { shortest: 4.0, ..Kit::default() };
     let (x, z) = (wide as f64 * 10.0, deep as f64 * 10.0);
     let high = rows as f64 * BRICK;
@@ -690,6 +928,12 @@ fn block([wide, deep]: [usize; 2], rows: usize, colours: &[u32], top: Option<u32
             }
         }
     }
+    // (its bricks shine, not the tiles on it)
+    if glow > 0.0 {
+        let bricks = if many { 0 } else { k.parts.iter().filter(|p| -p.1.w_axis.y as f64 <= high + 0.1).count() };
+        k.glow.push((0..bricks, glow));
+        k.plain.glow.push((0..k.plain.faces.len(), glow));
+    }
     let high = match top {
         Some(c) => {
             k.plain.block([-x, high, -z], [x, high + FLAT, z], c);
@@ -711,7 +955,7 @@ fn span(size: usize) -> usize {
 fn gantry(k: &mut Kit, size: usize) {
     let towers = [1, 2, 3][size];
     posts(k, span(size) as f64 * 20.0, towers, size > 0);
-    board(k, "BRICKCRAFT", [[1, 1], [2, 2], [3, 3]][size], 2 * span(size) + 4, 240.0 * towers as f64, [14, 0]);
+    board(k, "BRICKCRAFT", [[1, 1], [2, 2], [3, 3]][size], 2 * span(size) + 4, 240.0 * towers as f64, [14, 0], 1.2);
 }
 
 /// The two towers, each `far` from the middle and so many parts high.
@@ -728,8 +972,9 @@ fn posts(k: &mut Kit, far: f64, towers: usize, thick: bool) {
     }
 }
 
-/// A wall of bricks with letters on both sides, `foot` over the ground. A point of them is so many studs wide and bricks high.
-fn board(k: &mut Kit, text: &str, [px, tall]: [usize; 2], studs: usize, foot: f64, [front, back]: [u32; 2]) {
+/// A wall of bricks with letters on both sides, `foot` over the ground. A point of them is so many studs wide and bricks
+/// high, and they shine with the strength `glow`.
+fn board(k: &mut Kit, text: &str, [px, tall]: [usize; 2], studs: usize, foot: f64, [front, back]: [u32; 2], glow: f32) {
     // The picture, row by row from below: a border, the letters with one row round them, a border.
     let word: Vec<&[u8; 7]> = text.chars().filter_map(letter).collect();
     let across = (word.len() * 6).saturating_sub(1) * px;
@@ -755,10 +1000,14 @@ fn board(k: &mut Kit, text: &str, [px, tall]: [usize; 2], studs: usize, foot: f6
             let c = colour(row, from);
             let to = (from..studs).find(|s| colour(row, *s) != c).unwrap_or(studs);
             // (the driver, who looks along -z, has his right at -x; the other side reads the other way round)
+            let first = k.count();
             for (z, x) in [(10.0, half - to as f64 * 20.0), (-10.0, from as f64 * 20.0 - half)] {
                 k.row([x, up, z], to - from, [8, 4][row % 2], c);
                 let face = [[x, up], [x + (to - from) as f64 * 20.0, up], [x + (to - from) as f64 * 20.0, up + BRICK], [x, up + BRICK]];
                 k.plain.faces.push((face.map(|p| DVec3::new(p[0], -p[1], z * 2.0)).to_vec(), c));
+            }
+            if c == front && glow > 0.0 && row > 0 && row < rows - 1 {
+                k.glows(first, glow);
             }
             from = to;
         }
@@ -783,6 +1032,7 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
     let mut out = Vec::new();
     let mut add = |what: What, at: DVec2, yaw: f64| out.push(Stand { what, at: at * u, yaw });
     let (tyre, block) = (TYRES[size].0 * 2.0 / u, BLOCKS[size] / u);
+    let mut blocks = 0;
     for w in &p.walls {
         let long: f64 = w.line.windows(2).map(|a| a[0].distance(a[1])).sum();
         let mut at = 0.0;
@@ -791,7 +1041,9 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
             at += tyre;
             if !w.tyres && at + block + tyre <= long {
                 let (a, b) = (w.at(at), w.at(at + block));
-                add(What::Barrier, (a + b) / 2.0, yaw(b - a));
+                // (every third of them shines)
+                blocks += 1;
+                add([What::Barrier, What::Barrier, What::Blue, What::Barrier, What::Barrier, What::Orange][blocks % 6], (a + b) / 2.0, yaw(b - a));
                 at += block;
             }
         }
@@ -800,6 +1052,14 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
     add(What::Gantry, at, yaw(way) - FRAC_PI_2);
     for l in track::LAMPS {
         add(What::Mast, p.from_map(l), yaw(way));
+    }
+    // Lanterns along it, now on one side and then on the other, where no other road is.
+    for (n, w) in track::spaced(&p.main.at, 16.0).windows(2).enumerate() {
+        let way = (w[1] - w[0]).normalize_or(DVec2::X);
+        let q = w[0] + way.perp() * (HALF + KERB + 1.3) * if n % 2 == 0 { 1.0 } else { -1.0 };
+        if p.off(q) > 1.0 && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > 1.0 + 60.0 / u) {
+            add(What::Lantern, q, 0.0);
+        }
     }
     let map = |x: f64, y: f64| p.from_map([x, y]);
     // Garages along the pit, open towards it.
@@ -831,15 +1091,81 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
     out
 }
 
-/// What of the track is solid, in its frame.
-pub fn solids(layout: usize, size: usize) -> Vec<Thing> {
-    let kits = ALL.map(|w| build(w, size));
-    let one = |s: Stand| {
-        let (q, at) = (glam::DQuat::from_rotation_y(s.yaw), DVec3::new(s.at.x, 0.0, s.at.y));
-        let hulls: Vec<Vec<DVec3>> = kits[s.what as usize].plain.solids.iter().map(|h| h.iter().map(|p| q * *p + at).collect()).collect();
-        Thing::solid(&hulls, 1000.0, true)
+/// Something that stands on the ground: which of the `Props::kits` it is, where, how it is turned, and whether it stays
+/// whole whatever hits it.
+struct Stood {
+    kit: usize,
+    at: DVec3,
+    yaw: f64,
+    firm: bool,
+}
+
+/// All that stands on a ground, in its frame.
+struct Props {
+    kits: Vec<Kit>,
+    at: Vec<Stood>,
+}
+
+fn props(lib: &mut Library, of: &Of) -> Props {
+    match of {
+        Of::Track(layout, size) => {
+            let kits = ALL.map(|w| build(w, *size)).into();
+            let stood = |s: Stand| Stood { kit: ALL.iter().position(|w| *w == s.what).unwrap(), at: DVec3::new(s.at.x, 0.0, s.at.y), yaw: s.yaw, firm: false };
+            Props { kits, at: stands(*layout, *size).into_iter().map(stood).collect() }
+        }
+        Of::Land(m) => {
+            let one = |s: &Stuff| {
+                let mut k = built(s);
+                if let Stuff::Part { name, .. } = s {
+                    k.parts[0].1 = part_place(lib, name);
+                }
+                k
+            };
+            let kits = m.stuff.iter().map(one).collect();
+            let stood = |p: &Placed| Stood { kit: p.of, at: DVec3::new(p.at.x * 20.0, -p.up, p.at.y * 20.0), yaw: p.yaw, firm: p.firm };
+            Props { kits, at: m.placed.iter().map(stood).collect() }
+        }
+    }
+}
+
+/// What can fall apart on a ground, and into what.
+pub struct Broken {
+    pub of: Of,
+    pub shards: Vec<Shard>,
+    /// The same as things, for the car's world.
+    pub things: Arc<Vec<Thing>>,
+    /// Which of the shards are those of each kit.
+    own: Vec<Range<usize>>,
+}
+
+/// What stands on a ground as things, in its frame, and how it falls apart (`last`, if that is of the same ground).
+pub fn solids(lib: &mut Library, weights: &crate::clutch::Weights, of: &Of, last: Option<Arc<Broken>>) -> (Vec<Thing>, Arc<Broken>) {
+    let p = props(lib, of);
+    let broken = last.filter(|l| l.of == *of).unwrap_or_else(|| {
+        let (mut shards, mut own) = (Vec::new(), Vec::new());
+        for k in &p.kits {
+            let from = shards.len();
+            shards.extend(k.shards(lib, weights));
+            own.push(from..shards.len());
+        }
+        Arc::new(Broken { of: of.clone(), things: Arc::new(shards.iter().map(|s: &Shard| s.thing.clone()).collect()), shards, own })
+    });
+    let one = |s: &Stood| {
+        let (k, q) = (&p.kits[s.kit], glam::DQuat::from_rotation_y(s.yaw));
+        let own = broken.own[s.kit].clone();
+        let grams = own.clone().map(|k| broken.things[k].grams).sum::<f64>().max(1.0);
+        let mut t = if k.plain.solids.is_empty() {
+            let to = Mat4::from_rotation_translation(q.as_quat(), s.at.as_vec3());
+            let parts: Vec<Instance> = k.built(lib).into_iter().map(|i| Instance { m: to * i.m, ..i }).collect();
+            drive::thing(lib, &parts, weights, true)
+        } else {
+            let hulls: Vec<Vec<DVec3>> = k.plain.solids.iter().map(|h| h.iter().map(|p| q * *p + s.at).collect()).collect();
+            Thing::solid(&hulls, grams, true)
+        };
+        t.breaks = (!s.firm && !own.is_empty()).then(|| Breaks { first: own.start, count: own.len(), at: s.at, yaw: s.yaw, holds: Breaks::held(grams) });
+        t
     };
-    stands(layout, size).into_iter().map(one).collect()
+    (p.at.iter().map(one).collect(), broken)
 }
 
 /// Which ground it is.
@@ -859,25 +1185,6 @@ impl PartialEq for Of {
     }
 }
 
-/// What of a land is solid, in its frame.
-pub fn land_solids(lib: &mut Library, weights: &crate::clutch::Weights, m: &Made) -> Vec<Thing> {
-    let kits: Vec<Kit> = m.stuff.iter().map(built).collect();
-    let one = |p: &Placed| {
-        let (q, at) = (glam::DQuat::from_rotation_y(p.yaw), DVec3::new(p.at.x * 20.0, -p.up, p.at.y * 20.0));
-        if let Stuff::Part { name, colour } = &m.stuff[p.of] {
-            let i = Instance { line: 0, step: 0, m: pose(p) * part_place(lib, name), color: *colour, name: name.clone(), glow: None, glue: None };
-            return crate::motion::drive::thing(lib, &[i], weights, true);
-        }
-        let hulls: Vec<Vec<DVec3>> = kits[p.of].plain.solids.iter().map(|h| h.iter().map(|p| q * *p + at).collect()).collect();
-        Thing::solid(&hulls, 1000.0, true)
-    };
-    m.placed.iter().map(one).collect()
-}
-
-fn pose(p: &Placed) -> Mat4 {
-    Mat4::from_translation(Vec3::new(p.at.x as f32 * 20.0, -p.up as f32, p.at.y as f32 * 20.0)) * Mat4::from_rotation_y(p.yaw as f32)
-}
-
 /// A single part stands with its middle where it was put.
 fn part_place(lib: &mut Library, name: &str) -> Mat4 {
     let b = lib.part(name).body();
@@ -888,16 +1195,12 @@ fn part_place(lib: &mut Library, name: &str) -> Mat4 {
 pub fn land_scenery(lib: &mut Library, m: &Arc<Made>) -> Scenery {
     let colours = &lib.colours;
     let ground = Mesh { hills: Some(Arc::new(m.hills(|c| colours.get(c).rgba))), ..Mesh::default() };
+    let of = Of::Land(m.clone());
+    let p = props(lib, &of);
     let mut meshes = vec![ground];
-    for s in &m.stuff {
-        let mut k = built(s);
-        if let Stuff::Part { name, .. } = s {
-            k.parts[0].1 = part_place(lib, name);
-        }
-        meshes.push(k.mesh(lib));
-    }
+    meshes.extend(p.kits.iter().map(|k| k.mesh(lib)));
     let low = Mat4::from_translation(Vec3::new(m.grid.low.x as f32 * 20.0, 0.0, m.grid.low.y as f32 * 20.0));
-    Scenery { of: Of::Land(m.clone()), meshes, at: std::iter::once((0, low)).chain(m.placed.iter().map(|p| (1 + p.of, pose(p)))).collect() }
+    Scenery { of, meshes, at: vec![(0, low)], props: p.poses() }
 }
 
 /// How the track looks: what is on it, each once, and where each is in its frame; the first is its ground.
@@ -905,11 +1208,22 @@ pub struct Scenery {
     pub of: Of,
     pub meshes: Vec<Mesh>,
     pub at: Vec<(usize, Mat4)>,
+    /// The same for what can break: one for each of its `solids`.
+    pub props: Vec<(usize, Mat4)>,
+}
+
+impl Props {
+    /// Which of the meshes each has (the ground is the first), and where it is.
+    fn poses(&self) -> Vec<(usize, Mat4)> {
+        self.at.iter().map(|s| (1 + s.kit, Mat4::from_translation(s.at.as_vec3()) * Mat4::from_rotation_y(s.yaw as f32))).collect()
+    }
 }
 
 pub fn scenery(lib: &mut Library, layout: usize, size: usize) -> Scenery {
     let ground = Mesh { mosaic: Some(ground(&lib.colours, layout, size)), ..Mesh::default() };
-    let mut meshes: Vec<Mesh> = std::iter::once(ground).chain(ALL.map(|w| build(w, size).mesh(lib))).collect();
+    let of = Of::Track(layout, size);
+    let p = props(lib, &of);
+    let mut meshes: Vec<Mesh> = std::iter::once(ground).chain(p.kits.iter().map(|k| k.mesh(lib))).collect();
     let mut kerbs = Vec::new();
     for some in plan(layout).slopes(size) {
         let mut s = Shape::default();
@@ -917,8 +1231,7 @@ pub fn scenery(lib: &mut Library, layout: usize, size: usize) -> Scenery {
         kerbs.push((meshes.len(), Mat4::IDENTITY));
         meshes.push(s.mesh(&lib.colours));
     }
-    let place = |s: Stand| (1 + s.what as usize, Mat4::from_translation(Vec3::new(s.at.x as f32, 0.0, s.at.y as f32)) * Mat4::from_rotation_y(s.yaw as f32));
-    Scenery { of: Of::Track(layout, size), meshes, at: std::iter::once((0, Mat4::IDENTITY)).chain(kerbs).chain(stands(layout, size).into_iter().map(place)).collect() }
+    Scenery { of, meshes, at: std::iter::once((0, Mat4::IDENTITY)).chain(kerbs).collect(), props: p.poses() }
 }
 
 // ---------------------------------------------------------------- what it is laid with
@@ -1015,6 +1328,11 @@ fn tiles(table: &[[u8; 4]], wide: usize, from: usize, what: &[u8], worn: &[u8]) 
 mod tests {
     use super::*;
 
+    /// The real parts where there are any; without them everything has its plain shape.
+    fn library() -> Library {
+        Library::new(std::env::var("LDRAWDIR").ok().map(Into::into))
+    }
+
     #[test]
     fn everything_stands_beside_the_track() {
         for (layout, size) in [(0, 0), (0, 1), (0, 2), (1, 1), (2, 1), (3, 0), (4, 2)] {
@@ -1022,12 +1340,49 @@ mod tests {
             let all = stands(layout, size);
             assert!(ALL.iter().all(|w| all.iter().any(|s| s.what == *w)), "{layout} {size}");
             assert!((100..1500).contains(&all.len()), "{layout} {size}: {}", all.len());
-            for (n, t) in solids(layout, size).iter().enumerate().filter(|t| all[t.0].what != What::Gantry) {
+            for (n, t) in solids(&mut library(), &Default::default(), &Of::Track(layout, size), None).0.iter().enumerate().filter(|t| all[t.0].what != What::Gantry) {
                 for q in t.points() {
                     let far = p.main.near(DVec2::new(q.x, q.z) / u).1;
                     assert!(far > HALF + 0.5, "{layout} {size}: {:?} at {:?} is {far} from the middle", all[n].what, all[n].at / u);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn everything_falls_apart_into_all_of_its_parts() {
+        let mut lib = library();
+        let real = !lib.part("3001.dat").tris.is_empty();
+        let weights = Default::default();
+        for size in 0..3 {
+            for w in ALL.into_iter().chain([What::Stone, What::Log, What::Bush]) {
+                let k = build(w, size);
+                let all = k.shards(&mut lib, &weights);
+                assert!((1..=64).contains(&all.len()) && (!real || all.len() <= SHARDS), "{w:?} {size}: {}", all.len());
+                assert_eq!(all.iter().map(|s| s.parts.len()).sum::<usize>(), if real { k.parts.len() } else { 0 }, "{w:?} {size}");
+                // None is in another.
+                let mut deep = 0.0f64;
+                for a in 0..all.len() {
+                    for b in 0..a {
+                        let ((al, ah), (bl, bh)) = (all[a].thing.bounds(), all[b].thing.bounds());
+                        let over = ah.min(bh) - al.max(bl);
+                        if over.min_element() > 0.0 {
+                            deep = deep.max(over.min_element());
+                        }
+                    }
+                }
+                println!("{w:?} {size}: {} pieces, {:.0} g, {deep:.1}", all.len(), all.iter().map(|s| s.thing.grams).sum::<f64>());
+            }
+        }
+    }
+
+    #[test]
+    fn lamps_shine_near_and_far() {
+        let mut lib = library();
+        for (w, glows) in [(What::Mast, true), (What::Lantern, true), (What::Blue, true), (What::Garage, true), (What::Gantry, true), (What::Barrier, false)] {
+            let m = build(w, 1).mesh(&mut lib);
+            let shines = |m: &Mesh| m.opaque.iter().any(|v| Vec3::from(v.nrm).length() > 1.5);
+            assert_eq!((shines(&m), shines(m.far.as_deref().unwrap_or(&m))), (glows, glows), "{w:?}");
         }
     }
 

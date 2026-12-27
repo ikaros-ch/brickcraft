@@ -74,21 +74,22 @@ A road is drawn smoothly through its places. A third number is its height there;
 listed, and the car begins behind that. Only one road can have it.
 
 ### What stands on it
-All have `at` and `turn`, and `up` to stand higher (plates).
+All have `at` and `turn`, and `up` to stand higher (plates). All of it falls apart into its bricks when a car runs into it
+or keeps pushing it; `"firm": true` makes one stay whole (walls of a hall, cliffs, towers).
 
 | what | keys |
 |---|---|
-| `block` | `size`, `high` (plates, by 3), `colour` or `colours` (its rows from below, repeated), `top` (the colour of tiles on it): walls, houses, stages, stairs, cliffs |
-| `sign` | `text` (up to 24 letters, Latin or Greek, and digits), `scale` 1 to 4, `colour`, `back` |
+| `block` | `size`, `high` (plates, by 3), `colour` or `colours` (its rows from below, repeated), `top` (the colour of tiles on it): walls, houses, stages, stairs, cliffs. `glow` 0 to 100: how strongly its bricks shine |
+| `sign` | `text` (up to 24 letters, Latin or Greek, and digits), `scale` 1 to 4, `colour`, `back`, `glow` (of the letters) |
 | `gate` | the same with `wide` (studs between its towers): a car drives through |
-| `tree`, `cypress`, `bush`, `stone`, `log`, `lamp`, `tyres`, `barrier`, `fence`, `pillar`, `garage` | `scale` 0, 1 or 2 |
+| `tree`, `cypress`, `bush`, `stone`, `log`, `lamp`, `lantern`, `blue-light`, `orange-light`, `tyres`, `barrier`, `fence`, `pillar`, `garage` | `scale` 0, 1 or 2 |
 | `part` | `part` (any part of the library, e.g. `"3062b.dat"`), `colour` |
 | `row` | `of` (one of the names above), `through`, `every` (studs from one to the next; 0: one after another), `scale`, `up` |
 | `scatter` | `of` (a name or a list), `count`, `scale`, `seed`, `clear` (studs it keeps from roads), and `at` with `size` for only a part of the ground. It keeps off roads, water, mud and the car's start |
 | `start` | where the car begins, when there is no lap |
 
 `things` are loose or for driving over, as in `play`: `{"kind": "ball", "at": [10, 5], "turn": 0, "size": 1}` with `ramp`,
-`bumps`, `stairs`, `wall`, `cone`, `ball`, `brick`, `brick-wall` or `model` (with `file`, and `loose`). Their places are from the
+`bumps`, `stairs`, `wall`, `cone`, `ball`, `brick`, `brick-wall`, `light` (bricks that shine) or `model` (with `file`, and `loose`). Their places are from the
 middle of the ground too.
 
 ### Paints
@@ -114,6 +115,10 @@ the person then sees the model from the front with the walls behind it, until it
 
 **City or parkour.** `ground` of `concrete` with `rough` 0, `asphalt` roads with a `paint` line in the middle (14 or 15, `wide` 1),
 houses of `block` in two or three colours, lamps in a `row` every 40 studs, ramps and stairs as `things`.
+
+**Night.** At night (`"sky": "night"` in `play`) everything that shines lights up what is round it: lamps, lanterns, `glow` 6 to
+20 on signs and blocks. Lanterns in a `row` every 30 studs along a road and one large shining sign look best, above all in a
+photo-real picture.
 
 **Colours.** Two or three paints that belong together and one bright colour for what matters (gates, jumps, the
 stage). Trees in groups with room between them look better than an even spread: use several `scatter` with `at` and `size`.

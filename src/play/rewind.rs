@@ -6,7 +6,7 @@ use super::floor::Fallen;
 use super::*;
 use crate::motion::things::{Place, Thing};
 use glam::Quat;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 /// How long it has to be held for that (seconds). A shorter press puts the car on its wheels where it is.
@@ -38,7 +38,8 @@ fn same(a: &Spot, b: &Spot, [far, turned]: [f32; 2]) -> bool {
     a.0.distance_squared(b.0) < far * far && a.1.dot(b.1).abs() > (turned.to_radians() / 2.0).cos()
 }
 
-/// How the things lay: where each was, which of them were broken, and what had come off them and the car.
+/// How the things lay: where each was that can be pushed, which of them were broken, and what had come off them and the
+/// car.
 struct Lie {
     at: Vec<Spot>,
     gone: Vec<usize>,
@@ -85,6 +86,8 @@ pub struct Trail {
     shapes: Vec<Shape>,
     pub(super) shape: u32,
     loose: Vec<(Fallen, Thing)>,
+    /// When there are more of those, what nothing goes back to any more is forgotten.
+    most: usize,
     /// How long the button has been held, and which moment the car has gone back to.
     held: Option<f64>,
     at: Option<f64>,
@@ -101,6 +104,11 @@ impl Trail {
         *self = Trail { laid: self.laid, held: self.held, ..Trail::default() };
     }
 
+    /// What came off lies there now, so that it can be found again.
+    pub(super) fn fell(&mut self, f: &Fallen, t: &Thing) {
+        self.loose.push((f.clone(), t.clone()));
+    }
+
     /// While it goes back: how many seconds are left.
     pub fn left(&self) -> Option<f64> {
         Some((self.at? - self.all.front()?.when).max(0.0))
@@ -108,11 +116,6 @@ impl Trail {
 }
 
 impl Play {
-    /// What came off lies there now, so that it can be found again.
-    pub(super) fn came_off(&mut self, f: &Fallen, t: &Thing) {
-        self.trail.loose.push((f.clone(), t.clone()));
-    }
-
     /// The car has lost parts: it has another shape from now on.
     pub(super) fn reshaped(&mut self) {
         let Some(c) = &self.car else { return };
@@ -133,7 +136,7 @@ impl Play {
         }
         let car: Vec<Spot> = c.stand().iter().map(spot).collect();
         let w = &c.world.things;
-        let lie = Lie { at: w.iter().map(|x| spot(&x.at)).collect(), gone: (0..w.len()).filter(|k| w[*k].gone).collect(), loose: self.ground.fallen.iter().map(|f| f.id).collect() };
+        let lie = Lie { at: w.iter().filter(|x| !x.fixed).map(|x| spot(&x.at)).collect(), gone: (0..w.len()).filter(|k| w[*k].gone).collect(), loose: self.ground.fallen.iter().map(|f| f.id).collect() };
         let last = t.all.back();
         let lie = last.filter(|m| m.laid == t.laid && m.things.same(&lie)).map_or_else(|| Arc::new(lie), |m| m.things.clone());
         // (a wheel that only spins is on the spot too)
@@ -149,16 +152,18 @@ impl Play {
             (t.spot, t.stuck) = (Some((car.clone(), lie.clone())), 0.0);
         }
         let when = last.map_or(0.0, |m| m.when + t.due);
-        let most = (MOST / car.len().max(1)).max(100);
+        let most = (MOST / (car.len() + lie.at.len()).max(1)).max(100);
         t.all.push_back(Moment { when, car, shape: t.shape, things: lie, laid: t.laid, lap: self.race.lap() });
         while t.all.len() > most || t.all[0].when < when - LONG {
             t.all.pop_front();
         }
         t.due = 0.0;
-        if t.loose.len() > 600 || t.shapes.len() > 40 {
+        if t.loose.len() > t.most.max(600) || t.shapes.len() > 40 {
             let (all, now) = (&t.all, t.shape);
-            t.loose.retain(|l| all.iter().any(|m| m.things.loose.contains(&l.0.id)));
+            let used: HashSet<u32> = all.iter().flat_map(|m| &m.things.loose).copied().collect();
+            t.loose.retain(|l| used.contains(&l.0.id));
             t.shapes.retain(|s| s.id == now || all.iter().any(|m| m.shape == s.id));
+            t.most = t.loose.len() * 2;
         }
     }
 

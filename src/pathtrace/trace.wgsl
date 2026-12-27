@@ -19,6 +19,7 @@ struct U {
     plates: vec4<u32>,   // Play's plates (plates.rs): cells in a row (0: none), rows, the highest cell
     plates_at: vec4<f32>, // how they are turned (cosine, sine), where the first cell begins (x, z)
     plates_look: vec4<f32>, // how rough they are and how much they shine; z = how much of the sky is full of clouds
+    heart: vec4<f32>, // what the picture is of; w = 1 / how far round it squared (Scene::near)
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -485,7 +486,9 @@ fn cast_times(s: Surf, p: vec3<f32>, d: vec3<f32>, cos_p: f32) -> f32 {
     let t = tris[s.tri];
     let facing = abs(dot(normalize(cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz)), d));
     let way = s.p - p;
-    let aimed_p = s.gain * (s.emit.x + s.emit.y + s.emit.z) / lamps[u.extra.z - 1u].y * dot(way, way) / max(facing, 1e-9);
+    let off = t.v0.xyz - u.heart.xyz;
+    let near = 1.0 / (1.0 + dot(off, off) * u.heart.w);
+    let aimed_p = s.gain * (s.emit.x + s.emit.y + s.emit.z) * near / lamps[u.extra.z - 1u].y * dot(way, way) / max(facing, 1e-9);
     let chance = cos_p / PI;
     return s.gain * chance / (chance + aimed_p);
 }

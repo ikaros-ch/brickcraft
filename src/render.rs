@@ -129,7 +129,7 @@ pub fn build_mesh_exact(lib: &mut Library, items: &[(Instance, Look)], edges: bo
 }
 
 /// How long the normal of a face is that gives off light this strong.
-fn glowing(strength: f32) -> f32 {
+pub(crate) fn glowing(strength: f32) -> f32 {
     2.0 + strength.clamp(0.0, 100.0) * 0.01
 }
 
@@ -1219,7 +1219,7 @@ impl Gpu {
         if a.dim() {
             for (n, m) in at {
                 for s in self.pieces.get(*n).iter().flat_map(|p| &p.shines) {
-                    let (p, reach) = (m.transform_point3(s.at), (8.0 * s.power.sqrt()).clamp(80.0, 5000.0));
+                    let (p, reach) = (m.transform_point3(s.at), (5.5 * s.power.sqrt()).clamp(80.0, 2600.0));
                     let off = p.distance(floor.mid) / reach;
                     lamps.push((reach / (1.0 + off * off), p, reach, s.colour));
                 }
@@ -1339,7 +1339,9 @@ pub struct Headless {
 impl Headless {
     pub fn new() -> Result<Headless, String> {
         let inst = wgpu::Instance::default();
-        let adapter = block_on(inst.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: None, ..Default::default() })).map_err(|e| format!("no GPU adapter: {e}"))?;
+        // (for tests: Windows' own stand-in for a card)
+        let stand_in = std::env::var_os("BRICKCRAFT_SOFTWARE_CARD").is_some();
+        let adapter = block_on(inst.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: None, force_fallback_adapter: stand_in, ..Default::default() })).map_err(|e| format!("no GPU adapter: {e}"))?;
         let (dev, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()), ..Default::default() }))
             .map_err(|e| format!("no GPU device: {e}"))?;
         Ok(Headless { gpu: Gpu::new_on(&dev), dev, queue })

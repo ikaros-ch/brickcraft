@@ -11,6 +11,8 @@ use glam::{Mat4, Vec3};
 
 /// So many faces at most are built of real parts; what is left then has its plain shape.
 const MOST: usize = 1_600_000;
+/// So many times as it looks does what shines fall on what is round it: a brick is a small lamp.
+const LAMPS: f32 = 18.0;
 /// Smaller than this (the studs of it, in points of the picture) it has its plain shape too.
 const SMALL: f32 = 1.3;
 
@@ -135,7 +137,15 @@ impl Editor {
         let mut made = Pieces::default();
         let mut near: Vec<Option<Piece>> = Vec::new();
         let mut far: Vec<Option<Piece>> = Vec::new();
+        // (of the pieces that things can break into most are never seen)
+        let mut used = vec![false; parts.len()];
+        at.iter().for_each(|x| used[x.0] = true);
         for (k, of) in parts.iter().enumerate() {
+            if !used[k] {
+                near.push(None);
+                far.push(None);
+                continue;
+            }
             let m = look(k);
             let is = |m: &Mesh| !m.opaque.is_empty() || !m.trans.is_empty();
             near.push(if of.is_empty() { m.filter(|m| is(m)).map(|m| made.mesh(m)) } else { Some(made.parts(&mut self.lib, of)) });
@@ -191,7 +201,9 @@ impl Editor {
                 _ => None,
             }
         });
-        made.done(if low.x < high.x { [low, high] } else { [Vec3::ZERO; 2] }, Some(ground), plates)
+        let mut s = made.done(if low.x < high.x { [low, high] } else { [Vec3::ZERO; 2] }, Some(ground), plates);
+        s.light_up(cam.target, cam.dist * 0.5, LAMPS);
+        s
     }
 
     /// A photo-real picture of Play from the camera that follows the car, and what it was made on.

@@ -7,7 +7,7 @@
 
 use super::heard::Knock;
 use super::hulls::solid;
-use super::things::{Lump, Piece, Pressed, Place, Pushes, Thing, World, across, heap, on_floor, outside};
+use super::things::{Breaks, Lump, Piece, Pressed, Place, Pushes, Thing, World, across, heap, on_floor, outside};
 use super::*;
 use crate::ldraw::Aabb;
 use glam::DMat3;
@@ -226,7 +226,24 @@ pub struct Car {
     /// What it knocked against since that was last asked for, and how hard its plastic drags (see `heard.rs`).
     pub(super) knocks: Vec<Knock>,
     pub(super) drags: f64,
+    /// What it broke through in this step.
+    kicks: Vec<Kick>,
 }
+
+/// Something gave way: which body hit it where, which way and how hard that pushes back, and how hard the car itself
+/// is hit by it (grams times LDU a second).
+#[derive(Clone, Copy)]
+struct Kick {
+    body: usize,
+    r: DVec3,
+    way: DVec3,
+    near: f64,
+    push: f64,
+    hurts: f64,
+}
+
+/// Faster than this (LDU a second) even a light car breaks through anything that can break.
+const HARDEST: f64 = 900.0;
 
 /// What a motor is told.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -576,6 +593,17 @@ pub fn lump(g: &crate::ldraw::PartGeom, m: &Mat4, grams: f64) -> Lump {
     (grams, m.transform_point3(b.center()).as_dvec3(), turn * own * turn.transpose())
 }
 
+/// The same, as solid as these boxes: so many parts would be too much to look at each.
+pub fn thing_in(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::Weights, boxes: &[Vec<DVec3>]) -> Thing {
+    let of = |i: &Instance| {
+        let g = lib.part(&i.name);
+        let b = g.body();
+        lump(&g, &i.m, crate::clutch::grams(lib, weights, &i.name, b.max - b.min) as f64)
+    };
+    let lumps: Vec<Lump> = inst.iter().map(of).collect();
+    Thing::of(boxes.iter().filter_map(|b| Piece::around(b)).collect(), boxes.concat(), &lumps, false)
+}
+
 /// Parts that hang together as one thing on the floor, seen from where the model has them.
 pub fn thing(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::Weights, fixed: bool) -> Thing {
     let (mut pieces, mut points, mut lumps) = (Vec::new(), Vec::new(), Vec::new());
@@ -708,7 +736,7 @@ impl Car {
             })
             .collect();
         let matrix = Blocks::new(n, &pairs);
-        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL, brittle: false, crash: None, felt: vec![], worst: None, calm: vec![], knocks: vec![], drags: 0.0 };
+        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL, brittle: false, crash: None, felt: vec![], worst: None, calm: vec![], knocks: vec![], drags: 0.0, kicks: vec![] };
         car.rubs = car.friction();
         car.ahead = car.front();
         car.put(DVec3::ZERO, 0.0);
@@ -847,6 +875,7 @@ impl Car {
         self.wheels.iter_mut().for_each(|w| (w.load, w.slides) = (0.0, 0.0));
         self.balls.iter_mut().for_each(|b| b.load = 0.0);
         self.felt.clear();
+        self.kicks.clear();
         (self.worst, self.crash) = (None, None);
         self.pressed.clear();
         self.leaned = Pressed::default();
@@ -1271,7 +1300,8 @@ impl Car {
         let mut pushes = None;
         if !self.world.things.is_empty() {
             self.world.fall(self.fall, h);
-            for c in self.bumps(&com, h, stirs) {
+            let found = self.bumps(&com, h, stirs);
+            for c in self.smash(found, h) {
                 bounce.push(self.world.bounce(c.hit.unwrap().thing));
                 touch.push(c);
             }
@@ -1371,7 +1401,8 @@ impl Car {
         a.up(&mut y);
         if self.brittle {
             let pushes: Vec<(usize, DVec3, DVec3)> = touch.iter().zip(push.chunks(3)).map(|(c, p)| (c.body, c.r, (0..3).map(|e| c.lines[e] * p[e]).sum())).collect();
-            self.feel(pushes.into_iter(), h);
+            let smashed: Vec<_> = self.kicks.iter().map(|k| (k.body, k.r, k.way * k.hurts)).collect();
+            self.feel(pushes.into_iter().chain(smashed), h);
         }
         // On with it.
         let v: Vec<(DVec3, DVec3)> = a.row.iter().map(|r| (DVec3::from_slice(&y[*r][..3]).clamp_length_max(2e5), (DVec3::from_slice(&y[*r][3..]) / ARM).clamp_length_max(2e3))).collect();
@@ -1398,7 +1429,10 @@ impl Car {
         for (c, p) in touch.iter().zip(push.chunks(3)) {
             let p = [p[0], p[1], p[2]];
             match c.hit {
-                Some(x) => self.leaned.put(x.key, x.seat, p),
+                Some(x) => {
+                    self.leaned.put(x.key, x.seat, p);
+                    self.world.lean(x.thing, c.lines[0] * p[0]);
+                }
                 None => drop(self.pressed.insert(c.id, p)),
             }
         }
@@ -1435,6 +1469,7 @@ impl Car {
             body.rot = (turns[b] * body.rot).normalize();
             body.pos = com[b] + r.v * h - body.rot * r.com;
         }
+        self.kicked();
         for r in &mut self.rubs {
             if HOLD > r.most * h / ARM / (r.pace * ARM).max(1e-9) {
                 let j = &self.mech.joints[r.joint];
@@ -1444,6 +1479,57 @@ impl Car {
         self.matrix = a;
         if let Some(p) = pushes {
             p.done(&mut self.world, h);
+        }
+        self.world.give_way(all, h);
+    }
+
+    /// What it runs into so hard that this gives way falls apart, and slows it down a little. The other places are left.
+    fn smash(&mut self, mut found: Vec<Contact>, h: f64) -> Vec<Contact> {
+        let all: f64 = self.rigid.iter().map(|r| r.mass).sum();
+        let mut hits: Vec<(usize, Kick)> = Vec::new();
+        for c in &found {
+            let n = c.hit.unwrap().thing;
+            let Some(b) = self.world.things[n].breaks else { continue };
+            let r = &self.rigid[c.body];
+            let near = -(r.v + r.w.cross(c.r)).dot(c.lines[0]);
+            // (a light car has to break through too, and a heavy one is stopped a little by a fence)
+            let least = (b.holds / all).clamp(Breaks::GENTLE, HARDEST);
+            if near < least || c.gap > near * h {
+                continue;
+            }
+            let k = Kick { body: c.body, r: c.r, way: c.lines[0], near, push: all * least * 0.5, hurts: all * near * 0.6 };
+            match hits.iter_mut().find(|x| x.0 == n) {
+                Some(x) if x.1.near >= near => {}
+                Some(x) => x.1 = k,
+                None => hits.push((n, k)),
+            }
+        }
+        for (n, k) in hits {
+            let grams = self.world.things[n].grams;
+            self.world.smash(n);
+            self.knocks.extend(Knock::new(k.push, k.near, grams, false));
+            self.kicks.push(k);
+        }
+        found.retain(|c| !self.world.things[c.hit.unwrap().thing].gone);
+        found
+    }
+
+    /// Slows it down, all of it at once, by what it broke through.
+    fn kicked(&mut self) {
+        for k in std::mem::take(&mut self.kicks) {
+            let (all, mid) = self.weight();
+            let mut heavy = DMat3::from_diagonal(DVec3::splat(all * 25.0));
+            for (b, r) in self.rigid.iter().enumerate() {
+                let d = self.com(b) - mid;
+                heavy += (DMat3::IDENTITY * (d.length_squared() + 100.0) - DMat3::from_cols(d * d.x, d * d.y, d * d.z)) * r.mass;
+            }
+            let push = k.way * k.push;
+            let (v, w) = (push / all, (heavy.inverse() * (self.com(k.body) + k.r - mid).cross(push)).clamp_length_max(6.0));
+            for b in 0..self.rigid.len() {
+                let d = self.com(b) - mid;
+                self.rigid[b].v += v + w.cross(d);
+                self.rigid[b].w += w;
+            }
         }
     }
 

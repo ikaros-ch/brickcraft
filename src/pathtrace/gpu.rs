@@ -176,6 +176,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         b.extend_from_slice(bytemuck::cast_slice(&n));
         b.extend_from_slice(bytemuck::cast_slice(&at));
         b.extend_from_slice(bytemuck::cast_slice(&[PLATES.0, PLATES.1, set.clouds, 0.0]));
+        b.extend_from_slice(bytemuck::cast_slice(&scene.heart));
         b
     };
     let ubuf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("u"), size: uniforms(0).len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });

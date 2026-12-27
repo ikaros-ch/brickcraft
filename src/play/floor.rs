@@ -33,6 +33,8 @@ pub const TURN: f64 = 15.0;
 const MOST: usize = 160;
 const PARTS: usize = 3000;
 const COLOURS: [u32; 5] = [4, 14, 1, 2, 25];
+/// Those of what shines.
+const LIGHTS: [u32; 5] = [322, 25, 5, 27, 226];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -45,6 +47,8 @@ pub enum Kind {
     Brick,
     /// A wall of loose bricks.
     Pile,
+    /// Bricks that shine.
+    Light,
     Model,
     /// The timed track (`track.rs`).
     Track,
@@ -53,11 +57,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [Kind::Ramp, Kind::Bumps, Kind::Stairs, Kind::Wall, Kind::Cone, Kind::Ball, Kind::Brick, Kind::Pile, Kind::Model, Kind::Track, Kind::Land];
+    pub const ALL: [Kind; 12] = [Kind::Ramp, Kind::Bumps, Kind::Stairs, Kind::Wall, Kind::Cone, Kind::Ball, Kind::Brick, Kind::Pile, Kind::Light, Kind::Model, Kind::Track, Kind::Land];
 
     /// As it is written in a file.
     pub fn word(self) -> &'static str {
-        ["ramp", "bumps", "stairs", "wall", "cone", "ball", "brick", "brick-wall", "model", "track", "land"][self as usize]
+        ["ramp", "bumps", "stairs", "wall", "cone", "ball", "brick", "brick-wall", "light", "model", "track", "land"][self as usize]
     }
 
     pub fn of(word: &str) -> Option<Kind> {
@@ -65,7 +69,7 @@ impl Kind {
     }
 
     pub fn name(self) -> &'static str {
-        ["Ramp", "Bumps", "Stairs", "Wall", "Cone", "Ball", "Brick", "Brick wall", "Model", "Track", "Playground"][self as usize]
+        ["Ramp", "Bumps", "Stairs", "Wall", "Cone", "Ball", "Brick", "Brick wall", "Glowing brick", "Model", "Track", "Playground"][self as usize]
     }
 
     pub fn tip(self) -> &'static str {
@@ -78,6 +82,7 @@ impl Kind {
             "A ball to push.",
             "A loose brick to push or to lift.",
             "A wall of loose bricks to knock down.",
+            "Bricks that shine. At night and in Render they light up what is round them. Each new one has another colour.",
             "Another model of yours, from a file. It stands fast, or can be pushed.",
             "A kart track with a lap clock. The car begins at its start.",
             "Ground with hills and roads of its own.",
@@ -85,7 +90,7 @@ impl Kind {
     }
 
     fn colour(self) -> u32 {
-        [14, 25, 1, 72, 25, 4, 4, 4, 16, 16, 16][self as usize]
+        [14, 25, 1, 72, 25, 4, 4, 4, 322, 16, 16, 16][self as usize]
     }
 
     fn fixed(self) -> bool {
@@ -313,7 +318,6 @@ pub struct Held {
 #[derive(Clone)]
 pub enum Look {
     Own(Arc<Mesh>),
-    #[allow(dead_code)]
     Shard(usize),
 }
 
@@ -361,6 +365,9 @@ pub struct Ground {
     /// How many ever did.
     count: u32,
     scenery: Option<super::bricks::Scenery>,
+    /// What the walls can fall apart into, and how that looks.
+    broken: Option<Arc<super::bricks::Broken>>,
+    shards: Vec<Mesh>,
 }
 
 impl Ground {
@@ -425,13 +432,14 @@ impl Ground {
 
     /// One for each thing but the walls of the track, then those of the track, and what fell off the car.
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
-        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(self.fallen.iter().filter_map(|f| if let Look::Own(m) = &f.look { Some(&**m) } else { None }))
+        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(&self.shards).chain(self.fallen.iter().filter_map(|f| if let Look::Own(m) = &f.look { Some(&**m) } else { None }))
     }
 
     /// The parts that each of the `meshes` is built of, where that is known.
     pub fn parts(&self) -> impl Iterator<Item = &[Instance]> {
         let none = self.scenery.iter().flat_map(|s| s.meshes.iter().map(|_| &[][..]));
-        self.apart_laid.iter().map(|x| &x.2[..]).chain(self.parts.iter().map(|p| &p[..])).chain(none).chain(self.fallen.iter().filter(|f| f.own()).map(|f| &f.parts[..]))
+        let shards = self.broken.iter().flat_map(|b| &b.shards).map(|s| &s.parts[..]).take(self.shards.len());
+        self.apart_laid.iter().map(|x| &x.2[..]).chain(self.parts.iter().map(|p| &p[..])).chain(none).chain(shards).chain(self.fallen.iter().filter(|f| f.own()).map(|f| &f.parts[..]))
     }
 
     /// Where each thing and all of the track is, seen from `base`, and which of the meshes it has.
@@ -441,8 +449,12 @@ impl Ground {
         if let (Some(s), Some(i)) = (&self.scenery, self.under()) {
             let to = Mat4::from_translation((DVec3::new(i.at[0], 0.0, i.at[1]) - base).as_vec3()) * Mat4::from_rotation_y(i.turn.to_radians() as f32);
             out.extend(s.at.iter().map(|(k, m)| (n + k, to * *m)));
+            // (what is broken is drawn in its pieces)
+            let walls = things.get(self.apart_laid.len() + self.laid.len()..).unwrap_or_default();
+            out.extend(s.props.iter().zip(walls).filter(|x| !x.1.gone).map(|((k, m), _)| (n + k, to * *m)));
         }
-        let m = n + self.scenery.as_ref().map_or(0, |s| s.meshes.len());
+        let n = n + self.scenery.as_ref().map_or(0, |s| s.meshes.len());
+        let m = n + self.shards.len();
         let first = things.len().saturating_sub(self.fallen.len());
         let mut own = m..;
         out.extend(things[first..].iter().zip(&self.fallen).map(|(t, f)| (if let Look::Shard(k) = f.look { n + k } else { own.next().unwrap() }, t.pose(base))));
@@ -464,9 +476,52 @@ impl Play {
     pub(super) fn fell_off(&mut self, of: Option<usize>, look: Look, parts: Arc<Vec<Instance>>, thing: Thing) {
         self.ground.count += 1;
         let f = Fallen { id: self.ground.count, of, look, parts };
-        self.came_off(&f, &thing);
+        self.trail.fell(&f, &thing);
         self.ground.fallen.push(f);
         self.car.iter_mut().for_each(|c| c.world.things.push(thing.clone()));
+    }
+
+    /// These things in the car's world fell apart: their pieces are its last things, in that order.
+    pub(super) fn fell_apart(&mut self, broken: Vec<usize>) {
+        let Some(c) = &self.car else { return };
+        let first = self.ground.all().count();
+        for n in broken {
+            let Some(b) = c.world.things[n].breaks else { continue };
+            for k in b.first..b.first + b.count {
+                self.ground.count += 1;
+                let f = Fallen { id: self.ground.count, of: Some(n), look: Look::Shard(k), parts: Default::default() };
+                self.trail.fell(&f, &c.world.things[first + self.ground.fallen.len()]);
+                self.ground.fallen.push(f);
+            }
+            self.heard.get_or_insert_default().snaps += b.count;
+        }
+        self.tidy();
+    }
+
+    /// Takes away the pieces that have lain about longest when there are too many.
+    fn tidy(&mut self) {
+        const MANY: usize = 420;
+        let Some(c) = &mut self.car else { return };
+        let mut over = self.ground.fallen.len().saturating_sub(MANY);
+        let mut k = self.ground.all().count();
+        self.ground.fallen.retain(|f| {
+            let goes = over > 0 && f.of.is_some() && !c.world.things[k].moves();
+            if goes {
+                c.world.things.remove(k);
+                over -= 1;
+            } else {
+                k += 1;
+            }
+            !goes
+        });
+    }
+
+    /// What fell off lies there again as it did, with its things, after the others were made anew.
+    fn bring_back(&mut self, fallen: Vec<Fallen>, things: impl Iterator<Item = Thing>) {
+        self.ground.fallen = fallen;
+        if let Some(c) = &mut self.car {
+            c.world.things.extend(things);
+        }
     }
 
     /// Puts everything where it is at the start.
@@ -485,6 +540,7 @@ impl Play {
         if let Some(c) = &mut self.car {
             c.world = Default::default();
             c.world.things = things;
+            c.world.shards = self.ground.broken.as_ref().map_or_else(Default::default, |b| b.things.clone());
             c.world.turf = self.ground.turf.clone();
         }
         self.rest = 0.0;
@@ -706,15 +762,15 @@ impl Editor {
     fn make_things(&mut self) {
         let items = self.play.as_ref().map_or(vec![], |p| p.ground.items.clone());
         let weights = self.part_weights();
-        let (mut laid, mut meshes, mut made_of, mut walls, mut under) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
+        let last = self.play.as_ref().and_then(|p| p.ground.broken.clone());
+        let (mut laid, mut meshes, mut made_of, mut walls, mut under, mut broken) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None, None);
         for (n, i) in items.iter().enumerate() {
             let owner = Owner::Item(n);
             if i.kind.ground() {
                 under = i.made();
-                let all = match &under {
-                    Some(m) => super::bricks::land_solids(&mut self.lib, &weights, m),
-                    None => super::bricks::solids(i.layout, i.size),
-                };
+                let of = under.clone().map_or(super::bricks::Of::Track(i.layout, i.size), super::bricks::Of::Land);
+                let (all, b) = super::bricks::solids(&mut self.lib, &weights, &of, last.clone());
+                broken = Some(b);
                 walls = all.into_iter().map(|thing| Laid { owner, thing, off: DVec3::ZERO }).collect();
                 continue;
             }
@@ -737,6 +793,9 @@ impl Editor {
         }
         let Some(p) = &mut self.play else { return };
         (p.ground.laid, p.ground.meshes, p.ground.parts, p.ground.walls) = (laid, meshes, made_of, walls);
+        if p.ground.broken.as_ref().map(Arc::as_ptr) != broken.as_ref().map(Arc::as_ptr) {
+            (p.ground.broken, p.ground.shards) = (broken, vec![]);
+        }
         p.ground.boxes = vec![[DVec3::ZERO; 2]; p.ground.items.len()];
         let mut seen = vec![false; p.ground.items.len()];
         for l in &p.ground.laid {
@@ -776,6 +835,10 @@ impl Editor {
                 Of::Land(m) => super::bricks::land_scenery(&mut self.lib, &m),
             });
             self.play().ground.scenery = made;
+        }
+        let g = &self.play().ground;
+        if let Some(b) = g.broken.clone().filter(|b| g.shards.len() != b.shards.len()) {
+            self.play().ground.shards = b.shards.iter().map(|s| s.mesh(&mut self.lib)).collect();
         }
     }
 
@@ -960,12 +1023,13 @@ impl Editor {
                 return Ok(());
             }
             for mut i in new {
-                if i.kind == Kind::Brick && matches!(what, Do::Add(_)) {
-                    i.colour = COLOURS[self.play().ground.items.iter().filter(|o| o.kind == Kind::Brick).count() % 5];
+                if let (Some(all), Do::Add(_)) = (match i.kind { Kind::Brick => Some(COLOURS), Kind::Light => Some(LIGHTS), _ => None }, &what) {
+                    i.colour = all[self.play().ground.items.iter().filter(|o| o.kind == i.kind).count() % 5];
                 }
                 let p = self.play();
                 // What lies about stays where it is.
-                let now: Vec<Thing> = p.car.as_ref().map_or(vec![], |c| c.world.things.clone());
+                let mut now = p.car.as_ref().map_or(vec![], |c| c.world.things.clone()).into_iter();
+                let fallen = std::mem::take(&mut p.ground.fallen);
                 // (far away until its size is known)
                 let given = std::mem::replace(&mut i.at, [1e5, 1e5]);
                 p.ground.items.push(i);
@@ -977,7 +1041,8 @@ impl Editor {
                 let (low, high) = own.iter().map(|n| c.world.things[*n].bounds()).fold((DVec3::MAX, DVec3::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
                 // (the walls of a track or a course come after it)
                 let others: Vec<usize> = (0..c.world.things.len()).filter(|n| !own.contains(n)).collect();
-                others.into_iter().zip(now).for_each(|(n, t)| c.world.things[n] = t);
+                others.into_iter().zip(&mut now).for_each(|(n, t)| c.world.things[n] = t);
+                p.bring_back(fallen, now);
                 let over = matches!(p.ground.items.last().unwrap().kind, Kind::Ramp | Kind::Bumps | Kind::Stairs);
                 let (at, turn) = p.free((high.x - low.x).hypot(high.z - low.z) / 2.0, !over);
                 let i = p.ground.items.last_mut().unwrap();
@@ -1044,13 +1109,17 @@ impl Editor {
         // The others stay as they lie.
         let p = self.play();
         let gone = p.ground.items.len() < p.ground.laid.iter().filter_map(|l| if let Owner::Item(i) = l.owner { Some(i + 1) } else { None }).max().unwrap_or(0);
-        let now: Vec<Thing> = (p.ground.all().zip(&p.car.as_ref().unwrap().world.things)).filter(|(l, _)| l.owner != Owner::Item(n)).map(|x| x.1.clone()).collect();
+        let things = &p.car.as_ref().unwrap().world.things;
+        let now: Vec<Thing> = (p.ground.all().zip(things)).filter(|(l, _)| l.owner != Owner::Item(n)).map(|x| x.1.clone()).collect();
+        let loose: Vec<Thing> = things[p.ground.all().count()..].to_vec();
+        let fallen = std::mem::take(&mut p.ground.fallen);
         self.make_things();
         let p = self.play();
         let others: Vec<usize> = p.ground.all().enumerate().filter(|(_, l)| gone || l.owner != Owner::Item(n)).map(|x| x.0).collect();
         let c = p.car.as_mut().unwrap();
         others.into_iter().zip(now).for_each(|(k, t)| c.world.things[k] = t);
         c.world.stir();
+        p.bring_back(fallen, loose.into_iter());
         if !gone {
             p.put(Owner::Item(n));
             // (a bigger one may no longer have room before the car)
@@ -1211,7 +1280,7 @@ impl App {
                     }
                 });
             });
-            for three in Kind::ALL[..9].chunks(3) {
+            for three in Kind::ALL[..10].chunks(4) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let label = |k: Kind| if k == Kind::Model { format!("{}...", t("My model")) } else { t(k.name()).to_string() };
@@ -1435,6 +1504,107 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    /// A light car before a barrier on the track, so many LDU from it, which looks straight at it. Which thing that is.
+    fn before_a_barrier(ed: &mut Editor, far: f64) -> usize {
+        ed.floor(Do::Track(0)).unwrap();
+        let p = ed.play();
+        let c = p.car.as_mut().unwrap();
+        let first = p.ground.apart_laid.len() + p.ground.laid.len();
+        let b = p.ground.broken.clone().unwrap();
+        // (one with room before it: from its middle, straight away from its long side)
+        for n in first..c.world.things.len() {
+            let x = c.world.things[n].breaks.unwrap();
+            let t = &c.world.things[n];
+            // (a barrier, as long as it is there)
+            let (low, high) = b.shards[x.first..x.first + x.count].iter().map(|s| s.thing.bounds()).fold((DVec3::MAX, DVec3::MIN), |a, s| (a.0.min(s.0), a.1.max(s.1)));
+            if (high.x - low.x - 240.0).abs() > 2.0 || high.y - low.y > 60.0 {
+                continue;
+            }
+            let (q, mid) = (t.at.1 * glam::DQuat::from_rotation_y(x.yaw), t.origin() + t.at.1 * x.at);
+            for way in [q * DVec3::Z, q * DVec3::NEG_Z] {
+                let yaw = way.x.atan2(way.z) - c.ahead.x.atan2(c.ahead.z);
+                c.put(mid - way * far, yaw);
+                let free = c.world.things.iter().enumerate().all(|(k, o)| k == n || {
+                    let (a, b) = o.bounds();
+                    (0..20).all(|s| {
+                        let p = mid - way * (far * s as f64 / 20.0);
+                        p.x < a.x - 60.0 || p.x > b.x + 60.0 || p.z < a.z - 60.0 || p.z > b.z + 60.0
+                    })
+                });
+                if free && !c.in_the_way() {
+                    return n;
+                }
+            }
+        }
+        panic!("no barrier has room before it");
+    }
+
+    #[test]
+    fn a_car_breaks_through_what_stands_on_the_track() {
+        let mut ed = super::super::tests::opened();
+        let n = before_a_barrier(&mut ed, 500.0);
+        let whole = ed.play().car.as_ref().unwrap().world.things.len();
+        // Gently pushed it stands.
+        ed.play().power = 0.25;
+        let go = |ed: &mut Editor, seconds: f64| (0..(seconds * 60.0) as usize).for_each(|_| _ = ed.drive_on(1.0 / 60.0, &super::super::Wish { ahead: 1.0, ..Default::default() }));
+        let now = |ed: &mut Editor| {
+            let p = ed.play();
+            let c = p.car.as_ref().unwrap();
+            (c.world.things[n].gone, c.world.things.len(), p.ground.fallen.len(), c.weight().1)
+        };
+        go(&mut ed, 3.0);
+        let slow = now(&mut ed);
+        assert!(!slow.0 && slow.1 == whole, "{slow:?}");
+        // Pushed on with all its strength it gives way after a while.
+        ed.play().power = 4.0;
+        let still = ed.play().car.as_ref().unwrap().weight().1;
+        assert!(still.distance(slow.3) < 1.0);
+        go(&mut ed, 4.0);
+        assert!(now(&mut ed).0, "{:?}", now(&mut ed));
+        // At full speed it falls into its bricks, and the car goes on through them.
+        before_a_barrier(&mut ed, 500.0);
+        ed.play().power = 4.0;
+        ed.play().heard = None;
+        let from = now(&mut ed).3;
+        go(&mut ed, 2.0);
+        let fast = now(&mut ed);
+        println!("{fast:?} from {from}");
+        let pieces = fast.2;
+        assert!(fast.0 && pieces > 3 && fast.1 == whole + pieces && fast.3.distance(from) > 560.0, "{fast:?}");
+        let p = ed.play();
+        assert!(p.heard.as_ref().unwrap().snaps >= pieces && p.heard.as_ref().unwrap().blow > 0.02, "{:?}", p.heard);
+        let c = p.car.as_ref().unwrap();
+        let moved = c.world.things[whole..].iter().filter(|t| t.at.0.distance(c.world.things[n].at.0) > 90.0).count();
+        assert!(moved >= 1 && c.world.things[whole..].iter().all(|t| t.at.0.y < 1.0 && t.at.0.y > -400.0), "{moved}");
+        // It is drawn in its pieces, and each has a look.
+        ed.dress_track();
+        let p = ed.play();
+        let count = p.ground.meshes().count();
+        assert_eq!(count, p.ground.parts().count());
+        let c = p.car.as_ref().unwrap();
+        let at = p.ground.poses(&c.world.things, DVec3::ZERO);
+        assert!(at.iter().all(|x| x.0 < count));
+        let of: Vec<&Mesh> = p.ground.meshes().collect();
+        assert!(at[at.len() - pieces..].iter().all(|x| !of[x.0].opaque.is_empty()));
+        // Back in time it stands again.
+        p.rewind(3.0);
+        assert!(!p.car.as_ref().unwrap().world.things[n].gone && p.ground.fallen.is_empty());
+        assert_eq!(p.car.as_ref().unwrap().world.things.len(), whole);
+    }
+
+    #[test]
+    fn breaking_through_damages_the_car() {
+        let lost = |brittle: bool| {
+            let mut ed = super::super::tests::opened();
+            before_a_barrier(&mut ed, 700.0);
+            (ed.play().power, ed.play().brittle) = (5.0, brittle);
+            (0..120).for_each(|_| _ = ed.drive_on(1.0 / 60.0, &super::super::Wish { ahead: 1.0, ..Default::default() }));
+            ed.play().lost.len()
+        };
+        let (on, off) = (lost(true), lost(false));
+        assert!(on > 0 && off == 0, "{on} {off}");
+    }
+
     use super::super::tests::{opened, playing};
     use super::super::Wish;
     use super::*;

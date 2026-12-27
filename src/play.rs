@@ -473,8 +473,13 @@ impl Play {
             return self.race.since.is_some();
         }
         car.run(dt, &orders);
-        self.heard.get_or_insert_default().add(car.hear());
-        self.rest = if asked || car.moves() || car.world.moves() { 0.0 } else { self.rest + dt as f32 };
+        let (heard, broken) = (car.hear(), std::mem::take(&mut car.world.broken));
+        let moves = car.moves() || car.world.moves();
+        self.heard.get_or_insert_default().add(heard);
+        if !broken.is_empty() {
+            self.fell_apart(broken);
+        }
+        self.rest = if asked || moves { 0.0 } else { self.rest + dt as f32 };
         self.remember(dt);
         let Some(car) = &self.car else { return false };
         if let Some(c) = &self.ground.course {

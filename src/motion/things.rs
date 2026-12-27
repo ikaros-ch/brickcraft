@@ -212,7 +212,8 @@ pub struct Thing {
     reach: f64,
     /// It stands fast.
     pub fixed: bool,
-    /// It is broken: what is left of it are other things.
+    /// How it falls apart, if it does, and whether it has: then what is left of it are other things.
+    pub breaks: Option<Breaks>,
     pub gone: bool,
     pub at: Place,
     pub v: DVec3,
@@ -223,6 +224,28 @@ pub struct Thing {
     /// One by its weight and its resistance to turning as it is now: nothing while it stands fast.
     ease: f64,
     turn: DMat3,
+}
+
+/// How something that stands fast falls apart when it is hit hard: into which of its world's `shards`, where the whole
+/// that they are pieces of stands, seen from where the thing is drawn from, and how much of a push it holds (grams
+/// times LDU a second).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Breaks {
+    pub first: usize,
+    pub count: usize,
+    pub at: DVec3,
+    pub yaw: f64,
+    pub holds: f64,
+}
+
+impl Breaks {
+    /// What so many grams of bricks hold: something small comes off its studs easily.
+    pub fn held(grams: f64) -> f64 {
+        2e4 * grams.powf(0.6)
+    }
+
+    /// Nothing breaks when it is hit more slowly than this (LDU a second), whatever hits it.
+    pub const GENTLE: f64 = 200.0;
 }
 
 /// What something weighs: how much, where and how it resists turning about there.
@@ -271,7 +294,7 @@ impl Thing {
         let corners: Vec<DVec3> = out.into_iter().map(|p| p.as_dvec3() - com).collect();
         let reach = corners.iter().map(|c| c.length()).fold(0.0, f64::max);
         let pieces: Vec<Piece> = pieces.into_iter().map(|p| p.moved(-com)).collect();
-        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, gone: false, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO };
+        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, breaks: None, gone: false, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO };
         t.weigh();
         t
     }
@@ -517,6 +540,12 @@ pub struct World {
     pressed: Pressed,
     /// What knocked against what since it was last asked for.
     pub knocks: Vec<Knock>,
+    /// The pieces that its things can fall apart into, each as it lies in the whole, and which things did so since that
+    /// was last asked for: their pieces are the last things here, in the same order.
+    pub shards: Arc<Vec<Thing>>,
+    pub broken: Vec<usize>,
+    /// What is being pushed, and how hard and long.
+    strained: Vec<(usize, f64)>,
 }
 
 impl World {
@@ -545,14 +574,66 @@ impl World {
         if self.things[thing].ball.is_some() { BOUNCE } else { 0.0 }
     }
 
+    /// Something pushes against thing `n`.
+    pub fn lean(&mut self, n: usize, push: DVec3) {
+        // (what only lies on it doesn't count)
+        let push = push.x.hypot(push.z);
+        if push > 0.0 && self.things[n].breaks.is_some() {
+            match self.strained.iter_mut().find(|s| s.0 == n) {
+                Some(s) => s.1 += push,
+                None => self.strained.push((n, push)),
+            }
+        }
+    }
+
+    /// What was pushed hard for a while by a car so heavy falls apart too, though nothing ran into it.
+    pub fn give_way(&mut self, car: f64, h: f64) {
+        let mut all = std::mem::take(&mut self.strained);
+        for (n, s) in &mut all {
+            *s *= 1.0 - h;
+            let holds = self.things[*n].breaks.map_or(f64::MAX, |b| b.holds.min(car * 1800.0));
+            if *s > 8.0 * holds {
+                self.smash(*n);
+            }
+        }
+        all.retain(|s| !self.things[s.0].gone && s.1 > 1.0);
+        self.strained = all;
+    }
+
+    /// Thing `n` falls apart where it stands, and what stands on it does too.
+    pub fn smash(&mut self, n: usize) {
+        let mut all = vec![n];
+        while let Some(n) = all.pop() {
+            let Some(b) = self.things[n].breaks.filter(|_| !self.things[n].gone) else { continue };
+            let t = &mut self.things[n];
+            t.gone = true;
+            let (low, high) = t.bounds();
+            let (at, q) = (t.origin() + t.at.1 * b.at, t.at.1 * DQuat::from_rotation_y(b.yaw));
+            let on = |t: &Thing| {
+                let (a, b) = t.bounds();
+                (b.y - low.y).abs() < 3.0 && a.x < high.x - 1.0 && b.x > low.x + 1.0 && a.z < high.z - 1.0 && b.z > low.z + 1.0
+            };
+            all.extend((0..self.things.len()).filter(|k| self.things[*k].breaks.is_some() && !self.things[*k].gone && on(&self.things[*k])));
+            for s in &self.shards[b.first..b.first + b.count] {
+                let mut s = s.clone();
+                s.lies(at + q * s.com, q);
+                self.things.push(s);
+            }
+            self.broken.push(n);
+            // (what leaned on it)
+            let (mid, reach) = (self.things[n].at.0, self.things[n].reach);
+            self.things.iter_mut().filter(|t| t.at.0.distance(mid) < t.reach + reach + 4.0).for_each(|t| t.wake());
+        }
+    }
+
     /// Nothing is asleep.
     pub fn stir(&mut self) {
         self.things.iter_mut().for_each(|t| t.wake());
     }
 
-    /// Everything that can be pushed lies there, at rest.
+    /// Everything that can be pushed (what stands fast isn't in the list) lies there, at rest.
     pub fn lie(&mut self, at: &[Place]) {
-        for (t, to) in self.things.iter_mut().zip(at).filter(|t| !t.0.fixed) {
+        for (t, to) in self.things.iter_mut().filter(|t| !t.fixed).zip(at) {
             // (what hasn't moved sleeps on)
             if t.at.0.distance(to.0) > 0.05 || t.at.1.dot(to.1).abs() < 0.999999 {
                 t.lies(to.0, to.1);
@@ -560,6 +641,7 @@ impl World {
             (t.v, t.w) = (DVec3::ZERO, DVec3::ZERO);
         }
         self.pressed = Pressed::default();
+        self.strained.clear();
     }
 
     /// Whether anything that can be pushed still moves.
@@ -777,6 +859,24 @@ impl Pushes {
             last = Some((t.one, t.two));
         }
         super::heard::loudest(&mut w.knocks);
+        // What is hit so hard that it gives way.
+        for t in &self.all {
+            let Some(b) = t.two else { continue };
+            for (n, by) in [(t.one, b), (b, t.one)] {
+                if !w.things[by].fixed {
+                    w.lean(n, t.lines[0] * t.push[0]);
+                }
+            }
+        }
+        let mut breaks: Vec<usize> = Vec::new();
+        for t in self.all.iter().filter(|t| t.push[0] > 0.0 && t.near > Breaks::GENTLE) {
+            let Some(b) = t.two else { continue };
+            for (n, by) in [(t.one, b), (b, t.one)] {
+                if w.things[n].breaks.is_some_and(|x| t.near * w.things[by].grams > x.holds) && !w.things[by].fixed && !breaks.contains(&n) {
+                    breaks.push(n);
+                }
+            }
+        }
         w.pressed = Pressed::default();
         self.all.iter().for_each(|t| w.pressed.put(t.id, t.seat, t.push));
         for t in w.things.iter_mut().filter(|t| t.moves()) {
@@ -807,6 +907,7 @@ impl Pushes {
                 t.weigh();
             }
         }
+        breaks.into_iter().for_each(|n| w.smash(n));
     }
 }
 

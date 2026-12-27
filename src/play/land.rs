@@ -174,7 +174,8 @@ enum Piece {
     Paint { on: Area, paint: Paint },
     Line { path: Path, paint: Paint },
     Road { path: Path, soft: f64, rough: f64, lap: bool, paint: Paint, edge: Option<Paint> },
-    Stand { what: Stuff, at: DVec2, yaw: f64, up: f64 },
+    /// `firm`: it stays whole whatever hits it.
+    Stand { what: Stuff, at: DVec2, yaw: f64, up: f64, firm: bool },
     Row { what: Stuff, path: Path, every: f64, up: f64 },
     Scatter { of: Vec<Stuff>, on: Option<Area>, count: usize, seed: i64, clear: f64 },
     Start { at: DVec2, yaw: f64 },
@@ -185,11 +186,11 @@ enum Piece {
 pub enum Stuff {
     What(What, usize),
     /// A block of bricks: how wide and deep it is (studs), how many bricks high, the colours of its rows from below, and
-    /// what lies on top of it.
-    Block { size: [usize; 2], rows: usize, colours: Vec<u32>, top: Option<u32> },
+    /// what lies on top of it. How strongly its bricks shine.
+    Block { size: [usize; 2], rows: usize, colours: Vec<u32>, top: Option<u32>, glow: f32 },
     /// Letters of bricks: how many studs a point of them has, their colour and that behind them, and, for a gate, how
-    /// far apart its towers are.
-    Sign { text: String, point: usize, colour: u32, back: u32, wide: Option<usize> },
+    /// far apart its towers are. How strongly the letters shine.
+    Sign { text: String, point: usize, colour: u32, back: u32, wide: Option<usize>, glow: f32 },
     Part { name: String, colour: u32 },
 }
 
@@ -311,7 +312,7 @@ impl<'a> Read<'a> {
 }
 
 /// What can stand somewhere by its name alone.
-const STANDS: [(&str, What); 11] = [
+const STANDS: [(&str, What); 14] = [
     ("tree", What::Tree),
     ("cypress", What::Cypress),
     ("stone", What::Stone),
@@ -323,6 +324,9 @@ const STANDS: [(&str, What); 11] = [
     ("pillar", What::Pillar),
     ("garage", What::Garage),
     ("bush", What::Bush),
+    ("lantern", What::Lantern),
+    ("blue-light", What::Blue),
+    ("orange-light", What::Orange),
 ];
 
 fn stand(name: &str, size: usize) -> Option<Stuff> {
@@ -340,6 +344,7 @@ impl Piece {
             stand(n, size).ok_or_else(|| format!("{what}: of is one of {}, not {v}", STANDS.map(|s| s.0).join(", ")))
         };
         let size = |or: f64| r.num("scale", Some(or), 0.0, 2.0).map(|s| s as usize);
+        let glow = || r.num("glow", Some(0.0), 0.0, 100.0).map(|g| g as f32);
         let piece = match what {
             "hill" => Piece::Hill { on: Area { round: true, ..r.area()? }, high: high(None)?, flat: r.num("flat", Some(0.0), 0.0, 0.95)?, paint: r.paint("paint")? },
             "ridge" => Piece::Ridge { path: r.path(2)?, high: high(Some(0.0))?, paint: r.paint("paint")? },
@@ -370,7 +375,7 @@ impl Piece {
                     return Err("block: it can be 400 studs long and 180 plates high at most, and needs a colour".into());
                 }
                 let top = r.uses("top").map(|_| r.colour("top", 71)).transpose()?;
-                Piece::Stand { what: Stuff::Block { size: [s.x.round() as usize, s.y.round() as usize], rows, colours, top }, at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), 0.0, TALL)? }
+                Piece::Stand { what: Stuff::Block { size: [s.x.round() as usize, s.y.round() as usize], rows, colours, top, glow: glow()? }, at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), 0.0, TALL)?, firm: r.flag("firm")? }
             }
             "sign" | "gate" => {
                 let text = r.text("text")?.unwrap_or_default().to_uppercase();
@@ -381,13 +386,13 @@ impl Piece {
                     return Err(format!("{what}: there is no {c:?}: letters (Latin or Greek), digits and . , ! ? - + : / & ' are there"));
                 }
                 let wide = if what == "gate" { Some(r.num("wide", None, 8.0, 400.0)?.ceil() as usize) } else { None };
-                let s = Stuff::Sign { text, point: r.num("scale", Some(1.0), 1.0, 4.0)? as usize, colour: r.colour("colour", 14)?, back: r.colour("back", 0)?, wide };
-                Piece::Stand { what: s, at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), 0.0, TALL)? }
+                let s = Stuff::Sign { text, point: r.num("scale", Some(1.0), 1.0, 4.0)? as usize, colour: r.colour("colour", 14)?, back: r.colour("back", 0)?, wide, glow: glow()? };
+                Piece::Stand { what: s, at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), 0.0, TALL)?, firm: r.flag("firm")? }
             }
             "part" => {
                 let name = r.text("part")?.ok_or("part: part is missing: a part's file, e.g. \"3001.dat\"")?.to_lowercase();
                 let name = if name.ends_with(".dat") { name } else { format!("{name}.dat") };
-                Piece::Stand { what: Stuff::Part { name, colour: r.colour("colour", 71)? }, at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), -TALL, TALL)? }
+                Piece::Stand { what: Stuff::Part { name, colour: r.colour("colour", 71)? }, at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), -TALL, TALL)?, firm: r.flag("firm")? }
             }
             "row" => Piece::Row { what: of(r.uses("of").unwrap_or(&Value::Null), size(1.0)?)?, path: r.path(2)?, every: r.num("every", Some(0.0), 0.0, 400.0)?, up: r.num("up", Some(0.0), -TALL, TALL)? },
             "scatter" => {
@@ -403,7 +408,7 @@ impl Piece {
             }
             "start" => Piece::Start { at: r.at()?, yaw: r.yaw()? },
             _ => match stand(what, 1) {
-                Some(_) => Piece::Stand { what: stand(what, size(1.0)?).unwrap(), at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), -TALL, TALL)? },
+                Some(_) => Piece::Stand { what: stand(what, size(1.0)?).unwrap(), at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), -TALL, TALL)?, firm: r.flag("firm")? },
                 None => {
                     return Err(format!("there is no {what:?} to build. There are: hill, ridge, level, rough, waves, jump, paint, road, start, block, sign, gate, part, row, scatter, {}", STANDS.map(|s| s.0).join(", ")));
                 }
@@ -578,6 +583,8 @@ pub struct Placed {
     pub at: DVec2,
     pub yaw: f64,
     pub up: f64,
+    /// It stays whole whatever hits it.
+    pub firm: bool,
 }
 
 /// A road as it was laid: its middle, one place every two studs.
@@ -933,13 +940,13 @@ impl Made {
         all.map(|p| self.level(p)).fold(f64::MAX, f64::min)
     }
 
-    fn place(&mut self, what: &Stuff, at: DVec2, yaw: f64, up: f64) {
+    fn place(&mut self, what: &Stuff, at: DVec2, yaw: f64, up: f64, firm: bool) {
         let of = self.stuff.iter().position(|s| s == what).unwrap_or_else(|| {
             self.stuff.push(what.clone());
             self.stuff.len() - 1
         });
         let up = self.under(at, what.half(), yaw) + up * 8.0;
-        self.placed.push(Placed { of, at, yaw, up });
+        self.placed.push(Placed { of, at, yaw, up, firm });
     }
 
     /// How far a place is from the edge of the nearest road.
@@ -950,7 +957,7 @@ impl Made {
     /// Builds what stands on it.
     fn build(&mut self, p: &Piece) {
         match p {
-            Piece::Stand { what, at, yaw, up } => self.place(what, *at, *yaw, *up),
+            Piece::Stand { what, at, yaw, up, firm } => self.place(what, *at, *yaw, *up, *firm),
             Piece::Row { what, path, every, up } => {
                 let line = drawn(path, 1.0).0;
                 let line = if path.closed { line.iter().chain(&line[..1]).copied().collect() } else { line };
@@ -960,7 +967,7 @@ impl Made {
                 let ends = track::spaced(&line, step);
                 for w in ends.windows(2).take(MOST) {
                     let way = (w[1] - w[0]).normalize_or(DVec2::X);
-                    self.place(what, (w[0] + w[1]) / 2.0, f64::atan2(-way.y, way.x), *up);
+                    self.place(what, (w[0] + w[1]) / 2.0, f64::atan2(-way.y, way.x), *up, false);
                 }
             }
             Piece::Scatter { of, on, count, seed, clear } => {
@@ -987,7 +994,7 @@ impl Made {
                         && self.start.is_none_or(|s| s.0.distance(at) > 24.0 + reach)
                         && own.iter().all(|(q, r)| q.distance(at) > r + reach);
                     if good {
-                        self.place(what, at, r(3) * TAU, 0.0);
+                        self.place(what, at, r(3) * TAU, 0.0, false);
                         own.push((at, reach));
                         done += 1;
                     }

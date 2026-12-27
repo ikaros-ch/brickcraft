@@ -218,8 +218,40 @@ pub struct Scene {
     /// The track or the land of Play that lies on it.
     plates: Option<plates::Plates>,
     /// The lit faces (those with `Material::cast`), to aim rays at: each one's number and the running
-    /// sum of area times light.
+    /// sum of area times light (times `near`).
     lamps: Vec<(u32, f32)>,
+    /// What the picture is of, and 1 / how far round it squared: lit faces near it are aimed at more often than those
+    /// far off (0: all alike).
+    heart: [f32; 4],
+}
+
+impl Scene {
+    /// Its many lights are lit for a picture of what is `at` there, so far round it: the ones that matter there are
+    /// aimed at most, and all fall so many `times` on what is round them.
+    pub fn light_up(&mut self, at: Vec3, within: f32, times: f32) {
+        self.heart = [at.x, at.y, at.z, within.max(1.0).powi(-2)];
+        self.mats.iter_mut().for_each(|m| m.cast *= times);
+        self.find_lamps();
+    }
+
+    /// How much more often a lit face is aimed at for being near what the picture is of.
+    fn near(&self, tri: u32) -> f32 {
+        let [x, y, z, w] = self.heart;
+        1.0 / (1.0 + self.tris[tri as usize].v[0].distance_squared(Vec3::new(x, y, z)) * w)
+    }
+
+    fn find_lamps(&mut self) {
+        self.lamps.clear();
+        let mut sum = 0.0;
+        for (i, t) in self.tris.iter().enumerate() {
+            let m = &self.mats[t.mat as usize];
+            let light = t.across().length() * 0.5 * m.cast * m.emit.element_sum() * self.near(i as u32);
+            if light > 0.0 {
+                sum += light;
+                self.lamps.push((i as u32, sum));
+            }
+        }
+    }
 }
 
 /// Triangles of the instances with the light they give off, their normals smoothed across edges
@@ -263,7 +295,7 @@ pub fn scene_with(lib: &mut Library, insts: &[Instance], surround: &dyn Fn(Vec3,
         mats.push(m);
         tris.push(Tri { v, n: [n.normalize(); 3], mat: (mats.len() - 1) as u32 });
     }
-    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground: built.ground, plates: None, lamps: Vec::new() };
+    let mut s = Scene { tris, mats, nodes: Vec::new(), hi, lo, env_mat, ground: built.ground, plates: None, lamps: Vec::new(), heart: [0.0; 4] };
     s.build();
     s
 }
@@ -337,7 +369,7 @@ impl Pieces {
 
     /// The scene, on this ground. `around`: what it is all about.
     pub fn done(self, [lo, hi]: [Vec3; 2], ground: Option<env::Ground>, plates: Option<plates::Plates>) -> Scene {
-        let mut s = Scene { env_mat: self.mats.len() as u32, tris: self.tris, mats: self.mats, nodes: Vec::new(), hi, lo, ground, plates, lamps: Vec::new() };
+        let mut s = Scene { env_mat: self.mats.len() as u32, tris: self.tris, mats: self.mats, nodes: Vec::new(), hi, lo, ground, plates, lamps: Vec::new(), heart: [0.0; 4] };
         s.build();
         s
     }
@@ -557,15 +589,7 @@ impl Scene {
         let mut slots: Vec<Option<Tri>> = old.into_iter().map(Some).collect();
         self.tris = idx.iter().map(|&i| slots[i as usize].take().unwrap()).collect();
         // The lit faces, now that the order stays.
-        let mut sum = 0.0;
-        for (i, t) in self.tris.iter().enumerate() {
-            let m = &self.mats[t.mat as usize];
-            let light = t.across().length() * 0.5 * m.cast * m.emit.element_sum();
-            if light > 0.0 {
-                sum += light;
-                self.lamps.push((i as u32, sum));
-            }
-        }
+        self.find_lamps();
     }
 
     /// Nearest hit: (distance, triangle, barycentric u, v).
@@ -948,7 +972,7 @@ impl Ctx<'_> {
     fn cast_times(&self, s: &Surf, p: Vec3, d: Vec3, cos: f32) -> f32 {
         let Some(&(_, total)) = self.scene.lamps.last() else { return s.mat.cast };
         let facing = self.scene.tris[s.tri as usize].across().normalize_or_zero().dot(d).abs();
-        let aimed = s.mat.cast * s.mat.emit.element_sum() / total * p.distance_squared(s.p) / facing.max(1e-9);
+        let aimed = s.mat.cast * s.mat.emit.element_sum() * self.scene.near(s.tri) / total * p.distance_squared(s.p) / facing.max(1e-9);
         let chance = cos / std::f32::consts::PI;
         s.mat.cast * chance / (chance + aimed)
     }
@@ -1875,6 +1899,22 @@ mod tests {
             let (lamp, whole) = (floor(scenes(Some(100), None, sheet)), floor(scenes(None, Some(40.0), sheet)));
             assert!(whole > 2.0 && (lamp / whole - 1.0).abs() < 0.03, "sheet {sheet}: {lamp} {whole}");
         }
+    }
+
+    /// Of many lights those near the picture's subject are aimed at most: it gets the same light, with less grain.
+    #[test]
+    fn lights_near_the_subject_are_aimed_at_most() {
+        let mut lib = panel_library();
+        lib.put_virtual("spot.dat", "0 Light\n0 !BC_LAMP all 255 0 0 40 Light\n4 16 -4 -60 -4 4 -60 -4 4 -60 4 -4 -60 4\n".into());
+        let one = shining("spot.dat", RED, Some(100), None);
+        let far = (1..60).map(|k| Instance { m: glam::Mat4::from_translation(Vec3::new(k as f32 * 3000.0, 0.0, 0.0)) * one.m, ..one.clone() });
+        let all: Vec<Instance> = std::iter::once(one.clone()).chain(far).collect();
+        let alike = scene(&mut lib, &all);
+        let mut near = scene(&mut lib, &all);
+        near.light_up(Vec3::ZERO, 100.0, 1.0);
+        let at = |s: &Scene| tries(s, true, [60.0, -0.5, 0.0], [0.0, 0.0, 0.0], 400_000);
+        let ((a, much), (b, little)) = (at(&alike), at(&near));
+        assert!((a / b - 1.0).abs() < 0.06 && little < much / 3.0, "{a} {b}, grain {much} {little}");
     }
 
     /// The same scene with no faces to aim at finds its lights by chance, as before.

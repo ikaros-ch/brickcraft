@@ -85,6 +85,11 @@ impl Piece {
     }
 
     #[cfg(test)]
+    pub fn mid(&self) -> DVec3 {
+        self.mid
+    }
+
+    #[cfg(test)]
     pub fn holds(&self, p: DVec3) -> bool {
         self.shape.contains_point(&pose(self.at.0, self.at.1), to(p))
     }
@@ -560,6 +565,35 @@ impl Turf {
         }
         (way.y > 1e-6).then(|| from + way * end)
     }
+}
+
+/// A place where two cars touch: which body and piece of the one, and which of the other.
+pub struct Meet {
+    pub body: usize,
+    pub piece: usize,
+    pub other: usize,
+    pub part: usize,
+    pub spot: Spot,
+}
+
+/// The bodies of a car: their solids and how far those reach, where they are, and how they go.
+pub type Bodies<'a> = (&'a [(Vec<Piece>, f64)], &'a [Place], &'a [(DVec3, DVec3)]);
+
+/// Where two cars touch each other, or will within a step.
+pub fn between(a: Bodies, b: Bodies, h: f64) -> Vec<Meet> {
+    let mut out = Vec::new();
+    for (i, (pieces, reach)) in a.0.iter().enumerate().filter(|x| !x.1.0.is_empty()) {
+        for (k, (own, wide)) in b.0.iter().enumerate().filter(|x| !x.1.0.is_empty()) {
+            let far = NEAR + (a.2[i].0 - b.2[k].0).length() * h * 1.5;
+            if a.1[i].0.distance(b.1[k].0) > reach + wide + far {
+                continue;
+            }
+            // (no thing has such a number)
+            let id = 1 << 63 | (i as u64) << 32 | k as u64;
+            meet(pieces, a.1[i], own, b.1[k], far, |piece, part, spots| out.extend(spots.iter().map(|s| Meet { body: i, piece, other: k, part, spot: Spot { id: mixed(s.id, id), ..*s } })));
+        }
+    }
+    out
 }
 
 /// Everything on the floor but the car.

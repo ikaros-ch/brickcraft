@@ -205,13 +205,26 @@ struct Hit {
     seat: DVec3,
 }
 
-/// Where something touches the floor or a thing.
+/// The other car that a place of this one touches: which place of the other's that is, whether this car's step looks
+/// after it, what the body there weighs, how fast it goes along the lines, and what tells the place in the next step.
+#[derive(Clone, Copy)]
+struct Mate {
+    at: usize,
+    first: bool,
+    grams: f64,
+    goes: [f64; 3],
+    key: u64,
+    seat: DVec3,
+}
+
+/// Where something touches the floor, a thing or another car.
 #[derive(Clone, Copy)]
 struct Contact {
     body: usize,
     wheel: Option<usize>,
     belt: Option<Along>,
     hit: Option<Hit>,
+    side: Option<Mate>,
     /// Which way it is pushed, and the two ways across that.
     lines: [DVec3; 3],
     /// The number of the place among all that may touch, to find it again in the next step.
@@ -228,6 +241,11 @@ impl Contact {
     fn goes(&self, v: &[(DVec3, DVec3)], line: usize) -> f64 {
         let own = v[self.body].0 + v[self.body].1.cross(self.r);
         (own + self.belt.map_or(DVec3::ZERO, |b| b.way * b.turn.dot(v[b.gear].1 - v[self.body].1))).dot(self.lines[line])
+    }
+
+    /// How fast what it touches goes along that line.
+    fn beside(&self, world: &World, line: usize) -> f64 {
+        self.hit.map_or(self.side.map_or(0.0, |s| s.goes[line]), |t| world.along(t.thing, t.r, self.lines[line]))
     }
 }
 
@@ -706,6 +724,189 @@ impl Track {
     }
 }
 
+/// What a car's step has worked out until it is known how hard everything pushes.
+struct Turn {
+    a: Blocks,
+    /// The middle of each body's weight, what the car weighs, and whether it moves or its motors want to.
+    com: Vec<DVec3>,
+    all: f64,
+    stirs: bool,
+    /// How its bodies go without what they touch: half worked out, and altogether.
+    y: Vec<Six>,
+    free: Vec<Six>,
+    touch: Vec<Contact>,
+    bounce: Vec<f64>,
+    near: Vec<f64>,
+    /// How each push acts on its bodies, half worked out, and on every other place.
+    half: Vec<(Vec<Six>, Vec<usize>)>,
+    w: Vec<f64>,
+    now: Vec<f64>,
+    soft: Vec<[f64; 3]>,
+    sinks: Vec<f64>,
+    want: Vec<f64>,
+    push: Vec<f64>,
+}
+
+impl Turn {
+    /// How fast a place goes along one of its lines with the pushes as they are.
+    fn speed(&self, i: usize) -> f64 {
+        let k = self.push.len();
+        self.now[i] + (0..k).map(|j| self.w[i * k + j] * self.push[j]).sum::<f64>()
+    }
+
+    /// Another push at line `e` of place `n`; by how much it is another.
+    fn set(&mut self, world: &mut World, n: usize, e: usize, to: f64) -> f64 {
+        let by = to - self.push[n * 3 + e];
+        self.push[n * 3 + e] = to;
+        if let Some(x) = self.touch[n].hit {
+            world.things[x.thing].push(x.r, self.touch[n].lines[e] * -by);
+        }
+        by.abs()
+    }
+
+    /// Once round all places where it touches the floor and things; how much the pushes still changed.
+    fn round(&mut self, world: &mut World) -> f64 {
+        let (mut most, k) = (0.0f64, self.push.len());
+        for n in 0..self.touch.len() {
+            let c = self.touch[n];
+            if c.side.is_some() {
+                continue;
+            }
+            let i = n * 3;
+            let theirs = |world: &World, e: usize| c.hit.map_or(0.0, |x| world.along(x.thing, x.r, c.lines[e]));
+            let up = (self.push[i] + (self.want[n] - self.sinks[n] * self.push[i] - self.speed(i) + theirs(world, 0)) / ((self.w[i * k + i] + self.soft[n][0] + self.sinks[n]) * 1.0001)).max(0.0);
+            most = most.max(self.set(world, n, 0, up));
+            let gives = (self.w[(i + 1) * k + i + 1] + self.soft[n][1]).max(self.w[(i + 2) * k + i + 2] + self.soft[n][2]) * 1.0001 + c.creep;
+            let side = [1, 2].map(|e| self.push[i + e] - (self.speed(i + e) - theirs(world, e) + c.creep * self.push[i + e]) / gives);
+            let side = share(side, up * c.grip);
+            for e in 0..2 {
+                most = most.max(self.set(world, n, 1 + e, side[e]));
+            }
+        }
+        most
+    }
+
+    /// The same for the places where it touches the other car: what pushes one pushes the other back as hard.
+    fn against(&mut self, o: &mut Turn) -> f64 {
+        let (mut most, k, l) = (0.0f64, self.push.len(), o.push.len());
+        for n in 0..self.touch.len() {
+            let c = self.touch[n];
+            let Some(s) = c.side else { continue };
+            let (i, j) = (n * 3, s.at * 3);
+            let gives = |a: &Turn, o: &Turn, e: usize| a.w[(i + e) * k + i + e] + o.w[(j + e) * l + j + e];
+            // (the lines of the other go the other way)
+            let up = (self.push[i] + (self.want[n] - self.speed(i) - o.speed(j)) / (gives(self, o, 0) * 1.0001)).max(0.0);
+            most = most.max((up - self.push[i]).abs());
+            (self.push[i], o.push[j]) = (up, up);
+            let soft = gives(self, o, 1).max(gives(self, o, 2)) * 1.0001 + c.creep;
+            let side = [1, 2].map(|e| self.push[i + e] - (self.speed(i + e) + o.speed(j + e) + c.creep * self.push[i + e]) / soft);
+            let side = share(side, up * c.grip);
+            for e in 0..2 {
+                most = most.max((side[e] - self.push[i + 1 + e]).abs());
+                (self.push[i + 1 + e], o.push[j + 1 + e]) = (side[e], side[e]);
+            }
+        }
+        most
+    }
+}
+
+/// Where these two cars touch each other: the same places in both.
+fn meet_each_other(a: &Car, b: &Car, one: &mut Turn, two: &mut Turn, h: f64) {
+    let ((at, v), (there, w)) = (a.bodies_now(&one.com), b.bodies_now(&two.com));
+    let mut found = super::things::between((&a.solids, &at, &v), (&b.solids, &there, &w), h);
+    found.sort_by(|x, y| x.spot.gap.total_cmp(&y.spot.gap));
+    found.truncate(BUMPS);
+    for m in found {
+        let s = m.spot;
+        let (n, k) = (one.touch.len(), two.touch.len());
+        let (r, q) = (s.at - one.com[m.body], s.at - two.com[m.other]);
+        let mine = a.tread(m.body, m.piece, s.at, at[m.body].1, v[m.body].1);
+        let own = b.tread(m.other, m.part, s.at, there[m.other].1, w[m.other].1);
+        let (grip, creep, lines) = (mine.2.max(own.2), mine.3 + own.3, across(s.way));
+        let seat = at[m.body].1.inverse() * r;
+        let side = |at: usize, first: bool, grams: f64| Some(Mate { at, first, grams, goes: [0.0; 3], key: s.id, seat });
+        one.touch.push(Contact { body: m.body, wheel: mine.0, belt: mine.1, hit: None, side: side(k, true, b.rigid[m.other].mass), lines, id: usize::MAX, r, gap: s.gap, grip, creep });
+        two.touch.push(Contact { body: m.other, wheel: own.0, belt: own.1, hit: None, side: side(n, false, a.rigid[m.body].mass), lines: lines.map(|e| -e), id: usize::MAX, r: q, gap: s.gap, grip, creep });
+        one.bounce.push(0.0);
+        two.bounce.push(0.0);
+    }
+}
+
+/// Lets `dt` seconds pass for these cars (one or two), whose motors are told so, and for all that lies about them.
+pub fn run(world: &mut World, cars: &mut [(&mut Car, &[Order])], dt: f64) {
+    let n = (dt / STEP - 1e-6).ceil().clamp(1.0, 60.0);
+    for _ in 0..n as usize {
+        tick(world, cars, dt.min(n * STEP) / n);
+    }
+}
+
+fn tick(world: &mut World, cars: &mut [(&mut Car, &[Order])], h: f64) {
+    let mut now: Vec<Turn> = cars.iter_mut().map(|(c, o)| c.begin(world, h, o)).collect();
+    let mut pushes = None;
+    if !world.things.is_empty() {
+        let riders: Vec<_> = cars.iter().map(|c| c.0.rider()).collect();
+        world.work(h, &riders);
+        world.fall(cars[0].0.fall, h);
+        for ((c, _), t) in cars.iter_mut().zip(&mut now) {
+            let found = c.bumps(world, &t.com, h, t.stirs);
+            for x in c.smash(world, found, h) {
+                t.bounce.push(world.bounce(x.hit.unwrap().thing));
+                t.touch.push(x);
+            }
+        }
+        pushes = Some(Pushes::new(world, h));
+    }
+    if let ([a, b], [one, two]) = (&*cars, &mut now[..]) {
+        meet_each_other(a.0, b.0, one, two, h);
+    }
+    for ((c, _), t) in cars.iter().zip(&mut now) {
+        c.weigh_up(world, t, h);
+    }
+    if let [one, two] = &mut now[..] {
+        for n in 0..one.touch.len() {
+            let Some(s) = one.touch[n].side else { continue };
+            let (i, j) = (n * 3, s.at * 3);
+            let near = one.near[n] + two.near[s.at];
+            (one.near[n], two.near[s.at]) = (near, near);
+            one.want[n] = World::wanted(one.touch[n].gap, -(one.now[i] + two.now[j]), 0.0, h);
+            (0..3).for_each(|e| two.push[j + e] = one.push[i + e]);
+        }
+    }
+    // Round and round until they agree: up as hard as it takes, sideways no harder than it grips.
+    let k: usize = now.iter().map(|t| t.touch.len()).sum();
+    let enough = 1e-4 * now.iter().map(|t| t.all).fold(f64::MAX, f64::min) * FALL * h;
+    for turn in 0..pushes.as_ref().map_or(60, |p| p.rounds().max(60)) {
+        let calm = pushes.as_mut().is_none_or(|p| p.round(world) < p.enough);
+        if k > 0 && turn >= 60 && calm {
+            break;
+        }
+        let mut most = now.iter_mut().map(|t| t.round(world)).fold(0.0, f64::max);
+        if let [one, two] = &mut now[..] {
+            most = most.max(one.against(two));
+        }
+        if most < enough && calm {
+            break;
+        }
+    }
+    if let [one, two] = &mut now[..] {
+        for n in 0..one.touch.len() {
+            let Some(s) = one.touch[n].side else { continue };
+            let goes = |t: &Turn, i: usize| [0, 1, 2].map(|e| -t.speed(i + e));
+            let (a, b) = (goes(two, s.at * 3), goes(one, n * 3));
+            one.touch[n].side.iter_mut().for_each(|s| s.goes = a);
+            two.touch[s.at].side.iter_mut().for_each(|s| s.goes = b);
+        }
+    }
+    let heavy = now.iter().map(|t| t.all).fold(0.0, f64::max);
+    for ((c, o), t) in cars.iter_mut().zip(now) {
+        c.go_on(world, t, h, o);
+    }
+    if let Some(p) = pushes {
+        p.done(world, h);
+    }
+    world.give_way(heavy, h);
+}
+
 impl Car {
     /// The model as something to drive; None when it is empty. `weights`: what each part weighs.
     pub fn new(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::Weights) -> Option<Car> {
@@ -980,7 +1181,7 @@ impl Car {
         shift(DVec3::new(at.x - mid.x, 0.0, at.z - mid.z));
         // (on a hill a point comes out of it sideways too: a few times until nothing is in it)
         for _ in 0..if self.world.top() > 0.0 { 8 } else { 1 } {
-            let low = self.places().iter().map(|c| -c.gap).fold(f64::MIN, f64::max);
+            let low = self.places(&self.world).iter().map(|c| -c.gap).fold(f64::MIN, f64::max);
             self.mech.bodies.iter_mut().for_each(|b| b.pos.y -= low + 0.2);
         }
         for r in &mut self.rubs {
@@ -1185,7 +1386,7 @@ impl Car {
         };
         // A track digs in at both of its ends.
         let v: Vec<(DVec3, DVec3)> = self.rigid.iter().map(|r| (r.v, r.w)).collect();
-        let on = self.on_tracks();
+        let on = self.on_tracks(&self.world);
         let track = |n: usize| {
             let t = &self.tracks[n];
             let way = self.heading();
@@ -1287,7 +1488,7 @@ impl Car {
             let j = &self.mech.joints[r.joint];
             out += &format!("\nSEE joint {}-{} takes {:.2} N cm", j.a, j.b, r.most / NCM);
         }
-        for c in self.places().iter().filter(|c| c.gap < 3.0) {
+        for c in self.places(&self.world).iter().filter(|c| c.gap < 3.0) {
             out += &format!("\nSEE touches: body {} wheel {:?} at {:.0} gap {:.2} presses {:.0} g", c.body, c.wheel, self.com(c.body) + c.r, c.gap, self.pressed.get(&c.id).map_or(0.0, |p| p[0] / self.step / FALL));
         }
         for (k, m) in self.mech.motors.iter().enumerate() {
@@ -1300,17 +1501,16 @@ impl Car {
 
     /// Lets `dt` seconds pass with the motors told `orders`.
     pub fn run(&mut self, dt: f64, orders: &[Order]) {
-        let n = (dt / STEP - 1e-6).ceil().clamp(1.0, 60.0);
-        for _ in 0..n as usize {
-            self.tick(dt.min(n * STEP) / n, orders);
-        }
+        let mut world = std::mem::take(&mut self.world);
+        run(&mut world, &mut [(self, orders)], dt);
+        self.world = world;
     }
 
     /// Where a wheel comes nearest to the floor, how near that is and which way it pushes: `d` goes from its middle down
     /// to its tread, `a` along its axle. On a kerb that may be ahead of its middle or behind.
-    fn rolls_on(&self, mid: DVec3, d: DVec3, a: DVec3) -> (DVec3, (f64, DVec3)) {
+    fn rolls_on(&self, world: &World, mid: DVec3, d: DVec3, a: DVec3) -> (DVec3, (f64, DVec3)) {
         let level = (mid + d, (-(mid + d).y, DVec3::NEG_Y));
-        let Some(t) = self.world.turf.as_ref().filter(|t| level.1.0 < t.top + 8.0) else { return level };
+        let Some(t) = world.turf.as_ref().filter(|t| level.1.0 < t.top + 8.0) else { return level };
         const MOST: usize = 19;
         const TURN: f64 = 0.105;
         // (on a hill it may touch farther round)
@@ -1341,7 +1541,7 @@ impl Car {
     }
 
     /// Where its chains are near the floor: some places of each side of each, those at the ends of what lies on it too.
-    fn on_tracks(&self) -> Vec<Contact> {
+    fn on_tracks(&self, world: &World) -> Vec<Contact> {
         const MOST: usize = 4;
         let mut out = Vec::new();
         let mut id = self.wheels.len() * 4 + self.balls.len();
@@ -1354,8 +1554,8 @@ impl Car {
                 let under: Vec<(usize, DVec3)> = t.outside.iter().enumerate().filter(|p| (b.rot * p.1[2]).y > 0.1).map(|(k, p)| (k, b.pos + b.rot * p[0] + edge)).collect();
                 let lowest = under.iter().map(|p| p.1.y).fold(f64::MIN, f64::max);
                 let mut near: Vec<(usize, DVec3, f64, DVec3)> = (under.into_iter())
-                    .filter(|p| p.1.y > lowest - 8.0 - self.world.top())
-                    .map(|(k, at)| { let (gap, up) = self.world.above(at); (k, at, gap, up) })
+                    .filter(|p| p.1.y > lowest - 8.0 - world.top())
+                    .map(|(k, at)| { let (gap, up) = world.above(at); (k, at, gap, up) })
                     .collect();
                 // (at rest too it needs both ends of what lies on the floor)
                 let low = near.iter().map(|x| x.2).fold(f64::MAX, f64::min);
@@ -1364,8 +1564,8 @@ impl Car {
                 let far = near.len().max(1) - 1;
                 let take: std::collections::BTreeSet<usize> = (0..MOST).map(|k| (k * far + (MOST - 1) / 2) / (MOST - 1)).chain(deepest).filter(|k| *k < near.len()).collect();
                 for (k, at, gap, up) in take.into_iter().map(|k| near[k]) {
-                    let grip = t.grip * self.world.turf.as_ref().map_or(1.0, |x| x.grips(at));
-                    out.push(Contact { body: belt.frame, wheel: None, belt: self.along(n, k), hit: None, lines: on_floor(up), id: id + k * 2 + side, r: at - com, gap, grip, creep: 0.0 });
+                    let grip = t.grip * world.turf.as_ref().map_or(1.0, |x| x.grips(at));
+                    out.push(Contact { body: belt.frame, wheel: None, belt: self.along(n, k), hit: None, side: None, lines: on_floor(up), id: id + k * 2 + side, r: at - com, gap, grip, creep: 0.0 });
                 }
             }
             id += t.outside.len() * 2;
@@ -1393,7 +1593,7 @@ impl Car {
     }
 
     /// Every place that is near the floor or in it.
-    fn places(&self) -> Vec<Contact> {
+    fn places(&self, world: &World) -> Vec<Contact> {
         let mut out = Vec::new();
         let h = STEP * 1.5;
         for (n, w) in self.wheels.iter().enumerate() {
@@ -1408,47 +1608,47 @@ impl Car {
             let creep = |k: usize| if all > 0.0 { creep / (edge(k) / all).max(0.1) } else { creep * 2.0 };
             let down = DVec3::Y - a * a.y;
             let mut touch = |k: usize, p: DVec3, (gap, n_): (f64, DVec3)| {
-                let grip = w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 } * self.world.turf.as_ref().map_or(1.0, |t| t.grips(p));
-                out.push(Contact { body: w.body, wheel: Some(n), belt: None, hit: None, lines: on_floor(n_), id: n * 4 + k, r: p - com, gap, grip, creep: creep(k) });
+                let grip = w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 } * world.turf.as_ref().map_or(1.0, |t| t.grips(p));
+                out.push(Contact { body: w.body, wheel: Some(n), belt: None, hit: None, side: None, lines: on_floor(n_), id: n * 4 + k, r: p - com, gap, grip, creep: creep(k) });
             };
             if down.length() > 0.3 {
                 let d = down.normalize() * w.radius;
                 for (k, side) in [(0, 1.0), (1, -1.0)] {
                     let mid = c + a * w.half * side;
-                    let (p, on) = self.rolls_on(mid, d, a);
+                    let (p, on) = self.rolls_on(world, mid, d, a);
                     touch(k, p, on);
                 }
             } else {
                 // Lying on its side.
                 let (u, v) = a.any_orthonormal_pair();
                 let side = a * w.half * a.y.signum();
-                [u, v, -u, -v].into_iter().enumerate().for_each(|(k, e)| touch(k, c + side + e * w.radius, self.world.above(c + side + e * w.radius)));
+                [u, v, -u, -v].into_iter().enumerate().for_each(|(k, e)| touch(k, c + side + e * w.radius, world.above(c + side + e * w.radius)));
             }
         }
         for (k, b) in self.balls.iter().enumerate() {
             let c = self.mech.bodies[b.body].pos + self.mech.bodies[b.body].rot * b.at;
-            let p = c - self.world.above(c + DVec3::Y * b.radius).1 * b.radius;
-            let (gap, n) = self.world.above(p);
-            out.push(Contact { body: b.body, wheel: None, belt: None, hit: None, lines: on_floor(n), id: self.wheels.len() * 4 + k, r: p - self.com(b.body), gap, grip: ROLLS, creep: 0.0 });
+            let p = c - world.above(c + DVec3::Y * b.radius).1 * b.radius;
+            let (gap, n) = world.above(p);
+            out.push(Contact { body: b.body, wheel: None, belt: None, hit: None, side: None, lines: on_floor(n), id: self.wheels.len() * 4 + k, r: p - self.com(b.body), gap, grip: ROLLS, creep: 0.0 });
         }
-        out.extend(self.on_tracks());
+        out.extend(self.on_tracks(world));
         let mut id = self.wheels.len() * 4 + self.balls.len() + self.tracks.iter().map(|t| t.outside.len() * 2).sum::<usize>();
         for (b, r) in self.rigid.iter().enumerate() {
             let com = self.com(b);
-            if com.y + r.reach + r.v.y.max(0.0) * h > -3.0 - self.world.top() {
+            if com.y + r.reach + r.v.y.max(0.0) * h > -3.0 - world.top() {
                 for (k, p) in r.corners.iter().enumerate() {
                     let at = self.mech.bodies[b].rot * (*p - r.com);
-                    let (gap, n) = self.world.above(com + at);
-                    out.push(Contact { body: b, wheel: None, belt: None, hit: None, lines: on_floor(n), id: id + k, r: at, gap, grip: PLASTIC, creep: 0.0 });
+                    let (gap, n) = world.above(com + at);
+                    out.push(Contact { body: b, wheel: None, belt: None, hit: None, side: None, lines: on_floor(n), id: id + k, r: at, gap, grip: PLASTIC, creep: 0.0 });
                 }
             }
             id += r.corners.len();
-            if let Some(t) = self.world.turf.as_ref().filter(|t| t.hilly() && com.y + r.reach > -3.0 - t.top) {
+            if let Some(t) = world.turf.as_ref().filter(|t| t.hilly() && com.y + r.reach > -3.0 - t.top) {
                 for (k, p) in r.belly.iter().enumerate() {
                     let at = self.mech.bodies[b].rot * (*p - r.com);
-                    let (gap, n) = self.world.above(com + at);
+                    let (gap, n) = world.above(com + at);
                     if gap < 12.0 {
-                        out.push(Contact { body: b, wheel: None, belt: None, hit: None, lines: on_floor(n), id: id + k, r: at, gap, grip: PLASTIC * t.grips(com + at), creep: 0.0 });
+                        out.push(Contact { body: b, wheel: None, belt: None, hit: None, side: None, lines: on_floor(n), id: id + k, r: at, gap, grip: PLASTIC * t.grips(com + at), creep: 0.0 });
                     }
                 }
             }
@@ -1457,7 +1657,8 @@ impl Car {
         out
     }
 
-    fn tick(&mut self, h: f64, orders: &[Order]) {
+    /// First: everything goes on as it does, held by its joints, and what of it is near the floor.
+    fn begin(&mut self, world: &World, h: f64, orders: &[Order]) -> Turn {
         // What only leans on it as it stands there may go to sleep.
         let pushes = |(k, p): (usize, &Power)| if self.mech.motors[k].dead { false } else if self.mech.motors[k].servo { p.off > 0.3 } else { orders.get(k).is_some_and(|o| o.to != 0.0) };
         let stirs = self.moves() || self.power.iter().enumerate().any(pushes);
@@ -1595,124 +1796,103 @@ impl Car {
         let mut free = y.clone();
         a.up(&mut free);
         // What touches it, and how each push there acts on every other.
-        let mut touch: Vec<Contact> = self.places().into_iter().filter(|c| c.gap < 2.0 + (self.rigid[c.body].v + self.rigid[c.body].w.cross(c.r)).dot(-c.lines[0]).max(0.0) * h * 1.5).collect();
+        let mut touch: Vec<Contact> = self.places(world).into_iter().filter(|c| c.gap < 2.0 + (self.rigid[c.body].v + self.rigid[c.body].w.cross(c.r)).dot(-c.lines[0]).max(0.0) * h * 1.5).collect();
         let rolls = |c: &Contact| c.wheel.is_some() || c.belt.is_some();
         touch.sort_by(|x, y| (!rolls(x), x.gap).partial_cmp(&(!rolls(y), y.gap)).unwrap());
         let on_wheels = touch.iter().filter(|c| rolls(c)).count();
         touch.truncate(on_wheels.max(4) + 12);
         let mut bounce = vec![0.0f64; touch.len()];
-        let mut pushes = None;
-        if !self.world.things.is_empty() {
-            let heavy = self.rigid.iter().max_by(|a, b| a.mass.total_cmp(&b.mass)).map_or(DVec3::ZERO, |r| r.v);
-            let mid = self.weight().1;
-            let v = self.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>() / all;
-            self.world.work(h, &super::machines::Rider { at: mid, v, bobs: heavy.y });
-            self.world.fall(self.fall, h);
-            let found = self.bumps(&com, h, stirs);
-            for c in self.smash(found, h) {
-                bounce.push(self.world.bounce(c.hit.unwrap().thing));
-                touch.push(c);
-            }
-            pushes = Some(Pushes::new(&mut self.world, h));
-        }
+        let none = Vec::new;
+        Turn { a, com, all, stirs, y, free, touch, bounce, near: none(), half: vec![], w: none(), now: none(), soft: vec![], sinks: none(), want: none(), push: none() }
+    }
+
+    /// What a machine has to know about it.
+    fn rider(&self) -> super::machines::Rider {
+        let heavy = self.rigid.iter().max_by(|a, b| a.mass.total_cmp(&b.mass)).map_or(DVec3::ZERO, |r| r.v);
+        let all: f64 = self.rigid.iter().map(|r| r.mass).sum();
+        super::machines::Rider { at: self.weight().1, v: self.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>() / all, bobs: heavy.y }
+    }
+
+    /// Then: how each push where it touches something acts on every other.
+    fn weigh_up(&self, world: &mut World, t: &mut Turn, h: f64) {
+        let Turn { a, free, touch, bounce, .. } = &*t;
         // How fast each place comes closer.
         let near: Vec<f64> = (touch.iter())
             .map(|c| {
                 let r = &self.rigid[c.body];
-                c.hit.map_or(0.0, |t| self.world.along(t.thing, t.r, c.lines[0])) - (r.v + self.fall * h + r.w.cross(c.r)).dot(c.lines[0])
+                c.hit.map_or(0.0, |t| world.along(t.thing, t.r, c.lines[0])) - (r.v + self.fall * h + r.w.cross(c.r)).dot(c.lines[0])
             })
             .collect();
         let k = touch.len() * 3;
         let mut push = vec![0.0f64; k];
-        if k > 0 || pushes.is_some() {
-            // (what a chain lies on pushes its frame and turns its gear)
-            let row = |c: &Contact, e: DVec3| {
-                let along = c.belt.map_or(DVec3::ZERO, |b| b.turn * b.way.dot(e));
-                let own = (a.row[c.body], six(e, (c.r.cross(e) - along) / ARM));
-                [Some(own), c.belt.map(|b| (a.row[b.gear], six(DVec3::ZERO, along / ARM)))]
-            };
-            let rows: Vec<[Option<(usize, Six)>; 2]> = touch.iter().flat_map(|c| c.lines.map(|e| row(c, e))).collect();
-            let half: Vec<(Vec<Six>, Vec<usize>)> = rows
-                .iter()
-                .map(|row| {
-                    let mut z = vec![[0.0; 6]; a.y.len()];
-                    let mut first = usize::MAX;
-                    for (r, x) in row.iter().flatten() {
-                        (0..6).for_each(|c| z[*r][c] += x[c]);
-                        first = first.min(*r);
-                    }
-                    let mut on = Vec::new();
-                    a.down(&mut z, first, &mut on);
-                    (z, on)
-                })
-                .collect();
-            let mut w = vec![0.0f64; k * k];
-            for i in 0..k {
-                for j in 0..=i {
-                    let x: f64 = half[i].1.iter().map(|r| (0..6).map(|c| half[i].0[*r][c] * half[j].0[*r][c]).sum::<f64>()).sum();
-                    (w[i * k + j], w[j * k + i]) = (x, x);
+        // (what a chain lies on pushes its frame and turns its gear)
+        let row = |c: &Contact, e: DVec3| {
+            let along = c.belt.map_or(DVec3::ZERO, |b| b.turn * b.way.dot(e));
+            let own = (a.row[c.body], six(e, (c.r.cross(e) - along) / ARM));
+            [Some(own), c.belt.map(|b| (a.row[b.gear], six(DVec3::ZERO, along / ARM)))]
+        };
+        let rows: Vec<[Option<(usize, Six)>; 2]> = touch.iter().flat_map(|c| c.lines.map(|e| row(c, e))).collect();
+        let half: Vec<(Vec<Six>, Vec<usize>)> = rows
+            .iter()
+            .map(|row| {
+                let mut z = vec![[0.0; 6]; a.y.len()];
+                let mut first = usize::MAX;
+                for (r, x) in row.iter().flatten() {
+                    (0..6).for_each(|c| z[*r][c] += x[c]);
+                    first = first.min(*r);
                 }
+                let mut on = Vec::new();
+                a.down(&mut z, first, &mut on);
+                (z, on)
+            })
+            .collect();
+        let mut w = vec![0.0f64; k * k];
+        for i in 0..k {
+            for j in 0..=i {
+                let x: f64 = half[i].1.iter().map(|r| (0..6).map(|c| half[i].0[*r][c] * half[j].0[*r][c]).sum::<f64>()).sum();
+                (w[i * k + j], w[j * k + i]) = (x, x);
             }
-            let now: Vec<f64> = rows.iter().map(|row| row.iter().flatten().map(|(r, x)| (0..6).map(|c| x[c] * free[*r][c]).sum::<f64>()).sum()).collect();
-            // How fast the thing at a place goes along each line, and how easily it gives way.
-            let theirs = |world: &World, n: usize, e: usize| touch[n].hit.map_or(0.0, |x| world.along(x.thing, x.r, touch[n].lines[e]));
-            let soft: Vec<[f64; 3]> = touch.iter().map(|c| c.hit.map_or([0.0; 3], |x| c.lines.map(|e| self.world.things[x.thing].gives(x.r, e)))).collect();
-            let give = |world: &mut World, n: usize, e: usize, by: f64| {
-                if let Some(x) = touch[n].hit {
-                    world.things[x.thing].push(x.r, touch[n].lines[e] * -by);
-                }
-            };
-            let spring = 2.0 * (self.wheels.len() + self.tracks.len() * 2).max(1) as f64 * SINKS / (self.rigid.iter().map(|r| r.mass).sum::<f64>() * FALL * h * h);
-            let sinks: Vec<f64> = touch.iter().map(|c| if c.hit.is_none() { spring } else { 0.0 }).collect();
-            let want: Vec<f64> = (touch.iter().enumerate())
-                .map(|(n, c)| match c.hit {
-                    Some(_) => World::wanted(c.gap, theirs(&self.world, n, 0) - now[n * 3], bounce[n], h),
-                    // (what is pressed in deep comes up again no faster than so)
-                    None => (-c.gap / h).min(300.0 + sinks[n] * self.pressed.get(&c.id).map_or(0.0, |p| p[0])),
-                })
-                .collect();
-            for (n, (c, p)) in touch.iter().zip(push.chunks_mut(3)).enumerate() {
-                p.copy_from_slice(&match c.hit {
-                    Some(x) => self.leaned.at(x.key, x.seat),
+        }
+        let now: Vec<f64> = rows.iter().map(|row| row.iter().flatten().map(|(r, x)| (0..6).map(|c| x[c] * free[*r][c]).sum::<f64>()).sum()).collect();
+        // How fast the thing at a place goes along each line, and how easily it gives way.
+        let theirs = |world: &World, n: usize, e: usize| touch[n].hit.map_or(0.0, |x| world.along(x.thing, x.r, touch[n].lines[e]));
+        let soft: Vec<[f64; 3]> = touch.iter().map(|c| c.hit.map_or([0.0; 3], |x| c.lines.map(|e| world.things[x.thing].gives(x.r, e)))).collect();
+        let give = |world: &mut World, n: usize, e: usize, by: f64| {
+            if let Some(x) = touch[n].hit {
+                world.things[x.thing].push(x.r, touch[n].lines[e] * -by);
+            }
+        };
+        let spring = 2.0 * (self.wheels.len() + self.tracks.len() * 2).max(1) as f64 * SINKS / (self.rigid.iter().map(|r| r.mass).sum::<f64>() * FALL * h * h);
+        let sinks: Vec<f64> = touch.iter().map(|c| if c.hit.is_none() && c.side.is_none() { spring } else { 0.0 }).collect();
+        let want: Vec<f64> = (touch.iter().enumerate())
+            .map(|(n, c)| match c.hit {
+                Some(_) => World::wanted(c.gap, theirs(world, n, 0) - now[n * 3], bounce[n], h),
+                // (that is known once both cars have got so far)
+                None if c.side.is_some() => 0.0,
+                // (what is pressed in deep comes up again no faster than so)
+                None => (-c.gap / h).min(300.0 + sinks[n] * self.pressed.get(&c.id).map_or(0.0, |p| p[0])),
+            })
+            .collect();
+        for (n, (c, p)) in touch.iter().zip(push.chunks_mut(3)).enumerate() {
+            p.copy_from_slice(&match c.hit {
+                Some(x) => self.leaned.at(x.key, x.seat),
+                None => match c.side {
+                    Some(x) => if x.first { self.leaned.at(x.key, x.seat) } else { [0.0; 3] },
                     None => self.pressed.get(&c.id).copied().unwrap_or_default(),
-                });
-                (0..3).for_each(|e| give(&mut self.world, n, e, p[e]));
-            }
-            // Round and round until they agree: up as hard as it takes, sideways no harder than it grips.
-            for turn in 0..pushes.as_ref().map_or(60, |p| p.rounds().max(60)) {
-                let mut most = 0.0f64;
-                let calm = pushes.as_mut().is_none_or(|p| p.round(&mut self.world) < p.enough);
-                if k > 0 && turn >= 60 && calm {
-                    break;
-                }
-                for n in 0..touch.len() {
-                    let speed = |push: &[f64], i: usize| now[i] + (0..k).map(|j| w[i * k + j] * push[j]).sum::<f64>();
-                    let i = n * 3;
-                    let up = (push[i] + (want[n] - sinks[n] * push[i] - speed(&push, i) + theirs(&self.world, n, 0)) / ((w[i * k + i] + soft[n][0] + sinks[n]) * 1.0001)).max(0.0);
-                    let by = up - push[i];
-                    most = most.max(by.abs());
-                    push[i] = up;
-                    give(&mut self.world, n, 0, by);
-                    let creep = touch[n].creep;
-                    let gives = (w[(i + 1) * k + i + 1] + soft[n][1]).max(w[(i + 2) * k + i + 2] + soft[n][2]) * 1.0001 + creep;
-                    let side = [1, 2].map(|e| push[i + e] - (speed(&push, i + e) - theirs(&self.world, n, e) + creep * push[i + e]) / gives);
-                    let side = share(side, up * touch[n].grip);
-                    for e in 0..2 {
-                        let by = side[e] - push[i + 1 + e];
-                        most = most.max(by.abs());
-                        push[i + 1 + e] = side[e];
-                        give(&mut self.world, n, 1 + e, by);
-                    }
-                }
-                if most < 1e-4 * all * FALL * h && calm {
-                    break;
-                }
-            }
-            for (p, (z, on)) in push.iter().zip(&half) {
-                for r in on {
-                    for c in 0..6 {
-                        y[*r][c] += p * z[*r][c];
-                    }
+                },
+            });
+            (0..3).for_each(|e| give(world, n, e, p[e]));
+        }
+        (t.near, t.half, t.w, t.now, t.soft, t.sinks, t.want, t.push) = (near, half, w, now, soft, sinks, want, push);
+    }
+
+    /// Last: it goes on with what all of them pushed.
+    fn go_on(&mut self, world: &mut World, t: Turn, h: f64, orders: &[Order]) {
+        let Turn { a, com, all: _, mut y, touch, near, half, push, .. } = t;
+        for (p, (z, on)) in push.iter().zip(&half) {
+            for r in on {
+                for c in 0..6 {
+                    y[*r][c] += p * z[*r][c];
                 }
             }
         }
@@ -1728,11 +1908,11 @@ impl Car {
         let mut drags = 0.0;
         let mut knocks: Vec<(usize, Knock)> = Vec::new();
         for ((c, p), near) in touch.iter().zip(push.chunks(3)).zip(near) {
-            let slides = (0..3).skip(1).map(|e| c.goes(&v, e) - c.hit.map_or(0.0, |t| self.world.along(t.thing, t.r, c.lines[e]))).fold(0.0, f64::hypot);
+            let slides = (0..3).skip(1).map(|e| c.goes(&v, e) - c.beside(world, e)).fold(0.0, f64::hypot);
             if c.wheel.is_none() && c.grip == PLASTIC {
                 drags += p[1].hypot(p[2]) / h * slides;
             }
-            let other = c.hit.map(|t| &self.world.things[t.thing]).filter(|t| !t.fixed).map_or(f64::MAX, |t| t.grams);
+            let other = c.hit.map(|t| &world.things[t.thing]).filter(|t| !t.fixed).map_or(c.side.map_or(f64::MAX, |s| s.grams), |t| t.grams);
             let soft = c.wheel.is_some_and(|w| self.wheels[w].tyre());
             let Some(k) = Knock::new(p[0], near, self.rigid[c.body].mass.min(other), soft) else { continue };
             match knocks.iter_mut().find(|x| x.0 == c.body && x.1.soft == soft) {
@@ -1749,19 +1929,23 @@ impl Car {
             match c.hit {
                 Some(x) => {
                     self.leaned.put(x.key, x.seat, p);
-                    self.world.lean(x.thing, c.lines[0] * p[0]);
+                    world.lean(x.thing, c.lines[0] * p[0]);
                     if p[0] > 0.0 {
-                        self.world.struck(x.thing);
+                        world.struck(x.thing);
                     }
                 }
-                None => drop(self.pressed.insert(c.id, p)),
+                None => match c.side {
+                    Some(x) => if x.first { self.leaned.put(x.key, x.seat, p) },
+                    None => drop(self.pressed.insert(c.id, p)),
+                },
             }
         }
         for (n, w) in self.wheels.iter_mut().enumerate() {
-            let own = || touch.iter().zip(push.chunks(3)).filter(|x| x.0.wheel == Some(n));
+            // (it doesn't carry what stands on it: that is in what the floor pushes)
+            let own = || touch.iter().zip(push.chunks(3)).filter(|x| x.0.wheel == Some(n) && (x.0.side.is_none() || x.0.lines[0].y < 0.0));
             let load = own().map(|x| x.1[0]).sum::<f64>() / h / FALL;
             w.load += (load - w.load) * (h * 8.0).min(1.0);
-            w.slides = own().filter(|x| x.1[0] > 0.0).map(|x| [1, 2].map(|e| (v[w.body].0 + v[w.body].1.cross(x.0.r)).dot(x.0.lines[e]) - x.0.hit.map_or(0.0, |t| self.world.along(t.thing, t.r, x.0.lines[e])))).map(|x| x[0].hypot(x[1])).fold(0.0, f64::max);
+            w.slides = own().filter(|x| x.1[0] > 0.0).map(|x| [1, 2].map(|e| (v[w.body].0 + v[w.body].1.cross(x.0.r)).dot(x.0.lines[e]) - x.0.beside(world, e))).map(|x| x[0].hypot(x[1])).fold(0.0, f64::max);
         }
         for (n, b) in self.balls.iter_mut().enumerate() {
             let load = self.pressed.get(&(self.wheels.len() * 4 + n)).map_or(0.0, |p| p[0]) / h / FALL;
@@ -1804,19 +1988,15 @@ impl Car {
             }
         }
         self.matrix = a;
-        if let Some(p) = pushes {
-            p.done(&mut self.world, h);
-        }
-        self.world.give_way(all, h);
     }
 
     /// What it runs into so hard that this gives way falls apart, and slows it down a little. The other places are left.
-    fn smash(&mut self, mut found: Vec<Contact>, h: f64) -> Vec<Contact> {
+    fn smash(&mut self, world: &mut World, mut found: Vec<Contact>, h: f64) -> Vec<Contact> {
         let all: f64 = self.rigid.iter().map(|r| r.mass).sum();
         let mut hits: Vec<(usize, Kick)> = Vec::new();
         for c in &found {
             let n = c.hit.unwrap().thing;
-            let Some(b) = self.world.things[n].breaks else { continue };
+            let Some(b) = world.things[n].breaks else { continue };
             let r = &self.rigid[c.body];
             let near = -(r.v + r.w.cross(c.r)).dot(c.lines[0]);
             // (a light car has to break through too, and a heavy one is stopped a little by a fence)
@@ -1832,12 +2012,12 @@ impl Car {
             }
         }
         for (n, k) in hits {
-            let grams = self.world.things[n].grams;
-            self.world.smash(n);
+            let grams = world.things[n].grams;
+            world.smash(n);
             self.knocks.extend(Knock::new(k.push, k.near, grams, false));
             self.kicks.push(k);
         }
-        found.retain(|c| !self.world.things[c.hit.unwrap().thing].gone);
+        found.retain(|c| !world.things[c.hit.unwrap().thing].gone);
         found
     }
 
@@ -1861,36 +2041,54 @@ impl Car {
     }
 
     /// Where it touches things: the deepest places.
-    fn bumps(&mut self, com: &[DVec3], h: f64, stirs: bool) -> Vec<Contact> {
-        let at: Vec<Place> = com.iter().zip(&self.mech.bodies).map(|(c, b)| (*c, b.rot)).collect();
-        let v: Vec<(DVec3, DVec3)> = self.rigid.iter().map(|r| (r.v, r.w)).collect();
-        let mut found = self.world.bumps(&self.solids, &at, &v, h, stirs);
+    fn bumps(&self, world: &mut World, com: &[DVec3], h: f64, stirs: bool) -> Vec<Contact> {
+        let (at, v) = self.bodies_now(com);
+        let mut found = world.bumps(&self.solids, &at, &v, h, stirs);
         found.sort_by(|a, b| a.spot.gap.total_cmp(&b.spot.gap));
         found.truncate(BUMPS);
         (found.into_iter())
             .map(|b| {
                 let (s, r) = (b.spot, b.spot.at - com[b.body]);
-                let hit = Some(Hit { thing: b.thing, r: s.at - self.world.things[b.thing].at.0, key: s.id, seat: at[b.body].1.inverse() * r });
-                let mut belt = None;
-                let (wheel, grip, creep) = match self.treads[b.body][b.piece] {
-                    Tread::Track(n) => {
-                        let (t, own) = (&self.tracks[n], &self.mech.bodies[b.body]);
-                        let p = own.rot.inverse() * (s.at - own.pos);
-                        let near = (0..t.outside.len()).min_by(|x, y| t.outside[*x][0].distance_squared(p).total_cmp(&t.outside[*y][0].distance_squared(p)));
-                        belt = near.and_then(|k| self.along(n, k));
-                        (None, t.grip, 0.0)
-                    }
-                    Tread::Wheel(n) => {
-                        let w = &self.wheels[n];
-                        let turns = v[b.body].1.dot(at[b.body].1 * w.axis).abs() * w.radius;
-                        (Some(n), w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 }, CREEP * turns / (w.grip * w.load.max(2.0) * FALL * self.step))
-                    }
-                    Tread::Ball => (None, ROLLS, 0.0),
-                    Tread::Plain => (None, PLASTIC, 0.0),
-                };
-                Contact { body: b.body, wheel, belt, hit, lines: across(s.way), id: usize::MAX, r, gap: s.gap, grip, creep }
+                let hit = Some(Hit { thing: b.thing, r: s.at - world.things[b.thing].at.0, key: s.id, seat: at[b.body].1.inverse() * r });
+                let (wheel, belt, grip, creep) = self.tread(b.body, b.piece, s.at, at[b.body].1, v[b.body].1);
+                Contact { body: b.body, wheel, belt, hit, side: None, lines: across(s.way), id: usize::MAX, r, gap: s.gap, grip, creep }
             })
             .collect()
+    }
+
+    /// What of it touches something at `at`: a wheel, a chain and how that goes along there, how well it grips and how it
+    /// creeps. `rot`, `turns`: how its body is turned, and how fast it turns.
+    fn tread(&self, body: usize, piece: usize, at: DVec3, rot: DQuat, turns: DVec3) -> (Option<usize>, Option<Along>, f64, f64) {
+        let mut belt = None;
+        let (wheel, grip, creep) = match self.treads[body][piece] {
+            Tread::Track(n) => {
+                let (t, own) = (&self.tracks[n], &self.mech.bodies[body]);
+                let p = own.rot.inverse() * (at - own.pos);
+                let near = (0..t.outside.len()).min_by(|x, y| t.outside[*x][0].distance_squared(p).total_cmp(&t.outside[*y][0].distance_squared(p)));
+                belt = near.and_then(|k| self.along(n, k));
+                (None, t.grip, 0.0)
+            }
+            Tread::Wheel(n) => {
+                let w = &self.wheels[n];
+                let turns = turns.dot(rot * w.axis).abs() * w.radius;
+                (Some(n), w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 }, CREEP * turns / (w.grip * w.load.max(2.0) * FALL * self.step))
+            }
+            Tread::Ball => (None, ROLLS, 0.0),
+            Tread::Plain => (None, PLASTIC, 0.0),
+        };
+        (wheel, belt, grip, creep)
+    }
+
+    /// Where its bodies are, and how they go.
+    fn bodies_now(&self, com: &[DVec3]) -> (Vec<Place>, Vec<(DVec3, DVec3)>) {
+        (com.iter().zip(&self.mech.bodies).map(|(c, b)| (*c, b.rot)).collect(), self.rigid.iter().map(|r| (r.v, r.w)).collect())
+    }
+
+    /// Whether any of it is in another car.
+    pub fn in_each_other(&self, o: &Car) -> bool {
+        let of = |c: &Car| c.bodies_now(&(0..c.rigid.len()).map(|b| c.com(b)).collect::<Vec<_>>());
+        let ((at, v), (there, w)) = (of(self), of(o));
+        super::things::between((&self.solids, &at, &v), (&o.solids, &there, &w), 0.0).iter().any(|b| b.spot.gap < -0.5)
     }
 
     /// How far along a line from `from` that goes `way` it is hit.
@@ -2442,6 +2640,162 @@ pub mod tests {
             let slips = (v - way * v.dot(way)).z;
             assert!((least..most).contains(&slips), "slips down at {slips} of {v}");
         }
+    }
+
+    /// Both go on for that long: the first with this order, the second with that.
+    fn both(w: &mut World, a: &mut Car, b: &mut Car, orders: [Order; 2], seconds: f64) {
+        for _ in 0..(seconds * 60.0).round() as usize {
+            run(w, &mut [(&mut *a, &orders[..1]), (&mut *b, &orders[1..])], 1.0 / 60.0);
+        }
+    }
+
+    const GO: Order = Order { to: 1.0, hold: true };
+    const HELD: Order = Order { to: 0.0, hold: true };
+
+    fn speed_of(c: &Car) -> DVec3 {
+        c.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>() / c.weight().0
+    }
+
+    /// Thrown at the other one, which stands there: what the one loses the other gets, and nothing is in anything.
+    #[test]
+    fn two_cars_run_into_each_other() {
+        for other in [10, 60] {
+            let (mut a, mut b, mut w) = (car(10), car(other), World::default());
+            let far = a.size() + b.size();
+            b.put(DVec3::X * far * 1.2, 0.0);
+            (a.settle(), b.settle());
+            // (both fly, so that only the hit counts)
+            for c in [&mut a, &mut b] {
+                c.stand_as(&c.stand().iter().map(|p| (p.0 - DVec3::Y * 900.0, p.1)).collect::<Vec<_>>());
+            }
+            let (ma, mb) = (a.weight().0, b.weight().0);
+            a.rigid.iter_mut().for_each(|r| r.v = DVec3::X * 3000.0);
+            both(&mut w, &mut a, &mut b, [HELD; 2], 0.15);
+            let (va, vb) = (speed_of(&a), speed_of(&b));
+            assert!(vb.x > 300.0, "{other}: {vb:?}");
+            assert!(((va.x * ma + vb.x * mb) / (3000.0 * ma) - 1.0).abs() < 0.03, "{other}: {va:?} {vb:?}");
+            assert!(va.x < 2200.0, "{other}: {va:?} {vb:?}");
+            assert!(!a.in_each_other(&b), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_car_pushes_another() {
+        let (mut a, mut b, mut w) = (car(10), car(10), World::default());
+        a.boost = 4.0;
+        b.put(DVec3::X * (a.size() * 2.0 + 30.0), 0.0);
+        (a.settle(), b.settle());
+        let (from, was) = (b.weight().1, a.weight().1);
+        let mut alone = a.clone();
+        // (one that brakes with as many wheels as this one pushes with stays where it is)
+        both(&mut w, &mut a, &mut b, [GO, HELD], 1.0);
+        assert!((b.weight().1 - from).x.abs() < 40.0, "{:?}", b.weight().1 - from);
+        // (tyres that touch jam each other, so it has to slide)
+        b.wheels.iter_mut().for_each(|w| w.grip = 0.1);
+        both(&mut w, &mut a, &mut b, [GO, HELD], 2.0);
+        assert!((speed_of(&a).x - speed_of(&b).x).abs() < 60.0 && speed_of(&b).x > 100.0, "together: {:?} {:?}", speed_of(&a), speed_of(&b));
+        for _ in 0..180 {
+            alone.run(1.0 / 60.0, &[GO]);
+        }
+        let (gone, free) = ((b.weight().1 - from).x, (alone.weight().1 - was).x);
+        assert!(gone > 40.0, "{gone}");
+        assert!((a.weight().1 - was).x < free * 0.9, "it is held up: {} {free}", (a.weight().1 - was).x);
+        assert!(!a.in_each_other(&b));
+        assert!(b.stands() && b.weight().1.y > -300.0);
+    }
+
+    /// Whichever of them comes first, the same happens.
+    #[test]
+    fn neither_of_two_cars_is_the_first() {
+        let place = |swapped: bool| {
+            let (mut a, mut b, mut w) = (car(10), car(40), World::default());
+            a.boost = 3.0;
+            b.put(DVec3::new(a.size() + b.size() + 30.0, 0.0, 15.0), 0.4);
+            (a.settle(), b.settle());
+            if swapped { both(&mut w, &mut b, &mut a, [HELD, GO], 1.5) } else { both(&mut w, &mut a, &mut b, [GO, HELD], 1.5) }
+            (a.weight().1, b.weight().1)
+        };
+        let ((a, b), (x, y)) = (place(false), place(true));
+        assert!(a.distance(x) < 25.0 && b.distance(y) < 25.0, "{a:?} {x:?}, {b:?} {y:?}");
+    }
+
+    #[test]
+    fn a_car_stands_on_another() {
+        let (mut a, mut b, mut w) = (car(10), car(10), World::default());
+        a.settle();
+        let top = a.solids.iter().zip(&a.mech.bodies).enumerate().flat_map(|(k, (s, x))| s.0.iter().map(|p| (a.com(k) + x.rot * p.mid()).y - p.reach).collect::<Vec<_>>()).fold(0.0, f64::min);
+        let mid = a.weight().1;
+        b.put(DVec3::new(mid.x, 0.0, mid.z), 0.0);
+        let low = b.weight().1;
+        let up = top - 5.0;
+        b.stand_as(&b.stand().iter().map(|p| (p.0 + DVec3::Y * up, p.1)).collect::<Vec<_>>());
+        both(&mut w, &mut a, &mut b, [HELD; 2], 2.5);
+        let high = low.y - b.weight().1.y;
+        assert!(high > 20.0, "it is up there: {high}");
+        assert!(speed_of(&b).length() < 30.0 && speed_of(&a).length() < 30.0, "{:?} {:?}", speed_of(&a), speed_of(&b));
+        let carries: f64 = a.wheels.iter().map(|w| w.load).sum::<f64>();
+        let all = a.weight().0 + b.weight().0;
+        assert!((carries / all - 1.0).abs() < 0.12, "{carries} of {all}");
+        assert!(!a.in_each_other(&b));
+    }
+
+    /// Two that never meet drive just as each does alone, and things lie as they did.
+    #[test]
+    fn two_cars_far_from_each_other_go_as_each_alone() {
+        let (mut a, mut b, mut w) = (car(10), car(40), World::default());
+        b.put(DVec3::Z * 4000.0, 0.3);
+        (a.settle(), b.settle());
+        let (mut x, mut y) = (a.clone(), b.clone());
+        both(&mut w, &mut a, &mut b, [GO, HELD], 1.0);
+        for _ in 0..60 {
+            x.run(1.0 / 60.0, &[GO]);
+            y.run(1.0 / 60.0, &[HELD]);
+        }
+        assert_eq!(a.weight().1, x.weight().1);
+        assert!(b.weight().1.distance(y.weight().1) < 0.01, "{:?} {:?}", b.weight().1, y.weight().1);
+    }
+
+    /// Something heavy on a small plate, carried by the second car: it feels all of it.
+    #[test]
+    fn the_second_car_carries_a_load_too() {
+        for second in [false, true] {
+            let (mut a, mut b) = (car(10), car(10));
+            b.put(DVec3::Z * 4000.0, 0.0);
+            (a.settle(), b.settle());
+            let c = if second { &b } else { &a };
+            let mid = c.weight().1;
+            let top = c.solids.iter().zip(&c.mech.bodies).enumerate().flat_map(|(k, (s, x))| s.0.iter().map(|p| (c.com(k) + x.rot * p.mid()).y - p.reach).collect::<Vec<_>>()).fold(0.0, f64::min);
+            let box_ = |half: f64, high: f64| super::super::things::block([half, half], high);
+            let mut w = World::default();
+            let (mut plate, mut load) = (Thing::solid(&[box_(40.0, 8.0)], 4.0, false), Thing::solid(&[box_(30.0, 60.0)], 80.0, false));
+            plate.put(DVec3::new(mid.x, top - 1.0, mid.z), 0.0);
+            load.put(DVec3::new(mid.x, top - 10.0, mid.z), 0.0);
+            w.things = vec![plate, load];
+            both(&mut w, &mut a, &mut b, [HELD; 2], 2.0);
+            let c = if second { &b } else { &a };
+            assert!(!c.world.things.iter().any(|_| true));
+            let carries: f64 = c.wheels.iter().map(|w| w.load).sum::<f64>();
+            let all = c.weight().0 + 84.0;
+            assert!((carries / all - 1.0).abs() < 0.12, "{second}: {carries} of {all}");
+            assert!(w.things[1].at.0.y < -60.0, "{second}: {:?}", w.things[1].at.0);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn how_fast_two_cars_are() {
+        let time = |f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            f();
+            t.elapsed().as_secs_f64() * 1000.0
+        };
+        let (mut a, mut b, mut w) = (car(10), car(10), World::default());
+        a.boost = 3.0;
+        b.put(DVec3::X * (a.size() * 2.0 + 10.0), 0.0);
+        (a.settle(), b.settle());
+        let one = time(&mut || (0..240).for_each(|_| a.clone().run(1.0 / 60.0, &[GO]))) / 240.0;
+        let two = time(&mut || both(&mut w, &mut a, &mut b, [GO, HELD], 4.0)) / 240.0;
+        println!("one car {one:.3} ms a picture, two that push each other {two:.3} ms");
     }
 
     #[test]

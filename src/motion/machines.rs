@@ -427,9 +427,15 @@ impl World {
         self.machines.iter().any(|m| m.state.busy)
     }
 
-    pub(super) fn work(&mut self, h: f64, r: &Rider) {
+    /// Each looks after the car that is nearest to it.
+    pub(super) fn work(&mut self, h: f64, cars: &[Rider]) {
         let mut all = std::mem::take(&mut self.machines);
-        all.iter_mut().for_each(|m| m.work(self, h, r));
+        for m in &mut all {
+            let near = |r: &&Rider| r.at.distance_squared(m.at);
+            if let Some(r) = cars.iter().min_by(|a, b| near(a).total_cmp(&near(b))) {
+                m.work(self, h, r);
+            }
+        }
         self.machines = all;
     }
 

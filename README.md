@@ -71,6 +71,11 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.6.2
+
+- **Two motors on the same gears drive a car:** in *Play* the car went, but the panel said that no motor turns a wheel. It now
+  sees that both drive.
+
 ## What's new in 7.6.1
 
 - **Gears snap into differentials:** small gears go into every LEGO differential, turned the right way, and the big gear

@@ -1,7 +1,7 @@
 //! Meshes, the orbit camera and the wgpu renderer (draws into an offscreen texture that
 //! egui shows as an image).
 
-use crate::ldraw::{Aabb, Instance, Library};
+use crate::ldraw::{Aabb, ColourTable, Instance, Library, PartGeom};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{Mat4, Vec2, Vec3};
@@ -172,15 +172,24 @@ fn shines(m: &Mesh, size: f32) -> Vec<Shine> {
 const THROUGH: f32 = 0.75;
 
 fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bool) -> Mesh {
+    let shapes: Vec<_> = items.iter().map(|(i, _)| lib.part(&i.name)).collect();
+    let [mut mesh, through] = drawn_apart(&shapes, &lib.colours, items, edges, seams);
+    mesh.trans.extend(through.trans);
+    mesh
+}
+
+/// The parts, whose shapes are these, and apart from them the lit spots again, which are to be drawn after all else.
+pub(crate) fn drawn_apart(shapes: &[std::sync::Arc<PartGeom>], colours: &ColourTable, items: &[(Instance, Look)], edges: bool, seams: bool) -> [Mesh; 2] {
     let mut mesh = Mesh::default();
+    mesh.opaque.reserve(shapes.iter().map(|g| g.tris.len() * 3).sum());
+    mesh.lines.reserve(shapes.iter().map(|g| g.edges.len() * 2).sum());
     let mut bb = Aabb::empty();
     // The lit spots again, drawn last: they shine through clear faces in front of them.
     let mut through: Vec<Vertex> = Vec::new();
-    for (inst, look) in items {
-        let g = lib.part(&inst.name);
+    for ((inst, look), g) in items.iter().zip(shapes) {
         let lights = inst.glow.as_ref().filter(|_| matches!(look, Look::Lit | Look::Selected));
         let whole = lights.and_then(|l| l.whole).filter(|_| *look == Look::Lit);
-        let shining = crate::lamp::shining(&g, lights);
+        let shining = crate::lamp::shining(g, lights);
         let m = inst.m;
         let shade = if seams && whole.is_none() && matches!(look, Look::Normal | Look::Lit | Look::Paint(_)) { seam_shade(inst.line) } else { 1.0 };
         // A lit spot is solid and in the light's colour, paler when it is turned down.
@@ -195,7 +204,7 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
                 _ if *c == 16 => inst.color,
                 _ => *c,
             };
-            let colour = lib.colours.get(code);
+            let colour = colours.get(code);
             let mut col = colour.rgba.map(|x| x as f32 / 255.0);
             match look {
                 Look::Selected => {
@@ -243,7 +252,7 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
                 target.push(Vertex { pos: q.into(), nrm: n.into(), col });
             }
         }
-        let own = lib.colours.get(inst.color).rgba.map(|x| x as f32 / 255.0);
+        let own = colours.get(inst.color).rgba.map(|x| x as f32 / 255.0);
         for (v, (l, s)) in &shining.patches {
             let p = v.map(|p| m.transform_point3(p));
             let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * glowing(*s);
@@ -257,7 +266,7 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
                 Look::Colliding => [COLLIDE[0], COLLIDE[1], COLLIDE[2], 1.0],
                 Look::Unstable => [UNSTABLE[0], UNSTABLE[1], UNSTABLE[2], 1.0],
                 _ => {
-                    let e = lib.colours.get(if let Look::Paint(p) = look { *p } else { inst.color }).edge;
+                    let e = colours.get(if let Look::Paint(p) = look { *p } else { inst.color }).edge;
                     [e[0] as f32 / 255.0, e[1] as f32 / 255.0, e[2] as f32 / 255.0, 1.0]
                 }
             };
@@ -269,11 +278,10 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
             }
         }
     }
-    mesh.trans.extend(through);
     if !bb.is_empty() {
         mesh.bbox = Some(bb);
     }
-    mesh
+    [mesh, Mesh { trans: through, ..Default::default() }]
 }
 
 /// How far the workplane reaches under a build, in studs: [from x, to x, from z, to z]. The build
@@ -744,7 +752,7 @@ struct Shown<'a> {
 }
 
 /// Faces, lines and see-through faces on the graphics card, each in pieces with their numbers of corners.
-type Buffers = [Vec<(wgpu::Buffer, u32)>; 3];
+pub(crate) type Buffers = [Vec<(wgpu::Buffer, u32)>; 3];
 
 impl Gpu {
     pub fn new(rs: &egui_wgpu::RenderState) -> Gpu {
@@ -922,6 +930,16 @@ impl Gpu {
         self.vb = Self::buffers(dev, mesh);
     }
 
+    /// What is on the card already, to be drawn from now on.
+    pub fn show(&mut self, parts: Buffers) {
+        self.vb = parts;
+    }
+
+    /// Draws the same as another view.
+    pub fn show_as(&mut self, other: &Gpu) {
+        (self.vb, self.moving) = (other.vb.clone(), other.moving.clone());
+    }
+
     /// The parts that move, drawn with the rest until they are sent again (an empty mesh: none).
     pub fn upload_moving(&mut self, dev: &wgpu::Device, mesh: &Mesh) {
         self.moving = Self::buffers(dev, mesh);
@@ -1036,7 +1054,7 @@ impl Gpu {
         Laid { of: m.clone(), square, bind }
     }
 
-    fn buffers(dev: &wgpu::Device, mesh: &Mesh) -> Buffers {
+    pub(crate) fn buffers(dev: &wgpu::Device, mesh: &Mesh) -> Buffers {
         // Whole triangles and lines per buffer: a multiple of 6 vertices.
         let max = dev.limits().max_buffer_size as usize / std::mem::size_of::<Vertex>();
         let per = (max.min(1 << 24) / 6 * 6).max(6);

@@ -402,12 +402,13 @@ impl Document {
 
 // ---------------------------------------------------------------- colours
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Colour {
     pub rgba: [u8; 4],
     pub edge: [u8; 3],
 }
 
+#[derive(Clone, PartialEq)]
 pub struct ColourTable {
     pub map: HashMap<u32, (String, Colour)>,
 }

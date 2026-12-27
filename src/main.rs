@@ -33,6 +33,7 @@ mod meshsimplify;
 mod jointed;
 mod motion;
 mod obstacles;
+mod onscreen;
 mod mcp;
 mod measure;
 mod ownflex;
@@ -203,7 +204,7 @@ pub struct App {
     ui_saved: Option<(bool, tools::GridSize)>,
     /// Reference image pictures, by name and size.
     pub refimg_tex: HashMap<String, egui::TextureHandle>,
-    /// Extra 3D views beside the main one (View > Add Viewport), and the mesh they all draw.
+    /// Extra 3D views beside the main one (View > Add Viewport), which show the same model.
     pub views: Vec<ExtraView>,
     /// Model > Add Selected Bricks to Palette Folder: the folder name being typed.
     folder_prompt: Option<String>,
@@ -212,11 +213,12 @@ pub struct App {
     /// View > Expand or Collapse All Buckets: applied to every palette group next frame.
     buckets: Option<bool>,
     buckets_open: bool,
-    last_mesh: Option<Arc<render::Mesh>>,
-    mesh_gen: u64,
-    /// The same for what moves (the Movement tool).
-    last_moving: Arc<render::Mesh>,
-    moving_gen: u64,
+    /// When the last picture for `--screenshot` was drawn.
+    shot_time: Option<std::time::Instant>,
+    /// The model as it is on the graphics card.
+    on_screen: onscreen::OnScreen,
+    /// Whether anything drawn moves (the Movement tool).
+    moves: bool,
     /// `--mcp --window`: tool calls arriving from stdin, answered in the frame loop.
     mcp: Option<mpsc::Receiver<mcp::Request>>,
     /// Help > Connect AI Assistants: the in-window Streamable-HTTP MCP server and client setup.
@@ -592,10 +594,9 @@ impl App {
             set_prompt: None,
             buckets: None,
             buckets_open: true,
-            last_mesh: None,
-            mesh_gen: 0,
-            last_moving: Default::default(),
-            moving_gen: 0,
+            shot_time: None,
+            on_screen: Default::default(),
+            moves: false,
             mcp: mcp.then(|| mcp::listen(cc.egui_ctx.clone())),
             show_mcp: false,
             chat: chat::Chat::default(),
@@ -811,7 +812,7 @@ impl App {
         let moving = match motion {
             true => self.run_motion(ui.ctx().input(|i| i.stable_dt).min(0.05)),
             // Nothing more after that tool.
-            false => self.last_moving.bbox.is_some().then(Vec::new),
+            false => self.moves.then(Vec::new),
         };
         if motion && self.motion().stirs() {
             ui.ctx().request_repaint();
@@ -821,7 +822,6 @@ impl App {
         let items = if self.mesh_dirty { Some(self.view_items()) } else { None };
         if let Some(rs) = frame.wgpu_render_state() {
             if let Some(items) = items {
-                let mut mesh = render::build_mesh(&mut self.lib, &items, true);
                 // The work plane is the lowest point of the placed parts. The ghost being placed
                 // doesn't count: a part reaching below its anti-studs would lower the plane under
                 // itself every frame and sink away.
@@ -838,20 +838,21 @@ impl App {
                         self.place_y = under.unwrap_or(0.0);
                     }
                 }
-                if self.view.ground {
+                let grid = self.view.ground.then(|| {
+                    let mut mesh = render::Mesh::default();
                     render::add_ground_grid(&mut mesh, render::ground_area(&around), self.ground_y, look::grid_rgba(self.dark));
-                }
-                self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload(rs, &mesh);
+                    mesh
+                });
+                self.on_screen.ground(&rs.device, grid.as_ref());
+                self.on_screen.show(&mut self.ed.lib, items);
+                let all = self.on_screen.on_card(&rs.device);
+                self.gpu.get_or_insert_with(|| Gpu::new(rs)).show(all);
                 self.mesh_dirty = false;
-                if !self.views.is_empty() {
-                    self.last_mesh = Some(Arc::new(mesh));
-                    self.mesh_gen += 1;
-                }
             }
             if let Some(parts) = moving {
-                self.last_moving = Arc::new(render::build_mesh(&mut self.lib, &parts.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true));
-                self.moving_gen += 1;
-                self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload_moving(&rs.device, &self.last_moving);
+                self.moves = !parts.is_empty();
+                let mesh = render::build_mesh(&mut self.lib, &parts.into_iter().map(|i| (i, Look::Lit)).collect::<Vec<_>>(), true);
+                self.gpu.get_or_insert_with(|| Gpu::new(rs)).upload_moving(&rs.device, &mesh);
             }
             let ppp = ui.ctx().pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
@@ -1452,6 +1453,16 @@ impl eframe::App for App {
         if self.shot.is_none() {
             return;
         }
+        // (BRICKCRAFT_SHOT_TIMES=<file>: how many milliseconds each picture took)
+        if let Some(f) = std::env::var_os("BRICKCRAFT_SHOT_TIMES") {
+            let now = std::time::Instant::now();
+            if let Some(before) = self.shot_time.replace(now)
+                && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f)
+            {
+                use std::io::Write;
+                let _ = writeln!(f, "{} {:.2}", self.frames, (now - before).as_secs_f64() * 1000.0);
+            }
+        }
         let Ok(spec) = std::env::var("BRICKCRAFT_SHOT_CLICKS") else { return };
         raw.focused = true;
         raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone | egui::Event::MouseMoved(_)));
@@ -1801,8 +1812,6 @@ pub struct ExtraView {
     pub cam: render::Camera,
     pub name: &'static str,
     gpu: Option<Gpu>,
-    uploaded: u64,
-    moved: u64,
 }
 
 impl App {
@@ -1816,7 +1825,7 @@ impl App {
         let (preset, name) = [(ViewPreset::Top, "Top"), (ViewPreset::Front, "Front"), (ViewPreset::Right, "Right")][k];
         let (yaw, pitch) = preset.angles();
         let cam = render::Camera { yaw, pitch, ..self.cam };
-        self.views.push(ExtraView { cam, name, gpu: None, uploaded: 0, moved: 0 });
+        self.views.push(ExtraView { cam, name, gpu: None });
         self.mesh_dirty = true;
         true
     }
@@ -1863,18 +1872,9 @@ impl App {
         }
         self.views[k].cam = cam;
         if let Some(rs) = frame.wgpu_render_state() {
-            let (now, mesh) = (self.mesh_gen, self.last_mesh.clone());
-            let v = &mut self.views[k];
-            let gpu = v.gpu.get_or_insert_with(|| Gpu::new(rs));
-            if v.uploaded != now {
-                if let Some(m) = mesh {
-                    gpu.upload(rs, &m);
-                }
-                v.uploaded = now;
-            }
-            if v.moved != self.moving_gen {
-                gpu.upload_moving(&rs.device, &self.last_moving);
-                v.moved = self.moving_gen;
+            let gpu = self.views[k].gpu.get_or_insert_with(|| Gpu::new(rs));
+            if let Some(main) = &self.gpu {
+                gpu.show_as(main);
             }
             let ppp = ui.ctx().pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
@@ -2240,7 +2240,6 @@ impl crate::editor::Editor {
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.cam.yaw += dx * ORBIT_RAD_PER_PX;
         self.cam.pitch = (self.cam.pitch + dy * ORBIT_RAD_PER_PX).clamp(-1.55, 1.55);
-        self.mesh_dirty = true;
     }
 
     pub fn fit_view(&mut self) {

@@ -2,7 +2,7 @@
 //!
 //! In the model's file a motor has its own note right before its line, so that it goes along when the part is
 //! moved, copied or removed: `0 !BRICKCRAFT PLAY own one=key:I,pad:up other=key:K,pad:down speed=0.8 let-go=back`
-//! (a part with a motor on each side: `left: ... | right: ...`). What drives the whole car is one line of the model:
+//! (a part with a motor on each side: `left: ... | right: ...`). `at=45@key:1;90@key:2` are angles it goes to. What drives the whole car is one line of the model:
 //! `0 !BRICKCRAFT DRIVE ahead=key:T turned`. Only what differs from the start is written.
 
 use crate::i18n::t;
@@ -396,11 +396,23 @@ pub struct Own {
     /// From where to where a servo turns (degrees on its dial).
     pub from: Option<f64>,
     pub to: Option<f64>,
+    /// Angles that it goes to when their keys are pressed.
+    pub spots: Vec<Spot>,
 }
+
+/// An angle (degrees: on a servo's dial, or from how a motor is built), and the keys that turn it there.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Spot {
+    pub at: f64,
+    pub by: Vec<Input>,
+}
+
+/// The most of them for one motor.
+pub const SPOTS: usize = 12;
 
 impl Default for Own {
     fn default() -> Own {
-        Own { own: false, by: [None, None], speed: 1.0, turned: false, let_go: LetGo::Stays, from: None, to: None }
+        Own { own: false, by: [None, None], speed: 1.0, turned: false, let_go: LetGo::Stays, from: None, to: None, spots: vec![] }
     }
 }
 
@@ -425,6 +437,9 @@ impl Own {
         }
         out.extend(self.from.map(|x| format!("from={x:.0}")));
         out.extend(self.to.map(|x| format!("to={x:.0}")));
+        if !self.spots.is_empty() {
+            out.push(format!("at={}", self.spots.iter().map(|s| format!("{:.0}@{}", s.at, listed(&s.by))).collect::<Vec<_>>().join(";")));
+        }
         out.join(" ")
     }
 
@@ -445,6 +460,7 @@ impl Own {
                 }
                 Some(("from", v)) => o.from = num(v),
                 Some(("to", v)) => o.to = num(v),
+                Some(("at", v)) => o.spots = v.split(';').filter_map(|s| s.split_once('@')).filter_map(|(at, by)| Some(Spot { at: num(at)?, by: list(by) })).take(SPOTS).collect(),
                 _ => {
                     o.own |= w == "own";
                     o.turned |= w == "turned";
@@ -549,6 +565,10 @@ mod tests {
         o.by = [Some(list("key:I,pad:up")), Some(vec![])];
         assert_eq!(o.text(), "own one=key:I,pad:up other= speed=0.50 turned let-go=back from=-40 to=35");
         assert_eq!(Own::parse(&o.text()), o);
+        o.spots = vec![Spot { at: 45.0, by: list("key:1,pad:up") }, Spot { at: -90.0, by: vec![] }];
+        assert!(o.text().ends_with(" to=35 at=45@key:1,pad:up;-90@"), "{}", o.text());
+        assert_eq!(Own::parse(&o.text()), o);
+        assert!(Own::parse("at=@;x@key:I;45;nan@key:I").spots.is_empty());
         // Nonsense, and what a later version may add, is passed over.
         assert_eq!(Own::parse("own speed=fast from=nan one=key:Nope,key:I flies wings=2"), Own { own: true, by: [Some(list("key:I")), None], ..Own::default() });
         let mut d = Drive { turned: true, ..Drive::default() };

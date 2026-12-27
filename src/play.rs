@@ -108,6 +108,8 @@ pub struct Control {
     lowers: bool,
     /// Where a servo with its own keys is told to go (radians from how it is built).
     to: f64,
+    /// The angle that it was sent to by a key for that (degrees).
+    goal: Option<f64>,
     /// Which way it was sent by a key that need not be held, and which keys were down before.
     on: f64,
     was: [bool; 2],
@@ -141,6 +143,11 @@ impl Control {
         [from, self.own.to.unwrap_or(far[1]).clamp(from, high)]
     }
 
+    /// Sends it to that angle (degrees), where it stays until it is told something else.
+    pub fn turn_to(&mut self, at: f64) {
+        (self.goal, self.on) = (Some(at), 0.0);
+    }
+
     /// Which way its keys, pushed that far, tell it to go.
     fn asked(&mut self, far: [f64; 2]) -> f64 {
         let down = far.map(|x| x > 0.5);
@@ -161,6 +168,8 @@ pub enum Slot {
     Car(usize),
     /// One way and the other of a motor.
     Motor(usize, usize),
+    /// One of the angles that a motor goes to.
+    Spot(usize, usize),
 }
 
 /// What the car is called to do besides: with these keys, and these buttons of a controller.
@@ -283,7 +292,7 @@ impl Play {
     /// Every motor with keys of its own has some: the first pairs that nothing else uses.
     pub fn assign(&mut self) {
         let mut used: Vec<Input> = self.drive.by.iter().flatten().copied().collect();
-        used.extend(self.controls.iter().filter(|c| c.job() == Job::Other).flat_map(|c| c.own.by.iter().flatten().flatten().copied()));
+        used.extend(self.controls.iter().filter(|c| c.job() == Job::Other).flat_map(|c| c.own.by.iter().flatten().chain(c.own.spots.iter().map(|s| &s.by)).flatten().copied()));
         let mut spare = SPARE.map(|p| p.map(keys::list)).into_iter().filter(|p| !p.iter().flatten().any(|i| !i.pad() && used.contains(i))).collect::<Vec<_>>().into_iter();
         self.controls.iter_mut().for_each(|c| c.by = Default::default());
         // Those that always have keys of their own come first: theirs don't change when another gets some.
@@ -301,6 +310,7 @@ impl Play {
         match s {
             Slot::Car(k) => &self.drive.by[k],
             Slot::Motor(k, way) => &self.controls[k].by[way],
+            Slot::Spot(k, n) => self.controls[k].own.spots.get(n).map_or(&[], |s| &s.by),
         }
     }
 
@@ -312,6 +322,7 @@ impl Play {
                 let c = &mut self.controls[k];
                 c.own.by = std::array::from_fn(|w| Some(if w == way { v.clone() } else { c.by[w].clone() }));
             }
+            Slot::Spot(k, n) => self.controls[k].own.spots.get_mut(n).into_iter().for_each(|s| s.by = v.clone()),
         }
         self.assign();
     }
@@ -319,7 +330,7 @@ impl Play {
     /// Everything that listens to a key now.
     pub fn slots(&self) -> Vec<Slot> {
         let car = (0..5).filter(|k| if matches!(k, 2 | 3) { self.steers() } else { self.goes() }).map(Slot::Car);
-        let own = self.controls.iter().enumerate().filter(|c| c.1.job() == Job::Other).flat_map(|(k, _)| [Slot::Motor(k, 0), Slot::Motor(k, 1)]);
+        let own = self.controls.iter().enumerate().filter(|c| c.1.job() == Job::Other).flat_map(|(k, c)| [Slot::Motor(k, 0), Slot::Motor(k, 1)].into_iter().chain((0..c.own.spots.len()).map(move |n| Slot::Spot(k, n))));
         car.chain(own).collect()
     }
 
@@ -332,7 +343,7 @@ impl Play {
     pub fn give(&mut self, s: Slot, i: Input, kind: Kind) {
         let other = match s {
             Slot::Car(k @ 0..4) => Some(Slot::Car(k ^ 1)),
-            Slot::Car(_) => None,
+            Slot::Car(_) | Slot::Spot(..) => None,
             Slot::Motor(k, way) => Some(Slot::Motor(k, 1 - way)),
         };
         self.take(s, i.pad().then_some(kind));
@@ -384,7 +395,17 @@ impl Play {
     pub fn wish(&mut self, now: &Now) -> Wish {
         let [ahead, back, left, right, brake] = self.drive.by.each_ref().map(|b| now.of(b));
         let own = self.controls.iter_mut().enumerate().filter(|c| c.1.job() == Job::Other);
-        let other = own.map(|(k, c)| (k, c.asked([now.of(&c.by[0]), now.of(&c.by[1])]))).collect();
+        let one = |(k, c): (usize, &mut Control)| {
+            let x = c.asked([now.of(&c.by[0]), now.of(&c.by[1])]);
+            match c.own.spots.iter().find(|s| now.of(&s.by) > 0.5).map(|s| s.at) {
+                Some(at) => {
+                    c.turn_to(at);
+                    (k, 0.0)
+                }
+                None => (k, x),
+            }
+        };
+        let other = own.map(one).collect();
         Wish { ahead: ahead - back, right: right - left, brake: brake > 0.5, other }
     }
 
@@ -436,7 +457,20 @@ impl Play {
                 }
                 Job::Other => {
                     let x = w.other.iter().find(|o| o.0 == k).map_or(0.0, |o| o.1) * if c.own.turned != c.back() { -1.0 } else { 1.0 };
-                    if m.servo {
+                    if x.abs() > 0.02 {
+                        c.goal = None;
+                    }
+                    let goal = c.goal.map(|g| (g.clamp(m.knows().0, m.knows().1) - m.built).to_radians());
+                    if let Some(goal) = goal {
+                        let was = c.to;
+                        c.to += (goal - c.to).clamp(-SERVO[1] * much_of * dt, SERVO[1] * much_of * dt);
+                        self.going |= c.to != was;
+                        // (a motor that isn't a servo runs until it is there)
+                        let run = ((goal - m.angle) * 6.0).clamp(-1.0, 1.0) * much_of;
+                        let still = run.abs() < 0.05;
+                        self.going |= !m.servo && !still;
+                        Order { to: if m.servo { c.to } else if still { 0.0 } else { run }, hold: true }
+                    } else if m.servo {
                         let [low, high] = c.reach(m).map(|x| (x - m.built).to_radians());
                         let was = c.to;
                         c.to = if c.own.let_go == LetGo::Stays {
@@ -600,7 +634,7 @@ impl Play {
             c.clear();
             c.settle();
         }
-        self.controls.iter_mut().for_each(|c| (c.to, c.on) = (0.0, 0.0));
+        self.controls.iter_mut().for_each(|c| (c.to, c.on, c.goal) = (0.0, 0.0, None));
         (self.pedal, self.wheel, self.rest) = (0.0, 0.0, 0.0);
     }
 
@@ -889,7 +923,7 @@ impl Editor {
                 let b = self.lib.part(&i.name).bbox();
                 let line = lines.as_ref().map(|l| l[parts[k]]);
                 let own = Own::read(line.and_then(|l| self.doc.part(l)).and_then(|p| p.play.as_deref()), sides[k]);
-                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, on: 0.0, was: [false; 2] }
+                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, goal: None, on: 0.0, was: [false; 2] }
             })
             .collect();
         let mut trouble = Vec::new();
@@ -1829,6 +1863,20 @@ pub mod tests {
         p.set_axis([Slot::Motor(0, 0), Slot::Motor(0, 1)], Some(keys::axes(Kind::Xbox, &[])[2]), Kind::Xbox);
         assert_eq!(p.controls[0].own.let_go, LetGo::Back);
         assert!((hold(p, "pad:ry+=0.5", 0.6) - 15.0).abs() < 0.01 && (hold(p, "pad:ry-=0.25", 0.6) + 5.0).abs() < 0.01 && (hold(p, "key:I", 0.6) - 30.0).abs() < 0.01 && hold(p, "", 0.6).abs() < 0.01);
+        // A key for an angle: one press, and it goes there and stays, until another key tells it something else.
+        p.restart();
+        p.controls[0].own.let_go = LetGo::Back;
+        let turned = if p.controls[0].back() { -1.0 } else { 1.0 };
+        p.controls[0].own.spots = vec![keys::Spot { at: m.built + 25.0, by: keys::list("key:1") }, keys::Spot { at: m.built - 12.0, by: vec![] }];
+        p.give(Slot::Spot(0, 1), Input::Key(Key::Num2), Kind::Xbox);
+        assert_eq!(p.slots(), [Slot::Motor(0, 0), Slot::Motor(0, 1), Slot::Spot(0, 0), Slot::Spot(0, 1)]);
+        assert!((hold(p, "key:1", 0.1), hold(p, "", 0.6)).1 * turned - 25.0 < 0.01 && (p.controls[0].to.to_degrees() - 25.0).abs() < 0.01);
+        assert!((p.car.as_ref().unwrap().motors()[0].angle.to_degrees() - 25.0).abs() < 1.5, "the servo is there");
+        hold(p, "key:2", 0.1);
+        hold(p, "", 0.6);
+        assert!((p.controls[0].to.to_degrees() + 12.0).abs() < 0.01);
+        assert!(hold(p, "key:I", 0.6).abs() > 29.0 && hold(p, "", 0.6).abs() < 0.01, "its other keys do what they did");
+        p.controls[0].own.spots.clear();
         // With one press it goes all the way, with the next one back.
         p.restart();
         p.controls[0].own.let_go = LetGo::GoesOn;

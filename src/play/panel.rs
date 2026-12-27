@@ -1,6 +1,6 @@
 //! Play's panel: why it doesn't drive, the keys of the car and of each motor, and its weight.
 
-use super::keys::{Axis, Input, Kind, LetGo, Now, Own, SLOWEST, axis_name};
+use super::keys::{Axis, Input, Kind, LetGo, Now, Own, Spot, SLOWEST, SPOTS, axis_name};
 use super::{Ask, Play, Slot, draw_middle};
 use crate::App;
 use crate::i18n::t;
@@ -29,11 +29,16 @@ fn wrapped(ui: &mut egui::Ui, s: egui::RichText) {
     ui.add(egui::Label::new(s).wrap());
 }
 
+fn angle(at: f64) -> String {
+    format!("{at:.0}°")
+}
+
 impl Play {
     fn slot_name(&self, s: Slot) -> String {
         match s {
             Slot::Car(k) => t(CAR[k]).to_string(),
             Slot::Motor(k, _) => self.controls[k].name.clone(),
+            Slot::Spot(k, n) => format!("{} {}", self.controls[k].name, angle(self.controls[k].own.spots.get(n).map_or(0.0, |s| s.at))),
         }
     }
 
@@ -166,6 +171,7 @@ impl Play {
         let other = self.controls[k].job() == Job::Other;
         if other {
             self.motor_keys(ui, tk, k, kind, axes, now);
+            self.spot_choices(ui, tk, k, &m, kind, now);
         }
         // (a servo either stands where the stick does or turns as fast as it says)
         let sets = servo && self.axis([Slot::Motor(k, 0), Slot::Motor(k, 1)], axes.0).is_some();
@@ -230,6 +236,43 @@ impl Play {
         self.key_row(ui, tk, "One way", Slot::Motor(k, 0), kind, now);
         self.key_row(ui, tk, "Other way", Slot::Motor(k, 1), kind, now);
         self.axis_row(ui, tk, "Stick, trigger", [Slot::Motor(k, 0), Slot::Motor(k, 1)], axes, now);
+    }
+
+    /// The angles that it goes to at a press, each with its keys, and a button for one more.
+    fn spot_choices(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, k: usize, m: &crate::motion::Motor, kind: Option<Kind>, now: &Now) {
+        let (low, high) = m.knows();
+        let mut gone = None;
+        for n in 0..self.controls[k].own.spots.len() {
+            ui.horizontal(|ui| {
+                let c = &mut self.controls[k];
+                ui.label(egui::RichText::new(t("Go to")).color(tk.text));
+                let mut at = c.own.spots[n].at;
+                if ui.add(egui::DragValue::new(&mut at).range(low..=high).speed(1.0).fixed_decimals(0).suffix("°")).on_hover_text(t("Drag it, or click and type. The motor shows it at once.")).changed() {
+                    c.own.spots[n].at = at.round();
+                    c.turn_to(at.round());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text(t("Remove")).clicked() {
+                        gone = Some(n);
+                    }
+                    if kind.is_some() {
+                        self.key_box(ui, tk, Slot::Spot(k, n), kind, BOXES[1], now);
+                    }
+                    self.key_box(ui, tk, Slot::Spot(k, n), None, if kind.is_some() { BOXES[0] } else { ALONE }, now);
+                });
+            });
+        }
+        if let Some(n) = gone {
+            self.asks = None;
+            self.controls[k].own.spots.remove(n);
+            self.assign();
+        }
+        let count = self.controls[k].own.spots.len();
+        if count < SPOTS && ui.button(t("+ Key for an angle")).on_hover_text(t("One press turns it to exactly that angle, e.g. to change gears. It begins with where it stands now: then press the key.")).clicked() {
+            let at = (m.built + m.angle.to_degrees()).clamp(low, high).round();
+            self.controls[k].own.spots.push(Spot { at, by: vec![] });
+            self.asks = Some(Ask { slot: Slot::Spot(k, count), held: now.clone() });
+        }
     }
 
     fn controls_panel(&mut self, ui: &mut egui::Ui, tk: &look::Tokens, pad: Option<(Kind, String)>, (all, kept): (&[Axis], bool), now: &Now) {
@@ -302,7 +345,13 @@ impl Play {
             if open {
                 ui.indent(("motor", k), |ui| self.motor_choices(ui, tk, k, kind, axes, now));
             } else if self.controls[k].job() == Job::Other {
-                ui.indent(("keys", k), |ui| self.motor_keys(ui, tk, k, kind, axes, now));
+                ui.indent(("keys", k), |ui| {
+                    self.motor_keys(ui, tk, k, kind, axes, now);
+                    for n in 0..self.controls[k].own.spots.len() {
+                        let what = format!("{} {}", t("Go to"), angle(self.controls[k].own.spots[n].at));
+                        self.key_row(ui, tk, &what, Slot::Spot(k, n), kind, now);
+                    }
+                });
             }
         }
         let changed = self.drive.by != super::Drive::default().by || self.controls.iter().any(|c| c.own != Own::default());

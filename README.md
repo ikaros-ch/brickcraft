@@ -70,6 +70,17 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.5.0
+
+- **Gearboxes change gear:** build your own with driving rings, joiners and clutch gears. The ring slides on its joiner, takes
+  along the gear that it is pushed into, and stands free in between. Push it with a lever, a fork or a rotary catch, by hand
+  or with a servo, in *Movement* and in *Play*.
+- **One press, one gear:** while driving, each press of the servo's key goes one gear on. The panel shows which gear is in, and
+  Play says so when the car stands out of gear. *R* and going back in time keep the right gear.
+- **The 3D view turns smoothly:** turning a large model stuttered, because all of it was drawn up anew for every tiny turn. Now
+  it is about ten times as fast, and dragging a part is faster too.
+- **For AI assistants:** `movement` and `play` tell which gear each driving ring is in, and at which angles a servo changes gear.
+
 ## What's new in 7.4.0
 
 - **Realistic:** a new switch in *Play* and *Movement*. With it, a motor only runs with a cable to a hub, a battery box or a

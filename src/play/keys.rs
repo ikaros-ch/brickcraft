@@ -335,6 +335,8 @@ pub struct Drive {
     pub by: [Vec<Input>; 5],
     /// Its other end is the front.
     pub turned: bool,
+    /// The project is realistic: motors need power (`wiring`), and cables can tear.
+    pub real: bool,
 }
 
 pub const WAYS: [&str; 5] = ["ahead", "back", "left", "right", "brake"];
@@ -342,7 +344,7 @@ pub const WAYS: [&str; 5] = ["ahead", "back", "left", "right", "brake"];
 impl Default for Drive {
     fn default() -> Drive {
         let by = ["key:W,key:ArrowUp,pad:r2,pad:ly+", "key:S,key:ArrowDown,pad:l2,pad:ly-", "key:A,key:ArrowLeft,pad:lx-", "key:D,key:ArrowRight,pad:lx+", "key:Space,pad:south"];
-        Drive { by: by.map(list), turned: false }
+        Drive { by: by.map(list), turned: false, real: false }
     }
 }
 
@@ -351,6 +353,7 @@ impl Drive {
         let plain = Drive::default();
         let mut out: Vec<String> = (0..5).filter(|k| self.by[*k] != plain.by[*k]).map(|k| format!("{}={}", WAYS[k], listed(&self.by[k]))).collect();
         out.extend(self.turned.then(|| "turned".to_string()));
+        out.extend(self.real.then(|| "realistic".to_string()));
         out.join(" ")
     }
 
@@ -363,7 +366,10 @@ impl Drive {
                         d.by[k] = list(v);
                     }
                 }
-                None => d.turned |= w == "turned",
+                None => {
+                    d.turned |= w == "turned";
+                    d.real |= w == "realistic";
+                }
             }
         }
         d

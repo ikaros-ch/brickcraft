@@ -2,6 +2,8 @@
 
 // A Windows program, not a console one: no cmd window opens behind it. The text modes
 // (--self-test, --headless, --mcp ...) still print: see `attach_console`.
+// (for the long lists of what the assistant tools take)
+#![recursion_limit = "256"]
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod b64;
@@ -68,6 +70,7 @@ mod shapes;
 mod sockets;
 mod update;
 mod welcome;
+mod wiring;
 mod xml;
 
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Vec2 as EVec2};

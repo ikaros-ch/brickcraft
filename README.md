@@ -36,7 +36,8 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   *Render* makes a photo-real picture of the car as it stands, on its track, its course or the floor.
   *Track* lays a big kart track with a pit lane, escape roads, bumpy kerbs and five layouts, all of it built from parts.
   It has a lap clock and checkpoints, and the model keeps your best times. With *Parts can break off*, what is not held
-  well falls off in a hard crash; R puts the car together again, and the model itself never changes. Hold R (Triangle or
+  well falls off in a hard crash; R puts the car together again, and the model itself never changes. With *Realistic*,
+  motors need a cable to a hub, a battery box or a board that runs, and cables can tear. Hold R (Triangle or
   Y on a controller) and the car goes back the way it came, faster and faster, with all that it pushed; let go, and it
   stands there on its wheels. MCP: `play`.
 - Welcome screen at start (new, open, two examples, recent files with pictures and part counts; it
@@ -68,6 +69,33 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+
+## What's new in 7.4.0
+
+- **Realistic:** a new switch in *Play* and *Movement*. With it, a motor only runs with a cable to a hub, a battery box or a
+  board that has power, and Nezha, Wukong, TPBot and Cutebot boards only with a micro:bit or CLUE in their slot. If a crash knocks
+  that out, the motors stop. Cables tear when they are hit hard or pulled too far. The panel says what each motor is missing,
+  and the model keeps the setting. (The boards need version 1.5.6 of the Robotic bricks bundle.)
+- **Chains, bike chains and tracks work:** they turn their gears, go round, and carry a tank or a bicycle in *Movement* and
+  *Play*. Select the gears and choose *Chain round Gears*, and BrickCraft lays all the links.
+- **Everything beside the road breaks:** barriers, signs, lamps and the rest of the track, the off-road course and the
+  playground fall apart into their bricks when a car hits them, and that can cost the car parts too. Rewind puts it all back.
+- **The playground is a map of its own** like *Track* and *Off-road*: docks, shelves and pallets for forklifts, slopes, logs, ice,
+  mud, a slalom, a football pitch and walls to crash through.
+- **A stress test map** (*More places*): a cannon that shoots bricks, a lift for a free fall, a press, scales, a shaker, a moose
+  test and a road for testing springs. Boards beside the machines show what they measured.
+- **The sky can be changed:** daylight (the usual one now), sunset, clouds, night or plain. Lamps, letters and glowing bricks
+  shine, also in *Render*.
+- **More to see:** spectators on scaffoldings and large trees behind the barriers of the track, larger trees off-road, and
+  tyres that spin or slide leave marks.
+- **Steering wheels:** choose how many degrees you turn a wheel such as the G27 to steer all the way. It was far too much
+  before; now it is 90 to each side.
+- **Rumble:** a controller or wheel shakes when the car crashes or lands hard.
+- **Keys for exact angles:** give a servo keys such as "1 turns it to 45°", for a gearbox for example.
+- **Rewind goes back in real time:** it used to skip the time in which the car was slow or stuck, and so went back too far. It
+  now goes back through a crash as well, and the lap clock with it.
+- **For AI assistants:** `play` has `realistic`, `sky`, `turn_to` and `visit`, `movement` tells which motors have no power, and
+  `chain_round` lays a chain.
 
 ## What's new in 7.3.0
 

@@ -321,6 +321,8 @@ pub struct Motor {
     /// What it is told: on or off, turns a minute (below 0: the other way round), and from which angle
     /// to which a servo turns (degrees; `built` is how the model is built).
     pub on: bool,
+    /// It has no power (`wiring`), whatever it is told.
+    pub dead: bool,
     pub speed: f64,
     pub from: f64,
     pub to: f64,
@@ -1139,7 +1141,7 @@ impl Mechanism {
         let mut m = self.clone();
         let mut out = Free { from: 0.0, to: 0.0, stops: [None; 2] };
         for x in &mut m.motors {
-            x.on = true;
+            (x.on, x.dead) = (true, false);
         }
         (m.pull, m.weight) = (None, 0.0);
         for (side, way) in [-1.0, 1.0].into_iter().enumerate() {
@@ -1721,7 +1723,7 @@ impl Mechanism {
             }
             // What nothing turns sticks a little, as real pins do: a motor hung on one doesn't swing about it.
             // A motor that is off gives way like one, and a hand is stronger than any motor.
-            let (speed, weight) = j.drive.filter(|m| self.motors[*m].on).map_or((0.0, 1e-9), |m| {
+            let (speed, weight) = j.drive.filter(|m| self.motors[*m].runs()).map_or((0.0, 1e-9), |m| {
                 // Against springs a slow motor is as strong as a fast one, and one at rest holds what is on it.
                 let slow = (std::f64::consts::PI / want[m].abs()).clamp(1.0, 100.0);
                 (want[m] * ARM, if self.motors[m].by_hand { 1e-2 } else if self.sprung() { 1e-3 * slow } else { 1e-4 })
@@ -1803,7 +1805,7 @@ impl Motor {
     fn new(part: usize, servo: bool, dial: Option<[f32; 3]>) -> Motor {
         let built = dial.map_or(0.0, |d| d[2] as f64);
         let dial = dial.map(|d| (d[0] as f64, d[1] as f64));
-        Motor { part, servo, by_hand: false, wheel: None, strong: None, on: true, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
+        Motor { part, servo, by_hand: false, wheel: None, strong: None, on: true, dead: false, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
     }
 
     /// What tells it from others of its part, in words.
@@ -1832,9 +1834,13 @@ impl Motor {
         self.clear().filter(|_| self.kept).unwrap_or(self.knows())
     }
 
+    pub fn runs(&self) -> bool {
+        self.on && !self.dead
+    }
+
     /// How fast a servo goes through its to and fro (radians a second), so that it is at its speed in the middle.
     fn pace(&self) -> f64 {
-        if self.on { self.speed * TAU / 60.0 / self.between().1.max(0.02) } else { 0.0 }
+        if self.runs() { self.speed * TAU / 60.0 / self.between().1.max(0.02) } else { 0.0 }
     }
 
     /// The middle of a servo's way and how far it goes to either side of it (radians).
@@ -1846,7 +1852,7 @@ impl Motor {
 
     /// How fast it would turn now (radians a second).
     fn wanted(&self) -> f64 {
-        match (self.on, self.servo) {
+        match (self.runs(), self.servo) {
             (false, _) => 0.0,
             (true, false) => self.speed * TAU / 60.0,
             // Where it should be, and what it is behind.
@@ -1861,6 +1867,9 @@ impl Motor {
     }
 }
 
+/// What the Realistic switch does, in Movement and in Play.
+pub const REALISTIC: &str = "Motors only run with a cable to a hub, a battery box or a board that has power, and a board only with its micro:bit or CLUE. Cables tear when they are pulled too far or hit hard. It is saved with your model.";
+
 /// The Movement tool: how the model as it is now moves (`mech` None: nothing turns anything).
 pub struct Motion {
     key: String,
@@ -1873,6 +1882,10 @@ pub struct Motion {
     search: Option<Search>,
     /// Where the mouse took hold of a part.
     held: Option<Vec3>,
+    /// In a realistic project: what is plugged into what, the cables that tore, and why each motor has no power.
+    wires: Option<crate::wiring::Wiring>,
+    torn: Vec<usize>,
+    pub dead: Vec<Option<String>>,
 }
 
 impl Motion {
@@ -1925,7 +1938,7 @@ impl crate::editor::Editor {
     pub fn motion(&mut self) -> &mut Motion {
         let key = self.model_key();
         if self.tools.motion.as_ref().is_none_or(|m| m.key != key) {
-            self.tools.motion = Some(Motion { key, hands: vec![], mech: None, playing: false, drawn: false, search: None, held: None });
+            self.tools.motion = Some(Motion { key, hands: vec![], mech: None, playing: false, drawn: false, search: None, held: None, wires: None, torn: vec![], dead: vec![] });
             self.find_motion();
         }
         self.tools.motion.as_mut().unwrap()
@@ -1945,6 +1958,58 @@ impl crate::editor::Editor {
         m.search = m.mech.as_ref().map(Search::start);
         m.drawn = false;
         self.mesh_dirty = true;
+        self.wire_motion();
+    }
+
+    /// Whether the model needs power to move, as a real one does.
+    pub fn realistic(&self) -> bool {
+        self.doc.drive(&self.sm()).real
+    }
+
+    /// Sets that, and writes it into the model.
+    pub fn set_realistic(&mut self, real: bool) {
+        let (sm, key, count) = (self.sm(), self.model_key(), self.doc.lines.len());
+        let d = crate::play::keys::Drive { real, ..self.doc.drive(&sm) };
+        if self.doc.drive(&sm) == d {
+            return;
+        }
+        self.push_undo();
+        self.doc.set_drive(&sm, &d);
+        self.dirty = true;
+        self.edits += 1;
+        if self.doc.lines.len() != count {
+            self.selection.clear();
+            self.refresh();
+        }
+        let now = self.model_key();
+        if let Some(m) = self.tools.motion.as_mut().filter(|m| m.key == key) {
+            m.key = now;
+            self.wire_motion();
+        }
+    }
+
+    /// Finds out which motors have power.
+    fn wire_motion(&mut self) {
+        let real = self.realistic();
+        let Some(m) = &mut self.tools.motion else { return };
+        m.wires = (real && m.mech.is_some()).then(|| crate::wiring::Wiring::new(&mut self.lib, &self.instances, &m.torn));
+        let mut called = |k: usize| crate::ldraw::shown_name(&self.instances[k].name, &self.lib.description(&self.instances[k].name));
+        m.dead.clear();
+        for x in m.mech.iter_mut().flat_map(|m| &mut m.motors) {
+            let why = m.wires.as_ref().filter(|_| !x.by_hand).and_then(|w| w.why(x.part, &mut called));
+            x.dead = why.is_some();
+            m.dead.push(why);
+        }
+    }
+
+    /// Everything back to how it is built, whole.
+    pub fn reset_motion(&mut self) {
+        let Some(m) = &mut self.tools.motion else { return };
+        m.mech.iter_mut().for_each(|x| x.reset());
+        (m.playing, m.drawn) = (false, false);
+        if !std::mem::take(&mut m.torn).is_empty() {
+            self.wire_motion();
+        }
     }
 
     /// What part `k` is drawn as where nothing moves: itself, or what of it stands still in the Movement tool.
@@ -1972,7 +2037,14 @@ impl crate::editor::Editor {
         if let Some(mech) = m.mech.as_mut().filter(|_| stirs) {
             if m.playing { mech.step(dt as f64) } else { mech.give(dt as f64) }
             m.drawn = false;
+            let off = m.wires.as_ref().map_or(vec![], |w| w.torn(|k, p| mech.placed(k, &Mat4::from_translation(p)).w_axis.truncate()));
+            if !off.is_empty() {
+                m.torn.extend(off);
+                self.wire_motion();
+                self.status = crate::i18n::t("A cable tore: it is too short for how far this moves. Back to start mends it.").to_string();
+            }
         }
+        let m = self.tools.motion.as_mut()?;
         if std::mem::replace(&mut m.drawn, true) && !dirty {
             return None;
         }
@@ -2092,6 +2164,7 @@ impl crate::editor::Editor {
             })
             .collect();
         let mut stop = self.tools.stop_at_parts;
+        let (mut real, mut back) = (self.realistic(), false);
         let m = self.tools.motion.as_mut().unwrap();
         ui.horizontal_wrapped(|ui| {
             let Some(mech) = &mut m.mech else {
@@ -2102,11 +2175,9 @@ impl crate::editor::Editor {
             if !names.is_empty() && ui.button(if m.playing { t("Pause") } else { t("Play") }).clicked() {
                 m.playing = !m.playing;
             }
-            if ui.button(t("Back to start")).clicked() {
-                mech.reset();
-                (m.playing, m.drawn) = (false, false);
-            }
+            back = ui.button(t("Back to start")).clicked();
             ui.checkbox(&mut stop, t("Stop at other parts")).on_hover_text(t("On: what moves stops where another part is in its way. Off: moving parts go through others."));
+            ui.checkbox(&mut real, t("Realistic")).on_hover_text(t(REALISTIC));
             if mech.on_wheels() {
                 ui.separator();
                 let mut grams = mech.weight;
@@ -2147,6 +2218,10 @@ impl crate::editor::Editor {
                         }
                     }
                 });
+                if let Some(Some(why)) = m.dead.get(k) {
+                    let why = if crate::wiring::wants_cable(why) { format!("{why}\n{}", t(crate::wiring::LAY)) } else { why.clone() };
+                    ui.colored_label(egui::Color32::from_rgb(240, 160, 60), t("no power")).on_hover_text(why);
+                }
                 if x.stalled || x.against.is_some() {
                     let why = in_way[k][2].as_ref().map_or(t("The parts on it hold it fast").to_string(), |p| format!("{} {p}", t("In its way:")));
                     ui.colored_label(egui::Color32::from_rgb(240, 90, 70), t("blocked")).on_hover_text(why);
@@ -2158,6 +2233,12 @@ impl crate::editor::Editor {
                 false => t("Click a gear, a wheel or an axle to turn it by hand."),
             });
         });
+        if back {
+            self.reset_motion();
+        }
+        if real != self.realistic() {
+            self.set_realistic(real);
+        }
         if stop != self.tools.stop_at_parts {
             self.tools.stop_at_parts = stop;
             let mut s = crate::load_settings();

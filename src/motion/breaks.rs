@@ -41,6 +41,9 @@ pub(super) const TYRE: f32 = 40.0;
 pub(super) const FAST: f32 = 1e6;
 /// What only lies against the rest holds as well as this.
 const LEANS: f64 = 2.0;
+/// A cable holds this much (newtons) before its plug comes out, and is hit by what hits the car so near to it (LDU).
+const CABLE: f64 = 6.0;
+const NEAR: f32 = 16.0;
 /// A chain goes all the way round its gears: it only comes off when one of its links does.
 const ROUND: f64 = 4.0;
 
@@ -90,6 +93,8 @@ pub struct Web {
     ties: Vec<Tie>,
     /// The ties of each part.
     of: Vec<Vec<usize>>,
+    /// What is plugged in at both ends holds nothing, and goes with what it is plugged into.
+    cables: Vec<crate::wiring::Cable>,
 }
 
 /// Parts that stay together after a crash, and how much of the crash it took to free them (0 to 1).
@@ -119,6 +124,8 @@ impl Web {
                 ties.push(Tie { parts: [a, b], holds: ROUND, at: (parts[a].mid + parts[b].mid) / 2.0, axis: DVec3::ZERO, tips: 0.35 });
             }
         }
+        let cables: Vec<_> = crate::wiring::Wiring::new(lib, inst, &[]).cables.into_iter().filter(|c| c.ends.iter().any(|e| e.is_some())).collect();
+        let hangs: Vec<bool> = (0..parts.len()).map(|k| cables.iter().any(|c| c.part == k)).collect();
         // What nothing holds that is known lies against something, and stays there as well as it can.
         loop {
             let of = groups(parts.len(), ties.iter().map(|t| t.parts));
@@ -126,15 +133,42 @@ impl Web {
             let mut is = vec![usize::MAX; parts.len()];
             of.iter().enumerate().for_each(|(n, g)| g.iter().for_each(|k| is[*k] = n));
             let near = |a: &Part, b: &Part| (a.high.min(b.high) - a.low.max(b.low)).min_element();
-            let rest = (0..parts.len()).filter(|k| !big.contains(k));
-            let best = rest.flat_map(|a| (0..parts.len()).map(move |b| (a, b))).filter(|(a, b)| is[*a] != is[*b]).max_by(|x, y| near(&parts[x.0], &parts[x.1]).total_cmp(&near(&parts[y.0], &parts[y.1])));
+            let solid: Vec<usize> = (0..parts.len()).filter(|k| !hangs[*k]).collect();
+            let rest = solid.iter().copied().filter(|k| !big.contains(k));
+            let best = rest.flat_map(|a| solid.iter().map(move |b| (a, *b))).filter(|(a, b)| is[*a] != is[*b]).max_by(|x, y| near(&parts[x.0], &parts[x.1]).total_cmp(&near(&parts[y.0], &parts[y.1])));
             let Some((a, b)) = best else { break };
             let at = (parts[a].high.min(parts[b].high) + parts[a].low.max(parts[b].low)) / 2.0;
             ties.push(Tie { parts: [a, b], holds: LEANS, at, axis: DVec3::ZERO, tips: 0.35 });
         }
         let mut of = vec![vec![]; parts.len()];
         ties.iter().enumerate().for_each(|(n, t)| t.parts.iter().for_each(|p| of[*p].push(n)));
-        Web { parts, ties, of }
+        Web { parts, ties, of, cables }
+    }
+
+    /// The cables that these groups keep: each goes with what it is plugged into, and falls off by itself when that
+    /// comes apart or a crash tears it.
+    fn plug_in(&self, out: &mut Vec<Vec<usize>>, slowed: DVec3, hits: &[(usize, DVec3, f64)]) {
+        let is = |k: usize| self.cables.iter().any(|c| c.part == k);
+        out.retain(|g| g.len() > 1 || !is(g[0]));
+        let all: f64 = self.parts.iter().map(|p| p.grams).sum();
+        let much: f64 = hits.iter().map(|h| h.2).sum::<f64>().max(1e-9);
+        let torn = |c: &crate::wiring::Cable| {
+            let hit = hits.iter().filter(|h| crate::wiring::beside(&c.way, h.1.as_vec3()) < NEAR).map(|h| all * h.2 / much).fold(self.parts[c.part].grams, f64::max);
+            slowed.length() * hit / NEWTON > CABLE
+        };
+        // (one may be plugged into the plug of another, which has its place first)
+        let mut left: Vec<&crate::wiring::Cable> = self.cables.iter().collect();
+        while !left.is_empty() {
+            let now = left.iter().position(|c| !c.ends.iter().flatten().any(|e| left.iter().any(|o| o.part == *e))).unwrap_or(0);
+            let c = left.remove(now);
+            let home: Vec<Option<usize>> = c.ends.iter().flatten().map(|e| out.iter().position(|g| g.contains(e))).collect();
+            match home[..] {
+                [Some(a)] if !torn(c) => out[a].push(c.part),
+                [Some(a), Some(b)] if a == b && !torn(c) => out[a].push(c.part),
+                _ => out.push(vec![c.part]),
+            }
+        }
+        out.iter_mut().for_each(|g| g.sort_unstable());
     }
 
     /// How much more pulls at these ties than they hold, when `push` acts on what is beyond them, with `turn` about 0:
@@ -242,6 +276,8 @@ impl Web {
             all.iter().for_each(|k| left[*k] = left[*k].max(1.0 - 1.0 / x).max(0.25));
         }
         let mut out = still(&cut);
+        self.plug_in(&mut out, slowed, hits);
+        self.cables.iter().for_each(|c| left[c.part] = 0.5);
         let first = |g: &Vec<usize>| (g.iter().any(|k| self.parts[*k].drives), g.iter().map(|k| self.parts[*k].grams).sum::<f64>());
         out.sort_by(|a, b| first(b).partial_cmp(&first(a)).unwrap());
         out.into_iter().map(|parts| Group { left: parts.iter().map(|k| left[*k]).fold(0.0, f64::max), parts }).collect()
@@ -249,7 +285,8 @@ impl Web {
 
     /// The part among `parts` that is nearest to a place.
     fn at(&self, parts: impl Iterator<Item = usize>, p: DVec3) -> Option<usize> {
-        parts.map(|k| (k, self.parts[k].far(p), self.parts[k].mid.distance(p))).min_by(|a, b| (a.1, a.2).partial_cmp(&(b.1, b.2)).unwrap()).map(|x| x.0)
+        let solid = parts.filter(|k| !self.cables.iter().any(|c| c.part == *k));
+        solid.map(|k| (k, self.parts[k].far(p), self.parts[k].mid.distance(p))).min_by(|a, b| (a.1, a.2).partial_cmp(&(b.1, b.2)).unwrap()).map(|x| x.0)
     }
 }
 
@@ -277,7 +314,17 @@ impl Car {
     /// What is left of the car after a crash and what fell off, if anything did.
     pub fn shed(&self, lib: &mut Library, weights: &crate::clutch::Weights, web: &Web, crash: &Crash) -> Option<(Car, Vec<Loose>)> {
         let hits: Vec<(usize, DVec3, f64)> = crash.hits.iter().filter_map(|h| Some((web.at((0..self.inst.len()).filter(|k| self.mech.of[*k] == h.0), h.1)?, h.1, h.2))).collect();
-        let mut groups = web.after(crash.slowed, &hits).into_iter();
+        self.split(lib, weights, web, web.after(crash.slowed, &hits), &crash.before)
+    }
+
+    /// The same when only these parts (numbers of its own) come off, each by itself.
+    pub fn without(&self, lib: &mut Library, weights: &crate::clutch::Weights, web: &Web, off: &[usize]) -> Option<(Car, Vec<Loose>)> {
+        let stay = Group { parts: (0..self.inst.len()).filter(|k| !off.contains(k)).collect(), left: 0.0 };
+        self.split(lib, weights, web, std::iter::once(stay).chain(off.iter().map(|k| Group { parts: vec![*k], left: 0.0 })).collect(), &[])
+    }
+
+    fn split(&self, lib: &mut Library, weights: &crate::clutch::Weights, web: &Web, groups: Vec<Group>, before: &[(DVec3, DVec3)]) -> Option<(Car, Vec<Loose>)> {
+        let mut groups = groups.into_iter();
         let stays = groups.next()?.parts;
         if stays.len() == self.inst.len() {
             return None;
@@ -300,7 +347,7 @@ impl Car {
             // It keeps some of the way it had before: its joints took the rest.
             let r = at - self.com(b);
             let now = (self.rigid[b].v + self.rigid[b].w.cross(r), self.rigid[b].w);
-            let was = crash.before.get(b).map_or(now, |w| (w.0 + w.1.cross(r), w.1));
+            let was = before.get(b).map_or(now, |w| (w.0 + w.1.cross(r), w.1));
             thing.lies(at, self.mech.bodies[b].rot);
             (thing.v, thing.w) = (now.0.lerp(was.0, g.left), now.1.lerp(was.1, g.left));
             out.push(Loose { thing, parts, of: g.parts.iter().map(|k| self.parts[*k]).collect() });

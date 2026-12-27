@@ -393,6 +393,18 @@ impl App {
                     });
                 }
             }
+            if !p.dead.is_empty() {
+                head(ui, "No power");
+                for (k, why) in &p.dead {
+                    ui.horizontal_top(|ui| {
+                        ui.colored_label(tk.warning, "•");
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{}: {why}", p.controls[*k].name)).color(tk.text)).wrap());
+                    });
+                }
+                if p.dead.iter().any(|d| crate::wiring::wants_cable(&d.1)) {
+                    wrapped(ui, egui::RichText::new(t(crate::wiring::LAY)).color(tk.text_dim));
+                }
+            }
             if !p.drives && ui.button(t("Try the example car")).clicked() {
                 return self.go_to(&ui.ctx().clone(), crate::Next::Car);
             }

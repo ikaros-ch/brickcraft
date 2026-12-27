@@ -99,6 +99,7 @@ wheel <part> = x y z  ax ay az  radius width  [speed strength]
 ball <part> = x y z  radius
 grams <part> = weight
 plug <name> = <socket>
+power <part> = yes | no | <socket>  [what belongs there]
 ```
 
 `<part>` is the part's file name without `.dat`, or its description (the first line of the file, without the `0`).
@@ -143,6 +144,11 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
 - **`grams`**: what the part weighs, with its battery. Without it the weight is worked out from its size.
 - **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
   snaps into the part with the second.
+
+- **`power`**: for the *Realistic* switch of *Play* and *Movement*, where a motor runs only when plugs and cables lead from
+  it to something that has power. With a socket, such as `EdgeSlot micro:bit / CLUE`, the part has power as long as something is
+  plugged in there; what follows is what the person is told to put in. `yes`: always, as a battery; `no`: never. A part needs
+  no line when it has several ports and no wire of its own, as a hub does, or `battery box` in its name.
 
 A later BrickCraft may know more kinds of lines. An older one still installs the bundle and skips them; when you make a
 bundle, a line your BrickCraft doesn't know is refused.

@@ -21,7 +21,7 @@ pub mod track;
 use crate::editor::Editor;
 use crate::i18n::t;
 use crate::look;
-use crate::motion::breaks::{Crash, Web};
+use crate::motion::breaks::Web;
 use crate::motion::drive::{AHEAD, Car, Job, Order, ROUND, TRIAL};
 use crate::motion::heard::Heard;
 use crate::render::{self, Camera, Floor, Gpu};
@@ -260,6 +260,11 @@ pub struct Play {
     /// Whether parts fall off in a hard crash, how those of the car hold together, the whole car once some did, and
     /// which parts of the model they are; and when that was last.
     pub brittle: bool,
+    /// In a realistic project: what is plugged into what on the car (for this `made`), and the motors without power
+    /// and why.
+    wires: Option<crate::wiring::Wiring>,
+    wired: Option<(u64, bool)>,
+    pub dead: Vec<(usize, String)>,
     web: Option<Web>,
     whole: Option<(Car, Vec<Control>)>,
     pub lost: Vec<usize>,
@@ -530,6 +535,18 @@ impl Play {
             }
         }
         true
+    }
+
+    /// Whether motors need power and cables can tear; then other parts can break off too, until that is switched off.
+    pub fn make_real(&mut self, real: bool) {
+        self.brittle |= real && !self.drive.real;
+        self.drive.real = real;
+    }
+
+    /// Whether no motor that drives it has power.
+    pub fn powerless(&self) -> bool {
+        let mut own = self.controls.iter().enumerate().filter(|c| matches!(c.1.good, Job::Drives { .. })).peekable();
+        own.peek().is_some() && own.all(|c| self.dead.iter().any(|d| d.0 == c.0))
     }
 
     /// The marks that its wheels leave now.
@@ -814,7 +831,25 @@ impl Editor {
         if self.play.as_ref().is_none_or(|p| p.key != key) {
             self.make_play(key);
         }
+        self.wire_up();
         self.play.as_mut().unwrap()
+    }
+
+    /// Finds out which motors have power, whenever the car has other parts than before.
+    fn wire_up(&mut self) {
+        let Some(p) = &mut self.play else { return };
+        let real = p.drive.real;
+        if p.wired == Some((p.made, real)) {
+            return;
+        }
+        p.wired = Some((p.made, real));
+        let Some(car) = &mut p.car else { return };
+        let inst = car.built().to_vec();
+        p.wires = real.then(|| crate::wiring::Wiring::new(&mut self.lib, &inst, &[]));
+        let mut called = |k: usize| crate::ldraw::shown_name(&inst[k].name, &self.lib.description(&inst[k].name));
+        let why: Vec<Option<String>> = car.motors().iter().map(|m| p.wires.as_ref()?.why(m.part, &mut called)).collect();
+        car.unplug(why.iter().map(|w| w.is_some()));
+        p.dead = why.into_iter().enumerate().filter_map(|(k, w)| Some((k, w?))).collect();
     }
 
     /// Lets `dt` seconds pass; what a crash breaks off falls off. Whether anything still moves.
@@ -822,7 +857,8 @@ impl Editor {
         let p = self.play();
         let moves = p.run(dt, w);
         let crash = p.car.as_mut().and_then(|c| c.crash.take());
-        if !p.brittle {
+        let (brittle, real) = (p.brittle, p.drive.real);
+        if !brittle && !real {
             return moves;
         }
         if p.web.is_none() {
@@ -830,18 +866,24 @@ impl Editor {
             let p = self.play.as_mut().unwrap();
             p.web = p.car.as_ref().map(|c| Web::new(&mut self.lib, c.built(), &weights));
         }
-        if let Some(c) = crash {
-            self.break_off(&c);
+        if let Some(c) = crash.filter(|_| brittle) {
+            self.break_off(|car, lib, weights, web| car.shed(lib, weights, web, &c));
+        }
+        // Cables that something pulls too far tear.
+        let p = self.play();
+        let off = p.wires.as_ref().zip(p.car.as_ref()).map_or(vec![], |(w, c)| w.torn(|k, at| c.shifted(k, at)));
+        if !off.is_empty() && p.web.is_some() {
+            self.break_off(|car, lib, weights, web| car.without(lib, weights, web, &off));
         }
         moves
     }
 
-    /// Takes off what this crash breaks off. The model stays as it is.
-    fn break_off(&mut self, crash: &Crash) {
+    /// Takes off what comes off in this way. The model stays as it is.
+    fn break_off(&mut self, how: impl FnOnce(&Car, &mut crate::ldraw::Library, &crate::clutch::Weights, &Web) -> Option<(Car, Vec<crate::motion::breaks::Loose>)>) {
         let weights = self.part_weights();
         let Some(p) = &mut self.play else { return };
         let (Some(car), Some(web)) = (&p.car, &p.web) else { return };
-        let Some((rest, loose)) = car.shed(&mut self.lib, &weights, web, crash) else { return };
+        let Some((rest, loose)) = how(car, &mut self.lib, &weights, web) else { return };
         let side = |m: &crate::motion::Motor| m.wheel.map(|w| if w == crate::motion::Side::Left { "left" } else { "right" });
         let before = std::mem::take(&mut p.controls);
         p.controls = rest.motors().iter().filter_map(|m| before.iter().find(|c| (c.part, c.side) == (rest.parts[m.part], side(m))).cloned()).collect();
@@ -950,7 +992,7 @@ impl Editor {
         }
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
         let sky = before.as_ref().map_or_else(|| sky::Sky::kept(&crate::load_settings()), |b| b.sky);
-        let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, false), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle));
+        let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, drive.real), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle || drive.real && !b.drive.real));
         let flipped = drive.turned;
         let face = car.as_ref().and_then(|c| self.driver(c, flipped));
         let mut p = Play {
@@ -993,6 +1035,9 @@ impl Editor {
             glance: None,
             race: Default::default(),
             brittle,
+            wires: None,
+            wired: None,
+            dead: vec![],
             sky,
             web: None,
             whole: None,
@@ -1287,8 +1332,14 @@ impl App {
                 });
                 (s.on, s.volume) = (on, volume);
                 let p = self.play();
-                ui.checkbox(&mut p.brittle, small("Parts can break off"))
-                    .on_hover_text(t("In a hard crash, parts that are not held well fall off. R puts the car together again. Your model stays as it is."));
+                let mut real = p.drive.real;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.checkbox(&mut p.brittle, small("Parts can break off"))
+                        .on_hover_text(t("In a hard crash, parts that are not held well fall off. R puts the car together again. Your model stays as it is."));
+                    ui.checkbox(&mut real, small("Realistic")).on_hover_text(t(crate::motion::REALISTIC));
+                });
+                p.make_real(real);
             });
         });
         self.stage.louder |= was != (self.sound.on, self.sound.volume);
@@ -1566,6 +1617,8 @@ impl App {
             Some(t("You missed a checkpoint. Go back through the blue line.").to_string())
         } else if !p.drives {
             Some(t("It can't drive yet: see on the right what is missing.").to_string())
+        } else if p.powerless() {
+            Some(t("Its motors have no power: see on the right why.").to_string())
         } else if !p.driven {
             Some(p.how_to_drive(kind))
         } else {

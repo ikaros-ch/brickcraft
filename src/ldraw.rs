@@ -960,6 +960,9 @@ pub struct PartExtra {
     pub balls: Vec<(Vec3, f32)>,
     /// What it weighs.
     pub grams: Option<f32>,
+    /// The socket that must have something in it for it to run, and what belongs there; or "yes" or "no", if it always
+    /// or never gives power (`wiring`).
+    pub power: Option<(String, String)>,
 }
 
 /// A wheel that is drawn in a part, with a motor of its own: its middle and its axis (about which it turns clockwise,
@@ -1090,6 +1093,14 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 let x = m.entry(desc.to_string()).or_default();
                 x.balls.extend(b.filter(|b| !x.balls.contains(b)));
                 b.is_some()
+            }
+            Some(("power", desc, v)) => {
+                let (slot, what) = v.split_once(' ').unwrap_or((v, ""));
+                let ok = mark_name(slot);
+                if ok {
+                    m.entry(desc.to_string()).or_default().power = Some((slot.to_string(), what.trim().to_string()));
+                }
+                ok
             }
             Some(("grams", desc, v)) => {
                 let g = v.parse().ok().filter(|g: &f32| *g > 0.0 && g.is_finite());

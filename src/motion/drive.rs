@@ -566,7 +566,10 @@ pub(super) fn own(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, usize) {
     let mut above: HashSet<usize> = (0..inst.len()).filter(|k| floor == f32::MIN || boxes[*k].min.y < floor - 3.0).map(|k| of[k]).collect();
     above.insert(first);
     let mut on: HashSet<usize> = HashSet::from([first]);
+    // (a cable goes with what it is plugged into, wherever it hangs)
+    let cables = if inst.iter().any(|i| crate::flex::cable_kind(&i.name).is_some()) { crate::wiring::Wiring::new(lib, inst, &[]).cables } else { vec![] };
     loop {
+        cables.iter().filter(|c| c.ends.iter().flatten().any(|e| on.contains(&of[*e]))).map(|c| of[c.part]).collect::<Vec<_>>().into_iter().for_each(|c| drop(on.insert(c)));
         let more: Vec<usize> = (0..inst.len()).filter(|k| !on.contains(&of[*k]) && above.contains(&of[*k]) && (0..inst.len()).any(|o| on.contains(&of[o]) && meet(&boxes[*k], &boxes[o]))).map(|k| of[k]).collect();
         if more.is_empty() {
             let parts: Vec<usize> = (0..inst.len()).filter(|k| on.contains(&of[*k])).collect();
@@ -655,11 +658,13 @@ pub fn thing_in(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::W
 /// Parts that hang together as one thing on the floor, seen from where the model has them.
 pub fn thing(lib: &mut Library, inst: &[Instance], weights: &crate::clutch::Weights, fixed: bool) -> Thing {
     let (mut pieces, mut points, mut lumps) = (Vec::new(), Vec::new(), Vec::new());
+    let only_cables = inst.iter().all(|i| crate::flex::is_flex(&i.name));
     for i in inst {
         let g = lib.part(&i.name);
         let b = g.body();
         lumps.push(lump(&g, &i.m, crate::clutch::grams(lib, weights, &i.name, b.max - b.min) as f64));
-        if crate::flex::is_flex(&i.name) {
+        // (a cable that lies about by itself is something; on anything else it gives way)
+        if crate::flex::is_flex(&i.name) && !only_cables {
             continue;
         }
         for h in &solid(&g).lots {
@@ -1192,6 +1197,17 @@ impl Car {
         b.pos + b.rot * (at - b.from)
     }
 
+    /// The same for part `k` of its own.
+    pub fn shifted(&self, k: usize, at: Vec3) -> Vec3 {
+        let b = &self.mech.bodies[self.mech.of[k]];
+        (b.pos + b.rot * (at.as_dvec3() - b.from)).as_vec3()
+    }
+
+    /// Tells which of its motors have no power.
+    pub fn unplug(&mut self, dead: impl Iterator<Item = bool>) {
+        self.mech.motors.iter_mut().zip(dead).for_each(|(m, d)| m.dead = d);
+    }
+
     /// Its parts, as the model has them.
     pub fn built(&self) -> &[Instance] {
         &self.inst
@@ -1427,7 +1443,7 @@ impl Car {
 
     fn tick(&mut self, h: f64, orders: &[Order]) {
         // What only leans on it as it stands there may go to sleep.
-        let pushes = |(k, p): (usize, &Power)| if self.mech.motors[k].servo { p.off > 0.3 } else { orders.get(k).is_some_and(|o| o.to != 0.0) };
+        let pushes = |(k, p): (usize, &Power)| if self.mech.motors[k].dead { false } else if self.mech.motors[k].servo { p.off > 0.3 } else { orders.get(k).is_some_and(|o| o.to != 0.0) };
         let stirs = self.moves() || self.power.iter().enumerate().any(pushes);
         let mut a = std::mem::replace(&mut self.matrix, Blocks { row: vec![], below: vec![], then: vec![], data: vec![], y: vec![] });
         a.clear();
@@ -1472,9 +1488,9 @@ impl Car {
             let (free, stall) = (p.free * self.boost, p.stall * self.boost / p.outs);
             let row = [(j.b, DVec3::ZERO, na * ARM), (j.a, DVec3::ZERO, -na * ARM)];
             let most = stall * h / ARM;
-            let Order { to: order, hold } = orders.get(k).copied().unwrap_or_default();
+            let Order { to: order, hold } = orders.get(k).copied().filter(|_| !m.dead).unwrap_or_default();
             a.wish(&row, p.pace * ARM, stall * 0.04 / (free * ARM * ARM));
-            if m.servo {
+            if m.servo && !m.dead {
                 let want = ((order - m.angle) * 25.0).clamp(-p.free, p.free);
                 a.wish(&row, want * ARM, HOLD.min(most / (p.off * ARM).max(1e-9)));
             } else if order == 0.0 && hold {
@@ -1719,9 +1735,10 @@ impl Car {
             t.load += (own.map(|x| x.1[0]).sum::<f64>() / h / FALL - t.load) * (h * 8.0).min(1.0);
         }
         for (k, p) in self.power.iter_mut().enumerate() {
-            let order = orders.get(k).copied().unwrap_or_default().to;
             p.pace = self.mech.speed_of(k, &v).unwrap_or(0.0);
             let m = &mut self.mech.motors[k];
+            // (one without power is where it should be wherever it is)
+            let order = if m.dead { if m.servo { m.angle } else { 0.0 } } else { orders.get(k).copied().unwrap_or_default().to };
             p.off = (((order - m.angle) * 25.0).clamp(-p.free, p.free) - p.pace).abs();
             let free = p.free * self.boost;
             p.works = if m.servo { (p.off / p.free).min(1.0) } else if order == 0.0 { 0.0 } else { (order - p.pace / free).abs().min(1.0) };

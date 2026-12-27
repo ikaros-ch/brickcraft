@@ -109,6 +109,11 @@ impl Trail {
         self.loose.push((f.clone(), t.clone()));
     }
 
+    /// The seconds driven until now.
+    pub(super) fn now(&self) -> f64 {
+        self.all.back().map_or(0.0, |m| m.when) + self.due
+    }
+
     /// While it goes back: how many seconds are left.
     pub fn left(&self) -> Option<f64> {
         Some((self.at? - self.all.front()?.when).max(0.0))
@@ -210,6 +215,7 @@ impl Play {
         }
         self.car.iter_mut().for_each(|c| c.stand_as(&car));
         self.race.back(&lap);
+        self.skids.back(at);
     }
 
     /// Gives the car the shape that it had.

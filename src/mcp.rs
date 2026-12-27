@@ -1953,6 +1953,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
             }
         }
         out["grams"] = json!({ "all": round(c.weight().0, 1.0), "front_wheels": round(front, 1.0), "rear_wheels": round(rear, 1.0), "dragging": round(body, 1.0), "from_size_only": p.guessed });
+        out["skid_marks"] = json!(round(p.skids.long() / 20.0, 1.0));
     }
     let mut r = Vec::new();
     let seen = a.get("camera").and_then(Value::as_str);

@@ -10,6 +10,7 @@ pub mod rumble;
 mod panel;
 pub mod photo;
 pub mod rewind;
+pub mod skids;
 pub mod sky;
 pub mod sound;
 pub mod bricks;
@@ -257,6 +258,8 @@ pub struct Play {
     pub heard: Option<Heard>,
     /// Where it has been, to go back there.
     pub trail: rewind::Trail,
+    /// The marks of its tyres.
+    pub skids: skids::Skids,
 }
 
 impl Play {
@@ -480,6 +483,8 @@ impl Play {
             self.fell_apart(broken);
         }
         self.rest = if asked || moves { 0.0 } else { self.rest + dt as f32 };
+        let wheels = self.car.as_ref().map_or(vec![], |c| c.skids());
+        self.mark(&wheels, dt);
         self.remember(dt);
         let Some(car) = &self.car else { return false };
         if let Some(c) = &self.ground.course {
@@ -489,6 +494,12 @@ impl Play {
             }
         }
         true
+    }
+
+    /// The marks that its wheels leave now.
+    pub(crate) fn mark(&mut self, wheels: &[Option<crate::motion::drive::Skid>], dt: f64) {
+        let steps = self.ground.steps();
+        self.skids.slide(wheels, dt, self.trail.now(), steps.as_ref());
     }
 
     /// Its front is the other end.
@@ -558,6 +569,7 @@ impl Play {
         });
         self.first = self.car.as_ref().map_or(self.first, |c| (c.weight().1, c.heading()));
         self.trail.forget();
+        self.skids.stay();
     }
 
     fn again(&mut self, how: impl FnOnce(&mut Car)) {
@@ -933,6 +945,7 @@ impl Editor {
             fell: None,
             heard: None,
             trail: Default::default(),
+            skids: Default::default(),
         };
         if flipped {
             p.turn_round();
@@ -1005,7 +1018,11 @@ impl Editor {
         let (at, floor) = p.scene(&mut cam, size[0] as f32 / size[1] as f32, true);
         p.eye = eye;
         match self.offscreen.get_or_insert_with(render::Headless::new) {
-            Ok(h) => h.driven(&meshes, &at, &floor, size),
+            Ok(h) => {
+                let p = self.play.as_ref().unwrap();
+                h.mark(p.skids.lots(), p.base().as_vec3());
+                h.driven(&meshes, &at, &floor, size)
+            }
             Err(e) => Err(e.clone()),
         }
     }
@@ -1398,7 +1415,11 @@ impl App {
         if let Some(rs) = frame.wgpu_render_state() {
             let ppp = ctx.pixels_per_point();
             let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
-            let id = self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).render_driven(rs, size, &at, &floor);
+            let mut gpu = self.stage.gpu.take().unwrap_or_else(|| Gpu::new(rs));
+            let p = self.play();
+            gpu.mark(&rs.device, &rs.queue, p.skids.lots(), p.base().as_vec3());
+            let id = gpu.render_driven(rs, size, &at, &floor);
+            self.stage.gpu = Some(gpu);
             ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         let painter = ui.painter_at(rect);

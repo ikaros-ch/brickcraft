@@ -110,6 +110,20 @@ pub(super) struct Wheel {
     pub(super) slides: f64,
 }
 
+/// A wheel that touches the ground: where, which way it rolls and its axle lies, half the width and the length of what
+/// touches, how fast it slides there (metres a second), its share of the weight, and what is under it (`things::GRIPS`).
+#[derive(Clone, Copy, Debug)]
+pub struct Skid {
+    pub at: DVec3,
+    pub way: DVec3,
+    pub axis: DVec3,
+    pub half: f64,
+    pub long: f64,
+    pub slides: f64,
+    pub share: f64,
+    pub on: u8,
+}
+
 impl Wheel {
     pub(super) fn tyre(&self) -> bool {
         self.grip > PLASTIC
@@ -1008,6 +1022,36 @@ impl Car {
         };
         let balls = self.balls.iter().map(|b| foot(b.body, b.at, b.radius, b.radius, b.load));
         self.wheels.iter().map(|w| foot(w.body, w.at, w.radius, w.half.max(4.0), w.load)).chain(balls).collect()
+    }
+
+    /// Its wheels where they touch the ground, as they slide over it (None: it doesn't touch it, or leaves nothing).
+    pub fn skids(&self) -> Vec<Option<Skid>> {
+        let all = self.weight().0.max(1.0);
+        let one = |(n, w): (usize, &Wheel)| {
+            let b = &self.mech.bodies[w.body];
+            let axis = b.rot * w.axis;
+            let down = DVec3::Y - axis * axis.y;
+            let touches = (0..2).any(|k| self.pressed.get(&(n * 4 + k)).is_some_and(|p| p[0] > 0.0));
+            if !touches || down.length() < 0.5 {
+                return None;
+            }
+            let mut at = b.pos + b.rot * w.at + down.normalize() * w.radius;
+            let (on, up) = (self.world.turf.as_ref().map_or(0, |t| t.on(at)), self.world.above(at).0);
+            at.y += up;
+            let flat = DVec3::new(axis.x, 0.0, axis.z).normalize_or(DVec3::X);
+            // (a hard wheel only digs into what is loose)
+            (w.tyre() || matches!(on, 1 | 3 | 4)).then(|| Skid {
+                at,
+                way: flat.cross(DVec3::Y),
+                axis: flat,
+                half: (w.half * 0.8).max(3.0),
+                long: (w.radius * 0.5).max(6.0),
+                slides: w.slides * super::heard::METRE,
+                share: (w.load / all).clamp(0.0, 1.0),
+                on,
+            })
+        };
+        self.wheels.iter().enumerate().map(one).collect()
     }
 
     /// Where a point of a part (as the model is built) is now.

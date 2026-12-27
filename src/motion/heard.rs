@@ -5,7 +5,7 @@ use super::drive::Car;
 
 /// From grams times (LDU a second) twice over to joules, and from LDU to metres.
 const JOULE: f64 = 1.6e-10;
-const METRE: f64 = 4e-4;
+pub(super) const METRE: f64 = 4e-4;
 /// What comes together slower than this (LDU a second) only leans: what lies still falls that fast within a step.
 pub(super) const QUIET: f64 = 250.0;
 /// No more knocks are kept than this.

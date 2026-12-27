@@ -383,6 +383,12 @@ impl Ground {
         self.items.iter().filter(|i| !i.kind.ground()).count()
     }
 
+    /// How high the plates of the land are, if it has any.
+    pub(super) fn steps(&self) -> Option<super::skids::Steps<'_>> {
+        let (m, t) = (self.land.as_ref()?, self.turf.as_ref().filter(|t| t.hilly())?);
+        Some(super::skids::Steps { turf: t, low: m.grid.low, wide: m.grid.wide, high: &m.high })
+    }
+
     /// The track or the land.
     pub fn under(&self) -> Option<&Item> {
         self.items.iter().find(|i| i.kind.ground())
@@ -848,6 +854,7 @@ impl Editor {
         }
         p.made += 1;
         p.lay();
+        p.skids.clear();
     }
 
     /// Makes what the track looks like, unless that is there: only where it is seen.

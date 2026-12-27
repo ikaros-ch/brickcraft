@@ -92,7 +92,7 @@ impl Play {
     pub fn stand(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.made.hash(&mut h);
+        (self.made, self.skids.stamp()).hash(&mut h);
         for (k, m) in self.poses(self.base(), false, None) {
             (k, m.to_cols_array().map(f32::to_bits)).hash(&mut h);
         }
@@ -121,7 +121,9 @@ impl Editor {
         let p = self.play();
         let floor = p.floor_for(cam, size[0] as f32 / size[1].max(1) as f32, set);
         let at = p.poses(p.base(), p.in_head(cam.eye()), p.from(cam));
-        last.as_mut().unwrap().0.kept(&at, &floor, size)
+        let h = &mut last.as_mut().unwrap().0;
+        h.mark(p.skids.lots(), p.base().as_vec3());
+        h.kept(&at, &floor, size)
     }
 
     /// All that is in Play now, for a photo-real picture so many points high from `cam`: what is near built of its parts,
@@ -198,6 +200,24 @@ impl Editor {
         let p = self.play();
         let grey = env::TECHNIC_GREY;
         let ground = env::Ground::plain(true, 0.0, [10.0; 2], grey);
+        // The marks of the tyres, in the colours of what they lie on.
+        let laid = at.iter().find_map(|(k, m)| {
+            let l = look(*k)?;
+            Some((l.hills.as_ref().map(|h| h.cells.clone()).or(l.mosaic.clone())?, m.inverse()))
+        });
+        let base = p.base();
+        let cell = |q: glam::DVec3| {
+            let (c, into) = laid.as_ref()?;
+            let d = into.transform_point3((q - base).as_vec3());
+            let (x, y) = (((d.x - c.low[0]) / 20.0).floor(), ((d.z - c.low[1]) / 20.0).floor());
+            let one = (x >= 0.0 && y >= 0.0 && x < c.wide as f32).then(|| c.cells.get(y as usize * c.wide as usize + x as usize)).flatten()?;
+            (one[3] & render::LIES != 0).then_some([one[0], one[1], one[2]])
+        };
+        let marks = p.skids.seen(base, 30_000.0, p.ground.steps().as_ref(), grey, cell);
+        if !marks.opaque.is_empty() {
+            let m = made.mesh(&marks);
+            made.put(&m, &Mat4::IDENTITY);
+        }
         let plates = at.iter().find_map(|(k, m)| {
             let look = look(*k)?;
             match (&look.hills, &look.mosaic) {

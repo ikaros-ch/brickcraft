@@ -526,6 +526,28 @@ fn cloudy(c: vec2<f32>) -> f32 {
     o.c = vec4<f32>(sky.bright.w);
     return o;
 }
+// Marks on the ground: what they leave of the light. They lie a little nearer than it, or they would flicker.
+struct MarkOut { @builtin(position) p: vec4<f32>, @location(0) at: vec3<f32>, @location(1) own: vec3<f32>, @location(2) left: vec3<f32> };
+@vertex fn vs_mark(v: VIn) -> MarkOut {
+    var o: MarkOut;
+    o.at = (u.at * vec4<f32>(v.pos, 1.0)).xyz;
+    o.p = u.view * vec4<f32>(o.at, 1.0);
+    let near = u.view * vec4<f32>(mix(o.at, u.eye.xyz, 0.004), 1.0);
+    if (near.w > 0.0 && o.p.w > 0.0) { o.p.z = near.z / near.w * o.p.w; }
+    o.own = v.nrm;
+    o.left = v.col.rgb;
+    return o;
+}
+@fragment fn fs_mark(i: MarkOut) -> @location(0) vec4<f32> {
+    let x = i.own.x;
+    // Ribs of the tread, as long as they can be told apart, and darker edges.
+    let fine = 1.0 - smoothstep(0.12, 0.5, fwidth(x));
+    let ribs = mix(0.86, 0.84 + 0.16 * cos(x * 15.7), fine);
+    let worn = 1.0 - 0.12 * fine * (0.5 + 0.5 * sin(i.own.y * 0.21 + x * 3.0));
+    let edge = 1.0 - smoothstep(0.86, 1.0, abs(x));
+    let k = clamp(i.own.z * ribs * worn * edge, 0.0, 1.0) * (1.0 - fade(i.at));
+    return vec4<f32>(mix(vec3<f32>(1.0), i.left, k), 1.0);
+}
 // The plate of the showroom without its walls: a pin hole every stud, 16 deep, and the seams between plates of 32.
 fn holes(p: vec2<f32>, w: f32, see: vec3<f32>) -> f32 {
     let hole = (floor(p / 20.0) + vec2<f32>(0.5)) * 20.0;
@@ -656,9 +678,22 @@ pub struct Gpu {
     vb: Buffers,
     /// What moves, sent again for every picture while the rest stays.
     moving: Buffers,
+    /// Marks on the ground: multiplied with what they lie on; the lots that were sent (which of them, how often it had
+    /// changed, how many corners), and what to take away from their places.
+    marks: wgpu::RenderPipeline,
+    marked: Vec<(u64, u32, wgpu::Buffer, u32)>,
+    apart: Vec3,
     /// What is drawn each at its own place (`draw_driven`), and for how many there are numbers.
     pieces: Vec<Piece>,
     places: usize,
+}
+
+/// Some marks on the ground: a new number for new ones, and how often they changed since. `Vertex::nrm`: how far across
+/// (-1 to 1) and along, and how dark; `Vertex::col`: how much of the light the darkest leave.
+pub struct Marks {
+    pub id: u64,
+    pub version: u32,
+    pub corners: Vec<Vertex>,
 }
 
 /// Something that is drawn at its own place, or at several.
@@ -739,7 +774,7 @@ impl Gpu {
         let with_cells = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(&cells)], immediate_size: 0 });
         let (ubuf, bind) = Self::numbers(dev, &bgl, 1, &air);
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
-        let make_with = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction, write_mask: wgpu::ColorWrites| {
+        let make_with = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: Option<wgpu::BlendState>, bias: i32, when: wgpu::CompareFunction, write_mask: wgpu::ColorWrites| {
             dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(layout),
@@ -756,7 +791,7 @@ impl Gpu {
                 primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(!blend),
+                    depth_write_enabled: Some(blend.is_none()),
                     depth_compare: Some(when),
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState { constant: bias, slope_scale: if bias != 0 { 1.0 } else { 0.0 }, clamp: 0.0 },
@@ -768,7 +803,7 @@ impl Gpu {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
-                        blend: if blend { Some(wgpu::BlendState::ALPHA_BLENDING) } else { None },
+                        blend,
                         write_mask,
                     })],
                 }),
@@ -776,7 +811,7 @@ impl Gpu {
                 cache: None,
             })
         };
-        let make_so = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction| make_with(layout, topology, vs, fs, blend, bias, when, wgpu::ColorWrites::ALL);
+        let make_so = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction| make_with(layout, topology, vs, fs, blend.then_some(wgpu::BlendState::ALPHA_BLENDING), bias, when, wgpu::ColorWrites::ALL);
         let make = |topology, vs: &str, fs: &str, blend: bool, bias: i32| make_so(&layout, topology, vs, fs, blend, bias, wgpu::CompareFunction::LessEqual);
         let tri = make(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", false, 2);
         let tri_blend = make(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", true, 2);
@@ -789,7 +824,10 @@ impl Gpu {
             make(wgpu::PrimitiveTopology::LineList, "vs_far", "fs_far_line", false, 0),
             make(wgpu::PrimitiveTopology::TriangleList, "vs_far", "fs_far", true, 2),
         ];
-        let floor_depth = make_with(&layout, wgpu::PrimitiveTopology::TriangleList, "vs_floor", "fs_line", false, 0, wgpu::CompareFunction::Always, wgpu::ColorWrites::empty());
+        let floor_depth = make_with(&layout, wgpu::PrimitiveTopology::TriangleList, "vs_floor", "fs_line", None, 0, wgpu::CompareFunction::Always, wgpu::ColorWrites::empty());
+        let times = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add };
+        let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let marks = make_with(&layout, wgpu::PrimitiveTopology::TriangleList, "vs_mark", "fs_mark", Some(wgpu::BlendState { color: times, alpha: keep }), 0, wgpu::CompareFunction::LessEqual, wgpu::ColorWrites::ALL);
         // The floor alone is there when plates are laid on it; a shadow is before everything, and they are shaded behind that.
         let mosaic = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_mosaic", "fs_mosaic", true, 0, wgpu::CompareFunction::Always);
         let shade = make_so(&with_cells, wgpu::PrimitiveTopology::TriangleList, "vs_shade", "fs_shade", true, 0, wgpu::CompareFunction::Greater);
@@ -855,7 +893,7 @@ impl Gpu {
         });
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex { pos: [x, 0.0, z], nrm: [0.0; 3], col: [1.0; 4] });
         let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
-        Gpu { tri, tri_blend, line, floor, sky, air, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
+        Gpu { tri, tri_blend, line, floor, sky, air, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, marks, marked: vec![], apart: Vec3::ZERO, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
     }
 
     /// Room for the numbers of `n` pieces.
@@ -1067,6 +1105,31 @@ impl Gpu {
         });
     }
 
+    /// The marks on the ground for the pictures that follow, seen from `base`: what changed of them is sent.
+    pub fn mark<'a>(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, lots: impl Iterator<Item = &'a Marks>, base: Vec3) {
+        self.apart = base;
+        let mut before = std::mem::take(&mut self.marked);
+        for l in lots {
+            let bytes: &[u8] = bytemuck::cast_slice(&l.corners);
+            let old = before.iter().position(|b| b.0 == l.id).map(|k| before.swap_remove(k));
+            let n = l.corners.len() as u32;
+            let buffer = match old {
+                Some((_, v, b, _)) if v == l.version => b,
+                Some((_, _, b, _)) if b.size() >= bytes.len() as u64 => {
+                    queue.write_buffer(&b, 0, bytes);
+                    b
+                }
+                _ => {
+                    let size = (bytes.len() as u64).next_power_of_two().max(4096);
+                    let b = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                    queue.write_buffer(&b, 0, bytes);
+                    b
+                }
+            };
+            self.marked.push((l.id, l.version, buffer, n));
+        }
+    }
+
     /// The endless floor, the pieces' shadows on it and the pieces, each `at` its place.
     pub fn draw_driven(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, at: &[(usize, Mat4)], floor: &Floor) {
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
@@ -1105,12 +1168,13 @@ impl Gpu {
             self.suns = Some(Self::sunlit(dev, &self.sun));
         }
         let suns = wide.map(|w| sun_view(light, floor.mid, w));
-        if seen.len() + 1 > self.places {
-            self.places = (seen.len() + 1).next_power_of_two();
+        if seen.len() + 2 > self.places {
+            self.places = (seen.len() + 2).next_power_of_two();
             (self.ubuf, self.bind) = Self::numbers(dev, &self.layout, self.places as u64, &self.air);
         }
-        let mut u = vec![0f32; (seen.len() + 1) * PIECE as usize / 4];
-        for (m, to) in std::iter::once(&Mat4::IDENTITY).chain(seen.iter().map(|s| &s.at)).zip(u.chunks_mut(PIECE as usize / 4)) {
+        let mut u = vec![0f32; (seen.len() + 2) * PIECE as usize / 4];
+        let marks = Mat4::from_translation(-self.apart);
+        for (m, to) in std::iter::once(&Mat4::IDENTITY).chain(seen.iter().map(|s| &s.at)).chain([&marks]).zip(u.chunks_mut(PIECE as usize / 4)) {
             to[..16].copy_from_slice(&(floor.view * *m).to_cols_array());
             // (the light as the piece sees it)
             to[16..19].copy_from_slice(&m.inverse().transform_vector3(light).normalize_or(Vec3::NEG_Y).to_array());
@@ -1202,6 +1266,13 @@ impl Gpu {
                                 rp.draw(0..6, l.faces.clone());
                             }
                         }
+                    }
+                    // (before what stands on them)
+                    rp.set_pipeline(&self.marks);
+                    rp.set_bind_group(0, &self.bind, &place(seen.len()));
+                    for (_, _, b, n) in self.marked.iter().filter(|m| m.3 > 0) {
+                        rp.set_vertex_buffer(0, b.slice(..));
+                        rp.draw(0..*n, 0..1);
                     }
                 }
             }
@@ -1373,6 +1444,11 @@ impl Headless {
     /// Sends pieces to the card for the pictures that follow.
     pub fn keep_pieces(&mut self, pieces: &[Mesh]) {
         self.gpu.upload_pieces(&self.dev, &self.queue, pieces);
+    }
+
+    /// The marks on the ground for the pictures that follow.
+    pub fn mark<'a>(&mut self, lots: impl Iterator<Item = &'a Marks>, base: Vec3) {
+        self.gpu.mark(&self.dev, &self.queue, lots, base);
     }
 
     /// `driven`, of the pieces that were sent last.

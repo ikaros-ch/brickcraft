@@ -114,7 +114,11 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   the cable. The plug's top is at the part's top (at its -z side when the socket opens up or down); `turn` turns it by
   quarter turns. `dot` moves the mark you click that far back into the part.
 - **`conn` with a connection**: `Stud`, `AntiStud`, `Pin`, `PinHole`, `Axle`, `AxleHole`, `Bar` or `Clip`, for a part
-  whose own files lack it, or `DrivingRing` and `RingJoiner`, which go together. `from` and `to` say how far a pin, axle or hole runs along its direction.
+  whose own files lack it, or `DrivingRing` and `RingJoiner`, which go together, as do
+  `DiffGear` (the back of a small gear) with `DiffSeat` (its place in a differential), and `DiffCrown` (the big gear that
+  closes an open differential) with `DiffCase`: `ax ay az` is the way out of
+  the gear or into the place, and one number after it turns the part by that many quarter turns. For a pin, axle or
+  hole, `from` and `to` say how far it runs along its direction.
   A pin hole's open ends take studs too, without a line of their own.
   Screws: give the screw one `Bar`, from the underside of its head (`from` 0) to its tip, and a name with the word
   "Screw" in it. Every hole it goes through, also a washer's or nut's, is a `Clip` as long as the part is thick there. The

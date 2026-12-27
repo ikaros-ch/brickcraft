@@ -202,7 +202,7 @@ pub struct Tools {
     /// The Movement tool's mechanism (`Editor::motion`).
     pub motion: Option<crate::motion::Motion>,
     /// The gear report and the model state it was made for.
-    pub gear_cache: Option<(String, crate::ldraw::GearReport)>,
+    pub gear_cache: Option<(String, crate::motion::ratios::GearReport)>,
     pub mosaic_img: Option<image::RgbaImage>,
     pub mosaic_name: String,
     pub mosaic_width: u32,
@@ -2178,10 +2178,10 @@ impl crate::editor::Editor {
     }
 
     /// The gear report for the model as it is now (made again after edits).
-    pub fn gear_report_now(&mut self) -> &crate::ldraw::GearReport {
+    pub fn gear_report_now(&mut self) -> &crate::motion::ratios::GearReport {
         let key = self.model_key();
         if self.tools.gear_cache.as_ref().is_none_or(|c| c.0 != key) {
-            let r = crate::ldraw::gear_report(&mut self.lib, &self.instances);
+            let r = crate::motion::ratios::gear_report(&mut self.lib, &self.instances);
             self.tools.gear_cache = Some((key, r));
         }
         &self.tools.gear_cache.as_ref().unwrap().1
@@ -2208,9 +2208,10 @@ impl crate::editor::Editor {
             painter.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
         };
         let col = |train: usize| GEAR_TRAIN_RGB[train % GEAR_TRAIN_RGB.len()];
-        for g in &r.gears {
+        // (the small gears in a differential only have the colour)
+        for g in r.gears.iter().filter(|g| !g.inside) {
             let c = col(g.train);
-            let radius = 1.25 * g.teeth as f32;
+            let radius = g.radius;
             let u = g.axis.any_orthonormal_vector();
             let v = g.axis.cross(u);
             let ring = |rad: f32, a: f32| g.centre + (u * a.cos() + v * a.sin()) * rad;
@@ -2234,18 +2235,20 @@ impl crate::editor::Editor {
             }
             // The badge sits just above the gear's rim (LDraw up is -y).
             if let Some((p, _)) = self.to_screen(g.centre - Vec3::Y * (radius + 6.0)) {
-                let label = if g.driver { format!("{}T  DRIVER", g.teeth) } else { format!("{}T  ×{:.2}", g.teeth, g.speed.abs()) };
+                let label = if g.driver { format!("{}  DRIVER", g.label()) } else { format!("{}  ×{:.2}", g.label(), g.speed.abs()) };
+                let label = if g.differential { format!("{label}  DIFFERENTIAL") } else { label };
                 pill(p + EVec2::new(0.0, -12.0), &label, c, 12.0);
             }
         }
-        for &(a, b) in &r.meshes {
+        for &(a, b) in r.meshes.iter().chain(&r.chained) {
             let (ga, gb) = (&r.gears[a], &r.gears[b]);
             // The pair's tag where their teeth meet, as driving → driven.
             let (from, to) = if ga.speed.abs() >= gb.speed.abs() && !gb.driver || ga.driver { (ga, gb) } else { (gb, ga) };
             let ratio = to.teeth as f32 / from.teeth as f32;
-            let meet = from.centre + (to.centre - from.centre) * (1.25 * from.teeth as f32 / (1.25 * (from.teeth + to.teeth) as f32));
+            let meet = from.centre + (to.centre - from.centre) * (from.radius / (from.radius + to.radius));
             if let Some((p, _)) = self.to_screen(meet) {
-                let text = if (ratio - 1.0).abs() < 0.01 { format!("{}T → {}T  1 : 1", from.teeth, to.teeth) } else if ratio > 1.0 { format!("{}T → {}T  {:.2} : 1 slower", from.teeth, to.teeth, ratio) } else { format!("{}T → {}T  1 : {:.2} faster", from.teeth, to.teeth, 1.0 / ratio) };
+                let pair = format!("{} → {}", from.label(), to.label());
+                let text = if (ratio - 1.0).abs() < 0.01 { format!("{pair}  1 : 1") } else if ratio > 1.0 { format!("{pair}  {ratio:.2} : 1 slower") } else { format!("{pair}  1 : {:.2} faster", 1.0 / ratio) };
                 pill(p, &text, Color32::from_rgb(255, 214, 90), 12.5);
             }
         }
@@ -2264,16 +2267,18 @@ impl crate::editor::Editor {
             let y = panel.top() + 40.0 + k as f32 * 40.0;
             let c = col(k);
             painter.rect_filled(Rect::from_min_size(Pos2::new(panel.left() + 14.0, y + 2.0), EVec2::new(5.0, 30.0)), 2.0, c);
-            let n = r.gears.iter().filter(|g| g.train == k).count();
+            let n = r.gears.iter().filter(|g| g.train == k && !g.inside).count();
             let driver = &r.gears[d];
-            let head = format!("{} {}T · {} gear{}", if motor { "Motor →" } else { "Driver" }, driver.teeth, n, if n == 1 { "" } else { "s" });
+            let head = format!("{} {} · {} gear{}", if motor { "Motor →" } else { "Driver" }, driver.label(), n.max(1), if n > 1 { "s" } else { "" });
+            let head = if r.gears.iter().any(|g| g.train == k && g.differential) { format!("{head} · differential") } else { head };
             painter.text(Pos2::new(panel.left() + 28.0, y), egui::Align2::LEFT_TOP, head, font(12.5), Color32::WHITE);
             let line = match r.output(k) {
                 None => "Single gear".to_string(),
                 Some(o) => {
                     let s = r.gears[o].speed.abs();
                     let dir = if r.gears[o].speed < 0.0 { "turns the other way" } else { "same direction" };
-                    if (s - 1.0).abs() < 0.01 { format!("Output {}T: 1 : 1, {dir}", r.gears[o].teeth) } else if s < 1.0 { format!("Output {}T: {:.2} : 1 slower, ×{:.2} torque, {dir}", r.gears[o].teeth, 1.0 / s, 1.0 / s) } else { format!("Output {}T: ×{:.2} faster, {dir}", r.gears[o].teeth, s) }
+                    let out = r.gears[o].label();
+                    if (s - 1.0).abs() < 0.01 { format!("Output {out}: 1 : 1, {dir}") } else if s < 1.0 { format!("Output {out}: {:.2} : 1 slower, ×{:.2} torque, {dir}", 1.0 / s, 1.0 / s) } else { format!("Output {out}: ×{s:.2} faster, {dir}") }
                 }
             };
             painter.text(Pos2::new(panel.left() + 28.0, y + 17.0), egui::Align2::LEFT_TOP, line, font(11.5), Color32::from_gray(200));
@@ -3597,6 +3602,102 @@ mod tests {
         }
     }
 
+    /// The small gears of a differential go onto its pins and against its walls however they are held, with their
+    /// teeth to the middle, where they mesh; also with Studio's own places for them, half a unit further out.
+    #[test]
+    fn small_gears_go_into_a_differential_however_they_are_held() {
+        let joint = |sub: i16, dir: Vec3, off: f32| {
+            let mut b = [6i16.to_le_bytes(), sub.to_le_bytes()].concat();
+            let (x, z) = dir.any_orthonormal_pair();
+            for v in [x, -dir, z, dir * off].into_iter().flat_map(|v| v.to_array()) {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend([0; 17]);
+            b
+        };
+        let ways = [Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+        for studio in [false, true] {
+            let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+            let block = |r: i32, z: i32| format!("4 16 {} {} -{z} {r} {} -{z} {r} {r} {z} {} {r} {z}\n", -r, -r, -r, -r);
+            for (n, t) in [
+                ("62821", format!("0 Technic Differential with One Gear 28 Tooth Bevel\n{}", block(36, 30))),
+                ("6589", format!("0 Technic Gear 12 Tooth Bevel\n{}0 !BC_CONN AxleHole 0 0 0 0 0 1 0 7\n", block(16, 3))),
+                ("axle", "0 Technic Axle\n3 16 -4 0 0 4 0 0 0 0 60\n0 !BC_CONN Axle 0 0 0 0 0 1 0 60\n".to_string()),
+            ] {
+                ed.lib.put_virtual(&format!("{n}.dat"), t.into_bytes());
+            }
+            if studio {
+                ed.lib.put_virtual("connectivity/62821.conn", ways.map(|w| joint(119, w, 15.0)).concat());
+                ed.lib.put_virtual("connectivity/6589.conn", joint(118, Vec3::NEG_Z, -2.5));
+            }
+            // The differential lies askew: nothing depends on the way it is turned.
+            let lies = Mat4::from_translation(Vec3::new(30.0, -90.0, 10.0)) * Mat4::from_rotation_y(0.4) * Mat4::from_rotation_x(0.3);
+            ed.add_part("62821.dat", lies, 7);
+            // An axle on one side already: the gear still goes where it meshes.
+            ed.add_part("axle.dat", lies * Mat4::from_translation(Vec3::Z * 10.0), 0);
+            (ed.cam.yaw, ed.cam.pitch, ed.cam.dist) = (0.9, 0.4, 260.0);
+            let mut put = Vec::new();
+            for way in ways {
+                let seat = lies.transform_point3(way * 15.0);
+                ed.cam.target = seat;
+                let at = ed.to_screen(seat).unwrap().0;
+                for rot in [Mat4::IDENTITY, Mat4::from_rotation_x(FRAC_PI_2), Mat4::from_rotation_y(-FRAC_PI_2), Mat4::from_rotation_x(3.1), Mat4::from_rotation_z(0.7) * Mat4::from_rotation_y(2.0)] {
+                    let m = lies.inverse() * ed.snap("6589.dat", rot, at, None, &[]).unwrap();
+                    assert!(m.w_axis.truncate().distance(way * 17.0) < 0.05, "studio {studio}: held as {rot} it goes to {} instead of {}", m.w_axis, way * 17.0);
+                    assert!(m.z_axis.truncate().distance(-way) < 1e-3, "studio {studio}: its teeth look to {}, on the side {way}", m.z_axis);
+                    // Tooth to gap: the one on the pin stands half a tooth on.
+                    let tooth = |v: Vec3| (m.x_axis.truncate().dot(v).atan2(m.y_axis.truncate().dot(v)).to_degrees()).rem_euclid(30.0);
+                    let (tooth, want) = (tooth(if way.z == 0.0 { Vec3::Z } else { Vec3::Y }), if way.z == 0.0 { 15.0 } else { 0.0 });
+                    assert!((tooth - want + 15.0f32).rem_euclid(30.0) - 15.0 < 0.1, "studio {studio}: {tooth} on the side {way}");
+                    if put.len() < ways.len() && !put.iter().any(|p: &(Vec3, Mat4)| p.0 == way) {
+                        put.push((way, lies * m));
+                    }
+                }
+            }
+            // Where one sits already no other goes.
+            for (_, m) in &put {
+                ed.add_part("6589.dat", *m, 19);
+            }
+            let (roots, _) = connectivity(&mut ed.lib, &ed.instances.clone());
+            assert!(roots.iter().all(|r| *r == roots[0]), "studio {studio}: all of it holds together: {roots:?}");
+            // (On the side with the axle it slides along that, as any gear does.)
+            for (way, m) in put.iter().filter(|p| p.0 != Vec3::Z) {
+                ed.cam.target = m.w_axis.truncate();
+                let at = ed.to_screen(lies.transform_point3(*way * 15.0)).unwrap().0;
+                let n = ed.snap("6589.dat", Mat4::IDENTITY, at, None, &[]).unwrap();
+                assert!(put.iter().all(|p| p.1.w_axis.distance(n.w_axis) > 0.5), "studio {studio}: a second one on the side {way}: {}", n.w_axis);
+            }
+        }
+    }
+
+    /// The case that is closed with a gear of its own: that one goes on its end, with its slots on the case's hooks,
+    /// and all five small gears find their places as in LDraw's assembled 65414c01.
+    #[test]
+    fn a_differential_of_seven_parts_goes_together() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        for (n, d) in [("65414", "Technic Differential Casing for 5 Internal Gears"), ("65413", "Technic Gear 28 Tooth Double Bevel with Peghole"), ("6589", "Technic Gear 12 Tooth Bevel")] {
+            ed.lib.put_virtual(&format!("{n}.dat"), format!("0 {d}\n4 16 -9 -9 0 9 -9 0 9 9 0 -9 9 0\n").into_bytes());
+        }
+        ed.add_part("65414.dat", Mat4::from_translation(Vec3::Z * -20.0), 7);
+        (ed.cam.yaw, ed.cam.pitch, ed.cam.dist) = (0.9, 0.4, 260.0);
+        let mut snap = |part: &str, spot: Vec3, rot: Mat4| {
+            ed.cam.target = spot;
+            let at = ed.to_screen(spot).unwrap().0;
+            let m = ed.snap(part, rot, at, None, &[]).unwrap();
+            ed.add_part(part, m, 4);
+            m
+        };
+        let crown = snap("65413.dat", Vec3::Z * 17.0, Mat4::from_rotation_y(2.0));
+        assert!(crown.abs_diff_eq(Mat4::from_translation(Vec3::Z * 20.0), 1e-3), "{crown}");
+        let s = 3f32.sqrt() / 2.0;
+        for way in [Vec3::Z, Vec3::NEG_Z, Vec3::NEG_Y, Vec3::new(s, 0.5, 0.0), Vec3::new(-s, 0.5, 0.0)] {
+            let m = snap("6589.dat", way * 15.0, Mat4::IDENTITY);
+            assert!(m.w_axis.truncate().distance(way * 17.0) < 0.05 && m.z_axis.truncate().distance(-way) < 1e-3, "{way}: {m}");
+        }
+        let (roots, _) = connectivity(&mut ed.lib, &ed.instances.clone());
+        assert!(roots.len() == 7 && roots.iter().all(|r| *r == roots[0]), "{roots:?}");
+    }
+
     /// A press takes the part you see, not one whose box merely lies in front: a long bent beam's box
     /// covers everything in its bend.
     #[test]
@@ -3678,13 +3779,13 @@ mod tests {
             assert!(ed.join_connectors((line, from), (onto, to)));
             assert!(ed.doc.part(line).unwrap().m.abs_diff_eq(held, 1e-3), "{part}");
         }
-        // Its handle, a stud, is no overlap in the frame's opening. Off its hinge it is.
+        // Its handle, a stud, is no overlap in the frame's opening, on its hinge or off it: nothing is there.
         ed.lib.put_virtual("opening.dat", b"0 opening\n4 16 -40 0 -10 40 0 -10 40 0 10 -40 0 10\n4 16 -40 80 -10 40 80 -10 40 80 10 -40 80 10\n".to_vec());
         ed.lib.put_virtual("connectivity/opening.conn", joint(97, 1.0));
         ed.lib.put_virtual("handle.dat", b"0 handle\n4 16 0 10 0 30 10 0 30 70 0 0 70 0\n0 !BC_CONN Stud 25 40 2 0 0 1\n".to_vec());
         ed.lib.put_virtual("connectivity/handle.conn", joint(96, 1.0));
         let inst = |name: &str, line: usize, x: f32| Instance { name: name.into(), line, m: Mat4::from_translation(Vec3::X * x), ..ed.instances[0].clone() };
-        for (x, overlaps) in [(0.0, false), (-4.0, true)] {
+        for (x, overlaps) in [(0.0, false), (-4.0, false)] {
             let two = [inst("opening.dat", 1, 0.0), inst("handle.dat", 2, x)];
             assert_eq!(crate::ldraw::analyse(&mut ed.lib, &two).iter().any(|w| w.kind == "Collision"), overlaps, "at {x}");
         }

@@ -102,6 +102,11 @@ impl Found {
         self.grips.iter().map(|g| g.0)
     }
 
+    /// The gears that it is in as the model is built.
+    pub fn held(&self) -> impl Iterator<Item = usize> + '_ {
+        self.grips.iter().filter(|g| g.2 <= 0.0).map(|g| g.0)
+    }
+
     /// The parts that move when it does, or that it moves.
     pub fn others(&self) -> impl Iterator<Item = usize> + '_ {
         self.grips.iter().map(|g| g.0).chain(self.pushers.iter().map(|p| p.0))

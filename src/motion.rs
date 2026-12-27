@@ -19,6 +19,7 @@ pub mod drive;
 pub mod heard;
 mod hulls;
 pub mod machines;
+pub mod ratios;
 pub mod shift;
 pub mod things;
 
@@ -488,10 +489,12 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                             }
                             // A head is held by its neck.
                             (a, _) if crate::figures::NECK.contains(&a) => How::Fast,
-                            (a, _) if a.axial() || a.pivot() && !a.keyed() => if a.ball() { How::Ball } else { How::Turns },
+                            (a, _) if a.axial() || a.pivot() && (!a.keyed() || a.diff_gear()) => if a.ball() { How::Ball } else { How::Turns },
                             _ => How::Fast,
                         };
                         let loose = kind == ConnKind::Axle && how == How::Turns;
+                        // (the gear that closes a differential stays on it, whatever else turns on that line)
+                        let axis = if male.1.kind.in_diff() && how == How::Fast { Vec3::ZERO } else { axis };
                         found.push(Link { parts: [p, q], how, at, axis, loose, holds: if how == How::Turns { breaks::holds(kind, loose) } else { holds }, tips });
                     }
                 }
@@ -568,20 +571,38 @@ fn root(of: &mut [usize], k: usize) -> usize {
     r
 }
 
-/// The differentials among the parts: each case with the parts on its line at either side, and that line. One whose
-/// small gears are parts of their own needs nothing more than these on their pins (which are not among the library's
-/// connections); one without any turns as if they were there. And the parts that they turn in.
-fn differentials(lib: &mut Library, inst: &[Instance], teeth: &[(usize, Ring)], links: &mut Vec<Link>) -> (Vec<([usize; 3], Vec3)>, Vec<usize>) {
+/// A differential among the parts.
+struct Case {
+    case: usize,
+    /// Its line.
+    at: Vec3,
+    axis: Vec3,
+    /// What turns in it on that line: the small gear at either side, or else the axles there.
+    sides: Vec<usize>,
+    /// The small gears between these.
+    between: Vec<usize>,
+    /// All its small gears that are parts of their own.
+    within: Vec<usize>,
+}
+
+/// The differentials among the parts. One whose small gears are parts of their own needs nothing more than these on
+/// their pins; one without any turns as if they were there. And the parts that they turn in.
+fn differentials(lib: &mut Library, inst: &[Instance], teeth: &[(usize, Ring)], links: &mut Vec<Link>) -> (Vec<Case>, Vec<usize>) {
     let (mut out, mut frames) = (Vec::new(), Vec::new());
     for (p, i) in inst.iter().enumerate() {
-        if !lib.description(&i.name).starts_with("Technic Differential") {
+        // (by its places for the small gears where its name doesn't say it)
+        if !lib.description(&i.name).starts_with("Technic Differential") && !lib.part(&i.name).conns.iter().any(|c| c.kind.diff_seat()) {
             continue;
         }
-        let Some(case) = teeth.iter().find(|t| t.0 == p).map(|t| t.1) else { continue };
+        // Its large gear is a part of its own on some.
+        let closed = links.iter().filter(|l| l.how == How::Fast && l.axis == Vec3::ZERO && l.parts.contains(&p)).map(|l| l.parts[0] + l.parts[1] - p);
+        let Some(case) = std::iter::once(p).chain(closed).find_map(|k| teeth.iter().find(|t| t.0 == k)).map(|t| t.1) else { continue };
         let middle = |lib: &mut Library, k: usize| inst[k].m.transform_point3(lib.part(&inst[k].name).body().center());
         let off = middle(lib, p) - case.at;
         let mid = case.at + case.axis * off.dot(case.axis);
-        let small: Vec<(usize, Ring)> = teeth.iter().filter(|(q, r)| *q != p && r.axis.dot(case.axis).abs() < 0.05 && r.at.distance(mid) < 25.0).copied().collect();
+        let near: Vec<(usize, Ring)> = teeth.iter().filter(|(q, r)| *q != p && *r != case && r.kind == Kind::Bevel && r.at.distance(mid) < 25.0).copied().collect();
+        let within: Vec<usize> = near.iter().map(|x| x.0).collect();
+        let small: Vec<(usize, Ring)> = near.iter().filter(|(_, r)| r.axis.dot(case.axis).abs() < 0.05).copied().collect();
         for (q, r) in &small {
             if !links.iter().any(|l| l.parts.contains(&p) && l.parts.contains(q)) {
                 links.push(Link { parts: [p, *q], how: How::Turns, at: r.at, axis: r.axis, loose: false, holds: breaks::holds(ConnKind::Pin, false), tips: breaks::tips(ConnKind::Axle) });
@@ -600,11 +621,13 @@ fn differentials(lib: &mut Library, inst: &[Instance], teeth: &[(usize, Ring)], 
             frames.push(q);
         }
         if !small.is_empty() {
+            let sides = near.iter().filter(|(_, r)| on_line(r.at, r.axis, case.at, case.axis)).map(|x| x.0).collect();
+            out.push(Case { case: p, at: case.at, axis: case.axis, sides, between: small.iter().map(|x| x.0).collect(), within });
             continue;
         }
         let along: Vec<(usize, f32)> = on.into_iter().map(|q| (q, (middle(lib, q) - mid).dot(case.axis))).collect();
         if let (Some(a), Some(b)) = (along.iter().find(|x| x.1 < -10.0), along.iter().find(|x| x.1 > 10.0)) {
-            out.push(([p, a.0, b.0], case.axis));
+            out.push(Case { case: p, at: case.at, axis: case.axis, sides: vec![a.0, b.0], between: vec![], within });
         }
     }
     (out, frames)
@@ -653,6 +676,51 @@ fn meet(a: &Ring, b: &Ring) -> bool {
         (Double | Bevel, Double | Bevel) | (Crown, Spur | Double | Crown) | (Spur | Double, Crown) if dot < 0.05 => crossing(ca, na, cb, nb).is_some_and(|o| ((ca - o).length() - rb).abs() < 7.0 && ((cb - o).length() - ra).abs() < 7.0),
         _ => false,
     }
+}
+
+/// What two rings that mesh ask of their bodies: that both rims go alike where they meet. `r`: of each ring its middle
+/// as seen from the point of its body whose speed counts (`mid`), its axis and its pitch radius.
+fn rims(kinds: [Kind; 2], r: [(DVec3, DVec3, f64); 2], mid: [DVec3; 2]) -> Option<[(DVec3, DVec3); 2]> {
+    let c = [0, 1].map(|k| mid[k] + r[k].0);
+    // (what is asked of the worm or rack `k`, and of the gear on it)
+    let order = |k: usize, gear, own| if k == 0 { [own, gear] } else { [gear, own] };
+    if let Some(w) = kinds.iter().position(|k| *k == Kind::Worm) {
+        // The thread pushes the gear's rim along the worm: one tooth a turn.
+        let g = 1 - w;
+        let to = c[w] - c[g];
+        let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[w].1 * to.dot(r[w].1)).normalize_or_zero() * r[g].2;
+        let lead = 1.25;
+        return Some(order(w, (r[w].1, rim.cross(r[w].1)), (-r[w].1, r[w].1 * lead - (mid[g] + rim - mid[w]).cross(r[w].1))));
+    }
+    if let Some(k) = kinds.iter().position(|k| *k == Kind::Rack) {
+        let g = 1 - k;
+        let to = c[k] - c[g];
+        let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[k].1 * to.dot(r[k].1)).normalize_or_zero() * r[g].2;
+        let at = mid[g] + rim - mid[k];
+        return Some(order(k, (r[k].1, rim.cross(r[k].1)), (-r[k].1, -at.cross(r[k].1))));
+    }
+    // Where the pitch circles touch both rims move alike. Gears that sit a little off their places touch at one point
+    // too: as far from either axis as goes with its teeth, and as near as can be to both circles.
+    let across = |k: usize| {
+        let to = c[1 - k] - c[k];
+        (to - r[k].1 * to.dot(r[k].1)).normalize_or_zero()
+    };
+    let side = [if kinds[1] == Kind::Internal { -1.0 } else { 1.0 }, if kinds[0] == Kind::Internal { -1.0 } else { 1.0 }];
+    let t = r[0].1.cross(across(0)).normalize_or_zero();
+    let u = [across(0), across(1)];
+    let far = [r[0].2 * side[0], r[1].2 * side[1]];
+    let mut at = (c[0] + u[0] * far[0] + c[1] + u[1] * far[1]) / 2.0;
+    let is = [0, 1].map(|k| (at - c[k]).dot(u[k]));
+    let q = u[0].dot(u[1]);
+    at += if q.abs() > 0.99 {
+        // (side by side)
+        u[0] * (far[0] * (is[0] - q * is[1]) / (far[0] - q * far[1]) - is[0])
+    } else {
+        let more = (is[0] / far[0] + is[1] / far[1]) / 2.0;
+        let by = [0, 1].map(|k| more * far[k] - is[k]);
+        (u[0] * (by[0] - q * by[1]) + u[1] * (by[1] - q * by[0])) / (1.0 - q * q)
+    };
+    (t != DVec3::ZERO).then(|| [(t, (at - mid[0]).cross(t)), (-t, -(at - mid[1]).cross(t))])
 }
 
 /// The racks that nothing but a gear holds, as a forklift's fork: which of `teeth` they and their gears are.
@@ -803,6 +871,8 @@ impl Mechanism {
         }
         let mut links = links(lib, inst, &inside, &out);
         let (cases, frames) = differentials(lib, inst, &teeth, &mut links);
+        // (those whose gears are there turn by their teeth)
+        let cases: Vec<([usize; 3], Vec3)> = cases.iter().filter(|c| c.between.is_empty()).map(|c| ([c.case, c.sides[0], c.sides[1]], c.axis)).collect();
         links.extend(guides(&teeth, &links));
         let shifts = shift::find(lib, inst);
         // A chain lies in what its gears turn in.
@@ -1662,53 +1732,14 @@ impl Mechanism {
         other.map(|&(g, by)| [(first, DVec3::ZERO, n * per), (g, DVec3::ZERO, -n * by), (b.frame, DVec3::ZERO, -n * (per - by))]).collect()
     }
 
-    /// What two rings that mesh ask of their bodies: that both rims go alike where they meet. `mid`: the point of each
-    /// body whose speed counts.
+    /// What two rings that mesh ask of their bodies (`rims`). `mid`: the point of each body whose speed counts.
     fn teeth(&self, m: &Mesh, mid: &[DVec3]) -> Option<[(usize, DVec3, DVec3); 2]> {
         let r = [0, 1].map(|k| {
             let b = m.body[k];
             let turn = |p: Vec3| self.bodies[b].rot * p.as_dvec3();
             (self.bodies[b].pos + turn(m.ring[k].at) - mid[b], turn(m.ring[k].axis), m.ring[k].radius as f64)
         });
-        let c = [0, 1].map(|k| mid[m.body[k]] + r[k].0);
-        let kinds = [m.ring[0].kind, m.ring[1].kind];
-        if let Some(w) = kinds.iter().position(|k| *k == Kind::Worm) {
-            // The thread pushes the gear's rim along the worm: one tooth a turn.
-            let g = 1 - w;
-            let to = c[w] - c[g];
-            let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[w].1 * to.dot(r[w].1)).normalize_or_zero() * r[g].2;
-            let lead = 1.25;
-            return Some([(m.body[g], r[w].1, rim.cross(r[w].1)), (m.body[w], -r[w].1, r[w].1 * lead - (mid[m.body[g]] + rim - mid[m.body[w]]).cross(r[w].1))]);
-        }
-        if let Some(k) = kinds.iter().position(|k| *k == Kind::Rack) {
-            let g = 1 - k;
-            let to = c[k] - c[g];
-            let rim = r[g].0 + (to - r[g].1 * to.dot(r[g].1) - r[k].1 * to.dot(r[k].1)).normalize_or_zero() * r[g].2;
-            let at = mid[m.body[g]] + rim - mid[m.body[k]];
-            return Some([(m.body[g], r[k].1, rim.cross(r[k].1)), (m.body[k], -r[k].1, -at.cross(r[k].1))]);
-        }
-        // Where the pitch circles touch both rims move alike. Gears that sit a little off their places touch at one point
-        // too: as far from either axis as goes with its teeth, and as near as can be to both circles.
-        let across = |k: usize| {
-            let to = c[1 - k] - c[k];
-            (to - r[k].1 * to.dot(r[k].1)).normalize_or_zero()
-        };
-        let side = [if kinds[1] == Kind::Internal { -1.0 } else { 1.0 }, if kinds[0] == Kind::Internal { -1.0 } else { 1.0 }];
-        let t = r[0].1.cross(across(0)).normalize_or_zero();
-        let u = [across(0), across(1)];
-        let far = [r[0].2 * side[0], r[1].2 * side[1]];
-        let mut at = (c[0] + u[0] * far[0] + c[1] + u[1] * far[1]) / 2.0;
-        let is = [0, 1].map(|k| (at - c[k]).dot(u[k]));
-        let q = u[0].dot(u[1]);
-        at += if q.abs() > 0.99 {
-            // (side by side)
-            u[0] * (far[0] * (is[0] - q * is[1]) / (far[0] - q * far[1]) - is[0])
-        } else {
-            let more = (is[0] / far[0] + is[1] / far[1]) / 2.0;
-            let by = [0, 1].map(|k| more * far[k] - is[k]);
-            (u[0] * (by[0] - q * by[1]) + u[1] * (by[1] - q * by[0])) / (1.0 - q * q)
-        };
-        (t != DVec3::ZERO).then(|| [(m.body[0], t, (at - mid[m.body[0]]).cross(t)), (m.body[1], -t, -(at - mid[m.body[1]]).cross(t))])
+        rims([m.ring[0].kind, m.ring[1].kind], r, m.body.map(|b| mid[b])).map(|[a, b]| [(m.body[0], a.0, a.1), (m.body[1], b.0, b.1)])
     }
 
     /// The motion (each body's speed and turning) that comes nearest to what the motors want while every
@@ -2348,7 +2379,7 @@ pub mod tests {
 
     /// Parts used below: an axle 80 long, plates and beams along x with round holes, and a motor with a stud
     /// that holds it to the frame.
-    fn kit() -> Library {
+    pub fn kit() -> Library {
         let hole = |x: i32| format!("0 !BC_CONN PinHole {x} 0 -10 0 0 1 0 20\n");
         let frame = format!("Frame\n3 16 0 0 -10 100 0 -10 0 40 10\n0 !BC_CONN AntiStud 0 0 10 0 0 1\n{}", [0, 20, 40, 80, 100].map(hole).concat());
         let rod = |l: i32| format!("Rod\n{}{}", hole(0), hole(l));
@@ -2372,7 +2403,7 @@ pub mod tests {
     }
 
     /// A motor turns a small gear, and a chain round it a big one, whose axle turns in the same frame.
-    fn chained() -> (Library, Vec<Instance>) {
+    pub fn chained() -> (Library, Vec<Instance>) {
         let mut l = kit();
         let teeth = crate::chain::tests::parts();
         for (n, t) in teeth.custom {
@@ -2671,6 +2702,49 @@ pub mod tests {
         }
         run(&mut m, 0.5);
         assert!(t(&m, 4).abs() < 0.5 && (t(&m, 5) - 2.0 * t(&m, 1)).abs() < 1.0 && (t(&m, 1).abs() - 30.0).abs() < 1.0, "{} {} {}", t(&m, 1), t(&m, 4), t(&m, 5));
+    }
+
+    /// The differential that is closed with a gear of its own, with its five small ones, in a frame, and a gear across it.
+    pub fn open_case() -> (Library, Vec<Instance>) {
+        let mut l = kit();
+        let mut put = |n: &str, t: &str| l.put_virtual(&format!("{n}.dat"), format!("0 {t}").into_bytes());
+        put("65414", "Technic Differential Casing for 5 Internal Gears\n3 16 -20 -20 0 20 20 0 0 0 40\n0 !BC_CONN PinHole 0 0 0 0 0 1 0 3\n");
+        put("69761", "Technic Gear 22 Tooth Bevel with Peghole\n3 16 -38 -38 0 38 38 0 0 0 10\n0 !BC_CONN PinHole 0 0 0 0 0 1 0 10\n");
+        put("69762", "Technic Gear 14 Tooth Bevel\n3 16 -24 -24 0 24 24 0 0 0 10\n0 !BC_CONN AxleHole 0 0 0 0 0 1 0 10\n");
+        put("6589", "Technic Gear 12 Tooth Bevel\n3 16 -15 -15 0 15 15 0 0 0 7\n0 !BC_CONN AxleHole 0 0 0 0 0 1 0 7\n");
+        put("long", "Technic Axle 12\n3 16 -4 0 0 4 0 0 0 0 120\n0 !BC_CONN Axle 0 0 0 0 0 1 0 120\n");
+        put("chassis", "Chassis\n3 16 -120 -120 -70 120 120 -70 0 0 90\n0 !BC_CONN PinHole 0 0 -60 0 0 1 0 10\n0 !BC_CONN PinHole 0 0 60 0 0 1 0 10\n0 !BC_CONN PinHole 70 0 20 1 0 0 0 10\n");
+        let turned = |n: &str, m: Mat4| Instance { m, ..at(n, 0.0, 0.0, 0.0, 0.0) };
+        let side = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 20.0)) * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        let mut i = vec![at("65414", 0.0, 0.0, 0.0, 0.0), turned("69762", side(40.0)), at("69761", 0.0, 0.0, 40.0, 0.0)];
+        let s = 3f32.sqrt() / 2.0;
+        for way in [Vec3::Z, Vec3::NEG_Z, Vec3::NEG_Y, Vec3::new(s, 0.5, 0.0), Vec3::new(-s, 0.5, 0.0)] {
+            i.push(turned("6589", Mat4::from_translation(Vec3::Z * 20.0 + way * 17.0) * Mat4::from_quat(glam::Quat::from_rotation_arc(Vec3::Z, -way))));
+        }
+        i.extend([at("long", 0.0, 0.0, 25.0, 0.0), at("long", 0.0, 0.0, -105.0, 0.0), turned("long", side(155.0)), at("chassis", 0.0, 0.0, 0.0, 0.0)]);
+        (l, i)
+    }
+
+    /// It shares the turn as one that is a single part does, by its own small gears; and Gear Ratios says the same.
+    #[test]
+    fn a_differential_closed_with_a_gear_shares_the_turn() {
+        let (mut l, i) = open_case();
+        let mut m = Mechanism::new(&mut l, &i, &[10]).unwrap();
+        m.motors[0].speed = 30.0;
+        run(&mut m, 0.5);
+        let t = |m: &Mechanism, k: usize| turned(m, &i, k).to_degrees();
+        let case = t(&m, 0);
+        assert!((case.abs() - 90.0 * 14.0 / 22.0).abs() < 0.5, "the case turns as its teeth say: {case}; {}", m.about(&mut l, &i));
+        assert!((t(&m, 2) - case).abs() < 0.1 && (t(&m, 8) - case).abs() < 0.5 && (t(&m, 9) - case).abs() < 0.5, "both axles as fast as the case: {case} {} {}", t(&m, 8), t(&m, 9));
+        let told = ratios::gear_report(&mut l, &i).gears.iter().find(|g| g.teeth == 22).unwrap().speed * 90.0;
+        assert!((case - told).abs() < 0.5, "Gear Ratios says the same, also which way: {case} {told}");
+        // With one axle held, the other turns twice as fast.
+        let mut m = Mechanism::new(&mut l, &i, &[10, 8]).unwrap();
+        for x in &mut m.motors {
+            x.speed = if x.part == 10 { 30.0 } else { 0.0 };
+        }
+        run(&mut m, 0.5);
+        assert!(t(&m, 8).abs() < 0.5 && (t(&m, 9) - 2.0 * t(&m, 0)).abs() < 1.0 && t(&m, 0).abs() > 15.0, "{} {} {}", t(&m, 0), t(&m, 8), t(&m, 9));
     }
 
     #[test]

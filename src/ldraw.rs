@@ -571,7 +571,29 @@ impl ConnKind {
 
     /// A plug or socket that goes together one way round only (`flex::plug_turn`).
     pub fn keyed(self) -> bool {
-        self.mark_of().is_some_and(|m| m.1.is_some())
+        self.mark_of().is_some_and(|m| m.1.is_some()) || self.in_diff()
+    }
+
+    /// What a differential is put together by: its small gears and their places in the case, or the
+    /// large gear that closes a case and the end that it goes on.
+    pub fn in_diff(self) -> bool {
+        matches!(self, ConnKind::Joint(DIFF_GEAR | DIFF_CROWN, _))
+    }
+
+    /// One of the small gears or their places: that gear turns there.
+    pub fn diff_gear(self) -> bool {
+        matches!(self, ConnKind::Joint(DIFF_GEAR, _))
+    }
+
+    /// The place in a case where one of the small gears goes.
+    pub fn diff_seat(self) -> bool {
+        self == ConnKind::Joint(DIFF_GEAR, 1)
+    }
+
+    /// The `!BC_CONN` name of one of BrickCraft's own pairs.
+    pub fn own_name(self) -> Option<&'static str> {
+        let ConnKind::Joint(t, side) = self else { return None };
+        OWN_PAIRS.iter().find(|p| p.0 == t).map(|p| p.1[side as usize & 1])
     }
 
     fn mark_of(self) -> Option<Mark> {
@@ -910,10 +932,16 @@ static MARKS: std::sync::RwLock<Vec<Mark>> = std::sync::RwLock::new(Vec::new());
 const FIRST_MARK: i16 = 1000;
 /// The type of joint between a driving ring and the joiner it slides on, which Studio has several of for the same.
 const RING: i16 = 900;
+/// A small gear of a differential and its place in the case, and the gear that closes a case and its end.
+/// Studio has pairs for the same (`STUDIO_DIFF`), but not in every differential, and half a unit further out.
+const DIFF_GEAR: i16 = 901;
+const DIFF_CROWN: i16 = 902;
+const OWN_PAIRS: [(i16, [&str; 2]); 3] = [(RING, ["DrivingRing", "RingJoiner"]), (DIFF_GEAR, ["DiffGear", "DiffSeat"]), (DIFF_CROWN, ["DiffCrown", "DiffCase"])];
+const STUDIO_DIFF: [(i16, i16); 4] = [(6, 118), (6, 119), (4, 230), (4, 231)];
 
 /// Whether `n` can name a connection of BrickCraft's own.
 pub fn mark_name(n: &str) -> bool {
-    let known = ["Stud", "AntiStud", "Pin", "PinHole", "Axle", "AxleHole", "Bar", "Clip", "Hinge", "Joint", "DrivingRing", "RingJoiner"].contains(&n);
+    let known = ["Stud", "AntiStud", "Pin", "PinHole", "Axle", "AxleHole", "Bar", "Clip", "Hinge", "Joint"].contains(&n) || OWN_PAIRS.iter().any(|p| p.1.contains(&n));
     !known && n.len() <= 40 && n.starts_with(|c: char| c.is_ascii_alphabetic()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
@@ -1152,9 +1180,10 @@ pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
         "AxleHole" => ConnKind::AxleHole,
         "Stud" => ConnKind::Stud,
         "AntiStud" => ConnKind::AntiStud,
-        "DrivingRing" => ConnKind::Joint(RING, 0),
-        "RingJoiner" => ConnKind::Joint(RING, 1),
-        n => mark_joint(n)?,
+        n => match OWN_PAIRS.iter().find_map(|p| Some(ConnKind::Joint(p.0, p.1.iter().position(|w| *w == n)? as i16))) {
+            Some(k) => k,
+            None => mark_joint(n)?,
+        },
     };
     let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();
     if f.len() < 6 {
@@ -1629,11 +1658,14 @@ impl Library {
     fn ldraw_twin(&self, name: &str) -> Option<Vec<u8>> {
         // Stud.io's number, LDraw's, and the turn and shift from one to the other (measured
         // against Stud.io's own files).
-        const TWINS: [(&str, &str, &str, &str); 3] = [
+        const TWINS: [(&str, &str, &str, &str); 6] = [
             ("19071c01.dat", "19071.dat", "0 0 0 1 0 0 0 1 0 0 0 1", "Electric Power Functions 2.0 Hub with Battery Box"),
             ("57909b.dat", "57909.dat", "16.375 -24 0 -1 0 0 0 1 0 0 0 -1", "Brick 2 x 2 with Ball Joint and Axlehole"),
             // (under BrickLink's number, with the same rim in the same place)
             ("bl_56145c01.dat", "56145c01.dat", "0 0 0 1 0 0 0 1 0 0 0 1", "Wheel 20 x 30 with Tyre 43.2 x 26"),
+            ("62821b.dat", "62821.dat", "0 -36.25 0 0 -1 0 1 0 0 0 0 1", "Technic Differential with One Gear 28 Tooth Bevel"),
+            ("57029c01.dat", "57796ac01.dat", "-40 0 -20 0 0 1 0 1 0 -1 0 0", "Technic Competition Cannon with Flat Bottom"),
+            ("65151c01.dat", "65151c01-f2.dat", "0 0 0 1 0 0 0 1 0 0 0 1", "Technic Shock Absorber 11L with Internal Spring"),
         ];
         let &(_, twin, at, what) = TWINS.iter().find(|t| t.0 == name)?;
         self.read_file(twin)?;
@@ -1965,6 +1997,9 @@ impl Library {
                     g.conns.push(k);
                 }
             }
+        }
+        if g.conns.iter().any(|c| c.kind.in_diff()) {
+            g.conns.retain(|c| !matches!(c.kind, ConnKind::Joint(t, s) if STUDIO_DIFF.contains(&(t, s))));
         }
         // Studio lists the mouths of an axle hole as anti-studs too (32271's ends). No stud goes in there,
         // but a pin's tip, which it lists as a stud, would.
@@ -3319,9 +3354,9 @@ fn collisions(lib: &mut Library, inst: &[Instance], overlaps: &Overlaps, moved: 
     w
 }
 
-/// Studs standing out sideways (from a SNOT brick or a Brick Creator side face) whose middle is
-/// inside another part's body with nothing there to take them (no anti-stud or hole at the
-/// stud): they would push into that part. Upright studs are left to the shape test. So are parts on one
+/// Studs standing out sideways (from a SNOT brick or a Brick Creator side face), and the ends of pins, that go
+/// into another part's wall with nothing there to take them (no anti-stud or hole at the
+/// stud): they would push into that part. In the open middle of a frame they are in nothing. Upright studs are left to the shape test. So are parts on one
 /// hinge (`pinned`): a door's handle, drawn as a stud, stands in the frame's opening. `moved` as in `collisions`.
 fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::HashSet<(usize, usize)>, moved: Option<usize>) -> Vec<Warning> {
     let conns: Vec<Vec<Conn>> = inst.iter().map(|i| world_conns(lib, i)).collect();
@@ -3336,7 +3371,7 @@ fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::H
                     continue;
                 }
                 let lq = inv.transform_point3(q);
-                let inside = (0..3).all(|k| lq[k] > body.min[k] + 1.0 && lq[k] < body.max[k] - 1.0);
+                let inside = (0..3).all(|k| lq[k] > body.min[k] + 1.0 && lq[k] < body.max[k] - 1.0) && goes_in(&lib.part(&inst[b].name), inv, s);
                 // Taken: an anti-stud at the stud, or a hole whose line it lies on (a pin's
                 // collar is built from stud shapes and sits in the hole it's pushed into).
                 // The studs on a wheel's hub stand in the tyre's hole.
@@ -3353,7 +3388,7 @@ fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::H
                 if inside && !taken && seen.insert((a.min(b), a.max(b) + inst.len())) {
                     w.push(Warning {
                         kind: "Collision",
-                        text: format!("a side stud of {} pushes into {}", lib.description(&inst[a].name), lib.description(&inst[b].name)),
+                        text: format!("{} of {} pushes into {}", if ca.iter().any(|c| c.kind == ConnKind::Pin) { "the end" } else { "a side stud" }, lib.description(&inst[a].name), lib.description(&inst[b].name)),
                         lines: vec![inst[a].line, inst[b].line],
                     });
                 }
@@ -3361,6 +3396,20 @@ fn stud_pokes(lib: &mut Library, inst: &[Instance], pinned: &std::collections::H
         }
     }
     w
+}
+
+/// Whether a stud goes through a face of the part that `inv` leads into: along its middle or its side, from a
+/// little below its foot to where the part's wall would cover three quarters of it.
+fn goes_in(g: &PartGeom, inv: &Mat4, s: &Conn) -> bool {
+    let (x, y) = s.axis.any_orthonormal_pair();
+    // Not straight along the part's own lines: there two faces meet, and a line between them is in neither.
+    let spots = [(0.3f32, 0.5f32), (4.0, 0.4), (4.0, 1.97), (4.0, 3.54), (4.0, 5.11)];
+    spots.iter().any(|(r, turn)| {
+        let p = s.pos + (x * turn.cos() + y * turn.sin()) * *r;
+        let line = [p - s.axis * 4.0, p + s.axis].map(|p| inv.transform_point3(p));
+        let e = [line[0], line[1], line[0]];
+        g.near(line[0].min(line[1]) - 0.1, line[0].max(line[1]) + 0.1).any(|t| pierced(&e, t, 0.0).is_some())
+    })
 }
 
 /// A gear's teeth from its name ("Technic Gear 24 Tooth", "... 20 Tooth Double Bevel"); none for
@@ -3375,9 +3424,6 @@ pub fn gear_teeth(desc: &str) -> Option<u32> {
     w.get(i.checked_sub(1)?)?.parse().ok()
 }
 
-/// Gears side by side on parallel axles that don't mesh: LEGO gears mesh when their axles are
-/// the sum of their pitch radii apart (1.25 LDU a tooth: 8 → 10, 16 → 20, 24 → 30, 40 → 50).
-/// A pair a little further apart or closer than that looks built but would slip or jam.
 /// Every gear in `inst`: line, name, teeth, centre and axis (world).
 fn find_gears(lib: &mut Library, inst: &[Instance]) -> Vec<(usize, String, u32, Vec3, Vec3)> {
     let mut gears = Vec::new();
@@ -3392,99 +3438,9 @@ fn find_gears(lib: &mut Library, inst: &[Instance]) -> Vec<(usize, String, u32, 
     gears
 }
 
-/// One gear in a gear report: where it is, its train, and how fast and which way it turns
-/// for one turn of its train's driver (negative = the other way round).
-#[derive(Clone, Debug)]
-pub struct GearNode {
-    pub line: usize,
-    pub name: String,
-    pub teeth: u32,
-    pub centre: Vec3,
-    pub axis: Vec3,
-    pub train: usize,
-    pub speed: f32,
-    pub driver: bool,
-}
-
-/// The model's gear trains: gears that mesh (side by side at the right distance) or share an
-/// axle turn together; each train is driven by the gear on a motor's axle (else its first gear).
-#[derive(Clone, Debug, Default)]
-pub struct GearReport {
-    pub gears: Vec<GearNode>,
-    /// Meshing pairs (indices into `gears`).
-    pub meshes: Vec<(usize, usize)>,
-    /// Gears on one axle (indices into `gears`).
-    pub shared: Vec<(usize, usize)>,
-    /// Per train: its driver (index into `gears`) and whether a motor drives it.
-    pub trains: Vec<(usize, bool)>,
-}
-
-impl GearReport {
-    /// A train's slowest and fastest gear (indices), for its overall ratio.
-    pub fn output(&self, train: usize) -> Option<usize> {
-        let (d, _) = *self.trains.get(train)?;
-        // The output: the gear furthest (in links) from the driver, else the last one.
-        let ids: Vec<usize> = (0..self.gears.len()).filter(|k| self.gears[*k].train == train && *k != d).collect();
-        ids.into_iter().max_by(|a, b| (self.gears[*a].speed.abs() - 1.0).abs().total_cmp(&(self.gears[*b].speed.abs() - 1.0).abs()))
-    }
-}
-
-pub fn gear_report(lib: &mut Library, inst: &[Instance]) -> GearReport {
-    let found = find_gears(lib, inst);
-    let mut r = GearReport { gears: found.iter().map(|g| GearNode { line: g.0, name: g.1.clone(), teeth: g.2, centre: g.3, axis: g.4, train: usize::MAX, speed: 0.0, driver: false }).collect(), ..Default::default() };
-    let n = r.gears.len();
-    for a in 0..n {
-        for b in a + 1..n {
-            let (ga, gb) = (&r.gears[a], &r.gears[b]);
-            if ga.axis.dot(gb.axis).abs() < 0.99 {
-                continue;
-            }
-            let d = gb.centre - ga.centre;
-            let along = d.dot(ga.axis);
-            let apart = (d - ga.axis * along).length();
-            if apart < 1.0 {
-                r.shared.push((a, b));
-            } else if along.abs() <= 8.0 && (apart - 1.25 * (ga.teeth + gb.teeth) as f32).abs() <= 2.0 {
-                r.meshes.push((a, b));
-            }
-        }
-    }
-    // Motors' output holes: a gear on that line is driven.
-    let mut motors: Vec<Conn> = Vec::new();
-    for i in inst {
-        if lib.description(&i.name).to_lowercase().contains("motor") {
-            motors.extend(world_conns(lib, i).into_iter().filter(|c| c.kind == ConnKind::AxleHole));
-        }
-    }
-    let on_motor = |g: &GearNode| motors.iter().any(|m| m.axis.dot(g.axis).abs() > 0.99 && { let d = g.centre - m.pos; (d - g.axis * d.dot(g.axis)).length() < 1.0 });
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|k| (!on_motor(&r.gears[*k]), r.gears[*k].line));
-    for start in order {
-        if r.gears[start].train != usize::MAX {
-            continue;
-        }
-        let t = r.trains.len();
-        r.trains.push((start, on_motor(&r.gears[start])));
-        r.gears[start].train = t;
-        r.gears[start].speed = 1.0;
-        r.gears[start].driver = true;
-        let mut todo = vec![start];
-        while let Some(a) = todo.pop() {
-            let links: Vec<(usize, f32)> = r.meshes.iter().filter_map(|&(x, y)| if x == a { Some((y, -(r.gears[x].teeth as f32) / r.gears[y].teeth as f32)) } else if y == a { Some((x, -(r.gears[y].teeth as f32) / r.gears[x].teeth as f32)) } else { None })
-                .chain(r.shared.iter().filter_map(|&(x, y)| if x == a { Some((y, 1.0)) } else if y == a { Some((x, 1.0)) } else { None }))
-                .collect();
-            for (b, k) in links {
-                if r.gears[b].train == usize::MAX {
-                    r.gears[b].train = t;
-                    r.gears[b].speed = r.gears[a].speed * k;
-                    todo.push(b);
-                }
-            }
-        }
-    }
-    r
-}
-
+/// Gears side by side on parallel axles that don't mesh: LEGO gears mesh when their axles are
+/// the sum of their pitch radii apart (1.25 LDU a tooth: 8 → 10, 16 → 20, 24 → 30, 40 → 50).
+/// A pair a little further apart or closer than that looks built but would slip or jam.
 pub fn gear_gaps(lib: &mut Library, inst: &[Instance]) -> Vec<Warning> {
     let gears = find_gears(lib, inst);
     let mut w = Vec::new();
@@ -3989,6 +3945,27 @@ mod tests {
         assert!(ov.pinned.contains(&(7, 9)) && ov.pinned.contains(&(8, 10)));
         let w = analyse(&mut lib, &inst);
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// The owner's picture: a pin whose end stood against the inside of an open frame turned red with it.
+    #[test]
+    fn a_pin_in_the_open_middle_of_a_frame_overlaps_nothing() {
+        use crate::motion::tests::solid;
+        let mut lib = Library::new(None);
+        let beams = [([-70, -10, -110], [-50, 10, 110]), ([50, -10, -110], [70, 10, 110]), ([-50, -10, -110], [50, 10, -90]), ([-50, -10, 90], [50, 10, 110])];
+        lib.put_virtual("frame.dat", format!("0 Frame\n{}", beams.map(|(a, b)| solid(a, b)).concat()).into_bytes());
+        lib.put_virtual("wall.dat", format!("0 Wall\n{}{}", solid([0, -40, -40], [4, 40, 40]), solid([60, -40, -40], [64, 40, 40])).into_bytes());
+        lib.put_virtual("pin.dat", format!("0 Pin\n{}0 !BC_CONN Pin 0 0 0 1 0 0 0 20\n0 !BC_CONN Stud 16 0 0 1 0 0\n", solid([0, -6, -6], [20, 6, 6])).into_bytes());
+        let mut told = |other: &str, x: f32, z: f32| {
+            let at = |line, name: &str, p: Vec3| Instance { line, name: name.into(), color: 4, m: Mat4::from_translation(p), step: 0, glow: None, glue: None };
+            let v = [at(0, &format!("{other}.dat"), Vec3::ZERO), at(1, "pin.dat", Vec3::new(x, 0.0, z))];
+            analyse(&mut lib, &v).into_iter().filter(|w| w.kind == "Collision").map(|w| w.text).collect::<Vec<_>>()
+        };
+        assert!(told("frame", 30.0, 5.0).is_empty(), "its end touches the frame's inside: {:?}", told("frame", 30.0, 5.0));
+        assert!(told("frame", -20.0, 5.0).is_empty(), "it stands free in the middle");
+        assert!(told("frame", 36.0, 5.0).iter().any(|t| t == "the end of Pin pushes into Frame"), "it goes into the beam: {:?}", told("frame", 36.0, 5.0));
+        assert!(!told("wall", -16.0, 5.0).is_empty(), "its end is in a thin wall");
+        assert!(told("wall", 30.0, 5.0).is_empty(), "between two walls");
     }
 
     /// A stud in a pin hole holds the two together, also where the holed part's collision box fills the hole.

@@ -2685,7 +2685,7 @@ impl crate::editor::Editor {
             let (head, tip) = t.span_along(t.axis);
             return ldraw::stacked(&self.on_line(t, all, moving), t, head, t.axis) > tip - 0.5;
         }
-        if !t.kind.rolls() && !matches!(t.kind, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::Stud | ConnKind::AntiStud | ConnKind::Clip) {
+        if !t.kind.rolls() && !t.kind.in_diff() && !matches!(t.kind, ConnKind::Pin | ConnKind::PinHole | ConnKind::Axle | ConnKind::Stud | ConnKind::AntiStud | ConnKind::Clip) {
             return false;
         }
         // A pin or hole where it is pointed at, a little way from its ends.
@@ -2954,7 +2954,8 @@ impl crate::editor::Editor {
                     continue;
                 }
                 // The one nearest to where the part is held, of those that go there as it is held if there are any.
-                let hidden = !t.kind.axial() && !t.kind.rolls() && t.axis.dot(rd) > 0.2;
+                // (a differential is open on all sides)
+                let hidden = !t.kind.axial() && !t.kind.rolls() && !t.kind.in_diff() && t.axis.dot(rd) > 0.2;
                 // A brick doesn't jump in below a beam, nor below anything that lies on the ground.
                 if hidden && (n >= listed || t.axis.y > 0.9 && t.pos.y > self.place_y - 4.0) {
                     continue;
@@ -2996,7 +2997,9 @@ impl crate::editor::Editor {
                     // A board turns only where nothing else there takes it as it is held. A pin, an axle or a beam
                     // turns where you point: only at much the same place the one that takes it as it is comes first.
                     let last = if hidden || as_held.is_none() && !screw && !ring && !swung { SNAP_RADIUS_PX } else if swung { SNAP_RADIUS_PX / 3.0 } else { 0.0 };
-                    let score = off + depth * 0.002 + last;
+                    // In a differential a gear goes where it meshes, also with an axle there already.
+                    let first = if t.kind.in_diff() { SNAP_RADIUS_PX / 2.0 } else { 0.0 };
+                    let score = off + depth * 0.002 + last - first;
                     if best.as_ref().is_none_or(|b| score < b.0) {
                         // An axle has room beside what is on it, so there it only loses to what is free.
                         let used = self.taken(&t, i, &candidates, exclude);

@@ -385,7 +385,7 @@ New in the Robotic bricks bundle since 5.2.0:
 ## What's new in 5.0.5
 
 - **Flexible parts** (Build > Make > Flexible): click two connectors to run a cable, a ribbed hose, a string or a rubber band between them. Cables sag with a Slack slider; bands wrap round two axles or pulleys. They are saved inside the .io file.
-- **Gears:** a Gears heading in the parts palette, and **Gear Ratios** (Build > Analyze): each gear train in its own colour, spinning arrows showing which way and how fast every gear turns, the ratio on every meshing pair, and each train's overall ratio and torque.
+- **Gears:** a Gears heading in the parts palette, and **Gear Ratios** (Build > Analyze): each gear train in its own colour (bevel gears, chains, gearboxes and differentials too), spinning arrows showing which way and how fast every gear turns, the ratio on every meshing pair, and each train's overall ratio and torque.
 - **The model check warns when gears don't mesh** (too close and jamming, or too far apart).
 - **Render: Fall to the ground** drops the model onto the floor and tips it over until it rests the way it would really land.
 - **Instructions:**

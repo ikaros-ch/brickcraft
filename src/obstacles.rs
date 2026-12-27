@@ -58,8 +58,9 @@ impl Obstacles {
         }
         let of = &of;
         let boxes: Vec<Aabb> = geoms.iter().zip(&built).map(|(g, m)| g.body().transformed(m)).collect();
-        // Cables and hoses bend out of the way.
-        let solid = |k: &usize| !crate::flex::is_flex(&inst[part[*k]].name) && !geoms[*k].missing && !geoms[*k].tris.is_empty();
+        // Cables and hoses bend out of the way, and a chain that goes round stays where it is.
+        let links: HashSet<usize> = crate::chain::loops(inst).into_iter().flat_map(|l| l.parts).collect();
+        let solid = |k: &usize| !crate::flex::is_flex(&inst[part[*k]].name) && !links.contains(&part[*k]) && !geoms[*k].missing && !geoms[*k].tris.is_empty();
         let (moving, mut still): (Vec<usize>, Vec<usize>) = (0..geoms.len()).filter(solid).partition(|k| of[*k] > 0);
         still.sort_by(|a, b| boxes[*a].min.x.total_cmp(&boxes[*b].min.x));
         let widest = still.iter().map(|k| boxes[*k].max.x - boxes[*k].min.x).fold(0.0, f32::max);

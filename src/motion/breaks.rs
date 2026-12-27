@@ -41,6 +41,8 @@ pub(super) const TYRE: f32 = 40.0;
 pub(super) const FAST: f32 = 1e6;
 /// What only lies against the rest holds as well as this.
 const LEANS: f64 = 2.0;
+/// A chain goes all the way round its gears: it only comes off when one of its links does.
+const ROUND: f64 = 4.0;
 
 /// A crash: how the car was slowed down (LDU a second, each second, as the model is built), where its bodies were hit
 /// and how hard, and how each of them went before.
@@ -111,6 +113,12 @@ impl Web {
         let mut ties: Vec<Tie> = (links(lib, inst, &[], &[]).into_iter())
             .map(|l| Tie { parts: l.parts, holds: l.holds as f64, at: l.at.as_dvec3(), axis: l.axis.as_dvec3(), tips: l.tips as f64 })
             .collect();
+        let mut known: std::collections::HashSet<[usize; 2]> = ties.iter().map(|t| [t.parts[0].min(t.parts[1]), t.parts[0].max(t.parts[1])]).collect();
+        for (a, b) in crate::chain::joined(lib, inst) {
+            if known.insert([a.min(b), a.max(b)]) {
+                ties.push(Tie { parts: [a, b], holds: ROUND, at: (parts[a].mid + parts[b].mid) / 2.0, axis: DVec3::ZERO, tips: 0.35 });
+            }
+        }
         // What nothing holds that is known lies against something, and stays there as well as it can.
         loop {
             let of = groups(parts.len(), ties.iter().map(|t| t.parts));
@@ -420,6 +428,22 @@ mod tests {
             ed.drive_on(1.0 / 60.0, &Wish { ahead: -1.0, ..Wish::default() });
         }
         assert!(ed.play().car.as_ref().unwrap().weight().1.distance(from) > 300.0);
+    }
+
+    /// Its tracks stay on in a bump, though nothing but the way they lie holds them. Without one link a track is none.
+    #[test]
+    fn a_track_stays_on_until_a_link_breaks() {
+        let (mut lib, parts, weights) = super::super::drive::tests::tank();
+        let web = Web::new(&mut lib, &parts, &weights);
+        let hit = |hard: f64| web.after(DVec3::X * hard * FALL, &[(0, DVec3::new(-100.0, -10.0, 0.0), 1.0)]);
+        assert_eq!(hit(3.0).len(), 1, "all of it stays together");
+        let link = crate::chain::loops(&parts)[0].parts[3];
+        let less: Vec<Instance> = parts.iter().enumerate().filter(|p| p.0 != link).map(|p| p.1.clone()).collect();
+        let mut car = Car::new(&mut lib, &less, &weights).unwrap();
+        assert_eq!((car.tracks(), car.parts.len()), (1, less.len()));
+        car.settle();
+        car.run(0.1, &[]);
+        assert!(car.weight().1.is_finite());
     }
 
     #[test]

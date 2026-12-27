@@ -1,11 +1,12 @@
 //! Render in Play: what is there at this moment, for the photo-real picture (`pathtrace`) and for the quick view that the
 //! shot is set up with.
 
+use super::sky::Sky;
 use super::{Eye, Play};
 use crate::editor::Editor;
 use crate::ldraw::Instance;
 use crate::pathtrace::{env, plates::Plates, Background, Lighting, Piece, Pieces, Scene, Settings};
-use crate::render::{self, Camera, Floor, Mesh};
+use crate::render::{self, Air, Camera, Floor, Mesh};
 use glam::{Mat4, Vec3};
 
 /// So many faces at most are built of real parts; what is left then has its plain shape.
@@ -13,10 +14,17 @@ const MOST: usize = 1_600_000;
 /// Smaller than this (the studs of it, in points of the picture) it has its plain shape too.
 const SMALL: f32 = 1.3;
 
-/// These settings for a picture of Play: the sun stands where it does in the view, and is as strong as on a clear day.
+/// These settings for a picture of Play: the sun stands where it does in the view, with the clouds that are there, and is
+/// as strong as on a clear day.
 pub fn outside(set: Settings) -> Settings {
-    let day = if set.lighting == Lighting::Daylight { [2.8, 0.6] } else { [1.0; 2] };
-    Settings { floor: false, sun: Some(render::LIGHT.into()), light_strength: set.light_strength * day[0], exposure: set.exposure * day[1], ..set }
+    let day = match set.lighting {
+        Lighting::Daylight => [2.8, 0.6],
+        Lighting::Sunset => [2.4, 0.8],
+        Lighting::Cloudy => [1.0, 0.62],
+        _ => [1.0; 2],
+    };
+    let clouds = Sky::of(set.lighting).look(false).2.clouds;
+    Settings { floor: false, sun: Some(super::sky::sun(set.lighting).into()), clouds, light_strength: set.light_strength * day[0], exposure: set.exposure * day[1], ..set }
 }
 
 impl Play {
@@ -39,19 +47,18 @@ impl Play {
 
     /// The floor for the quick view, in about the colours of that light.
     fn floor_for(&self, cam: &Camera, aspect: f32, set: &Settings) -> Floor {
-        let (colour, mut back) = match set.lighting {
-            Lighting::Studio => ([0.66, 0.68, 0.70], [0.86, 0.87, 0.88]),
-            Lighting::Daylight => ([0.70, 0.71, 0.72], [0.70, 0.81, 0.93]),
-            Lighting::Night => ([0.20, 0.22, 0.28], [0.07, 0.09, 0.15]),
-            Lighting::Dark | Lighting::Black => ([0.22, 0.23, 0.24], [0.08, 0.08, 0.09]),
+        let (colour, mut back, mut air) = match set.lighting {
+            Lighting::Studio => ([0.66, 0.68, 0.70], [0.86, 0.87, 0.88], Air::NONE),
+            Lighting::Dark | Lighting::Black => ([0.22, 0.23, 0.24], [0.08, 0.08, 0.09], Air::NONE),
+            l => Sky::of(l).look(false),
         };
         if let Background::Colour(c) = set.background {
-            back = c.map(|c| c as f32 / 255.0);
+            (back, air.open) = (c.map(|c| c as f32 / 255.0), false);
         }
         let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.turf.is_some() { 160_000.0 } else { 24_000.0 });
         let cam = Camera { sees: far, ..*cam };
         let wide = self.car.as_ref().map_or(200.0, |c| c.size() as f32 * 2.0).clamp(200.0, 1500.0);
-        Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far, mid: cam.target, wide }
+        Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far, mid: cam.target, wide, air }
     }
 
     /// Lifts this camera out of a hill, and off the floor.
@@ -69,9 +76,9 @@ impl Play {
         self.car.as_ref().map_or(0.0, |c| (-c.heading().x).atan2(-c.heading().z) as f32)
     }
 
-    /// The light that suits what is there: the sun out of doors.
+    /// The light of the sky that is there.
     pub fn light(&self) -> Lighting {
-        if self.ground.under().is_some() { Lighting::Daylight } else { Lighting::Studio }
+        self.sky.light()
     }
 
     /// Changes whenever anything in the picture does.
@@ -246,7 +253,9 @@ mod tests {
         ed.floor(Do::Add(Kind::Ramp)).unwrap();
         assert_ne!(was, ed.play().stand());
         assert!(ed.play_scene(&cam, [320, 200]).triangles() > plain);
-        assert_eq!(ed.play().light(), Lighting::Studio);
+        assert_eq!(ed.play().light(), Lighting::Daylight);
+        ed.play().sky = Sky::Night;
+        assert_eq!((ed.play().light(), outside(set(9, 9, Lighting::Night)).clouds > 0.0), (Lighting::Night, true));
         // The floor goes on to the horizon, and nothing is under the car but the floor.
         let (img, on) = ed.play_photo(set(120, 80, Lighting::Studio));
         assert!(on.starts_with("CPU"), "{on}");
@@ -258,7 +267,6 @@ mod tests {
     fn a_track_and_hills_are_in_the_picture() {
         let mut ed = crate::play::tests::opened();
         ed.floor(Do::Track(0)).unwrap();
-        assert_eq!(ed.play().light(), Lighting::Daylight);
         let p = ed.play();
         p.see("above", Some(3000.0)).unwrap();
         let (road, _) = ed.play_photo(set(120, 80, Lighting::Daylight));

@@ -734,7 +734,7 @@ impl crate::App {
                     }
                 });
                 // (the sun in Play stands where it stands)
-                if play && matches!(r.set.lighting, Lighting::Daylight | Lighting::Night) {
+                if play && matches!(r.set.lighting, Lighting::Daylight | Lighting::Sunset | Lighting::Cloudy | Lighting::Night) {
                     return;
                 }
                 let dir = LIGHT_DIRS.iter().find(|d| (d.1 - r.set.light_turn).abs() < 0.5).map(|d| d.0).unwrap_or("Custom");

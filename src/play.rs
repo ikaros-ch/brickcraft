@@ -10,6 +10,7 @@ pub mod rumble;
 mod panel;
 pub mod photo;
 pub mod rewind;
+pub mod sky;
 pub mod sound;
 pub mod bricks;
 pub mod land;
@@ -243,6 +244,8 @@ pub struct Play {
     pub glance: Option<(DVec3, f32)>,
     /// The clock, when there is a track.
     pub race: track::Race,
+    /// The sky over it all.
+    pub sky: sky::Sky,
     /// Whether parts fall off in a hard crash, how those of the car hold together, the whole car once some did, and
     /// which parts of the model they are; and when that was last.
     pub brittle: bool,
@@ -647,7 +650,8 @@ impl Play {
             }
         }
         let (yaw, pitch) = match self.eye {
-            Eye::Behind | Eye::Beside | Eye::Driver => (0.0, 0.42),
+            // (under a sky it looks far enough ahead to see it)
+            Eye::Behind | Eye::Beside | Eye::Driver => (0.0, if self.sky == sky::Sky::Plain { 0.42 } else { 0.24 }),
             Eye::Above => (0.0, 1.5),
         };
         cam.yaw = self.yaw + yaw + self.turn.x;
@@ -701,12 +705,11 @@ impl Play {
     fn scene(&self, cam: &mut Camera, aspect: f32, dark: bool) -> (Vec<(usize, glam::Mat4)>, Floor) {
         let base = self.base();
         cam.target = (self.at - base).as_vec3() + Vec3::Y * -8.0;
-        let back = look::viewport_rgb(dark);
-        let colour = if dark { [0.43, 0.46, 0.52] } else { [0.74, 0.76, 0.79] };
+        let (colour, back, air) = self.sky.look(dark);
         // (a track is seen from farther away)
         let far = (cam.dist * 14.0 + 4000.0).max(if self.ground.turf.is_some() { 160_000.0 } else { 24_000.0 });
         cam.sees = far;
-        let mut floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far, mid: cam.target, wide: self.car.as_ref().map_or(200.0, |c| c.size() as f32 * 2.0).clamp(200.0, 1500.0) };
+        let mut floor = Floor { view: cam.view_proj(aspect), eye: cam.eye(), colour, back, far, mid: cam.target, wide: self.car.as_ref().map_or(200.0, |c| c.size() as f32 * 2.0).clamp(200.0, 1500.0), air };
         if let Some([eye, way, up]) = self.sees() {
             let (eye, way, up) = ((eye - base).as_vec3(), way.as_vec3(), up.as_vec3());
             let wide = glam::camera::rh::proj::directx::perspective(self.sight.to_radians(), aspect.max(0.01), 1.5, far);
@@ -872,6 +875,7 @@ impl Editor {
             trouble.push(t("There is nothing to drive yet. Build a car or open one.").to_string());
         }
         let made = before.as_ref().map_or(0, |b| b.made) + 1;
+        let sky = before.as_ref().map_or_else(|| sky::Sky::kept(&crate::load_settings()), |b| b.sky);
         let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, false), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle));
         let flipped = drive.turned;
         let face = car.as_ref().and_then(|c| self.driver(c, flipped));
@@ -915,6 +919,7 @@ impl Editor {
             glance: None,
             race: Default::default(),
             brittle,
+            sky,
             web: None,
             whole: None,
             lost: vec![],

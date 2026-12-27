@@ -128,6 +128,46 @@ pub fn build_mesh_exact(lib: &mut Library, items: &[(Instance, Look)], edges: bo
     mesh_of(lib, items, edges, false)
 }
 
+/// How long the normal of a face is that gives off light this strong.
+fn glowing(strength: f32) -> f32 {
+    2.0 + strength.clamp(0.0, 100.0) * 0.01
+}
+
+/// A light that a piece carries: the middle of some of its glowing faces.
+#[derive(Clone, Copy, Debug)]
+struct Shine {
+    at: Vec3,
+    colour: Vec3,
+    /// Area times strength.
+    power: f32,
+}
+
+/// So many lights at most fall on what is round them in one picture, those that matter most.
+const SHINES: usize = 24;
+
+/// What glows in this mesh, faces that are near each other as one light.
+fn shines(m: &Mesh, size: f32) -> Vec<Shine> {
+    let wide = (size * 0.5).max(60.0);
+    let mut lots: std::collections::HashMap<[i32; 3], Shine> = Default::default();
+    for f in m.opaque.chunks_exact(3) {
+        let long = Vec3::from(f[0].nrm).length();
+        if long < 1.5 {
+            continue;
+        }
+        let p = [0, 1, 2].map(|k| Vec3::from(f[k].pos));
+        let power = (p[1] - p[0]).cross(p[2] - p[0]).length() * 0.5 * ((long - 2.0) * 100.0).max(1.0);
+        let mid = (p[0] + p[1] + p[2]) / 3.0;
+        let s = lots.entry((mid / wide).round().to_array().map(|x| x as i32)).or_insert(Shine { at: Vec3::ZERO, colour: Vec3::ZERO, power: 0.0 });
+        s.at += mid * power;
+        s.colour += Vec3::new(f[0].col[0], f[0].col[1], f[0].col[2]) * power;
+        s.power += power;
+    }
+    let mut all: Vec<Shine> = lots.into_values().filter(|s| s.power > 1.0).map(|s| Shine { at: s.at / s.power, colour: s.colour / s.power, power: s.power }).collect();
+    all.sort_by(|a, b| b.power.total_cmp(&a.power));
+    all.truncate(8);
+    all
+}
+
 /// How much of a lit spot is seen through the clear faces in front of it.
 const THROUGH: f32 = 0.75;
 
@@ -190,9 +230,9 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
             }
             let p = v.map(|p| m.transform_point3(p));
             let mut n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-            // A normal twice as long tells the shader the face gives off light.
-            if spot.is_some() || whole.is_some() {
-                n *= 2.0;
+            // A normal twice as long tells the shader the face gives off light, and what it is longer than that how much.
+            if let Some(s) = spot.map(|s| s.1).or(whole.map(|g| g.strength)) {
+                n *= glowing(s);
             }
             if spot.is_some() {
                 through.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col: [col[0], col[1], col[2], THROUGH] }));
@@ -204,9 +244,9 @@ fn mesh_of(lib: &mut Library, items: &[(Instance, Look)], edges: bool, seams: bo
             }
         }
         let own = lib.colours.get(inst.color).rgba.map(|x| x as f32 / 255.0);
-        for (v, (l, _)) in &shining.patches {
+        for (v, (l, s)) in &shining.patches {
             let p = v.map(|p| m.transform_point3(p));
-            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * 2.0;
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero() * glowing(*s);
             let col = lamp(own, l);
             mesh.opaque.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col }));
             through.extend(p.map(|q| Vertex { pos: q.into(), nrm: n.into(), col: [col[0], col[1], col[2], THROUGH] }));
@@ -350,6 +390,14 @@ struct U {
     suns: array<mat4x4<f32>, 2>,
 };
 @group(0) @binding(0) var<uniform> u: U;
+// The sky (`Air`), the same for all pieces of a picture, and the lights that shine in it.
+struct Lamp { at: vec4<f32>, colour: vec4<f32> };
+struct Sky {
+    sun: vec4<f32>, top: vec4<f32>, disc: vec4<f32>, cloud: vec4<f32>, bright: vec4<f32>, how: vec4<f32>,
+    back: mat4x4<f32>,
+    lamps: array<Lamp, 24>,
+};
+@group(0) @binding(1) var<uniform> sky: Sky;
 struct VIn { @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col: vec4<f32> };
 struct VOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec4<f32> };
 @vertex fn vs(v: VIn) -> VOut {
@@ -370,6 +418,20 @@ fn lit(n: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
 // The same on the endless floor, where everything fades with the distance.
 struct FOut { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec4<f32>, @location(2) at: vec3<f32> };
 fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.3 * u.eye.w, 0.8 * u.eye.w, length(at - u.eye.xyz)); }
+// How bright it is at a place: the sky's light, and that of the lamps round it.
+fn shine(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var s = sky.bright.rgb;
+    for (var k = 0; k < i32(sky.how.x); k++) {
+        let l = sky.lamps[k];
+        let to = l.at.xyz - at;
+        let far = length(to);
+        let t = far / l.at.w;
+        if (t >= 1.0) { continue; }
+        let q = t * t;
+        s += l.colour.rgb * (1.2 * (1.0 - q) * (1.0 - q) / (1.0 + 8.0 * q)) * (0.3 + 0.7 * abs(dot(n, to)) / max(far, 1.0));
+    }
+    return min(s, vec3<f32>(1.35));
+}
 @vertex fn vs_far(v: VIn) -> FOut {
     var o: FOut;
     o.p = u.vp * vec4<f32>(v.pos, 1.0);
@@ -379,10 +441,70 @@ fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.3 * u.eye.w, 0.8 * u.eye.w, 
     return o;
 }
 @fragment fn fs_far(i: FOut) -> @location(0) vec4<f32> {
-    let c = lit(i.n, i.c);
+    var c = lit(i.n, i.c);
+    if (length(i.n) < 1.5) {
+        let n = normalize((u.at * vec4<f32>(i.n + vec3<f32>(0.0, 0.0, 1e-6), 0.0)).xyz);
+        c = vec4<f32>(c.rgb * shine(i.at, n), c.a);
+    }
     return vec4<f32>(mix(c.rgb, u.back.rgb, fade(i.at)), c.a);
 }
-@fragment fn fs_far_line(i: FOut) -> @location(0) vec4<f32> { return vec4<f32>(mix(i.c.rgb, u.back.rgb, fade(i.at)), 1.0); }
+@fragment fn fs_far_line(i: FOut) -> @location(0) vec4<f32> { return vec4<f32>(mix(i.c.rgb * min(sky.bright.rgb, vec3<f32>(1.0)), u.back.rgb, fade(i.at)), 1.0); }
+
+// ---- The sky, behind everything.
+struct SOut { @builtin(position) p: vec4<f32>, @location(0) at: vec2<f32> };
+@vertex fn vs_sky(v: VIn) -> SOut {
+    var o: SOut;
+    o.p = vec4<f32>(v.pos.xz, 1.0, 1.0);
+    o.at = v.pos.xz;
+    return o;
+}
+fn hashed(p: vec2<i32>) -> f32 {
+    var h = (bitcast<u32>(p.x) * 73856093u) ^ (bitcast<u32>(p.y) * 19349663u);
+    h ^= h >> 13u;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15u;
+    return f32(h & 0xFFFFu) / 65535.0;
+}
+fn hashes(p: vec2<f32>) -> f32 {
+    let b = vec2<i32>(floor(p));
+    let f = fract(p);
+    let t = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hashed(b), hashed(b + vec2<i32>(1, 0)), t.x), mix(hashed(b + vec2<i32>(0, 1)), hashed(b + vec2<i32>(1, 1)), t.x), t.y);
+}
+// Whether there is a cloud at one of the squares that they are made of (pathtrace.rs has the same).
+fn cloudy(c: vec2<f32>) -> f32 {
+    return select(0.0, 1.0, 0.7 * hashes(c * 0.21 + 7.0) + 0.3 * hashes(c * 0.53) > 1.0 - sky.cloud.w);
+}
+@fragment fn fs_sky(i: SOut) -> @location(0) vec4<f32> {
+    let far = sky.back * vec4<f32>(i.at, 1.0, 1.0);
+    let d = normalize(far.xyz / far.w - u.eye.xyz);
+    let up = -d.y;
+    let h = exp(-max(up, 0.0) * 3.6);
+    var c = mix(sky.top.rgb, u.back.rgb, h);
+    if (sky.top.w > 0.0 && up > 0.0) {
+        let q = vec3<i32>(floor(d * 210.0));
+        let s = hashed(vec2<i32>(q.x + q.z * 811, q.y));
+        c += vec3<f32>(sky.top.w * smoothstep(0.9968, 1.0, s) * (1.0 - h));
+    }
+    let near = dot(d, normalize(sky.sun.xyz));
+    let w = max(fwidth(near), 1e-6);
+    c += sky.disc.rgb * (0.30 * pow(max(near, 0.0), 220.0) + 0.16 * pow(max(near, 0.0), 14.0)) * (1.0 - 0.7 * sky.cloud.w);
+    c = mix(c, sky.disc.rgb, smoothstep(-0.5 * w, 0.5 * w, near - sky.disc.w) * select(0.0, 1.0, up > 0.0 && sky.disc.w < 1.0));
+    if (up > 0.015 && sky.cloud.w > 0.0) {
+        let p = d.xz / (up + 0.12) * 3.5;
+        let wide = clamp(max(fwidth(p.x), fwidth(p.y)), 1e-4, 1.0);
+        let m = p - 0.5;
+        let b = floor(m);
+        let t = clamp((m - b - 0.5) / wide + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        let on = mix(mix(cloudy(b), cloudy(b + vec2<f32>(1.0, 0.0)), t.x), mix(cloudy(b + vec2<f32>(0.0, 1.0)), cloudy(b + vec2<f32>(1.0, 1.0)), t.x), t.y);
+        // (they are of bricks: each a little lighter or darker, with seams where they are near)
+        let e = min(fract(p), 1.0 - fract(p));
+        let seam = (1.0 - smoothstep(0.02, 0.02 + wide, min(e.x, e.y))) * (1.0 - smoothstep(0.1, 0.4, wide));
+        let tone = 0.95 + 0.05 * hashed(vec2<i32>(floor(p))) - 0.05 * seam;
+        c = mix(c, sky.cloud.rgb * tone, on * smoothstep(0.02, 0.10, up) * 0.92);
+    }
+    return vec4<f32>(c, 1.0);
+}
 
 @vertex fn vs_floor(v: VIn) -> VOut {
     var o: VOut;
@@ -395,13 +517,13 @@ fn fade(at: vec3<f32>) -> f32 { return smoothstep(0.3 * u.eye.w, 0.8 * u.eye.w, 
 @vertex fn vs_shadow(v: VIn) -> VOut {
     var o: VOut;
     let p = u.at * vec4<f32>(v.pos, 1.0);
-    let l = vec3<f32>(LIGHT);
+    let l = sky.sun.xyz;
     o.n = vec3<f32>(p.x - l.x * p.y / l.y, 0.0, p.z - l.z * p.y / l.y);
     o.p = u.view * vec4<f32>(o.n, 1.0);
     // (before everything, which marks its place for the plates on the floor; `Gpu::draw_driven` then puts the floor's own
     // depth back. A hair before the floor was too little: on surfaces so large the rounding is more than that)
     o.p.z = 0.0;
-    o.c = vec4<f32>(0.62);
+    o.c = vec4<f32>(sky.bright.w);
     return o;
 }
 // The plate of the showroom without its walls: a pin hole every stud, 16 deep, and the seams between plates of 32.
@@ -428,7 +550,7 @@ fn holes(p: vec2<f32>, w: f32, see: vec3<f32>) -> f32 {
     let see = normalize(i.n - u.eye.xyz);
     var k = 0.0;
     for (var a = 0.0; a < n; a += 1.0) { k += holes(p + along * ((a + 0.5) / n - 0.5), max(wide, long / n), see); }
-    return vec4<f32>(mix(u.floor.rgb * (k / n) * i.c.r, u.back.rgb, fade(i.n)), 1.0);
+    return vec4<f32>(mix(u.floor.rgb * (k / n) * i.c.r * shine(i.n, vec3<f32>(0.0, -1.0, 0.0)), u.back.rgb, fade(i.n)), 1.0);
 }
 "#, include_str!("mosaic.wgsl"));
 
@@ -440,8 +562,42 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// One piece's numbers on the graphics card (`U` in the shader), and how far apart they lie.
 const PIECE: u64 = 512;
 
+/// How many numbers the sky has (`Sky` in the shader).
+const AIR: usize = 40 + SHINES * 8;
+
 /// How many points the pictures of what the light sees have each way.
 const SUN: u32 = 2048;
+
+/// The sky over the endless floor, and the light that comes from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Air {
+    /// Towards the sun or the moon.
+    pub sun: [f32; 3],
+    /// Whether a sky is seen at all; without it `Floor::back` is all over.
+    pub open: bool,
+    /// Its colour overhead (near the horizon it is `Floor::back`), and how bright the stars are.
+    pub top: [f32; 3],
+    pub stars: f32,
+    /// The sun or the moon: its colour, and how wide it looks (the cosine of half of it; 1: not seen).
+    pub disc: [f32; 3],
+    pub wide: f32,
+    /// The clouds' colour, and how much of the sky they fill.
+    pub cloud: [f32; 3],
+    pub clouds: f32,
+    /// How bright everything is, and what is left of that in a shadow.
+    pub bright: [f32; 3],
+    pub shadow: f32,
+}
+
+impl Air {
+    /// Plain light without a sky.
+    pub const NONE: Air = Air { sun: LIGHT, open: false, top: [0.0; 3], stars: 0.0, disc: [0.0; 3], wide: 1.0, cloud: [0.0; 3], clouds: 0.0, bright: [1.0; 3], shadow: 0.62 };
+
+    /// Whether lamps make a difference.
+    fn dim(&self) -> bool {
+        self.bright.iter().sum::<f32>() < 2.55
+    }
+}
 
 /// The endless floor (at y = 0) under what is driven, and how it is seen.
 #[derive(Clone, Copy)]
@@ -455,6 +611,7 @@ pub struct Floor {
     /// Where shadows on hills are the sharpest, and how far round that.
     pub mid: Vec3,
     pub wide: f32,
+    pub air: Air,
 }
 
 struct Targets {
@@ -470,6 +627,7 @@ pub struct Gpu {
     tri_blend: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     floor: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
     /// The floor's depth alone, where shadows left theirs.
     floor_depth: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
@@ -488,6 +646,8 @@ pub struct Gpu {
     square: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     ubuf: wgpu::Buffer,
+    /// The numbers of the sky and its lamps.
+    air: wgpu::Buffer,
     bind: wgpu::BindGroup,
     targets: Option<Targets>,
     tex_id: Option<egui::TextureId>,
@@ -507,6 +667,7 @@ struct Piece {
     far: Option<Buffers>,
     mosaic: Option<Laid>,
     hills: Option<Slopes>,
+    shines: Vec<Shine>,
     /// A ball that all of it is in.
     mid: Vec3,
     reach: f32,
@@ -549,21 +710,18 @@ impl Gpu {
     pub fn new_on(dev: &wgpu::Device) -> Gpu {
         let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("brick shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.replace("LIGHT", &format!("{:?}, {:?}, {:?}", LIGHT[0], LIGHT[1], LIGHT[2])).into()),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+            entries: &[true, false].map(|own| wgpu::BindGroupLayoutEntry {
+                binding: !own as u32,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: None,
-                },
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: own, min_binding_size: None },
                 count: None,
-            }],
+            }),
         });
+        let air = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: AIR as u64 * 4, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let layout = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&bgl)],
@@ -579,7 +737,7 @@ impl Gpu {
         let sampler = wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None };
         let cells = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[picture(0), picture(1), sampler] });
         let with_cells = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(&cells)], immediate_size: 0 });
-        let (ubuf, bind) = Self::numbers(dev, &bgl, 1);
+        let (ubuf, bind) = Self::numbers(dev, &bgl, 1, &air);
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
         let make_with = |layout: &wgpu::PipelineLayout, topology, vs: &str, fs: &str, blend: bool, bias: i32, when: wgpu::CompareFunction, write_mask: wgpu::ColorWrites| {
             dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -624,6 +782,7 @@ impl Gpu {
         let tri_blend = make(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", true, 2);
         let line = make(wgpu::PrimitiveTopology::LineList, "vs", "fs_line", false, 0);
         let floor = make(wgpu::PrimitiveTopology::TriangleList, "vs_floor", "fs_floor", false, 0);
+        let sky = make(wgpu::PrimitiveTopology::TriangleList, "vs_sky", "fs_sky", false, 0);
         let shadow = make(wgpu::PrimitiveTopology::TriangleList, "vs_shadow", "fs_floor", false, 0);
         let fading = [
             make(wgpu::PrimitiveTopology::TriangleList, "vs_far", "fs_far", false, 2),
@@ -696,14 +855,14 @@ impl Gpu {
         });
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex { pos: [x, 0.0, z], nrm: [0.0; 3], col: [1.0; 4] });
         let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
-        Gpu { tri, tri_blend, line, floor, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
+        Gpu { tri, tri_blend, line, floor, sky, air, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
     }
 
     /// Room for the numbers of `n` pieces.
-    fn numbers(dev: &wgpu::Device, layout: &wgpu::BindGroupLayout, n: u64) -> (wgpu::Buffer, wgpu::BindGroup) {
+    fn numbers(dev: &wgpu::Device, layout: &wgpu::BindGroupLayout, n: u64, air: &wgpu::Buffer) -> (wgpu::Buffer, wgpu::BindGroup) {
         let buf = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: n * PIECE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let one = wgpu::BufferBinding { buffer: &buf, offset: 0, size: std::num::NonZeroU64::new(PIECE) };
-        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(one) }] });
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(one) }, wgpu::BindGroupEntry { binding: 1, resource: air.as_entire_binding() }] });
         (buf, bind)
     }
 
@@ -746,7 +905,8 @@ impl Gpu {
                     },
                 });
                 let reach = if mosaic.is_some() || hills.is_some() { f32::MAX } else { (high - low).length() / 2.0 };
-                Piece { near: Self::buffers(dev, m), far: m.far.as_ref().map(|f| Self::buffers(dev, f)), mosaic, hills, mid, reach }
+                let shines = shines(m, (high - low).length() / 2.0);
+                Piece { near: Self::buffers(dev, m), far: m.far.as_ref().map(|f| Self::buffers(dev, f)), mosaic, hills, shines, mid, reach }
             })
             .collect();
     }
@@ -917,7 +1077,9 @@ impl Gpu {
         // (points on the screen for a stud one LDU away)
         let stud = 10.0 * zoom * self.targets.as_ref().map_or(600.0, |t| t.size[1] as f32);
         let hilly = at.iter().any(|(n, _)| self.pieces.get(*n).is_some_and(|p| p.hills.is_some()));
-        let light = Vec3::from(LIGHT).normalize();
+        let light = Vec3::from(floor.air.sun).normalize();
+        // (how far a shadow reaches beside what throws it)
+        let slant = 1.05 + light.x.hypot(light.z) / light.y.abs().max(0.1);
         let wide = [floor.wide, floor.wide * 9.0];
         let mut seen: Vec<Shown> = Vec::new();
         for (n, m) in at {
@@ -925,8 +1087,7 @@ impl Gpu {
             let mid = m.transform_point3(p.mid);
             let far = mid.distance(floor.eye);
             let flat = p.mosaic.is_some() || p.hills.is_some();
-            // (its shadow reaches a little farther than itself)
-            let reach = p.reach * 1.7;
+            let reach = p.reach * slant;
             let inside = flat || !(far - reach > 0.8 * floor.far || sides.iter().any(|s| s.truncate().dot(mid) + s.w < -reach * s.truncate().length()));
             let off = mid - floor.mid;
             let off = (off - light * off.dot(light)).length() - p.reach;
@@ -943,13 +1104,13 @@ impl Gpu {
         let suns = wide.map(|w| sun_view(light, floor.mid, w));
         if seen.len() + 1 > self.places {
             self.places = (seen.len() + 1).next_power_of_two();
-            (self.ubuf, self.bind) = Self::numbers(dev, &self.layout, self.places as u64);
+            (self.ubuf, self.bind) = Self::numbers(dev, &self.layout, self.places as u64, &self.air);
         }
         let mut u = vec![0f32; (seen.len() + 1) * PIECE as usize / 4];
         for (m, to) in std::iter::once(&Mat4::IDENTITY).chain(seen.iter().map(|s| &s.at)).zip(u.chunks_mut(PIECE as usize / 4)) {
             to[..16].copy_from_slice(&(floor.view * *m).to_cols_array());
             // (the light as the piece sees it)
-            to[16..19].copy_from_slice(&m.inverse().transform_vector3(Vec3::from(LIGHT)).normalize_or(Vec3::NEG_Y).to_array());
+            to[16..19].copy_from_slice(&m.inverse().transform_vector3(light).normalize_or(Vec3::NEG_Y).to_array());
             to[20..36].copy_from_slice(&m.to_cols_array());
             to[36..52].copy_from_slice(&floor.view.to_cols_array());
             to[52..56].copy_from_slice(&rgb(floor.colour));
@@ -960,6 +1121,7 @@ impl Gpu {
             to[80..96].copy_from_slice(&suns[1].to_cols_array());
         }
         queue.write_buffer(&self.ubuf, 0, bytemuck::cast_slice(&u));
+        queue.write_buffer(&self.air, 0, bytemuck::cast_slice(&self.lit(at, floor)));
         let place = |n: usize| [(n as u32 + 1) * PIECE as u32];
         if let Some((views, _)) = self.suns.as_ref().filter(|_| hilly) {
             let mut enc = dev.create_command_encoder(&Default::default());
@@ -986,9 +1148,13 @@ impl Gpu {
             queue.submit([enc.finish()]);
         }
         self.pass(dev, queue, rgb(floor.back), |rp| {
-            rp.set_pipeline(&self.floor);
             rp.set_bind_group(0, &self.bind, &[0]);
             rp.set_vertex_buffer(0, self.square.slice(..));
+            if floor.air.open {
+                rp.set_pipeline(&self.sky);
+                rp.draw(0..6, 0..1);
+            }
+            rp.set_pipeline(&self.floor);
             rp.draw(0..6, 0..1);
             let lay = |rp: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline| {
                 for (n, l) in seen.iter().enumerate().filter_map(|(n, s)| Some((n, s.piece.mosaic.as_ref()?))) {
@@ -1037,6 +1203,37 @@ impl Gpu {
                 }
             }
         });
+    }
+
+    /// The numbers of the sky (`Sky` in the shader), with those lights of the pieces that count the most near the car.
+    fn lit(&self, at: &[(usize, Mat4)], floor: &Floor) -> [f32; AIR] {
+        let a = &floor.air;
+        let mut to = [0f32; AIR];
+        let mut put = |k: usize, v: [f32; 3], w: f32| to[k * 4..k * 4 + 4].copy_from_slice(&[v[0], v[1], v[2], w]);
+        put(0, a.sun, 0.0);
+        put(1, a.top, a.stars);
+        put(2, a.disc, a.wide);
+        put(3, a.cloud, a.clouds);
+        put(4, a.bright, a.shadow);
+        let mut lamps: Vec<(f32, Vec3, f32, Vec3)> = Vec::new();
+        if a.dim() {
+            for (n, m) in at {
+                for s in self.pieces.get(*n).iter().flat_map(|p| &p.shines) {
+                    let (p, reach) = (m.transform_point3(s.at), (8.0 * s.power.sqrt()).clamp(80.0, 5000.0));
+                    let off = p.distance(floor.mid) / reach;
+                    lamps.push((reach / (1.0 + off * off), p, reach, s.colour));
+                }
+            }
+            lamps.sort_by(|a, b| b.0.total_cmp(&a.0));
+            lamps.truncate(SHINES);
+        }
+        put(5, [lamps.len() as f32, 0.0, 0.0], 0.0);
+        for (k, (_, p, reach, c)) in lamps.iter().enumerate() {
+            put(10 + 2 * k, p.to_array(), *reach);
+            put(11 + 2 * k, c.to_array(), 0.0);
+        }
+        to[24..40].copy_from_slice(&floor.view.inverse().to_cols_array());
+        to
     }
 
     /// The pictures of what the light sees, one near the car and one farther round it.
@@ -1259,7 +1456,7 @@ mod tests {
         for k in 0..60 {
             let at = Vec3::new(-700.0 + 73.7 * k as f32, 0.0, 311.3 + 41.9 * k as f32);
             let cam = Camera { target: at + Vec3::Y * -30.0, yaw: 0.37 * k as f32, pitch: 0.42, dist: 420.0, sees: 60_000.0, ..Default::default() };
-            let floor = Floor { view: cam.view_proj(1.5), eye: cam.eye(), colour: [0.5; 3], back: [0.3; 3], far: 60_000.0, mid: Vec3::ZERO, wide: 400.0 };
+            let floor = Floor { view: cam.view_proj(1.5), eye: cam.eye(), colour: [0.5; 3], back: [0.3; 3], far: 60_000.0, mid: Vec3::ZERO, wide: 400.0, air: Air::NONE };
             // (its shadow falls where the middle of the picture is)
             let up = Vec3::new(-LIGHT[0], -LIGHT[1], -LIGHT[2]) * -120.0;
             let over = Mat4::from_translation(at + Vec3::new(up.x, -120.0, up.z));

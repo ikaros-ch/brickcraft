@@ -23,6 +23,10 @@ pub enum Lighting {
     Studio,
     /// Blue sky with a warm sun.
     Daylight,
+    /// The sun low over the horizon, in an orange sky.
+    Sunset,
+    /// A grey sky, bright all over.
+    Cloudy,
     /// Dark room with a strong key and a rim light.
     Dark,
     /// A clear night: a cool moon, a dark blue sky with stars.
@@ -33,12 +37,14 @@ pub enum Lighting {
 }
 
 impl Lighting {
-    pub const ALL: [Lighting; 5] = [Lighting::Studio, Lighting::Daylight, Lighting::Night, Lighting::Dark, Lighting::Black];
+    pub const ALL: [Lighting; 7] = [Lighting::Studio, Lighting::Daylight, Lighting::Sunset, Lighting::Cloudy, Lighting::Night, Lighting::Dark, Lighting::Black];
 
     pub fn label(self) -> &'static str {
         match self {
             Lighting::Studio => "Studio",
             Lighting::Daylight => "Daylight",
+            Lighting::Sunset => "Sunset",
+            Lighting::Cloudy => "Cloudy",
             Lighting::Dark => "Dark",
             Lighting::Night => "Night",
             Lighting::Black => "Absolute Dark",
@@ -85,6 +91,8 @@ pub struct Settings {
     pub light_strength: f32,
     /// Where the sun or the moon stands (a direction), whichever way the camera looks.
     pub sun: Option<Vec3>,
+    /// How much of the sky is full of clouds (Play's sky; 0: none).
+    pub clouds: f32,
     /// Live preview: report pictures often.
     pub preview: bool,
     /// Fall to the ground: the model drops onto the floor and tips over until it rests the way
@@ -96,7 +104,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, sun: None, preview: false, settle: false, cables_fall: false }
+        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, sun: None, clouds: 0.0, preview: false, settle: false, cables_fall: false }
     }
 }
 
@@ -301,8 +309,16 @@ impl Pieces {
                 continue;
             }
             let c = f[0].col.map(|x| (x * 255.0).round().clamp(0.0, 255.0) as u8);
-            let mat = *self.mat_of.entry(MatKey::Seen(c)).or_insert_with(|| {
-                self.mats.push(material("", c));
+            // (a normal as long as that: it gives off light, `render::glowing`)
+            let long = Vec3::from(f[0].nrm).length();
+            let glow = if long > 1.5 { ((long - 2.0) * 100.0).round().max(1.0) as u32 } else { 0 };
+            let mat = *self.mat_of.entry(MatKey::Seen(c, glow)).or_insert_with(|| {
+                let mut m = material("", c);
+                if glow > 0 {
+                    m.emit = Vec3::new(srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])) * glow as f32 * 0.25;
+                    m.cast = 1.0;
+                }
+                self.mats.push(m);
                 (self.mats.len() - 1) as u32
             });
             tris.push(Tri { v, n: [n.normalize(); 3], mat });
@@ -334,8 +350,8 @@ enum MatKey {
     Face(u32, Option<([u8; 3], u32)>, bool),
     /// A lit spot: its colour, how far it is turned up, and its strength.
     Lamp([u8; 3], u8, u32),
-    /// A face that is known by its look only.
-    Seen([u8; 4]),
+    /// A face that is known by its look only, and how strong its light is.
+    Seen([u8; 4], u32),
 }
 
 /// One part's triangles with its materials.
@@ -724,12 +740,27 @@ fn environment(l: Lighting, d: Vec3) -> Vec3 {
                 Vec3::new(0.12, 0.26, 0.72) * (1.0 - h) + Vec3::new(0.66, 0.76, 0.92) * h
             }
         }
+        Lighting::Sunset => {
+            if up < 0.0 {
+                Vec3::new(0.20, 0.13, 0.09)
+            } else {
+                let h = (1.0 - up).powi(4);
+                Vec3::new(0.09, 0.10, 0.23) * (1.0 - h) + Vec3::new(0.95, 0.40, 0.15) * h
+            }
+        }
+        Lighting::Cloudy => {
+            if up < 0.0 {
+                Vec3::new(0.24, 0.24, 0.24)
+            } else {
+                Vec3::new(0.50, 0.56, 0.63) + Vec3::splat(0.16 * (1.0 - up).powi(3))
+            }
+        }
         Lighting::Night => {
             if up < 0.0 {
                 Vec3::new(0.004, 0.005, 0.008)
             } else {
                 let h = (1.0 - up).powi(3);
-                Vec3::new(0.004, 0.008, 0.026) * (1.0 - h) + Vec3::new(0.022, 0.032, 0.06) * h + Vec3::splat(star(d))
+                Vec3::new(0.004, 0.008, 0.026) * (1.0 - h) + Vec3::new(0.022, 0.032, 0.06) * h
             }
         }
         Lighting::Dark => Vec3::splat(0.035) + Vec3::splat(0.05 * up.max(0.0)),
@@ -749,10 +780,50 @@ fn star(d: Vec3) -> f32 {
     if v > 0.9985 { (v - 0.9985) / 0.0015 * 1.5 } else { 0.0 }
 }
 
+/// A number for a square of the clouds, and one that changes slowly from square to square.
+fn hashed(x: i32, y: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0x5bd1_e995);
+    h ^= h >> 15;
+    (h & 0xFFFF) as f32 / 65535.0
+}
+
+fn hashes(p: glam::Vec2) -> f32 {
+    let (b, f) = (p.floor(), p - p.floor());
+    let t = f * f * (glam::Vec2::splat(3.0) - 2.0 * f);
+    let (x, y) = (b.x as i32, b.y as i32);
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    mix(mix(hashed(x, y), hashed(x + 1, y), t.x), mix(hashed(x, y + 1), hashed(x + 1, y + 1), t.x), t.y)
+}
+
+/// The colour of the clouds in direction `d`, and how much they hide of the sky: squares as large as in Play's view
+/// (render.rs), which has the same ones. trace.wgsl too.
+fn clouds(l: Lighting, much: f32, d: Vec3) -> (Vec3, f32) {
+    let up = d.dot(UP);
+    if much <= 0.0 || up < 0.015 {
+        return (Vec3::ZERO, 0.0);
+    }
+    let p = glam::Vec2::new(d.x, d.z) / (up + 0.12) * 3.5;
+    let c = p.floor();
+    if 0.7 * hashes(c * 0.21 + 7.0) + 0.3 * hashes(c * 0.53) <= 1.0 - much {
+        return (Vec3::ZERO, 0.0);
+    }
+    let colour = match l {
+        Lighting::Daylight => Vec3::new(1.15, 1.17, 1.20),
+        Lighting::Sunset => Vec3::new(0.95, 0.30, 0.17),
+        Lighting::Cloudy => Vec3::new(0.42, 0.46, 0.51),
+        Lighting::Night => Vec3::new(0.012, 0.015, 0.03),
+        _ => return (Vec3::ZERO, 0.0),
+    };
+    let t = ((up - 0.02) / 0.08).clamp(0.0, 1.0);
+    (colour * (0.93 + 0.07 * hashed(c.x as i32, c.y as i32)), t * t * (3.0 - 2.0 * t) * 0.92)
+}
+
 /// The sun or moon seen in the sky: its disc and a soft glow round it.
 fn sky_light(set: &Settings, lights: &[Light], d: Vec3) -> Vec3 {
     let glow = match set.lighting {
-        Lighting::Daylight => 0.5,
+        Lighting::Daylight | Lighting::Sunset => 0.5,
         Lighting::Night => 0.08,
         _ => return Vec3::ZERO,
     };
@@ -773,6 +844,10 @@ fn lights(set: &Settings, view_dir: Vec3) -> Vec<Light> {
     let mut ls = match set.lighting {
         Lighting::Studio => vec![Light { dir: key, cos_max: 12f32.to_radians().cos(), radiance: Vec3::splat(17.0) }],
         Lighting::Daylight => vec![Light { dir: high(UP * 1.6 + right * 0.9 - view_dir * 0.3), cos_max: 0.6f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.93, 0.82) * 4200.0 }],
+        // (low, and red from all the air it has come through)
+        Lighting::Sunset => vec![Light { dir: high(UP * 0.4 + right * 0.9 + view_dir * 0.35), cos_max: 0.9f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.52, 0.24) * 1700.0 }],
+        // (only brighter where the sun is behind the clouds)
+        Lighting::Cloudy => vec![Light { dir: high(UP * 1.6 + right * 0.9 - view_dir * 0.3), cos_max: 28f32.to_radians().cos(), radiance: Vec3::new(1.0, 0.98, 0.95) * 0.9 }],
         Lighting::Dark => vec![
             Light { dir: key, cos_max: 8f32.to_radians().cos(), radiance: Vec3::splat(11.0) },
             Light { dir: turn * (UP * 0.6 + view_dir * 1.0 - right * 0.5).normalize(), cos_max: 10f32.to_radians().cos(), radiance: Vec3::new(0.7, 0.8, 1.0) * 4.0 },
@@ -912,6 +987,13 @@ impl Ctx<'_> {
         if all > 0.0 { 0.7 * seen / all + 0.3 * sky } else { sky }
     }
 
+    /// The surroundings, with their clouds. (The stars are only for the eye: what shines would have specks from them.)
+    fn sky(&self, d: Vec3, eye: bool) -> Vec3 {
+        let (c, much) = clouds(self.set.lighting, self.set.clouds, d);
+        let stars = if eye && self.set.lighting == Lighting::Night && d.dot(UP) > 0.0 { star(d) } else { 0.0 };
+        (environment(self.set.lighting, d) + Vec3::splat(stars)).lerp(c, much)
+    }
+
     fn light_hit(&self, d: Vec3) -> Vec3 {
         self.lights.iter().filter(|l| d.dot(l.dir) >= l.cos_max).map(|l| l.radiance).sum()
     }
@@ -921,7 +1003,7 @@ impl Ctx<'_> {
         let first = self.intersect(o, d);
         let Some(s0) = first else {
             let bg = match self.set.background {
-                Background::Environment => ((environment(self.set.lighting, d) * if self.set.lighting == Lighting::Studio { 2.2 } else { 1.0 } + sky_light(&self.set, &self.lights, d)).min(Vec3::splat(1.2)), 1.0),
+                Background::Environment => ((self.sky(d, true) * if self.set.lighting == Lighting::Studio { 2.2 } else { 1.0 } + sky_light(&self.set, &self.lights, d)).min(Vec3::splat(1.2)), 1.0),
                 Background::Colour(c) => (Vec3::new(srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])), 1.0),
                 Background::Transparent => (Vec3::ZERO, 0.0),
             };
@@ -951,7 +1033,7 @@ impl Ctx<'_> {
         let mut matte = None;
         for bounce in 0..self.set.bounces.max(1) {
             let Some(s) = hit.take() else {
-                radiance += through * environment(self.set.lighting, d);
+                radiance += through * if specular { self.sky(d, false) } else { environment(self.set.lighting, d) };
                 if specular {
                     radiance += through * self.light_hit(d);
                 }
@@ -1252,6 +1334,8 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
         "daylight" | "outdoor" | "sun" => Lighting::Daylight,
         "dark" => Lighting::Dark,
         "night" | "moon" => Lighting::Night,
+        "sunset" => Lighting::Sunset,
+        "cloudy" | "clouds" => Lighting::Cloudy,
         "black" | "absolute dark" | "absolute_dark" => Lighting::Black,
         _ => Lighting::Studio,
     };
@@ -1703,6 +1787,30 @@ mod tests {
             let (mean, worst) = (off.iter().sum::<f32>() / 96.0, off.iter().copied().fold(0.0, f32::max));
             println!("{on}: {what} {far}: {mean:.2} {worst:.1}");
             assert!(mean < 3.0 && worst < 16.0, "{on}, {what} {far}: {mean} {worst}");
+        }
+    }
+
+    /// Every sky of Play is the same on both, with its clouds.
+    #[test]
+    fn the_graphics_card_shows_the_skies_of_play_as_the_cpu_does() {
+        let mut ed = crate::play::tests::opened();
+        ed.floor(crate::play::floor::Do::Track(0)).unwrap();
+        ed.play().see("behind", Some(260.0)).unwrap();
+        let cam = Camera { pitch: 0.02, fov: 1.2, ..ed.play_camera(1.5) };
+        let sc = ed.play_scene(&cam, [96, 64]);
+        for lighting in [Lighting::Daylight, Lighting::Sunset, Lighting::Cloudy, Lighting::Night] {
+            let set = crate::play::photo::outside(Settings { width: 96, height: 64, samples: 48, denoise: false, lighting, ..Default::default() });
+            assert!(set.clouds > 0.0);
+            let (g, on) = match gpu::render(&sc, &cam, set, &AtomicBool::new(false), &mut |_| true) {
+                Ok(x) => x,
+                Err(e) => return println!("{e}"),
+            };
+            let c = render_scene(&sc, &cam, Settings { gpu: false, ..set }, &AtomicBool::new(false), |_| true);
+            let square = |img: &image::RgbaImage, x: u32, y: u32| [0, 1, 2].map(|k| (0..64).map(|i| img.get_pixel(x * 8 + i % 8, y * 8 + i / 8).0[k] as f32).sum::<f32>() / 64.0);
+            let off: Vec<f32> = (0..96).map(|i| (square(&g, i % 12, i / 12), square(&c, i % 12, i / 12))).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)).collect();
+            let (mean, worst) = (off.iter().sum::<f32>() / 96.0, off.iter().copied().fold(0.0, f32::max));
+            println!("{on}: {lighting:?}: {mean:.2} {worst:.1}");
+            assert!(mean < 4.0 && worst < 24.0, "{on}, {lighting:?}: {mean} {worst}");
         }
     }
 

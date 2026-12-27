@@ -38,7 +38,7 @@ fn studs(p: vec2<f32>, see: vec3<f32>, w: f32, k: f32) -> f32 {
     let r = 6.0;
     let high = 4.0;
     // (towards the light)
-    var light = normalize(vec3<f32>(LIGHT));
+    var light = normalize(sky.sun.xyz);
     if (light.y > 0.0) { light = -light; }
     // Where the look passes the height of a stud's top, and what it meets on the way down.
     let top = p - see.xz * (high / max(see.y, 0.12));
@@ -129,10 +129,10 @@ fn mosaic(i: MOut, dark: f32) -> vec4<f32> {
     let q = i.own.xy;
     let out = paved(q, dpdx(q), dpdy(q), i.at);
     if (out.a < 0.01) { discard; }
-    return vec4<f32>(mix(out.rgb * dark, u.back.rgb, fade(i.at)), out.a);
+    return vec4<f32>(mix(out.rgb * dark * shine(i.at, vec3<f32>(0.0, -1.0, 0.0)), u.back.rgb, fade(i.at)), out.a);
 }
 @fragment fn fs_mosaic(i: MOut) -> @location(0) vec4<f32> { return mosaic(i, 1.0); }
-@fragment fn fs_shade(i: MOut) -> @location(0) vec4<f32> { return mosaic(i, 0.62); }
+@fragment fn fs_shade(i: MOut) -> @location(0) vec4<f32> { return mosaic(i, sky.bright.w); }
 
 // ---- Hills: ground of plates in steps (`Hills`).
 @group(2) @binding(0) var sun: texture_depth_2d_array;
@@ -228,8 +228,8 @@ fn chance(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(12.9898, 78.2
         c *= 1.0 - 0.42 * (1.0 - smoothstep(half - 0.5 * w, half + 0.5 * w, gap)) * min(1.0, 0.9 / max(w, 0.001));
         // (where they are too small to be told apart they are what is seen between the tops)
         c = mix(c, mix(earth, top.c.rgb, 0.6), smoothstep(3.0, 9.0, tall));
-        c *= 0.56 + 0.5 * max(dot(n, normalize(vec3<f32>(LIGHT))), 0.0);
+        c *= 0.56 + 0.5 * max(dot(n, normalize(sky.sun.xyz)), 0.0);
     }
-    c *= mix(0.62, 1.0, sunny(i.at, n));
+    c *= mix(sky.bright.w, 1.0, sunny(i.at, n)) * shine(i.at, n);
     return vec4<f32>(mix(c, u.back.rgb, fade(i.at)), 1.0);
 }

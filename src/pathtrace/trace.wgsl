@@ -10,7 +10,7 @@ struct U {
     lens_t: vec4<f32>,   // lens basis; w = focus distance
     lens_b: vec4<f32>,   // lens basis; w = 1 for orthographic
     size: vec4<u32>,     // width, height, pass, bounces
-    opts: vec4<u32>,     // lighting (0 studio, 1 daylight, 2 dark, 3 absolute dark), background (0 surroundings, 1 colour, 2 transparent), floor, lights
+    opts: vec4<u32>,     // lighting (0 studio, 1 daylight, 2 dark, 3 absolute dark, 4 night, 5 sunset, 6 cloudy), background (0 surroundings, 1 colour, 2 transparent), floor, lights
     bg: vec4<f32>,       // background colour (linear); w = floor height
     l0d: vec4<f32>, l0r: vec4<f32>, l1d: vec4<f32>, l1r: vec4<f32>,
     extra: vec4<u32>,    // x = first material of the surroundings (they cast no shadows); y = endless plate (0 none, 1 studs, 2 pin holes); z = lit faces
@@ -18,7 +18,7 @@ struct U {
     ground_c: vec4<f32>, // its colour (linear)
     plates: vec4<u32>,   // Play's plates (plates.rs): cells in a row (0: none), rows, the highest cell
     plates_at: vec4<f32>, // how they are turned (cosine, sine), where the first cell begins (x, z)
-    plates_look: vec4<f32>, // how rough they are and how much they shine
+    plates_look: vec4<f32>, // how rough they are and how much they shine; z = how much of the sky is full of clouds
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -193,10 +193,50 @@ fn environment(d: vec3<f32>) -> vec3<f32> {
     if (u.opts.x == 4u) {
         if (up < 0.0) { return vec3<f32>(0.004, 0.005, 0.008); }
         let h = pow(1.0 - up, 3.0);
-        return vec3<f32>(0.004, 0.008, 0.026) * (1.0 - h) + vec3<f32>(0.022, 0.032, 0.06) * h + vec3<f32>(star(d));
+        return vec3<f32>(0.004, 0.008, 0.026) * (1.0 - h) + vec3<f32>(0.022, 0.032, 0.06) * h;
+    }
+    if (u.opts.x == 5u) {
+        if (up < 0.0) { return vec3<f32>(0.20, 0.13, 0.09); }
+        let h = pow(1.0 - up, 4.0);
+        return vec3<f32>(0.09, 0.10, 0.23) * (1.0 - h) + vec3<f32>(0.95, 0.40, 0.15) * h;
+    }
+    if (u.opts.x == 6u) {
+        if (up < 0.0) { return vec3<f32>(0.24); }
+        return vec3<f32>(0.50, 0.56, 0.63) + vec3<f32>(0.16 * pow(1.0 - up, 3.0));
     }
     if (u.opts.x == 3u) { return vec3<f32>(0.0); }
     return vec3<f32>(0.035) + vec3<f32>(0.05 * max(up, 0.0));
+}
+
+// The surroundings with their clouds (pathtrace.rs clouds, the same squares).
+fn hashed(p: vec2<i32>) -> f32 {
+    var h = (bitcast<u32>(p.x) * 73856093u) ^ (bitcast<u32>(p.y) * 19349663u);
+    h ^= h >> 13u;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15u;
+    return f32(h & 0xFFFFu) / 65535.0;
+}
+fn hashes(p: vec2<f32>) -> f32 {
+    let b = vec2<i32>(floor(p));
+    let f = fract(p);
+    let t = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hashed(b), hashed(b + vec2<i32>(1, 0)), t.x), mix(hashed(b + vec2<i32>(0, 1)), hashed(b + vec2<i32>(1, 1)), t.x), t.y);
+}
+fn cloudy(d: vec3<f32>, eye: bool) -> vec3<f32> {
+    var clear = environment(d);
+    let up = dot(d, UP);
+    // (the stars are only for the eye: what shines would have specks from them)
+    if (eye && u.opts.x == 4u && up > 0.0) { clear += vec3<f32>(star(d)); }
+    let much = u.plates_look.z;
+    if (much <= 0.0 || up < 0.015) { return clear; }
+    let c = floor(d.xz / (up + 0.12) * 3.5);
+    if (0.7 * hashes(c * 0.21 + 7.0) + 0.3 * hashes(c * 0.53) <= 1.0 - much) { return clear; }
+    var colour = vec3<f32>(1.15, 1.17, 1.20);
+    if (u.opts.x == 5u) { colour = vec3<f32>(0.95, 0.30, 0.17); }
+    else if (u.opts.x == 6u) { colour = vec3<f32>(0.42, 0.46, 0.51); }
+    else if (u.opts.x == 4u) { colour = vec3<f32>(0.012, 0.015, 0.03); }
+    else if (u.opts.x != 1u) { return clear; }
+    return mix(clear, colour * (0.93 + 0.07 * hashed(vec2<i32>(c))), smoothstep(0.02, 0.10, up) * 0.92);
 }
 
 fn light_dir(k: u32) -> vec4<f32> { return select(u.l0d, u.l1d, k == 1u); }
@@ -337,7 +377,7 @@ fn ground_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> vec4<f32> {
 // The sun or moon seen in the sky: its disc and a soft glow round it (pathtrace.rs sky_light).
 fn sky_light(d: vec3<f32>) -> vec3<f32> {
     var glow = 0.0;
-    if (u.opts.x == 1u) { glow = 0.5; } else if (u.opts.x == 4u) { glow = 0.08; } else { return vec3<f32>(0.0); }
+    if (u.opts.x == 1u || u.opts.x == 5u) { glow = 0.5; } else if (u.opts.x == 4u) { glow = 0.08; } else { return vec3<f32>(0.0); }
     var s = vec3<f32>(0.0);
     for (var k = 0u; k < u.opts.w; k++) {
         let l = light_dir(k);
@@ -527,7 +567,7 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
                 var c = vec3<f32>(0.0);
                 var a = 1.0;
                 if (u.opts.y == 0u) {
-                    c = environment(d) * select(1.0, 2.2, u.opts.x == 0u) + sky_light(d);
+                    c = cloudy(d, true) * select(1.0, 2.2, u.opts.x == 0u) + sky_light(d);
                     c = min(c, vec3<f32>(1.2));
                 } else if (u.opts.y == 1u) {
                     c = u.bg.xyz;
@@ -548,8 +588,7 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
             if (u.size.z == 0u) { albedo_out[idx] = vec4<f32>(s.albedo, 0.0); normal_out[idx] = vec4<f32>(s.n, 0.0); }
         }
         if (!s.ok) {
-            radiance += through * environment(d);
-            if (specular) { radiance += through * light_hit(d); }
+            if (specular) { radiance += through * (cloudy(d, false) + light_hit(d)); } else { radiance += through * environment(d); }
             break;
         }
         let cos_i = max(dot(-d, s.n), 0.0);

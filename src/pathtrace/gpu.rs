@@ -155,6 +155,8 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
             Lighting::Dark => 2,
             Lighting::Black => 3,
             Lighting::Night => 4,
+            Lighting::Sunset => 5,
+            Lighting::Cloudy => 6,
         };
         for v in [[w, h, pass, set.bounces.max(1)], [lighting, bg_kind, set.floor as u32, ls.len().min(2) as u32]] {
             b.extend_from_slice(bytemuck::cast_slice(&v));
@@ -173,7 +175,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         let (n, at) = scene.plates.as_ref().map_or(([0u32; 4], [1.0f32, 0.0, 0.0, 0.0]), |p| ([p.wide, p.deep, p.most, 0], [p.turn[0], p.turn[1], p.low[0], p.low[1]]));
         b.extend_from_slice(bytemuck::cast_slice(&n));
         b.extend_from_slice(bytemuck::cast_slice(&at));
-        b.extend_from_slice(bytemuck::cast_slice(&[PLATES.0, PLATES.1, 0.0, 0.0]));
+        b.extend_from_slice(bytemuck::cast_slice(&[PLATES.0, PLATES.1, set.clouds, 0.0]));
         b
     };
     let ubuf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("u"), size: uniforms(0).len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });

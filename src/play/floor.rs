@@ -4,6 +4,7 @@
 //! They are kept in the model as notes, one line each: `0 !BRICKCRAFT FLOOR ramp at=120,-300 turn=90 size=1`; another
 //! model with its parts on the lines after it, so that it is there wherever the file is opened.
 
+use super::sky::Sky;
 use super::keys::{Input, Mouse, Now};
 use super::land::{self, Land, Made};
 use super::Play;
@@ -1196,6 +1197,17 @@ impl App {
                     ui.separator();
                     if ui.button(t("From a file...")).clicked() {
                         other = Some(None);
+                    }
+                });
+                let label = t("Sky");
+                let r = small_menu_button(ui, label, text_width(ui, t("More places"), 12.0) + 32.0, &t("Daylight, sunset, clouds or night. Pictures made with Render have the same sky."));
+                egui::Popup::menu(&r).show(|ui| {
+                    for s in Sky::ALL {
+                        let p = self.play();
+                        if ui.selectable_label(p.sky == s, t(s.name())).on_hover_text(t(s.tip())).clicked() && p.sky != s {
+                            p.sky = s;
+                            s.keep();
+                        }
                     }
                 });
             });

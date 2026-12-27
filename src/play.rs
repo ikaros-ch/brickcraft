@@ -6,6 +6,7 @@ pub mod floor;
 mod hid;
 pub mod keys;
 pub mod pads;
+pub mod rumble;
 mod panel;
 pub mod photo;
 pub mod rewind;
@@ -1357,7 +1358,10 @@ impl App {
         let (heard, ring, still) = (p.heard.take(), p.race.ring.take(), p.paused || poses || back);
         match heard {
             _ if still => self.sound.hush(),
-            Some(h) => self.sound.play(&h, ring),
+            Some(h) => {
+                self.pads.iter().for_each(|p| p.shake(rumble::felt(h.blow)));
+                self.sound.play(&h, ring);
+            }
             None => {}
         }
         let p = self.play();

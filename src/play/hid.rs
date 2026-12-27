@@ -3,7 +3,8 @@
 //! (Windows' newer ways ask a service of its own for them. Where that is turned off, they find none at all.)
 
 use super::keys::Kind;
-use super::pads::{Layout, Pad, Raw, Shared};
+use super::pads::{Layout, Pad, Raw, Shared, whole};
+use super::rumble::{Shakes, how};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ use windows_sys::Win32::UI::Input::XboxController::*;
 const AGAIN: Duration = Duration::from_secs(1);
 
 /// Something of Windows' that is closed when it is no longer needed.
-struct Handle(HANDLE);
+pub(super) struct Handle(pub(super) HANDLE);
 unsafe impl Send for Handle {}
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -69,6 +70,9 @@ pub fn watch(s: Shared) {
                 if unsafe { XInputGetState(k, &mut x) } == ERROR_SUCCESS {
                     if xbox.insert(k, x.dwPacketNumber) != Some(x.dwPacketNumber) {
                         let (g, mut p) = (x.Gamepad, Pad::new(k as usize, "Xbox controller", Kind::Xbox));
+                        let mut about: XINPUT_CAPABILITIES = unsafe { std::mem::zeroed() };
+                        let wheel = unsafe { XInputGetCapabilities(k, 0, &mut about) } == ERROR_SUCCESS && about.SubType == XINPUT_DEVSUBTYPE_WHEEL;
+                        (p.wheel, p.shakes) = (wheel.then_some(900.0), Some(Shakes::Xbox(k)));
                         p.xbox(g.wButtons, [g.bLeftTrigger, g.bRightTrigger], [g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY]);
                         s.put(p);
                     }
@@ -150,8 +154,8 @@ impl Drop for Device {
     }
 }
 
-fn file(path: &[u16], access: u32) -> Option<Handle> {
-    let h = unsafe { CreateFileW(path.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_OVERLAPPED, std::ptr::null_mut()) };
+pub(super) fn file(path: &[u16], access: u32, how: u32) -> Option<Handle> {
+    let h = unsafe { CreateFileW(path.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, how, std::ptr::null_mut()) };
     (h != INVALID_HANDLE_VALUE).then_some(Handle(h))
 }
 
@@ -163,7 +167,7 @@ impl Device {
             return Found::Other;
         }
         let known = |v, p| Layout::of(v, p).is_some();
-        let Some(look) = file(path, 0) else {
+        let Some(look) = file(path, 0, 0) else {
             return if named(&text).is_some_and(|(v, p)| known(v, p)) { Found::Kept } else { Found::Other };
         };
         unsafe {
@@ -203,10 +207,15 @@ impl Device {
             let (v, p) = (who.VendorID, who.ProductID);
             d.layout = Layout::of(v, p);
             d.sony = v == 0x054c && matches!(p, 0x0ce6 | 0x0df2 | 0x05c4 | 0x09cc | 0x0ba0);
-            let kind = Pad::kind(v, p, d.layout.map_or(&own, |l| &l.name), d.layout.is_some());
+            let steers = d.axes.iter().any(|a| (a.0, a.1) == (2, 0xc8));
+            let wheel = whole(v, p, &own, steers).filter(|_| d.layout.is_none());
+            let kind = if wheel.is_some() { Kind::Wheel } else { Pad::kind(v, p, d.layout.map_or(&own, |l| &l.name), d.layout.is_some()) };
             let name = d.layout.map(|l| l.name.clone()).or(Some(own).filter(|o| !o.is_empty())).unwrap_or_else(|| "USB controller".into());
             d.pad = Pad::new(0, &name, kind);
-            let Some(f) = file(path, GENERIC_READ) else { return Found::Kept };
+            d.pad.wheel = wheel;
+            let air = text.contains("{00001124-");
+            d.pad.shakes = how(v, p, kind).map(|how| Shakes::Hid { path: Arc::new(path.to_vec()), how, air, long: caps.OutputReportByteLength as usize });
+            let Some(f) = file(path, GENERIC_READ, FILE_FLAG_OVERLAPPED) else { return Found::Kept };
             d.file = f;
             Found::Controller(d)
         }

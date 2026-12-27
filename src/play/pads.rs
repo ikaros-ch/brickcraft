@@ -2,6 +2,7 @@
 //! here is what their reports mean.
 
 use super::keys::{Input, Kind, Now, PadIn, Stick, Way};
+use super::rumble::{Rumble, Shakes};
 use eframe::egui;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,6 +10,27 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// How far a stick may be from its middle at rest.
 const REST: f32 = 0.15;
+
+/// How far a steering wheel turns from one end to the other (degrees), if this is one. `steers`: it says that it steers.
+pub fn whole(vendor: u16, product: u16, name: &str, steers: bool) -> Option<f32> {
+    let n = name.to_lowercase();
+    Some(match (vendor, product) {
+        (0x046d, 0xc294) => 200.0,
+        (0x046d, 0xc295 | 0xca03) => 240.0,
+        (0x046d, 0xc298..=0xc29b | 0xc24f | 0xc260..=0xc262 | 0xc266 | 0xc267 | 0xc26d | 0xc26e) => 900.0,
+        (0x046d, 0xc268 | 0xc272) => 1080.0,
+        (0x044f, 0xb65e | 0xb66d | 0xb66e | 0xb677) | (0x0eb7, _) => 1080.0,
+        (0x044f, 0xb664 | 0xb669 | 0xb67f | 0xb689 | 0xb692 | 0xb696) | (0x346e, _) => 900.0,
+        _ if steers || ["wheel", "driving force", "racing"].iter().any(|w| n.contains(w)) => 900.0,
+        _ => return None,
+    })
+}
+
+/// How far a steering wheel has to be turned to each side until the car steers all the way, as long as nobody has chosen.
+const LOCK: f32 = 90.0;
+/// How far that can be (degrees).
+pub const LOCKS: std::ops::RangeInclusive<f32> = 20.0..=540.0;
+pub const WHOLE: std::ops::RangeInclusive<f32> = 90.0..=2520.0;
 
 /// What a controller says of itself: its axes as Windows numbers them (-1 to 1, down and right are more), its little
 /// cross (0: up, then clockwise by eighths) and the numbers of the buttons that are down.
@@ -116,11 +138,16 @@ pub struct Pad {
     axes: HashMap<u16, [f32; 2]>,
     /// When it was last used: a higher number is later.
     used: u64,
+    /// Of a steering wheel: how far it turns from one end to the other, and at which share of that it steers all the way.
+    pub wheel: Option<f32>,
+    full: f32,
+    /// How it can be made to shake.
+    pub shakes: Option<Shakes>,
 }
 
 impl Pad {
     pub fn new(id: usize, name: &str, kind: Kind) -> Pad {
-        Pad { id, name: name.to_string(), kind, buttons: HashMap::new(), sticks: [0.0; 4], axes: HashMap::new(), used: 0 }
+        Pad { id, name: name.to_string(), kind, buttons: HashMap::new(), sticks: [0.0; 4], axes: HashMap::new(), used: 0, wheel: None, full: 1.0, shakes: None }
     }
 
     /// Whose names its buttons have. `known`: its layout is known.
@@ -159,6 +186,12 @@ impl Pad {
                 match n {
                     // Nearly every one has its left stick first.
                     0 => self.sticks[0] = *x,
+                    // (both pedals of a wheel rest in the middle of one axis, or each at the end of its own)
+                    1 if self.wheel.is_some() => {
+                        let a = self.axes.entry(1).or_insert([*x; 2]);
+                        a[1] = *x;
+                        self.sticks[1] = if a[0].abs() > 0.7 { 0.0 } else { -x };
+                    }
                     1 => self.sticks[1] = -x,
                     _ => self.axes.entry(n as u16).or_insert([*x; 2])[1] = *x,
                 }
@@ -236,6 +269,17 @@ impl Pad {
             out.add(Input::Pad(*p), *far as f64);
         }
         for (s, [x, y]) in [([Stick::LeftX, Stick::LeftY], [self.sticks[0], self.sticks[1]]), ([Stick::RightX, Stick::RightY], [self.sticks[2], self.sticks[3]])] {
+            if let (Some(_), Stick::LeftX) = (self.wheel, s[0]) {
+                // It stands where it is turned to, and has no slack in the middle.
+                let turned = x / self.full.max(0.01);
+                if turned.abs() > 0.01 {
+                    out.add(Input::Pad(PadIn::Stick(s[0], x > 0.0)), turned.abs() as f64);
+                }
+                if y.abs() > 0.04 {
+                    out.add(Input::Pad(PadIn::Stick(s[1], y > 0.0)), ((y.abs() - 0.04) / 0.96) as f64);
+                }
+                continue;
+            }
             let r = x.hypot(y);
             if r < REST {
                 continue;
@@ -250,7 +294,7 @@ impl Pad {
                 }
             }
         }
-        for (n, [first, now]) in &self.axes {
+        for (n, [first, now]) in self.axes.iter().filter(|a| !self.pedals(a)) {
             // (a trigger rests at its lower end, some pedals at their upper one)
             if first.abs() > 0.7 {
                 let far = 0.5 - 0.5 * now * first.signum();
@@ -263,9 +307,14 @@ impl Pad {
         }
     }
 
+    /// Whether both pedals of a wheel are on this axis: then it counts as a stick.
+    fn pedals(&self, (n, [first, _]): &(&u16, &[f32; 2])) -> bool {
+        self.wheel.is_some() && **n == 1 && first.abs() <= 0.7
+    }
+
     /// The sticks and triggers that only have numbers, each with its other way.
     pub fn numbered(&self) -> Vec<(PadIn, Option<PadIn>)> {
-        let mut all: Vec<_> = self.axes.iter().map(|(n, [first, _])| if first.abs() > 0.7 { (PadIn::Axis(*n, Way::Whole), None) } else { (PadIn::Axis(*n, Way::Plus), Some(PadIn::Axis(*n, Way::Minus))) }).collect();
+        let mut all: Vec<_> = self.axes.iter().filter(|a| !self.pedals(a)).map(|(n, [first, _])| if first.abs() > 0.7 { (PadIn::Axis(*n, Way::Whole), None) } else { (PadIn::Axis(*n, Way::Plus), Some(PadIn::Axis(*n, Way::Minus))) }).collect();
         all.sort_by_key(|a| if let PadIn::Axis(n, _) = a.0 { n } else { 0 });
         all
     }
@@ -295,7 +344,7 @@ impl Shared {
         let (mut was, mut now) = (Now::default(), Now::default());
         old.iter().for_each(|k| all[*k].now(&mut was));
         p.now(&mut now);
-        let differs = was.0.len() != now.0.len() || now.0.iter().any(|(i, x)| was.0.get(i).is_none_or(|w| (w - x).abs() > 0.004));
+        let differs = was.0.len() != now.0.len() || now.0.iter().any(|(i, x)| was.0.get(i).is_none_or(|w| (w - x).abs() > if p.wheel.is_some() { 5e-4 } else { 0.004 }));
         p.used = old.map_or(0, |k| all[k].used);
         if now.0.values().any(|x| *x > 0.5) && differs {
             p.used = self.count.fetch_add(1, Ordering::Relaxed) + 1;
@@ -316,12 +365,45 @@ impl Shared {
     }
 }
 
+/// What the person has chosen.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Set {
+    /// How far a steering wheel is turned to each side until the car steers all the way (degrees), and how far it turns
+    /// from one end to the other, if that isn't as it was made.
+    pub lock: f32,
+    pub whole: Option<f32>,
+    pub rumble: bool,
+}
+
+impl Set {
+    pub fn of(s: &serde_json::Value) -> Set {
+        let num = |k: &str| s.get(k).and_then(|v| v.as_f64()).map(|x| x as f32);
+        let held = |x: f32, r: &std::ops::RangeInclusive<f32>| x.clamp(*r.start(), *r.end());
+        Set {
+            lock: held(num("play_wheel_lock").unwrap_or(LOCK), &LOCKS),
+            whole: num("play_wheel_whole").map(|x| held(x, &WHOLE)),
+            rumble: s.get("play_rumble").and_then(|v| v.as_bool()).unwrap_or(true),
+        }
+    }
+
+    pub fn put(&self, s: &mut serde_json::Value) {
+        s["play_wheel_lock"] = serde_json::json!(self.lock.round());
+        s["play_wheel_whole"] = serde_json::json!(self.whole.map(|x| x.round()));
+        s["play_rumble"] = serde_json::json!(self.rumble);
+    }
+}
+
 /// The controllers, watched in the background while Play is open.
-pub struct Pads(Shared);
+pub struct Pads {
+    s: Shared,
+    pub set: Set,
+    /// (none in tests and pictures: nothing shakes there)
+    shaker: Option<Rumble>,
+}
 
 impl Drop for Pads {
     fn drop(&mut self) {
-        self.0.stop.store(true, Ordering::Relaxed);
+        self.s.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -330,7 +412,22 @@ impl Pads {
         let s = Shared { ctx, ..Default::default() };
         #[cfg(windows)]
         super::hid::watch(s.clone());
-        Pads(s)
+        let quiet = cfg!(test) || std::env::var_os("BRICKCRAFT_SILENT").is_some();
+        Pads { s, set: Set::of(&crate::load_settings()), shaker: (!quiet).then(Rumble::new) }
+    }
+
+    pub fn save(&self) {
+        let mut s = crate::load_settings();
+        self.set.put(&mut s);
+        crate::save_settings(&s);
+    }
+
+    /// The car was hit so hard (0 to 1): whoever drives it feels that.
+    pub fn shake(&self, hard: f32) {
+        let on = self.shaker.as_ref().filter(|_| self.set.rumble && hard > 0.0);
+        if let (Some(r), Some(p)) = (on, self.all().first().and_then(|p| p.shakes.clone())) {
+            r.shake(&p, hard);
+        }
     }
 
     /// One that isn't there, for pictures and tests: `dualsense r2=1 lx-=0.5`.
@@ -340,9 +437,12 @@ impl Pads {
             Some("xbox") => ("Xbox Controller", Kind::Xbox),
             Some("dualshock") => ("PS4 Controller", Kind::DualShock),
             Some("dualsense") => ("PS5 Controller", Kind::DualSense),
+            Some("wheel") => ("G27 Racing Wheel", Kind::Wheel),
             _ => ("USB Gamepad", Kind::Unknown),
         };
         let mut p = Pad::new(usize::MAX, name, kind);
+        p.wheel = (kind == Kind::Wheel).then_some(900.0);
+        p.shakes = (kind != Kind::Unknown).then_some(Shakes::Xbox(u32::MAX));
         for (what, far) in words.filter_map(|w| w.rsplit_once('=')) {
             let far = far.parse().unwrap_or(1.0);
             match Input::parse(&format!("pad:{what}")) {
@@ -355,19 +455,22 @@ impl Pads {
         }
         // (the real ones don't matter then)
         p.used = u64::MAX;
-        *self.0.all.lock().unwrap() = vec![p];
+        *self.s.all.lock().unwrap() = vec![p];
     }
 
     /// All of them, the one that was used last first.
     pub fn all(&self) -> Vec<Pad> {
-        let mut all = self.0.all.lock().map(|a| a.clone()).unwrap_or_default();
+        let mut all = self.s.all.lock().map(|a| a.clone()).unwrap_or_default();
+        for p in &mut all {
+            p.full = p.wheel.map_or(1.0, |w| 2.0 * self.set.lock / self.set.whole.unwrap_or(w)).min(1.0);
+        }
         all.sort_by_key(|p| std::cmp::Reverse(p.used));
         all
     }
 
     /// Whether one is there that another program keeps for itself.
     pub fn kept(&self) -> bool {
-        self.0.kept.load(Ordering::Relaxed)
+        self.s.kept.load(Ordering::Relaxed)
     }
 }
 
@@ -518,13 +621,58 @@ mod tests {
         assert_eq!(p.numbered(), vec![(PadIn::Axis(2, Way::Plus), Some(PadIn::Axis(2, Way::Minus))), (PadIn::Axis(3, Way::Whole), None), (PadIn::Axis(4, Way::Whole), None)]);
     }
 
+    #[test]
+    fn a_steering_wheel_steers_all_the_way_where_it_was_asked_to() {
+        assert_eq!([whole(0x046d, 0xc29b, "G27 Racing Wheel", false), whole(0x046d, 0xc294, "", false), whole(0xfeed, 1, "Some Wheel", false), whole(0xfeed, 1, "USB Gamepad", false)], [Some(900.0), Some(200.0), Some(900.0), None]);
+        let s = Shared::default();
+        let mut p = Pad::new(1, "G27 Racing Wheel", Kind::Wheel);
+        p.wheel = Some(900.0);
+        // Turned by so many degrees, with both pedals on one axis.
+        let turned = |p: &mut Pad, by: f32, pedals: f32| p.read(&Raw { axes: vec![by / 450.0, pedals, 0.0, 0.0], hat: None, buttons: vec![] }, None);
+        turned(&mut p, 0.0, 0.0);
+        let mut pads = Pads { s: s.clone(), set: Set::of(&serde_json::Value::Null), shaker: None };
+        let steers = |pads: &Pads, p: &Pad, what: &str| {
+            s.put(p.clone());
+            far(&pads.all()[0], what)
+        };
+        assert!(steers(&pads, &p, "pad:lx+") == 0.0 && now(&p).0.is_empty());
+        // A quarter turn is all the way, and half of that is half: nothing is lost in the middle.
+        for (by, is) in [(90.0, 1.0), (45.0, 0.5), (9.0, 0.1), (200.0, 1.0)] {
+            turned(&mut p, by, 0.0);
+            assert!((steers(&pads, &p, "pad:lx+") - is).abs() < 0.01, "{by}");
+            turned(&mut p, -by, 0.0);
+            assert!((steers(&pads, &p, "pad:lx-") - is).abs() < 0.01, "{by}");
+        }
+        // Another choice, and a wheel whose own program lets it turn less.
+        pads.set.lock = 180.0;
+        turned(&mut p, 90.0, -1.0);
+        assert!((steers(&pads, &p, "pad:lx+") - 0.5).abs() < 0.01 && steers(&pads, &p, "pad:ly+") > 0.99);
+        (pads.set.lock, pads.set.whole) = (90.0, Some(360.0));
+        turned(&mut p, 225.0, 0.0);
+        assert!((steers(&pads, &p, "pad:lx+") - 1.0).abs() < 0.01);
+        turned(&mut p, 112.5, 0.0);
+        assert!((steers(&pads, &p, "pad:lx+") - 0.5).abs() < 0.01);
+        // It is kept.
+        let mut v = serde_json::json!({ "other": 1 });
+        pads.set.put(&mut v);
+        assert!(Set::of(&v) == pads.set && v["other"] == 1);
+        // Pedals that each have an axis of their own rest at its end: they don't drive it until they are chosen.
+        let mut q = Pad::new(2, "G29", Kind::Wheel);
+        q.wheel = Some(900.0);
+        q.read(&Raw { axes: vec![0.0, 1.0, 1.0, 1.0], hat: None, buttons: vec![] }, None);
+        assert!(now(&q).0.is_empty(), "{:?}", now(&q));
+        q.read(&Raw { axes: vec![0.0, 0.0, 1.0, -1.0], hat: None, buttons: vec![] }, None);
+        assert!((far(&q, "pad:a1*") - 0.5).abs() < 0.01 && far(&q, "pad:a3*") > 0.99 && far(&q, "pad:ly-") == 0.0);
+        assert_eq!((q.numbered().len(), p.numbered().len()), (3, 2));
+    }
+
     /// The names shown are those of the one in the hands, and one that lies there doesn't keep the window awake.
     #[test]
     fn the_one_used_last_comes_first() {
         let s = Shared::default();
         let [mut a, mut b] = [Pad::new(1, "a", Kind::Xbox), Pad::new(2, "b", Kind::DualSense)];
         (s.put(a.clone()), s.put(b.clone()));
-        let pads = Pads(s.clone());
+        let pads = Pads { s: s.clone(), set: Set::of(&serde_json::Value::Null), shaker: None };
         let first = || pads.all()[0].id;
         a.xbox(0x1000, [0; 2], [0; 4]);
         s.put(a.clone());

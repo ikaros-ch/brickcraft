@@ -236,12 +236,7 @@ impl Play {
         let kind = pad.as_ref().map(|p| p.0);
         let axes = (kind.unwrap_or(Kind::Xbox), all);
         match &pad {
-            Some((k, name)) => {
-                wrapped(ui, egui::RichText::new(format!("{} {}", t("Connected:"), called(*k, name))).color(tk.accent));
-                if *k == Kind::Unknown {
-                    wrapped(ui, egui::RichText::new(t("BrickCraft doesn't know this controller: click a box and press what you want there.")).small().color(tk.text_dim));
-                }
-            }
+            Some(_) => {}
             None if kept => wrapped(ui, egui::RichText::new(t("A controller is connected, but another program (HidHide or DS4Windows) hides it from BrickCraft.")).small().color(tk.warning)),
             None => wrapped(ui, egui::RichText::new(t("A controller works too: connect it by cable or Bluetooth.")).small().color(tk.text_dim)),
         }
@@ -355,9 +350,14 @@ impl App {
             let p = self.play();
             if p.controls.iter().any(|c| c.good != Job::Nothing) {
                 head(ui, "Controls");
+                if let Some(p) = &mut self.pads {
+                    pad_choices(ui, &tk, p);
+                }
+                let p = self.play();
                 let now = p.before.clone();
                 p.controls_panel(ui, &tk, pad, (&axes, kept), &now);
             }
+            let p = self.play();
             if let Some(car) = &p.car {
                 head(ui, "Weight");
                 draw_feet(ui, car, &tk);
@@ -392,6 +392,46 @@ impl App {
             ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
         }
     }
+}
+
+/// How far a steering wheel is turned, and whether the controller shakes.
+fn pad_choices(ui: &mut egui::Ui, tk: &look::Tokens, pads: &mut super::pads::Pads) {
+    let Some(pad) = pads.all().into_iter().next() else { return };
+    let was = pads.set.clone();
+    let id = egui::Id::new("pad-choices");
+    wrapped(ui, egui::RichText::new(format!("{} {}", t("Connected:"), called(pad.kind, &pad.name))).color(tk.accent));
+    if pad.kind.numbers() {
+        let tip = if pad.kind == Kind::Wheel { "For the buttons and the pedals, click a box and press what you want there." } else { "BrickCraft doesn't know this controller: click a box and press what you want there." };
+        wrapped(ui, egui::RichText::new(t(tip)).small().color(tk.text_dim));
+    }
+    if let Some(made) = pad.wheel {
+        let line = |ui: &mut egui::Ui, what: &str, tip: &str, x: &mut f32, range: std::ops::RangeInclusive<f32>| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t(what)).color(tk.text)).on_hover_text(t(tip));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::DragValue::new(x).range(range).speed(1.0).fixed_decimals(0).suffix("°")).on_hover_text(t(tip)).changed()
+                })
+                .inner
+            })
+            .inner
+        };
+        let set = &mut pads.set;
+        let mut whole = set.whole.unwrap_or(made);
+        line(ui, "Full steering at", "How far you turn the wheel to each side until the car steers all the way. Less: you turn it less.", &mut set.lock, super::pads::LOCKS);
+        if line(ui, "The wheel turns in all", "How far your wheel turns from one end to the other. Change this if you set something else in the wheel's own program.", &mut whole, super::pads::WHOLE) {
+            set.whole = Some(whole).filter(|w| *w != made);
+        }
+    }
+    if pad.shakes.is_some() {
+        ui.checkbox(&mut pads.set.rumble, t("Rumble")).on_hover_text(t("The controller or the wheel shakes when the car crashes or comes down hard."));
+    }
+    // (kept once the mouse lets go)
+    let changed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) || was != pads.set;
+    let done = changed && !ui.input(|i| i.pointer.any_down());
+    if done {
+        pads.save();
+    }
+    ui.data_mut(|d| d.insert_temp(id, changed && !done));
 }
 
 /// The car from above: its wheels with what each carries, and the middle of its weight.

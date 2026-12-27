@@ -91,6 +91,14 @@ pub enum Kind {
     Other,
     /// Only numbers are known of it.
     Unknown,
+    /// The same, but it is a steering wheel.
+    Wheel,
+}
+
+impl Kind {
+    pub fn numbers(self) -> bool {
+        matches!(self, Kind::Unknown | Kind::Wheel)
+    }
 }
 
 use Mouse::*;
@@ -201,12 +209,21 @@ impl Input {
                 format!("{} {}{way}", t("Axis"), n + 1)
             }
             Input::Pad(P::Select) if kind == Kind::DualSense => t("Create").to_string(),
+            Input::Pad(P::Stick(s @ (Stick::LeftX | Stick::LeftY), up)) if kind == Kind::Wheel => {
+                t(match (s, up) {
+                    (Stick::LeftX, false) => "Wheel ←",
+                    (Stick::LeftX, true) => "Wheel →",
+                    (_, true) => "Accelerator",
+                    _ => "Brake pedal",
+                })
+                .to_string()
+            }
             Input::Pad(p) => {
                 let of = match kind {
                     Kind::Xbox => 0,
                     Kind::DualShock | Kind::DualSense => 1,
                     Kind::Nintendo => 2,
-                    Kind::Other | Kind::Unknown => 3,
+                    Kind::Other | Kind::Unknown | Kind::Wheel => 3,
                 };
                 t(PAD.iter().find(|x| x.0 == *p).unwrap().2[of]).to_string()
             }
@@ -225,10 +242,10 @@ impl Input {
     /// Whether a controller of this kind has it.
     pub fn on(&self, kind: Kind) -> bool {
         match self {
-            Input::Pad(P::Button(_) | P::Axis(..)) => kind == Kind::Unknown,
+            Input::Pad(P::Button(_) | P::Axis(..)) => kind.numbers(),
             // (of one that isn't known only its first stick and its cross are)
             Input::Pad(P::Stick(Stick::LeftX | Stick::LeftY, _) | P::Up | P::Down | P::Left | P::Right) => true,
-            Input::Pad(_) => kind != Kind::Unknown,
+            Input::Pad(_) => !kind.numbers(),
             _ => false,
         }
     }
@@ -272,6 +289,9 @@ pub fn axes(kind: Kind, numbered: &[(PadIn, Option<PadIn>)]) -> Vec<Axis> {
 
 /// Its name with both of its ways: `Left stick ↑ ↓`, `R2, L2`.
 pub fn axis_name(a: Axis, kind: Kind) -> String {
+    if matches!((kind, a.0), (Kind::Wheel, Input::Pad(P::Stick(Stick::LeftY, _)))) {
+        return t("Both pedals").to_string();
+    }
     let one = a.0.name(kind);
     match a.1.map(|b| (b, b.name(kind))) {
         None => one,

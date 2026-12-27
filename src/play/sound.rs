@@ -731,6 +731,22 @@ mod tests {
         let worst = |h: &[Heard]| h.iter().flat_map(|h| &h.knocks).map(|k| k.joules).fold(0.0, f64::max);
         let [weak, strong] = [1.0, 4.0].map(|p| worst(&drive(p, true).0));
         assert!(weak > 1e-4 && strong > 4.0 * weak, "{weak} {strong}");
+        // The controller shakes at the wall, and when the car comes down from high up, but not while it only drives.
+        let felt = |h: &[Heard]| h.iter().map(|h| crate::play::rumble::felt(h.blow)).fold(0.0, f32::max);
+        assert_eq!(felt(&h), 0.0);
+        let hit = drive(4.0, true).0;
+        assert!(felt(&hit) > 0.4, "{} {:?}", felt(&hit), hit.iter().map(|h| h.blow).fold(0.0, f64::max));
+        let mut ed = playing(model(40));
+        let c = ed.play().car.as_mut().unwrap();
+        let up: Vec<_> = c.stand().into_iter().map(|p| (p.0 - glam::DVec3::Y * 500.0, p.1)).collect();
+        c.stand_as(&up);
+        let mut down = Vec::new();
+        for _ in 0..90 {
+            ed.drive_on(1.0 / 60.0, &Wish { ahead: 0.1, ..Wish::default() });
+            down.extend(ed.play().heard.take());
+        }
+        let most = down.iter().map(|h| crate::play::rumble::felt(h.blow)).fold(0.0, f32::max);
+        assert!(most > 0.7, "{most}");
     }
 
     /// The real loudspeaker takes the samples as fast as they are due, is let go when all is quiet and used again after.

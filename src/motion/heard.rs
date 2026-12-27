@@ -55,6 +55,8 @@ pub struct Heard {
     pub knocks: Vec<Knock>,
     /// How many parts came off.
     pub snaps: usize,
+    /// How hard the car was hit: by how much that changed how fast it goes (metres a second).
+    pub blow: f64,
 }
 
 impl Heard {
@@ -64,6 +66,7 @@ impl Heard {
         self.knocks.extend(later.knocks);
         loudest(&mut self.knocks);
         self.snaps += later.snaps;
+        self.blow = self.blow.max(later.blow);
     }
 }
 
@@ -90,8 +93,9 @@ impl Car {
             })
             .collect();
         let mut knocks = std::mem::take(&mut self.knocks);
+        let blow = (2000.0 * knocks.iter().map(|k| k.joules).sum::<f64>().max(0.0) / all).sqrt();
         knocks.append(&mut self.world.knocks);
         loudest(&mut knocks);
-        Heard { motors, wheels, drags: self.drags * JOULE, knocks, snaps: 0 }
+        Heard { motors, wheels, drags: self.drags * JOULE, knocks, snaps: 0, blow }
     }
 }

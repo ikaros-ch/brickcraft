@@ -2691,6 +2691,10 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             }
         }
     }
+    for (a, b) in crate::chain::joined(lib, inst) {
+        join(&mut parent, a, b);
+        pinned.insert((a.min(b), a.max(b)));
+    }
     // Studs and the like meet when their points are within POINT_TOLERANCE of each other (Studio
     // lets a model sit a little off the grid), looked up in cells of that width.
     let flat = points;

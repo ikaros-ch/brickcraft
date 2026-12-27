@@ -86,6 +86,10 @@ turn 641 = spur 14 0 0 0 0 0 1 40
 turn 642 = spur 21 0 0 0 0 0 1 60
 turn 643 = spur 35 0 0 0 0 0 1 100
 turn 644 = spur 42 0 0 0 0 0 1 120
+# Sprockets: a track's treads run on them, a link on each tooth.
+turn 57519 = sprocket 10 0 0 0 0 0 1 48.54
+turn 57520 = sprocket 6 0 0 0 0 0 1 30
+turn 42529 = sprocket 14 0 -70.36 0 0 0 1 67.41
 turn 6529 = spur 24 0 0 0 0 0 1 60
 turn 6530 = spur 40 0 0 0 0 0 1 100
 turn 31623 = spur 8 100 0 0 1 0 0 20

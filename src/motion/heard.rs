@@ -91,6 +91,7 @@ impl Car {
                 let speed = self.rigid[w.body].w.dot(b.rot * w.axis).abs() * w.radius;
                 Rolls { speed: speed * METRE, slides: w.slides * METRE, share: (w.load / all).min(1.0), on, tyre: w.tyre() }
             })
+            .chain(self.rolling_tracks(all))
             .collect();
         let mut knocks = std::mem::take(&mut self.knocks);
         let blow = (2000.0 * knocks.iter().map(|k| k.joules).sum::<f64>().max(0.0) / all).sqrt();

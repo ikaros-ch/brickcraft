@@ -932,7 +932,7 @@ impl Editor {
             if jobs.is_empty() {
                 trouble.push(t("It has no motor. In Build, search for \"Power Functions motor\", add one and put the axle of a wheel in it.").to_string());
             }
-            if c.wheels() == 0 {
+            if c.wheels() == 0 && c.tracks() == 0 {
                 trouble.push(t("It has no wheels.").to_string());
             }
             if loose > 0 {
@@ -942,7 +942,7 @@ impl Editor {
                 let held = car.as_ref().is_some_and(|x| x.motors()[k].stalled);
                 trouble.push(format!("{}: {}", c.name, if held { t("the parts on it hold it fast.") } else { t("nothing is in it that it could turn.") }));
             }
-            if !drives && loose == 0 && c.wheels() > 0 && jobs.iter().any(|j| *j != Job::Nothing) {
+            if !drives && loose == 0 && c.wheels() + c.tracks() > 0 && jobs.iter().any(|j| *j != Job::Nothing) {
                 trouble.push(t("No motor turns a wheel that stands on the floor.").to_string());
             }
         } else {

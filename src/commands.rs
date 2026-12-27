@@ -183,6 +183,7 @@ pub const COMMANDS: &[Cmd] = &[
     c("Model", "Drop to Workplane", "bc:DropToWorkplane", "", Done, "The selected parts fall straight down, as one piece, onto the ground where the lowest part stands"),
     c("Model", "Glue Together", "bc:Glue", "", Done, "The selected parts move, turn and snap as one piece from then on, also where nothing connects them; kept in the model's file"),
     c("Model", "Unglue", "bc:Unglue", "", Done, "The selected parts move on their own again"),
+    c("Model", "Chain round Gears", "bc:Chain", "", Done, "Lays a chain round the selected gears, or a track round the selected sprockets: as many links as it takes, each in its place"),
     c("Model", "Add Reference Image…", "HandleAddReferenceImage", "", Done, "Placed, sized, faded, hidden or locked in Reference images (right panel); kept in the .io like Studio's"),
     c("Model", "Add Reference Image from File…", "HandleAddReferenceImageFromFile", "", Done, "Same as Add Reference Image"),
     c("Model/Palette", "Add Selected Bricks to Palette Folder", "HandleAddSelectedBricksToFolder", "", Done, "Folders show at the top of the parts palette; right-click one to delete it"),
@@ -1242,6 +1243,11 @@ impl App {
         if ui.add_enabled(self.selection_glued(), egui::Button::new(crate::i18n::t("Unglue"))).clicked() {
             self.run_command(&ctx, "bc:Unglue");
         }
+        let chosen = self.selection.clone();
+        if chosen.len() >= 2 && self.gears_for_chain(&chosen).len() >= 2 && ui.button(crate::i18n::t("Chain round Gears")).on_hover_text(crate::i18n::t("Lays a chain round the selected gears, or a track round the selected sprockets: as many links as it takes, each in its place")).clicked() {
+            self.run_command(&ctx, "bc:Chain");
+            ui.close();
+        }
         ui.separator();
         ui.menu_button(crate::i18n::t("Align"), |ui| {
             for (label, ax, max) in ALIGN {
@@ -1357,7 +1363,7 @@ impl crate::editor::Editor {
             | "HandleSetAsOrigin" | "bc:StepBack" | "bc:StepForward" | "bc:PickColour" | "bc:ReplaceColour" | "bc:TrueMirror"
             | "bc:ZoomSelection" | "bc:DropToWorkplane" => sel,
             "HandlePaste" => !self.clipboard.is_empty(),
-            "bc:Combine" | "bc:Glue" => self.selection.len() >= 2,
+            "bc:Combine" | "bc:Glue" | "bc:Chain" => self.selection.len() >= 2,
             "bc:Unglue" => self.selection_glued(),
             "HandleEditSubmodel" | "HandleViewSubmodel" | "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReleaseSubmodel"
             | "HandleUnlinkSubmodel" => self.selected_submodel().is_some(),
@@ -1620,6 +1626,11 @@ impl crate::editor::Editor {
             "bc:DropToWorkplane" => self.drop_selection(),
             "bc:Glue" => {
                 self.glue_lines(&self.selection.clone());
+            }
+            "bc:Chain" => {
+                if let Err(e) = self.chain_round(&self.selection.clone(), None) {
+                    self.status = crate::i18n::t(e).into();
+                }
             }
             "bc:Unglue" => {
                 self.unglue_lines(&self.selection.clone());

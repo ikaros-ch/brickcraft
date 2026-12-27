@@ -7,6 +7,7 @@
 mod b64;
 mod builtin;
 mod cartoon;
+mod chain;
 mod bundle;
 mod chat;
 mod clutch;

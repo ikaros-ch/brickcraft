@@ -81,6 +81,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("merge_selection", "Merge the selected bricks, plates or tiles into the one part that covers them (the original's right-click Merge). They must be the same kind, colour and height, face the same way up and fill one whole rectangle of studs.", json!({}), &[]),
         tool("clone_selection", &format!("Copy the selected parts, offset by dx, dy, dz (default: stacked on top). The copies become the selection. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
         tool("glue_parts", "Glue tool: these parts (default: the selection) stay together from now on, also where nothing connects them: moving, turning or connecting one brings the others along, and they count as connected. Each keeps its own colour and can be deleted on its own; overlaps are still reported. off: true lets these parts go again.", json!({ "indices": indices("Part indices"), "off": { "type": "boolean" } }), &[]),
+        tool("chain_round", "Chain round Gears: lays a closed chain of new links round these gears (default: the selection), or a tank's track round sprockets, each link in its place. The gears have to stand in one line on parallel axles (those of several sides, as of a tank, get a chain each) and must not mesh. In motion and play the chain turns them all and goes round, and a car can drive on its tracks. Links hang together only as a closed loop: don't take single ones out.", json!({ "indices": indices("Part indices of the gears"), "part": { "type": "string", "description": "Which link: for gears 3711 (default) or 3873 (rubber-like tread), for sprockets (57519, 57520 or 42529) 88323 (default), 57518 or 69910" } }), &[]),
         tool("set_color", "Make a colour current and give it to the selected parts.", json!({ "color": { "type": ["string", "integer"] } }), &["color"]),
         tool("hide_parts", "Hide parts (default: the selection). Hidden parts stay in the file.", json!({ "indices": indices("Part indices") }), &[]),
         tool("show_parts", "Show hidden parts (default: all of them).", json!({ "indices": indices("Part indices") }), &[]),
@@ -572,6 +573,13 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             }
             ed.glue_lines(&t);
             ok(json!({ "one_piece": ed.doc.mates(&t[..1]) }))
+        }
+        "chain_round" => {
+            let t = targets(ed, a);
+            let with = text(a, "part").map(|p| format!("{}.dat", p.trim_end_matches(".dat")));
+            let links = ed.chain_round(&t, with.as_deref())?;
+            let name = ed.doc.part(links[0]).map(|p| p.name.clone());
+            ok(json!({ "links": links.len(), "part": name, "indices": links }))
         }
         "hide_parts" => {
             let t = targets(ed, a);
@@ -2914,6 +2922,32 @@ mod tests {
             let (said, m) = join(from, 1);
             assert!(said.as_ref().is_err_and(|e| e == what) && m == away, "{said:?} {m}");
         }
+    }
+
+    #[test]
+    fn an_assistant_lays_chains_round_gears() {
+        let mut ed = Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        for (n, t) in crate::chain::tests::parts().custom {
+            ed.lib.put_virtual(&n, t);
+        }
+        let ask = |ed: &mut Editor, tool: &str, a: Value| call(ed, tool, &a).map(|v| serde_json::from_str::<Value>(v[0]["text"].as_str().unwrap()).unwrap());
+        // Two on each side of something, as on a tank.
+        let gears = [(0.0, 0.0), (160.0, 0.0), (0.0, 100.0), (160.0, 100.0)].map(|(x, z)| ed.add_part("gear24.dat", Mat4::from_translation(Vec3::new(x, 0.0, z)), 7));
+        let undone = ed.undo.len();
+        assert!(ask(&mut ed, "chain_round", json!({ "indices": gears[..1] })).unwrap_err().contains("two or more gears"));
+        assert!(ask(&mut ed, "chain_round", json!({ "indices": gears[..3] })).unwrap_err().contains("one line"));
+        assert!(ask(&mut ed, "chain_round", json!({ "indices": gears, "part": "gear24" })).unwrap_err().contains("not a link"));
+        assert_eq!(ed.undo.len(), undone, "nothing was changed");
+        let r = ask(&mut ed, "chain_round", json!({ "indices": gears })).unwrap();
+        assert_eq!((r["links"].clone(), r["part"].clone(), ed.selection.len()), (json!(64), json!("3711.dat"), 64));
+        assert_eq!(crate::chain::loops(&ed.instances).len(), 2);
+        let (roots, _) = crate::ldraw::connectivity(&mut ed.lib, &ed.instances.clone());
+        assert_eq!(roots.iter().collect::<std::collections::HashSet<_>>().len(), 2, "each chain hangs together with its two gears");
+        assert!(ask(&mut ed, "chain_round", json!({ "indices": gears })).unwrap_err().contains("already"));
+        ed.undo();
+        assert_eq!(ed.instances.len(), 4, "one step back takes all of it away");
+        ed.selection = gears.to_vec();
+        assert!(ed.cmd_enabled("bc:Chain") && ed.exec("bc:Chain") && ed.instances.len() == 68, "{}", ed.status);
     }
 
     #[test]

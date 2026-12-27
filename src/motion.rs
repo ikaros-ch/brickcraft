@@ -3,6 +3,7 @@
 //! Every step looks for the motion that keeps all joints together, so cranks, rods and claws follow the
 //! way they are built, and a motor whose parts are locked stalls. The model itself is never changed.
 
+use crate::chain::{self, Loop};
 use crate::jointed::{jointed, number, Jointed, CROSSES, FORKS};
 use crate::obstacles::Obstacles;
 use crate::ldraw::{gear_teeth, is_tyre, placed, tyres_on_wheels, Conn, ConnKind, Instance, Library, Places};
@@ -32,6 +33,8 @@ pub enum Kind {
     Bevel,
     Worm,
     Rack,
+    /// One for the treads of a track, which meets no gear.
+    Sprocket,
     /// Teeth on the inside of a ring.
     Internal,
     Motor,
@@ -65,6 +68,7 @@ impl Ring {
             "worm" => Kind::Worm,
             "rack" => Kind::Rack,
             "internal" => Kind::Internal,
+            "sprocket" => Kind::Sprocket,
             "motor" => Kind::Motor,
             "servo" => Kind::Servo,
             _ => return None,
@@ -128,7 +132,7 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
 fn goes_round(desc: &str) -> bool {
     let d = desc.trim_start_matches(['~', '=', '_', ' ']);
     let d = d.strip_prefix("Technic ").unwrap_or(d);
-    d.starts_with("Wedge Belt") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Worm"].contains(&w)) || is_tyre(d)
+    d.starts_with("Wedge Belt") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Worm", "Sprocket"].contains(&w)) || is_tyre(d)
 }
 
 /// Whether a part is a wheel or a tyre, by its description.
@@ -216,6 +220,26 @@ impl Default for Given {
 struct Mesh {
     body: [usize; 2],
     ring: [Ring; 2],
+}
+
+/// A closed chain, and what it runs on. It lies in the frame that its gears turn in, and goes round there.
+#[derive(Clone)]
+struct Belt {
+    /// As the model is built.
+    run: Arc<Loop>,
+    frame: usize,
+    /// Its links with what is on them: each part, and on which link that is.
+    parts: Vec<(usize, usize)>,
+    /// The bodies of its gears, and how far it goes for each radian that they turn in the frame about its axis.
+    gears: Vec<(usize, f64)>,
+    /// How far it has gone.
+    gone: f64,
+}
+
+impl Belt {
+    fn axis(&self) -> DVec3 {
+        self.run.axis.as_dvec3()
+    }
 }
 
 /// A joint inside a part, whose two pieces slide along its line or turn about it, with or without a spring.
@@ -327,6 +351,7 @@ pub struct Mechanism {
     joints: Vec<Joint>,
     meshes: Vec<Mesh>,
     differentials: Vec<Differential>,
+    belts: Vec<Belt>,
     inside: Vec<Inside>,
     springs: Vec<Spring>,
     pull: Option<Pull>,
@@ -484,6 +509,14 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
             found.push(Link { parts: [c, f], how: How::Turns, at, axis: inst[f].m.x_axis.truncate().normalize_or_zero(), loose: false, holds: breaks::holds(ConnKind::Pin, false), tips: breaks::tips(ConnKind::Axle) });
         }
     }
+    // A closed chain lies as it was built (`Belt`).
+    let mut round: HashMap<usize, usize> = HashMap::new();
+    for (n, c) in chain::loops(inst).iter().enumerate() {
+        round.extend(c.parts.iter().map(|p| (*p, n)));
+    }
+    for l in found.iter_mut().filter(|l| round.contains_key(&l.parts[0]) && round.get(&l.parts[0]) == round.get(&l.parts[1])) {
+        (l.how, l.holds) = (How::Fast, breaks::FAST);
+    }
     let tyres = tyres_on_wheels(lib, inst).into_iter().map(|p| (p, breaks::TYRE));
     let glued = crate::glue::pairs(inst).into_iter().map(|p| (p, breaks::FAST));
     found.extend(tyres.chain(glued).map(|((t, w), holds)| Link { parts: [t, w], how: How::Fast, at: inst[w].m.w_axis.truncate(), axis: Vec3::ZERO, loose: false, holds, tips: 0.0 }));
@@ -577,7 +610,7 @@ fn meet(a: &Ring, b: &Ring) -> bool {
     let (ra, rb, dot, off) = (a.radius as f64, b.radius as f64, na.dot(nb).abs(), cb - ca);
     use Kind::*;
     match (a.kind, b.kind) {
-        (Worm | Rack, Worm | Rack) | (Motor | Servo, _) | (_, Motor | Servo) => false,
+        (Worm | Rack, Worm | Rack) | (Motor | Servo | Sprocket, _) | (_, Motor | Servo | Sprocket) => false,
         // The worm lies beside the gear's rim, across its axis.
         (Worm, Spur | Double | Crown) => {
             let (across, beside) = (off.dot(nb).abs(), (off - nb * off.dot(nb)).cross(na).length());
@@ -646,6 +679,61 @@ fn guides(teeth: &[(usize, Ring)], links: &[Link]) -> Vec<Link> {
     out
 }
 
+/// The closed chains, with the gears that each runs on and how far it goes for each radian of theirs.
+fn chains(inst: &[Instance], teeth: &[(usize, Ring)]) -> Vec<(Loop, Vec<(usize, f64)>)> {
+    let on = |l: &Loop| -> Vec<(usize, f64)> { teeth.iter().filter_map(|(p, r)| Some((*p, l.runs_on(r)? as f64))).collect() };
+    chain::loops(inst).into_iter().map(|l| { let on = on(&l); (l, on) }).collect()
+}
+
+/// What is on the links of a chain and on nothing else, as rubber feet are: each part, and on which link.
+fn riders(run: &Loop, links: &[Link]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = run.parts.iter().enumerate().map(|(n, p)| (*p, n)).collect();
+    let own: HashMap<usize, usize> = out.iter().copied().collect();
+    let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
+    for [a, b] in links.iter().map(|l| l.parts) {
+        next.entry(a).or_default().push(b);
+        next.entry(b).or_default().push(a);
+    }
+    for (p, n) in own.iter().map(|x| (*x.0, *x.1)).collect::<std::collections::BTreeMap<_, _>>() {
+        for &first in next.get(&p).into_iter().flatten().filter(|q| !own.contains_key(q)) {
+            let mut set = vec![first];
+            let mut k = 0;
+            while k < set.len() && set.len() < 9 {
+                let more: Vec<usize> = next[&set[k]].iter().copied().filter(|q| *q != p && !set.contains(q)).collect();
+                set.extend(more);
+                k += 1;
+            }
+            if set.len() < 9 && !set.iter().any(|q| own.contains_key(q)) {
+                out.extend(set.into_iter().map(|q| (q, n)));
+            }
+        }
+    }
+    out.sort();
+    out.dedup_by_key(|x| x.0);
+    out
+}
+
+/// The part of the frame that the gears of a chain turn in: of all that they do the one with the most parts to it.
+fn bearing(on: &[(usize, f64)], teeth: &[(usize, Ring)], links: &[Link]) -> Option<usize> {
+    let all = links.iter().flat_map(|l| l.parts).chain(teeth.iter().map(|t| t.0)).max().map_or(0, |m| m + 1);
+    let mut of: Vec<usize> = (0..all).collect();
+    for l in links.iter().filter(|l| l.how == How::Fast) {
+        let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
+        of[a] = b;
+    }
+    let body: Vec<usize> = (0..all).map(|k| root(&mut of, k)).collect();
+    let holds = |gear: usize| {
+        let ring = teeth.iter().find(|t| t.0 == gear).map(|t| t.1);
+        let turns = links.iter().filter(move |l| matches!(l.how, How::Turns | How::Driven(_)) && ring.is_some_and(|r| on_line(l.at, l.axis, r.at, r.axis)));
+        turns.filter_map(|l| match l.parts.map(|p| body[p] == body[gear]) {
+            [true, false] => Some(l.parts[1]),
+            [false, true] => Some(l.parts[0]),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    on.iter().flat_map(|g| holds(g.0)).max_by_key(|p| (body.iter().filter(|b| **b == body[*p]).count(), usize::MAX - p))
+}
+
 impl Mechanism {
     /// How the parts in `inst` can move, or None when nothing turns anything. `hands`: the parts that the user
     /// turns, as if each had a motor.
@@ -697,6 +785,17 @@ impl Mechanism {
         let mut links = links(lib, inst, &inside, &out);
         let (cases, frames) = differentials(lib, inst, &teeth, &mut links);
         links.extend(guides(&teeth, &links));
+        // A chain lies in what its gears turn in.
+        let mut belts: Vec<(Loop, Vec<(usize, f64)>, Vec<(usize, usize)>)> = Vec::new();
+        for (run, on) in chains(inst, &teeth) {
+            let parts = riders(&run, &links);
+            if let Some(frame) = bearing(&on, &teeth, &links) {
+                links.push(Link { parts: [frame, run.parts[0]], how: How::Fast, at: run.at[0], axis: run.axis, loose: false, holds: breaks::FAST, tips: 0.0 });
+                belts.push((run, on, parts));
+            }
+        }
+        // (the gears on one chain turn each other)
+        let geared_by: Vec<[usize; 2]> = belts.iter().flat_map(|b| b.1.windows(2).map(|w| [w[0].0, w[1].0]).collect::<Vec<_>>()).collect();
         let mut of: Vec<usize> = (0..all).collect();
         for l in links.iter().filter(|l| l.how == How::Fast) {
             let (a, b) = (root(&mut of, l.parts[0]), root(&mut of, l.parts[1]));
@@ -751,7 +850,7 @@ impl Mechanism {
                 }
             }
             let n = size(&mut of);
-            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(hands.iter().copied()).chain(cases.iter().flat_map(|c| c.0)).chain(rolling.iter().copied()).map(|p| root(&mut of, p)).collect();
+            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(belts.iter().flat_map(|b| b.1.iter().map(|g| g.0))).chain(hands.iter().copied()).chain(cases.iter().flat_map(|c| c.0)).chain(rolling.iter().copied()).map(|p| root(&mut of, p)).collect();
             let two = lines.iter().filter(|x| x.1.len() > 1).map(|x| *x.0).min();
             // (but not the frame that a wheel turned by hand is on: the biggest that such a wheel is joined to)
             let turned: HashSet<usize> = hands.iter().map(|p| root(&mut of, *p)).collect();
@@ -775,7 +874,7 @@ impl Mechanism {
             *w = (w.0 + b, w.1 + motors.iter().filter(|m| m.part == k).count(), w.2 + 1);
         }
         let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
-        for [a, b] in links.iter().filter(|l| l.how != How::Fast).map(|l| l.parts).chain(meshes.iter().map(|&(a, b)| [teeth[a].0, teeth[b].0])) {
+        for [a, b] in links.iter().filter(|l| l.how != How::Fast).map(|l| l.parts).chain(meshes.iter().map(|&(a, b)| [teeth[a].0, teeth[b].0])).chain(geared_by.iter().copied()) {
             let (a, b) = (root(&mut of, a), root(&mut of, b));
             next.entry(a).or_default().push(b);
             next.entry(b).or_default().push(a);
@@ -906,6 +1005,10 @@ impl Mechanism {
             .map(|(parts, axis)| Differential { body: parts.map(|p| of[p]), axis: axis.as_dvec3() })
             .filter(|d| d.body[0] != d.body[1] && d.body[0] != d.body[2])
             .collect();
+        let belts: Vec<Belt> = belts
+            .into_iter()
+            .map(|(run, on, parts)| Belt { frame: of[run.parts[0]], parts, gears: on.iter().map(|g| (of[g.0], g.1)).collect(), run: Arc::new(run), gone: 0.0 })
+            .collect();
         // What stands on the floor: the wheels of each body that moves.
         let mut on_wheels: HashMap<usize, (DVec3, f64)> = HashMap::new();
         for (i, b) in inst.iter().zip(&of).filter(|x| *x.1 > 0) {
@@ -928,7 +1031,8 @@ impl Mechanism {
             let mut n = 0;
             while n < train.len() {
                 let b = train[n];
-                for other in meshes.iter().filter(|x| x.body.contains(&b)).map(|x| x.body[0] + x.body[1] - b) {
+                let chained = belts.iter().filter(|x| x.gears.iter().any(|g| g.0 == b)).flat_map(|x| x.gears.iter().map(|g| g.0));
+                for other in meshes.iter().filter(|x| x.body.contains(&b)).map(|x| x.body[0] + x.body[1] - b).chain(chained) {
                     if other > 0 && !train.contains(&other) {
                         train.push(other);
                     }
@@ -948,7 +1052,7 @@ impl Mechanism {
             let pieces: Vec<(usize, usize, String, Mat4)> =
                 inside.iter().flat_map(|x| x.what.groups.iter().enumerate().flat_map(|(g, ps)| ps.iter().map(|p| (x.part, of[x.number(g)], p.name.clone(), p.m)).collect::<Vec<_>>())).collect();
             let walls = (!rolls).then(|| Arc::new(Obstacles::new(lib, inst, &pieces, &of, &bodies.iter().map(|b| b.from).collect::<Vec<_>>())));
-            let mut m = Mechanism { bodies, of, joints, meshes, differentials, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
+            let mut m = Mechanism { bodies, of, joints, meshes, differentials, belts, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
             m.loosen();
             m
         })
@@ -979,6 +1083,31 @@ impl Mechanism {
         for (b, (x, w)) in self.bodies.iter_mut().zip(v).skip(1) {
             b.pos += *x * h;
             b.rot = (DQuat::from_scaled_axis(*w * h) * b.rot).normalize();
+        }
+        self.chains_go();
+    }
+
+    /// Lets each chain go as far as the first of its gears has turned.
+    fn chains_go(&mut self) {
+        for b in &mut self.belts {
+            let Some(&(gear, per)) = b.gears.first() else { continue };
+            let to = turned_about(self.bodies[b.frame].rot, self.bodies[gear].rot, b.run.axis.as_dvec3()) * per;
+            // (a gear that has gone round once is where it was, but not its chain)
+            let round = TAU * per.abs();
+            b.gone += (to - b.gone + round / 2.0).rem_euclid(round) - round / 2.0;
+        }
+    }
+
+    /// The chain that part `k` goes round with, and on which link it is.
+    fn on_chain(&self, k: usize) -> Option<(usize, usize)> {
+        self.belts.iter().enumerate().find_map(|(n, b)| b.parts.binary_search_by_key(&k, |x| x.0).ok().map(|x| (n, b.parts[x].1)))
+    }
+
+    /// Where a chain has taken part `k` in its frame.
+    fn chained(&self, k: usize, m: &Mat4) -> Mat4 {
+        match self.on_chain(k).filter(|x| self.belts[x.0].gone != 0.0) {
+            Some((n, link)) => self.belts[n].run.moved(link, self.belts[n].gone as f32) * *m,
+            None => *m,
         }
     }
 
@@ -1053,7 +1182,7 @@ impl Mechanism {
 
     /// Whether part `k` is in a body that can move.
     pub fn moves(&self, k: usize) -> bool {
-        self.numbers(k).any(|n| self.of.get(n).is_some_and(|b| *b > 0))
+        self.numbers(k).any(|n| self.of.get(n).is_some_and(|b| *b > 0)) || self.on_chain(k).is_some()
     }
 
     /// The numbers of part `k` among all that moves: its own, and those of its other pieces.
@@ -1069,6 +1198,7 @@ impl Mechanism {
 
     /// Where part `k` is now that stands at `m` in the model.
     pub fn placed(&self, k: usize, m: &Mat4) -> Mat4 {
+        let m = &self.chained(k, m);
         match self.of.get(k).copied().unwrap_or(0) {
             0 if self.bodies[0].rot == DQuat::IDENTITY && self.bodies[0].pos == DVec3::ZERO => *m,
             b => {
@@ -1194,6 +1324,9 @@ impl Mechanism {
         for m in &self.meshes {
             out += &format!("\nSEE gears {}-{}: {:?} {} and {:?} {}", m.body[0], m.body[1], m.ring[0].kind, m.ring[0].teeth, m.ring[1].kind, m.ring[1].teeth);
         }
+        for b in &self.belts {
+            out += &format!("\nSEE chain of {} links in body {} on {:.1?}, gone {:.1}", b.run.parts.len(), b.frame, b.gears, b.gone);
+        }
         out
     }
 
@@ -1212,6 +1345,7 @@ impl Mechanism {
         for m in &mut self.motors {
             (m.angle, m.swing, m.against) = (0.0, 0.0, None);
         }
+        self.belts.iter_mut().for_each(|b| b.gone = 0.0);
         (self.pull, self.weight, self.given, self.still) = (None, 0.0, Given::default(), true);
     }
 
@@ -1481,6 +1615,14 @@ impl Mechanism {
         out.into_iter().flatten().collect()
     }
 
+    /// What a chain asks of the bodies of its gears: that all turn as fast as it goes, as seen from its frame.
+    fn pulls_on(&self, b: &Belt) -> Vec<[(usize, DVec3, DVec3); 3]> {
+        let n = self.bodies[b.frame].rot * b.axis();
+        let Some(&(first, per)) = b.gears.first() else { return vec![] };
+        let other = b.gears[1..].iter().filter(|g| **g != (first, per));
+        other.map(|&(g, by)| [(first, DVec3::ZERO, n * per), (g, DVec3::ZERO, -n * by), (b.frame, DVec3::ZERO, -n * (per - by))]).collect()
+    }
+
     /// What two rings that mesh ask of their bodies: that both rims go alike where they meet. `mid`: the point of each
     /// body whose speed counts.
     fn teeth(&self, m: &Mesh, mid: &[DVec3]) -> Option<[(usize, DVec3, DVec3); 2]> {
@@ -1624,6 +1766,7 @@ impl Mechanism {
             let n = place(d.body[0], d.axis) * ARM;
             add(&[(d.body[1], DVec3::ZERO, n), (d.body[2], DVec3::ZERO, n), (d.body[0], DVec3::ZERO, -n * 2.0)], 0.0, 1.0);
         }
+        self.belts.iter().flat_map(|b| self.pulls_on(b)).for_each(|row| add(&row, 0.0, 1.0));
         if let Some(p) = &self.pull {
             let r = place(p.body, p.at);
             let to = self.pulled(p);
@@ -2082,6 +2225,58 @@ pub mod tests {
 
     pub fn at(name: &str, x: f32, y: f32, z: f32, turn: f32) -> Instance {
         Instance { line: 0, step: 0, m: Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_rotation_z(turn), color: 0, name: format!("{name}.dat"), glow: None, glue: None }
+    }
+
+    /// A motor turns a small gear, and a chain round it a big one, whose axle turns in the same frame.
+    fn chained() -> (Library, Vec<Instance>) {
+        let mut l = kit();
+        let teeth = crate::chain::tests::parts();
+        for (n, t) in teeth.custom {
+            l.put_virtual(&n, t);
+        }
+        let mut i = vec![at("frame", 0.0, 0.0, 0.0, 0.0), at("motor", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -10.0, 0.0), at("gear8", 0.0, 0.0, -20.0, 0.0), at("axle", 100.0, 0.0, -10.0, 0.0), at("gear24", 100.0, 0.0, -20.0, 0.0)];
+        let (name, places) = chain::laid(&mut l, &[i[3].clone(), i[5].clone()], None).unwrap();
+        let like = i[0].clone();
+        i.extend(places.into_iter().map(|m| Instance { m, name: name.clone(), ..like.clone() }));
+        (l, i)
+    }
+
+    #[test]
+    fn a_chain_turns_the_other_gear_and_goes_round() {
+        let (mut l, i) = chained();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        assert_eq!((m.moving(), m.belts.len()), (2, 1), "only the two axles: {}", m.about(&mut l, &i));
+        m.motors[0].speed = 60.0;
+        run(&mut m, 0.5);
+        assert!((m.motors[0].angle - 0.5 * TAU).abs() < 0.01 && !m.motors[0].stalled, "{}", m.motors[0].angle);
+        assert!((turned(&m, &i, 5) - 60f32.to_radians()).abs() < 0.01, "a third as far, the same way: {}", turned(&m, &i, 5));
+        // Half a turn of 8 teeth is two links on: each is where another one was, and all of them moved.
+        let places: Vec<Vec3> = i[6..].iter().map(|x| x.m.w_axis.truncate()).collect();
+        for k in 6..i.len() {
+            let now = m.placed(k, &i[k].m).w_axis.truncate();
+            let near = places.iter().map(|p| p.distance(now)).fold(f32::MAX, f32::min);
+            assert!(near < 0.5 && now.distance(places[k - 6]) > 20.0, "link {k} is {near} from a place of a link");
+        }
+        // Back the same way: everything is as it was built.
+        m.motors[0].speed = -60.0;
+        run(&mut m, 0.5);
+        assert!((6..i.len()).all(|k| m.placed(k, &i[k].m).w_axis.truncate().distance(places[k - 6]) < 0.2));
+        // After many turns it is still on its gears.
+        run(&mut m, 7.0);
+        let gone = m.belts[0].gone.abs();
+        assert!((gone - 7.0 * 64.0).abs() < 1.0, "{gone}");
+        m.reset();
+        assert!((6..i.len()).all(|k| m.placed(k, &i[k].m) == i[k].m));
+    }
+
+    #[test]
+    fn an_open_chain_turns_nothing() {
+        let (mut l, mut i) = chained();
+        i.remove(12);
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        m.motors[0].speed = 60.0;
+        run(&mut m, 0.25);
+        assert!(m.belts.is_empty() && turned(&m, &i, 5).abs() < 1e-3);
     }
 
     /// How far part `k` has turned about z (radians), and where its point `p` is.

@@ -89,6 +89,12 @@ fn whole_part(name: &str) -> &'static [At] {
         "4081a" => &[(ConnKind::Clip, [0.0, 2.0, -20.0], X, 6.0)],
         "4081b" => &[(ConnKind::Clip, [0.0, 2.0, -20.0], X, 8.0)],
         "93222" => &[(ConnKind::Clip, [0.0, -24.0, -16.0], X, 8.0)],
+        // The hooks of a chain's link and the pegs that the next one's hooks go round.
+        "3711" | "3711a" | "3711b" | "14696" | "3873" | "3249" => &[(ConnKind::Joint(6, 34), [0.0; 3], X, 0.0), (ConnKind::Joint(6, 35), [0.0, 0.0, 16.0], X, 0.0)],
+        // Rubber feet for the treads of a track.
+        "24375" => &[(ConnKind::Stud, [0.0, 6.0, 0.0], Y, 0.0)],
+        "14149" => &[(ConnKind::Stud, [-20.0, 6.0, 0.0], Y, 0.0), (ConnKind::Stud, [20.0, 6.0, 0.0], Y, 0.0)],
+        "273" => &[(ConnKind::Joint(6, 78), [0.0, 12.5, -10.0], X, 0.0), (ConnKind::Joint(6, 79), [0.0, 12.5, 10.0], X, 0.0)],
         _ => &[],
     }
 }

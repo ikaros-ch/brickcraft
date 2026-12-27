@@ -71,6 +71,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.6.0
+
+- **Two players in Play:** press *Two players* and the screen is split, with a car for each of you in the same place. The cars
+  push each other and the same things, and each has a lap clock, a way back and a camera of its own. One drives with W, A, S
+  and D, the other with the arrow keys, or each with a controller.
+- **Full screen in Play:** F11, or the *Full screen* button. F11 or Esc brings the window back.
+- **No more hitch when you let go of a part:** in a model with cables the window stood still for a moment while they found
+  their new way. They now do that beside your work.
+- **For AI assistants:** `play` drives both cars at once, with `players` and `second`.
+
 ## What's new in 7.5.0
 
 - **Gearboxes change gear:** build your own with driving rings, joiners and clutch gears. The ring slides on its joiner, takes

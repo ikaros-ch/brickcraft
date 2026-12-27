@@ -258,7 +258,8 @@ impl Play {
         let Some(o) = self.mate.as_ref().and_then(|m| m.car.as_ref()).cloned() else { return };
         let (mid, way) = (o.weight().1, o.heading());
         let right = way.cross(DVec3::NEG_Y);
-        let put = |p: &mut Play, by: DVec3| p.again(|c| c.put_with(mid + by, looks.x.atan2(looks.z) - c.ahead.x.atan2(c.ahead.z), gears));
+        let lay = |c: &mut Car, by: DVec3| c.put_with(mid + by, looks.x.atan2(looks.z) - c.ahead.x.atan2(c.ahead.z), gears);
+        let put = |p: &mut Play, by: DVec3| p.again(|c| lay(c, by));
         // How far it must be moved that way until it is clear of the other car, wheels and all.
         put(self, DVec3::ZERO);
         let Some(c) = &self.car else { return };
@@ -273,6 +274,11 @@ impl Play {
         let spots = [(right, far(right)), (-right, far(-right)), (-way, far(-way)), (way, far(way))];
         let spots = |k: f64| spots.map(|(w, d)| w * d * k);
         for by in (1..=5).flat_map(|k| spots(k as f64)) {
+            // (looked at before it sinks onto its wheels: after that it would stand on top of what is in the way)
+            lay(&mut c, by);
+            if c.in_the_way() || c.in_each_other(&o) {
+                continue;
+            }
             put(self, by);
             if self.car.as_ref().is_some_and(|c| !c.in_the_way() && !c.in_each_other(&o)) {
                 return;
@@ -349,6 +355,22 @@ mod tests {
             assert!(far > 40.0 && far < size * 2.0 + 60.0, "{far} {size}");
             let ways: Vec<DVec3> = p.players().iter().map(|p| p.car.as_ref().unwrap().heading()).collect();
             assert!(ways[0].dot(ways[1]) > 0.99);
+        }
+    }
+
+    /// A low thing where the second car would go: it stands beside that, not on top of it.
+    #[test]
+    fn the_second_car_is_not_put_onto_something() {
+        for (sort, ahead) in [(Sort::Pallet, 0.0), (Sort::Brick, 0.0), (Sort::Brick, 30.0), (Sort::Bumps, 0.0)] {
+            let mut ed = playing(robot());
+            let p = ed.play();
+            let alone = p.car.as_ref().unwrap().weight().1.y;
+            let (at, turn) = p.spot(ahead, p.car.as_ref().unwrap().size() * 2.0, 0.0);
+            ed.floor(Do::Put(Box::new(Item { at, turn, ..Item::new(sort, 0) }))).unwrap();
+            ed.play().two_players(true);
+            let p = ed.play();
+            let o = p.mate.as_ref().unwrap().car.as_ref().unwrap();
+            assert!((o.weight().1.y - alone).abs() < 1.0 && o.stands() && !o.in_the_way_of(&p.car.as_ref().unwrap().world), "{sort:?} {ahead} {alone} {}", o.weight().1);
         }
     }
 

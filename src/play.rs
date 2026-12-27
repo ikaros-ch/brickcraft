@@ -1913,7 +1913,8 @@ impl App {
                 }
             }
             let best = p.ground.under().and_then(|i| i.best(p.power));
-            let dot = |p: &Play| p.car.as_ref().map(|c| (c.weight().1, if p.two() || p.who == 1 { PLAYERS[p.who] } else { Color32::from_rgb(255, 196, 0) }));
+            let two = p.two();
+            let dot = |p: &Play| p.car.as_ref().map(|c| (c.weight().1, if two { PLAYERS[p.who] } else { Color32::from_rgb(255, 196, 0) }));
             // (the own one on top)
             let cars: Vec<_> = p.mate.as_deref().into_iter().chain([&*p]).filter_map(dot).collect();
             track::draw(&painter, rect, &tk, c, &p.race, best, p.power, &cars);

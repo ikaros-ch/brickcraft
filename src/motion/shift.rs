@@ -513,7 +513,8 @@ pub mod tests {
             ("18947", &format!("Technic Transmission Driving Ring  3L\n{}", solid([-12, -12, -28], [12, 12, 28]))),
             ("32187", &format!("Technic Transmission Driving Ring Extension\n{}0 !BC_CONN PinHole 0 0 -20 0 0 1 0 28", solid([-12, -12, -18], [12, 12, 9]))),
             ("6641", &format!("Technic Transmission Changeover Catch\n{}{}0 !BC_CONN AxleHole -10 0 -20 1 0 0 0 20", solid([-10, -9, -30], [10, 9, 6]), solid([-10, -4, -46], [10, 4, -30]))),
-            ("35188", &format!("Technic Changeover Rotary Catch\n{}0 !BC_CONN AxleHole 0 0 -15 0 0 1 0 30", solid([-20, -20, -5], [20, 20, 5]))),
+            // (its middle is where Stud.io has it)
+            ("35188", &format!("Technic Changeover Rotary Catch\n{}0 !BC_CONN AxleHole 0 -27.55 -15 0 0 1 0 30", solid([-20, -48, -5], [20, -8, 5]))),
             ("wheel", &format!("Wheel 80 with Tyre\n{}0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16", (0..24).map(|k| {
                 let p = |k: i32| (k as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
                 let ((a, b), (c, d)) = (p(k), p(k + 1));
@@ -640,7 +641,7 @@ pub mod tests {
             at("26287", 0.0, 0.0, 0.0, 0.0),
             at("18946", 0.0, 0.0, -40.0, 0.0),
             at("18946", 0.0, 0.0, 40.0, 0.0),
-            at("35188", 0.0, -40.0, 0.0, 90f32.to_radians()),
+            at("35188", -27.55, -40.0, 0.0, 90f32.to_radians()),
             at("short", 0.0, -40.0, 0.0, 0.0),
             at("short", 40.0, 0.0, 0.0, 0.0),
             at("g16", 40.0, 0.0, -40.0, 0.0),
@@ -834,6 +835,18 @@ pub mod tests {
     }
 
     /// What the parts are is told by lines like those for gears.
+    #[test]
+    fn lines_about_gearboxes_are_in_the_middle_of_their_parts() {
+        // The library draws what turns round its zero point; the lines are in Stud.io's places, which are others for some.
+        let all: Vec<_> = include_str!("../../assets/part-extras.txt").lines().filter_map(|l| l.strip_prefix("shift ")?.split_once(" = ")).collect();
+        assert!(all.len() > 20);
+        for (part, line) in all {
+            let s = Shift::read(line).unwrap();
+            let mid = Places::Studio.to(Places::LDraw, part).transform_point3(s.at);
+            assert!(s.what == What::Fork || mid.reject_from_normalized(s.axis).length() < 0.5, "{part}: {mid}");
+        }
+    }
+
     #[test]
     fn lines_about_gearboxes_are_read() {
         assert_eq!(Shift::read("ring 1 2 3  0 0 2  20").map(|s| (s.what, s.at, s.axis, s.size)), Some((What::Ring, Vec3::new(1.0, 2.0, 3.0), Vec3::Z, 20.0)));

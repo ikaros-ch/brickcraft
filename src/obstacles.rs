@@ -97,6 +97,11 @@ impl Obstacles {
         o
     }
 
+    /// Lets parts go into each other that are made to.
+    pub fn let_in(&mut self, pairs: impl Iterator<Item = (usize, usize)>) {
+        self.free.extend(pairs.map(|(a, b)| (a.min(b), a.max(b))));
+    }
+
     /// The fastest that any point of body `b` moves, when it goes at `v` and turns at `w`.
     pub fn fastest(&self, b: usize, v: DVec3, w: DVec3) -> f64 {
         v.length() + w.length() * self.reach[b]

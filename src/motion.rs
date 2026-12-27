@@ -19,6 +19,7 @@ pub mod drive;
 pub mod heard;
 mod hulls;
 pub mod machines;
+pub mod shift;
 pub mod things;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,6 +168,10 @@ struct Joint {
     axis: [DVec3; 2],
     ball: bool,
     slides: bool,
+    /// It only slides: a driving ring turns with what it is on.
+    splined: bool,
+    /// A gear beside a driving ring, which drags nothing along by itself.
+    runs: bool,
     drive: Option<usize>,
     /// What it takes to turn it (newtons at `ARM`): a pin with friction holds until it is pushed harder.
     rub: f64,
@@ -179,6 +184,8 @@ const ARM: f64 = 40.0;
 const SPRING: f64 = 8.0;
 const NEWTON: f64 = 3e-4;
 const HAND: f64 = 3e-4;
+/// How fast (1/s) a joint that has come apart a little goes together again.
+const PULL: f64 = 12.0;
 /// The hardest a hand pulls, and what turns a pin with friction and a ball in its socket (newtons, these at `ARM`).
 /// Nobody has published measured ones: with these a frame of beams and pins holds up a car, and springs do give way.
 const PULLS: f64 = 7.0;
@@ -198,6 +205,8 @@ struct Given {
     push: Option<(usize, f64)>,
     /// Parts that have run into each other, and whether they are moving apart again.
     touch: Vec<(Touch, bool)>,
+    /// Rings that are as far as they go (which of `limits`), and how fast they must go back there.
+    ends: Vec<(usize, f64)>,
 }
 
 /// Two bodies that touch: the point in the frame of each, and which way (in the world) the first may go no further.
@@ -211,7 +220,7 @@ struct Touch {
 
 impl Default for Given {
     fn default() -> Given {
-        Given { held: vec![], slips: HashMap::new(), hand: HAND, push: None, touch: vec![] }
+        Given { held: vec![], slips: HashMap::new(), hand: HAND, push: None, touch: vec![], ends: vec![] }
     }
 }
 
@@ -330,8 +339,10 @@ pub struct Motor {
     pub built: f64,
     /// The first and the last angle of a servo's dial.
     pub dial: Option<(f64, f64)>,
-    /// How far it can turn, once that is worked out.
+    /// How far it can turn, once that is worked out, and the angles at which it changes gear, each with the gears that
+    /// are in there (none: out of gear).
     pub free: Option<Free>,
+    pub gears: Vec<(f64, Vec<usize>)>,
     /// How far it has turned (radians), and whether its parts hold it.
     pub angle: f64,
     pub stalled: bool,
@@ -354,6 +365,9 @@ pub struct Mechanism {
     meshes: Vec<Mesh>,
     differentials: Vec<Differential>,
     belts: Vec<Belt>,
+    shifters: Vec<shift::Shifter>,
+    /// Which gears its rings are taken to be in, wherever they stand (to try them out).
+    told: Option<Vec<Option<usize>>>,
     inside: Vec<Inside>,
     springs: Vec<Spring>,
     pull: Option<Pull>,
@@ -391,6 +405,8 @@ enum How {
     Ball,
     /// The first part's motor turns the second one.
     Driven(usize),
+    /// The second, a driving ring, slides along the first and turns with it.
+    Splined,
     /// Two pieces of one part: its number in `inside`, and which of its joints.
     Inside(usize, usize),
 }
@@ -521,6 +537,7 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
     }
     let tyres = tyres_on_wheels(lib, inst).into_iter().map(|p| (p, breaks::TYRE));
     let glued = crate::glue::pairs(inst).into_iter().map(|p| (p, breaks::FAST));
+    shift::join(lib, inst, &mut found);
     found.extend(tyres.chain(glued).map(|((t, w), holds)| Link { parts: [t, w], how: How::Fast, at: inst[w].m.w_axis.truncate(), axis: Vec3::ZERO, loose: false, holds, tips: 0.0 }));
     found
 }
@@ -787,6 +804,7 @@ impl Mechanism {
         let mut links = links(lib, inst, &inside, &out);
         let (cases, frames) = differentials(lib, inst, &teeth, &mut links);
         links.extend(guides(&teeth, &links));
+        let shifts = shift::find(lib, inst);
         // A chain lies in what its gears turn in.
         let mut belts: Vec<(Loop, Vec<(usize, f64)>, Vec<(usize, usize)>)> = Vec::new();
         for (run, on) in chains(inst, &teeth) {
@@ -842,7 +860,7 @@ impl Mechanism {
                 }
                 let slide = slides(&mut of, l);
                 let v = lines.entry((a.min(b), a.max(b))).or_default();
-                if !matches!(l.how, How::Ball | How::Inside(..)) && !slide && !v.iter().any(|x| on_line(x.0, x.1, l.at, l.axis)) {
+                if !matches!(l.how, How::Ball | How::Splined | How::Inside(..)) && !slide && !v.iter().any(|x| on_line(x.0, x.1, l.at, l.axis)) {
                     v.push((l.at, l.axis));
                 }
                 for (me, other) in [(a, b), (b, a)] {
@@ -852,7 +870,7 @@ impl Mechanism {
                 }
             }
             let n = size(&mut of);
-            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(belts.iter().flat_map(|b| b.1.iter().map(|g| g.0))).chain(hands.iter().copied()).chain(cases.iter().flat_map(|c| c.0)).chain(rolling.iter().copied()).map(|p| root(&mut of, p)).collect();
+            let geared: HashSet<usize> = meshes.iter().flat_map(|&(a, b)| [teeth[a].0, teeth[b].0]).chain(belts.iter().flat_map(|b| b.1.iter().map(|g| g.0))).chain(hands.iter().copied()).chain(cases.iter().flat_map(|c| c.0)).chain(rolling.iter().copied()).chain(shifts.iter().flat_map(|s| s.others().chain([s.ring]))).map(|p| root(&mut of, p)).collect();
             let two = lines.iter().filter(|x| x.1.len() > 1).map(|x| *x.0).min();
             // (but not the frame that a wheel turned by hand is on: the biggest that such a wheel is joined to)
             let turned: HashSet<usize> = hands.iter().map(|p| root(&mut of, *p)).collect();
@@ -876,7 +894,7 @@ impl Mechanism {
             *w = (w.0 + b, w.1 + motors.iter().filter(|m| m.part == k).count(), w.2 + 1);
         }
         let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
-        for [a, b] in links.iter().filter(|l| l.how != How::Fast).map(|l| l.parts).chain(meshes.iter().map(|&(a, b)| [teeth[a].0, teeth[b].0])).chain(geared_by.iter().copied()) {
+        for [a, b] in links.iter().filter(|l| l.how != How::Fast).map(|l| l.parts).chain(meshes.iter().map(|&(a, b)| [teeth[a].0, teeth[b].0])).chain(geared_by.iter().copied()).chain(shifts.iter().flat_map(|s| s.others().map(|p| [s.ring, p]))) {
             let (a, b) = (root(&mut of, a), root(&mut of, b));
             next.entry(a).or_default().push(b);
             next.entry(b).or_default().push(a);
@@ -930,7 +948,7 @@ impl Mechanism {
         }
         // What moves: all that a motor or a spring reaches. (What hangs together stands together: see `solve_in_place`.)
         let mut moving: Vec<usize> = Vec::new();
-        for l in links.iter().filter(|l| rolls && l.how != How::Fast || matches!(l.how, How::Driven(_)) || matches!(l.how, How::Inside(n, k) if inside[n].what.within[k].range.is_some())) {
+        for l in links.iter().filter(|l| rolls && l.how != How::Fast || matches!(l.how, How::Driven(_) | How::Splined) || matches!(l.how, How::Inside(n, k) if inside[n].what.within[k].range.is_some())) {
             let [a, b] = l.parts.map(|p| root(&mut of, p));
             if a != b {
                 reach(a, &frames, &mut moving);
@@ -959,6 +977,7 @@ impl Mechanism {
         let own = |k: usize, p: Vec3| p.as_dvec3() - bodies[k].pos;
         let mut joints: Vec<Joint> = Vec::new();
         let mut springs: Vec<Spring> = Vec::new();
+        let mut on_joiners: Vec<(usize, usize)> = Vec::new();
         for (l, slides) in links.iter().zip(sliding) {
             let (a, b) = (of[l.parts[0]], of[l.parts[1]]);
             let drive = if let How::Driven(m) = l.how { Some(m) } else { None };
@@ -980,10 +999,15 @@ impl Mechanism {
                 // What only damps gives way as slowly as one with a spring of 6 newtons would.
                 let slow = (w.slow as f64 - 1.0) * if w.push > 0.0 { stiff } else { NEWTON / SPRING * 6.0 / way };
                 springs.push(Spring { inside: n, joint: joints.len(), turns: w.turns, range: w.range.map(|r| r.map(f64::from)), stiff, slow });
-                joints.push(Joint { a, b, at, axis: [axis; 2], ball: false, slides: !w.turns, drive: None, rub: 0.0 });
+                joints.push(Joint { a, b, at, axis: [axis; 2], ball: false, slides: !w.turns, splined: false, runs: false, drive: None, rub: 0.0 });
                 continue;
             }
-            let same = |j: &Joint| (j.a, j.b, j.drive) == (a, b, drive) && j.ball == (l.how == How::Ball) && on_line(j.at[0].as_vec3(), j.axis[0].as_vec3(), at[0].as_vec3(), axis.as_vec3());
+            if l.how == How::Splined {
+                on_joiners.push((l.parts[1], joints.len()));
+                joints.push(Joint { a, b, at, axis: [axis; 2], ball: false, slides: true, splined: true, runs: false, drive: None, rub: 0.0 });
+                continue;
+            }
+            let same = |j: &Joint| !j.splined && (j.a, j.b, j.drive) == (a, b, drive) && j.ball == (l.how == How::Ball) && on_line(j.at[0].as_vec3(), j.axis[0].as_vec3(), at[0].as_vec3(), axis.as_vec3());
             let rough = |p: usize| p < inst.len() && lib.description(&inst[p].name).contains("with Friction");
             let rub = match l.how {
                 How::Ball => EASY,
@@ -992,7 +1016,7 @@ impl Mechanism {
             };
             match joints.iter().position(same) {
                 Some(k) => joints[k].rub = joints[k].rub.max(rub),
-                None => joints.push(Joint { a, b, at, axis: [axis; 2], ball: l.how == How::Ball, slides, drive, rub }),
+                None => joints.push(Joint { a, b, at, axis: [axis; 2], ball: l.how == How::Ball, slides, splined: false, runs: false, drive, rub }),
             }
         }
         let meshes: Vec<Mesh> = meshes
@@ -1033,8 +1057,9 @@ impl Mechanism {
             let mut n = 0;
             while n < train.len() {
                 let b = train[n];
+                let rings = shifts.iter().flat_map(|s| s.grips().map(|p| [of[s.ring], of[p]]).chain([[of[s.ring], of[s.joiner]]])).filter(|x| x.contains(&b)).map(|x| x[0] + x[1] - b);
                 let chained = belts.iter().filter(|x| x.gears.iter().any(|g| g.0 == b)).flat_map(|x| x.gears.iter().map(|g| g.0));
-                for other in meshes.iter().filter(|x| x.body.contains(&b)).map(|x| x.body[0] + x.body[1] - b).chain(chained) {
+                for other in meshes.iter().filter(|x| x.body.contains(&b)).map(|x| x.body[0] + x.body[1] - b).chain(chained).chain(rings) {
                     if other > 0 && !train.contains(&other) {
                         train.push(other);
                     }
@@ -1050,11 +1075,17 @@ impl Mechanism {
             m.on = m.stalled || joints.iter().any(|j| j.drive == Some(k));
         }
         let sprung = springs.iter().any(|s| s.range.is_some());
-        (rolls || sprung || motors.iter().any(|m| m.on)).then(|| {
+        (rolls || sprung || !on_joiners.is_empty() || motors.iter().any(|m| m.on)).then(|| {
             let pieces: Vec<(usize, usize, String, Mat4)> =
                 inside.iter().flat_map(|x| x.what.groups.iter().enumerate().flat_map(|(g, ps)| ps.iter().map(|p| (x.part, of[x.number(g)], p.name.clone(), p.m)).collect::<Vec<_>>())).collect();
-            let walls = (!rolls).then(|| Arc::new(Obstacles::new(lib, inst, &pieces, &of, &bodies.iter().map(|b| b.from).collect::<Vec<_>>())));
-            let mut m = Mechanism { bodies, of, joints, meshes, differentials, belts, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
+            let walls = (!rolls).then(|| {
+                let mut o = Obstacles::new(lib, inst, &pieces, &of, &bodies.iter().map(|b| b.from).collect::<Vec<_>>());
+                // (a ring goes into its gears, and what pushes it is in its groove)
+                o.let_in(shifts.iter().flat_map(|s| s.others().map(|p| (s.ring, p))));
+                Arc::new(o)
+            });
+            let mut m = Mechanism { bodies, of, joints, meshes, differentials, belts, shifters: vec![], told: None, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
+            m.set_shifters(shifts, &on_joiners);
             m.loosen();
             m
         })
@@ -1236,10 +1267,9 @@ impl Mechanism {
     /// How far a joint inside a part has gone from how it is built (LDU or radians).
     fn gone(&self, s: &Spring) -> f64 {
         let j = &self.joints[s.joint];
-        let (a, b) = (&self.bodies[j.a], &self.bodies[j.b]);
         match s.turns {
-            true => turned_about(a.rot, b.rot, j.axis[0]),
-            false => (b.pos + b.rot * j.at[1] - a.pos - a.rot * j.at[0]).dot(a.rot * j.axis[0]),
+            true => turned_about(self.bodies[j.a].rot, self.bodies[j.b].rot, j.axis[0]),
+            false => self.slid(j),
         }
     }
 
@@ -1364,7 +1394,8 @@ impl Mechanism {
     /// The motion that comes nearest to what the motors, springs and hands want, with no spring going further than it
     /// can in the next `h` seconds, and no pin or hand holding on harder than it can; and what gives way then.
     fn settle(&self, want: &[f64], h: f64) -> (Vec<(DVec3, DVec3)>, Given) {
-        let mut g = Given { held: vec![], ..self.given.clone() };
+        let mut g = Given { held: vec![], ends: vec![], ..self.given.clone() };
+        let limits = self.limits(&self.bodies.iter().map(|b| b.pos).collect::<Vec<_>>());
         // (each round lets go of what is pushed too hard, and takes hold again of what no longer slips that way)
         for _ in 0..12 {
             let v = self.solve(want, &g);
@@ -1375,6 +1406,12 @@ impl Mechanism {
                 let then = gone + self.pace_in(s, &v) * h;
                 if then < low - 1e-4 || then > high + 1e-4 {
                     g.held.push((k, (then.clamp(low, high) - gone) / h));
+                    done = false;
+                }
+            }
+            for (k, (row, room)) in limits.iter().enumerate() {
+                if !g.ends.iter().any(|x| x.0 == k) && room + shift::pace(row, |b| v[b]) * h < -1e-4 {
+                    g.ends.push((k, if *room > 0.0 { -room / h } else { -room * PULL }));
                     done = false;
                 }
             }
@@ -1680,8 +1717,6 @@ impl Mechanism {
     fn solve(&self, want: &[f64], given: &Given) -> Vec<(DVec3, DVec3)> {
         /// What only pushes, however fast it goes, weighs next to nothing as a wish.
         const LIGHT: f64 = 1e-9;
-        /// How fast (1/s) a joint that has come apart a little goes together again.
-        const PULL: f64 = 12.0;
         let n = self.moving() * 6;
         let (mut a, mut y) = (vec![0.0f64; n * n], vec![0.0f64; n]);
         // One wish: how it changes with the speed and the turning of each of two bodies, what it should be
@@ -1721,9 +1756,14 @@ impl Mechanism {
             for e in [u, v] {
                 add(&[(j.a, DVec3::ZERO, e * ARM), (j.b, DVec3::ZERO, -e * ARM)], PULL * ARM * na.cross(nb).dot(e), 1.0);
             }
+            if j.splined {
+                let off = turned_about(self.bodies[j.a].rot, self.bodies[j.b].rot, j.axis[0]);
+                add(&[(j.b, DVec3::ZERO, na * ARM), (j.a, DVec3::ZERO, -na * ARM)], -PULL * ARM * off, 1.0);
+                continue;
+            }
             // What nothing turns sticks a little, as real pins do: a motor hung on one doesn't swing about it.
             // A motor that is off gives way like one, and a hand is stronger than any motor.
-            let (speed, weight) = j.drive.filter(|m| self.motors[*m].runs()).map_or((0.0, 1e-9), |m| {
+            let (speed, weight) = j.drive.filter(|m| self.motors[*m].runs()).map_or((0.0, if j.runs { 1e-13 } else { 1e-9 }), |m| {
                 // Against springs a slow motor is as strong as a fast one, and one at rest holds what is on it.
                 let slow = (std::f64::consts::PI / want[m].abs()).clamp(1.0, 100.0);
                 (want[m] * ARM, if self.motors[m].by_hand { 1e-2 } else if self.sprung() { 1e-3 * slow } else { 1e-4 })
@@ -1782,6 +1822,14 @@ impl Mechanism {
                 add(&rows, 0.0, 1.0);
             }
         }
+        // A ring stays where it is until something pushes it, and goes no further than it can.
+        self.shifters.iter().for_each(|s| add(&self.slides(s, &middles), 0.0, 1e-8));
+        self.coupled().iter().for_each(|row| add(row, 0.0, 1.0));
+        self.forked(&middles).iter().for_each(|(row, off)| add(row, -PULL * off, 1.0));
+        if !given.ends.is_empty() {
+            let limits = self.limits(&middles);
+            given.ends.iter().for_each(|(k, rate)| add(&limits[*k].0, *rate, 1.0));
+        }
         // The floor presses on the wheels, on all alike.
         for (b, p) in &self.wheels {
             let force = DVec3::NEG_Y * (NEWTON * self.weight / 102.0 / self.wheels.len() as f64);
@@ -1805,7 +1853,7 @@ impl Motor {
     fn new(part: usize, servo: bool, dial: Option<[f32; 3]>) -> Motor {
         let built = dial.map_or(0.0, |d| d[2] as f64);
         let dial = dial.map(|d| (d[0] as f64, d[1] as f64));
-        Motor { part, servo, by_hand: false, wheel: None, strong: None, on: true, dead: false, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
+        Motor { part, servo, by_hand: false, wheel: None, strong: None, on: true, dead: false, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, gears: vec![], angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
     }
 
     /// What tells it from others of its part, in words.
@@ -1895,21 +1943,27 @@ impl Motion {
     }
 }
 
+type Found = (usize, Free, Vec<(f64, Vec<usize>)>);
+
 /// How far each motor can turn is worked out beside the program: with many parts it takes a while.
 struct Search {
-    found: Arc<Mutex<Vec<(usize, Free)>>>,
+    /// The motor, how far it can turn, and where it changes gear.
+    found: Arc<Mutex<Vec<Found>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Search {
     fn start(mech: &Mechanism) -> Search {
-        let (found, stop) = (Arc::<Mutex<Vec<(usize, Free)>>>::default(), Arc::<AtomicBool>::default());
+        let (found, stop) = (Arc::<Mutex<Vec<Found>>>::default(), Arc::<AtomicBool>::default());
         let (mech, out, halt) = (mech.clone(), found.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             for k in (0..mech.motors.len()).filter(|k| mech.turns(*k)) {
                 match mech.free(k, &|| halt.load(Ordering::Relaxed)) {
-                    Some(f) => out.lock().unwrap().push((k, f)),
+                    Some(f) => {
+                        let gears = mech.stops(k).into_iter().map(|(a, g)| (mech.motors[k].built + a.to_degrees(), g)).collect();
+                        out.lock().unwrap().push((k, f, gears));
+                    }
                     None => return,
                 }
             }
@@ -1920,8 +1974,8 @@ impl Search {
     /// Hands over what is found; whether there is more to come.
     fn tell(&mut self, motors: &mut [Motor]) -> bool {
         let done = self.thread.as_ref().is_none_or(|t| t.is_finished());
-        for (k, f) in self.found.lock().unwrap().drain(..) {
-            motors[k].free = Some(f);
+        for (k, f, gears) in self.found.lock().unwrap().drain(..) {
+            (motors[k].free, motors[k].gears) = (Some(f), gears);
         }
         !done
     }
@@ -2156,6 +2210,9 @@ impl crate::editor::Editor {
         let mut called = |p: usize| crate::ldraw::shown_name(&self.instances[p].name, &self.lib.description(&self.instances[p].name));
         // What is in its way at either end, and what it has run into.
         let in_way: Vec<[Option<String>; 3]> = motors.iter().map(|m| m.2.map(|p| p.map(&mut called))).collect();
+        let gears: Vec<Vec<(f64, String)>> = (self.tools.motion.iter().flat_map(|m| &m.mech).flat_map(|m| &m.motors))
+            .map(|m| m.gears.iter().filter(|g| !g.1.is_empty()).map(|(at, g)| (*at, g.iter().map(|p| called(*p)).collect::<Vec<_>>().join(", "))).collect())
+            .collect();
         let names: Vec<String> = motors
             .into_iter()
             .map(|(p, which, _)| {
@@ -2215,6 +2272,12 @@ impl crate::editor::Editor {
                                 }
                             }
                             ui.add(egui::Label::new(text).selectable(false)).on_hover_text(hint);
+                        }
+                        if !gears[k].is_empty() {
+                            let at: Vec<String> = gears[k].iter().map(|g| format!("{:.0}°", g.0)).collect();
+                            let mut hint = t("There a driving ring goes into a gear. In between it is out of gear.").to_string();
+                            gears[k].iter().for_each(|(at, part)| hint += &format!("\n{at:.0}°: {part}"));
+                            ui.add(egui::Label::new(egui::RichText::new(format!("{} {}", t("gears at"), at.join(", "))).weak()).selectable(false)).on_hover_text(hint);
                         }
                     }
                 });

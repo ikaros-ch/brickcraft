@@ -251,6 +251,8 @@ TPBot and Cutebot Pro drive too, with version 1.5.4 of the Robotic bricks bundle
   worms, racks, wheels, cranks, rods and claws. Every motor has its own switch, speed and direction, and can turn round
   and round or to and fro. No motor? Click a gear, a wheel or an axle to turn it by hand. A motor whose parts are locked
   says so. The model itself doesn't change.
+  Gearboxes change gear: a driving ring turns with its joiner, slides, and takes along the clutch gear it is pushed
+  into. Push its lever with the mouse or let a servo do it; the bar shows at which angles the servo changes gear.
 - **Studs go into pin holes:** a beam, a Technic brick or a sensor sits with its pin holes on studs, as with real bricks.
   Drag it there, or click a stud and a hole with *Connect*. A hole or a stud that is taken stays taken.
 - **Screws, washers and nuts:** a screw goes through a screw hole or a pin hole up to its head; a washer or a nut slides

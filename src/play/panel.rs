@@ -171,6 +171,9 @@ impl Play {
         let other = self.controls[k].job() == Job::Other;
         if other {
             self.motor_keys(ui, tk, k, kind, axes, now);
+            if self.controls[k].shifts() {
+                wrapped(ui, egui::RichText::new(t("It changes gear: each press goes one gear on.")).small().color(tk.text_dim));
+            }
             self.spot_choices(ui, tk, k, &m, kind, now);
         }
         // (a servo either stands where the stick does or turns as fast as it says)
@@ -308,6 +311,7 @@ impl Play {
                 continue;
             }
             let c = &self.controls[k];
+            let gear = self.gear(k).filter(|_| c.job() == Job::Other);
             let does = match c.job() {
                 Job::Drives { .. } => "drives",
                 Job::Steers { .. } => "steers",
@@ -322,7 +326,7 @@ impl Play {
             let at = r.left_center() + Vec2::new(9.0, 0.0);
             let tip = if open { [Vec2::new(-4.0, -2.5), Vec2::new(4.0, -2.5), Vec2::new(0.0, 3.5)] } else { [Vec2::new(-2.5, -4.0), Vec2::new(3.5, 0.0), Vec2::new(-2.5, 4.0)] };
             p.add(egui::Shape::convex_polygon(tip.map(|v| at + v).to_vec(), tk.text_dim, Stroke::NONE));
-            let right = p.text(r.right_center() - Vec2::new(6.0, 0.0), Align2::RIGHT_CENTER, t(does), FontId::proportional(12.0), tk.text_dim);
+            let right = p.text(r.right_center() - Vec2::new(6.0, 0.0), Align2::RIGHT_CENTER, gear.as_deref().unwrap_or(t(does)), FontId::proportional(12.0), tk.text_dim);
             // A long name is cut short before its number or its side, which tell it from the others.
             let (name, last) = match name.rfind(" (") {
                 Some(at) if name.ends_with(')') => name.split_at(at),

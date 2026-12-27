@@ -45,6 +45,8 @@ const SPIN: f64 = 160.0;
 const SPARE: [[&str; 2]; 5] = [["key:I,pad:up", "key:K,pad:down"], ["key:U,pad:r1", "key:J,pad:l1"], ["key:O,pad:right", "key:L,pad:left"], ["key:Y", "key:H"], ["key:T", "key:G"]];
 /// How fast a servo turns while its key is held (radians a second), and at most when it goes somewhere by itself.
 const SERVO: [f64; 2] = [1.5, 6.0];
+/// How far ahead of where it is a servo is told to go at most (radians).
+const LEAD: f64 = 0.5;
 
 /// Where the camera is while driving.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -108,6 +110,8 @@ pub struct Control {
     lowers: bool,
     /// Where a servo with its own keys is told to go (radians from how it is built).
     to: f64,
+    /// The angles at which it changes gear (degrees), and the gears that are in there (parts of the model).
+    pub stops: Vec<(f64, Vec<usize>)>,
     /// The angle that it was sent to by a key for that (degrees).
     goal: Option<f64>,
     /// Which way it was sent by a key that need not be held, and which keys were down before.
@@ -141,6 +145,20 @@ impl Control {
         let far = if m.dial.is_none() && self.own.let_go != LetGo::Stays { [m.built - 90.0, m.built + 90.0] } else { [low, high] };
         let from = self.own.from.unwrap_or(far[0]).clamp(low, high);
         [from, self.own.to.unwrap_or(far[1]).clamp(from, high)]
+    }
+
+    /// Whether its keys change gear: one press for each.
+    pub fn shifts(&self) -> bool {
+        !self.stops.is_empty() && self.own.let_go == LetGo::Stays
+    }
+
+    /// Into the next gear, or out of one. `built`: the angle at which it stands as it is built.
+    fn change_gear(&mut self, way: f64, built: f64) {
+        let way = way * if self.own.turned != self.back() { -1.0 } else { 1.0 };
+        let now = self.goal.unwrap_or(built + self.to.to_degrees());
+        let [low, high] = [self.own.from.unwrap_or(f64::MIN), self.own.to.unwrap_or(f64::MAX)];
+        let next = self.stops.iter().map(|s| s.0).filter(|a| (a - now) * way > 1.0 && (low..=high).contains(a)).min_by(|a, b| (a - now).abs().total_cmp(&(b - now).abs()));
+        next.into_iter().for_each(|a| self.turn_to(a));
     }
 
     /// Sends it to that angle (degrees), where it stays until it is told something else.
@@ -209,6 +227,8 @@ pub struct Play {
     /// The motor whose choices are open in the panel, and the one pointed at there.
     open: Option<usize>,
     pointed: Option<usize>,
+    /// The teeth of the gears that driving rings go into.
+    pub teeth: std::collections::HashMap<usize, u32>,
     /// Why it can't drive, or what is not as it should be.
     pub trouble: Vec<String>,
     /// Whether anything makes it drive.
@@ -278,6 +298,16 @@ pub struct Play {
 }
 
 impl Play {
+    /// The gears that motor `k` has put in now, by their teeth; None when it changes no gears.
+    pub fn gear(&self, k: usize) -> Option<String> {
+        let own: Vec<usize> = self.controls[k].stops.iter().flat_map(|s| s.1.iter().copied()).collect();
+        let now = self.car.as_ref()?.in_gear();
+        let mine: Vec<Option<usize>> = now.into_iter().filter(|g| g.gears.iter().any(|p| own.contains(p))).map(|g| g.now).collect();
+        let named = |p: usize| self.teeth.get(&p).map_or("?".to_string(), |n| n.to_string());
+        let v: Vec<String> = mine.iter().flatten().map(|p| named(*p)).collect();
+        (!mine.is_empty()).then(|| if v.is_empty() { t("out of gear").to_string() } else { format!("{} {}", v.join(" + "), t("teeth")) })
+    }
+
     /// Whether two motors turn it like a tank: one on each side.
     fn tank(&self) -> bool {
         // (which way each turns the car when it brings it ahead)
@@ -399,9 +429,19 @@ impl Play {
     /// What the driver asks for with what is pressed now.
     pub fn wish(&mut self, now: &Now) -> Wish {
         let [ahead, back, left, right, brake] = self.drive.by.each_ref().map(|b| now.of(b));
+        let built: Vec<f64> = self.car.iter().flat_map(|c| c.motors()).map(|m| m.built).collect();
         let own = self.controls.iter_mut().enumerate().filter(|c| c.1.job() == Job::Other);
         let one = |(k, c): (usize, &mut Control)| {
-            let x = c.asked([now.of(&c.by[0]), now.of(&c.by[1])]);
+            let (far, was) = ([now.of(&c.by[0]), now.of(&c.by[1])], c.was);
+            let mut x = c.asked(far);
+            if c.shifts() {
+                x = 0.0;
+                for (n, way) in [1.0, -1.0].into_iter().enumerate() {
+                    if c.was[n] && !was[n] {
+                        c.change_gear(way, built.get(k).copied().unwrap_or(0.0));
+                    }
+                }
+            }
             match c.own.spots.iter().find(|s| now.of(&s.by) > 0.5).map(|s| s.at) {
                 Some(at) => {
                     c.turn_to(at);
@@ -479,7 +519,9 @@ impl Play {
                         let [low, high] = c.reach(m).map(|x| (x - m.built).to_radians());
                         let was = c.to;
                         c.to = if c.own.let_go == LetGo::Stays {
-                            c.to + x * SERVO[0] * much_of * dt
+                            // (it is not told to go far beyond where something holds it)
+                            let near = c.to.clamp(m.angle - LEAD, m.angle + LEAD);
+                            if x == 0.0 { c.to } else { near + x * SERVO[0] * much_of * dt }
                         } else {
                             let rest = 0f64.clamp(low, high);
                             let goal = rest + x.abs() * (if x > 0.0 { high } else { low } - rest);
@@ -965,9 +1007,11 @@ impl Editor {
                 let b = self.lib.part(&i.name).bbox();
                 let line = lines.as_ref().map(|l| l[parts[k]]);
                 let own = Own::read(line.and_then(|l| self.doc.part(l)).and_then(|p| p.play.as_deref()), sides[k]);
-                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, goal: None, on: 0.0, was: [false; 2] }
+                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], stops: car.as_ref().map_or(vec![], |c| c.stops(k)), place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, goal: None, on: 0.0, was: [false; 2] }
             })
             .collect();
+        let geared: std::collections::BTreeSet<usize> = car.iter().flat_map(|c| c.in_gear()).flat_map(|g| g.gears).collect();
+        let teeth = geared.into_iter().filter_map(|p| crate::motion::shift::teeth(&mut self.lib, &inst[p].name).map(|n| (p, n))).collect();
         let mut trouble = Vec::new();
         if let Some(c) = &car {
             let loose = c.loose_wheels;
@@ -998,6 +1042,7 @@ impl Editor {
         let mut p = Play {
             key,
             car,
+            teeth,
             open: open.filter(|k| *k < controls.len()),
             controls,
             drive,

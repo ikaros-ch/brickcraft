@@ -908,10 +908,12 @@ type Mark = (&'static str, Option<&'static str>);
 /// its own as it turns up, far above Studio's.
 static MARKS: std::sync::RwLock<Vec<Mark>> = std::sync::RwLock::new(Vec::new());
 const FIRST_MARK: i16 = 1000;
+/// The type of joint between a driving ring and the joiner it slides on, which Studio has several of for the same.
+const RING: i16 = 900;
 
 /// Whether `n` can name a connection of BrickCraft's own.
 pub fn mark_name(n: &str) -> bool {
-    let known = ["Stud", "AntiStud", "Pin", "PinHole", "Axle", "AxleHole", "Bar", "Clip", "Hinge", "Joint"].contains(&n);
+    let known = ["Stud", "AntiStud", "Pin", "PinHole", "Axle", "AxleHole", "Bar", "Clip", "Hinge", "Joint", "DrivingRing", "RingJoiner"].contains(&n);
     !known && n.len() <= 40 && n.starts_with(|c: char| c.is_ascii_alphabetic()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
@@ -956,6 +958,8 @@ pub struct PartExtra {
     pub lamps: Vec<Lamp>,
     /// Its rings of teeth, or the lines a motor's outputs turn about.
     pub turns: Vec<crate::motion::Ring>,
+    /// What it does in a gearbox.
+    pub shifts: Vec<crate::motion::shift::Shift>,
     /// Its own wheels, each with a motor, and the balls it rolls on: of a robot that is a single part.
     pub wheels: Vec<OwnWheel>,
     pub balls: Vec<(Vec3, f32)>,
@@ -1082,6 +1086,13 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 x.turns.extend(r.filter(|r| !x.turns.contains(r)));
                 r.is_some()
             }
+            Some(("shift", desc, v)) => {
+                let s = crate::motion::shift::Shift::read(v);
+                let ok = s.is_some();
+                let x = m.entry(desc.to_string()).or_default();
+                x.shifts.extend(s.filter(|s| !x.shifts.contains(s)));
+                ok
+            }
             Some(("wheel", desc, v)) => {
                 let w = OwnWheel::read(v);
                 let x = m.entry(desc.to_string()).or_default();
@@ -1141,6 +1152,8 @@ pub fn bc_conn_line(text: &str, m: &Mat4) -> Option<Conn> {
         "AxleHole" => ConnKind::AxleHole,
         "Stud" => ConnKind::Stud,
         "AntiStud" => ConnKind::AntiStud,
+        "DrivingRing" => ConnKind::Joint(RING, 0),
+        "RingJoiner" => ConnKind::Joint(RING, 1),
         n => mark_joint(n)?,
     };
     let f: Vec<f32> = t[1..].iter().filter_map(|v| v.parse().ok()).collect();

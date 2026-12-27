@@ -98,6 +98,9 @@ turn <part> = motor | servo  x y z  ax ay az  [from to [built]]
 wheel <part> = x y z  ax ay az  radius width  [speed strength]
 ball <part> = x y z  radius
 grams <part> = weight
+shift <part> = ring | joiner  x y z  ax ay az  half
+shift <part> = socket | dogs | fork  x y z  ax ay az
+shift <part> = drum  x y z  ax ay az  zx zy zz  distance  <24 numbers>
 plug <name> = <socket>
 power <part> = yes | no | <socket>  [what belongs there]
 ```
@@ -111,7 +114,7 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   the cable. The plug's top is at the part's top (at its -z side when the socket opens up or down); `turn` turns it by
   quarter turns. `dot` moves the mark you click that far back into the part.
 - **`conn` with a connection**: `Stud`, `AntiStud`, `Pin`, `PinHole`, `Axle`, `AxleHole`, `Bar` or `Clip`, for a part
-  whose own files lack it. `from` and `to` say how far a pin, axle or hole runs along its direction.
+  whose own files lack it, or `DrivingRing` and `RingJoiner`, which go together. `from` and `to` say how far a pin, axle or hole runs along its direction.
   A pin hole's open ends take studs too, without a line of their own.
   Screws: give the screw one `Bar`, from the underside of its head (`from` 0) to its tip, and a name with the word
   "Screw" in it. Every hole it goes through, also a washer's or nut's, is a `Clip` as long as the part is thick there. The
@@ -142,6 +145,13 @@ Places are in the part's own LDraw coordinates: 20 units are a stud, 2.5 are a m
   centimetres, where the motor stops; without them it is a small one (150 and 8). Write one line for each wheel.
 - **`ball`**: what such a robot rolls on beside its wheels, such as a ball or a small roller: its middle and radius.
 - **`grams`**: what the part weighs, with its battery. Without it the weight is worked out from its size.
+- **`shift`**: what a part does in a gearbox. A `ring` slides on a `joiner` and turns with it: `x y z` is its middle (for
+  a ring that of its groove), `ax ay az` the way it slides and `half` how far it reaches to either side. A `socket` is
+  the side of a gear that the ring's teeth go into: its middle, and the way it opens. Pushed 4 units in, the ring takes
+  the gear along, and 10 units in it stops. `dogs` are such teeth on a part that always sits in the gear beside it. A
+  `fork` reaches into the ring's groove: its tip, and the way it pushes. A `drum` does the same as it turns: its middle
+  and axis, the direction in which its first angle looks, how far its axle is from the ring's, and for each 15 degrees
+  from there the lowest place along its axis that the ring can have.
 - **`plug`**: two names that push into each other, such as a board's edge and its slot. The part with the first then
   snaps into the part with the second.
 

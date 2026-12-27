@@ -39,6 +39,8 @@ const SINKS: f64 = 0.05;
 const AXLE: f64 = 0.08 * NCM;
 const ROUGH: f64 = 0.4 * NCM;
 const STUCK: f64 = 60.0 * NCM;
+/// How hard a driving ring is to push.
+const SLIDES: f64 = 0.5 * N;
 /// At most so many places where it touches things count.
 const BUMPS: usize = 32;
 
@@ -818,6 +820,7 @@ impl Car {
             r.belly = belly(&plain, r);
         }
         let mut pairs: Vec<[usize; 2]> = mech.joints.iter().map(|j| [j.a, j.b]).chain(mech.meshes.iter().map(|m| m.body)).collect();
+        pairs.extend(mech.meets());
         pairs.extend(mech.differentials.iter().flat_map(|d| [[d.body[0], d.body[1]], [d.body[0], d.body[2]], [d.body[1], d.body[2]]]));
         // (what touches one end of a chain pulls at its frame and its first gear)
         pairs.extend(mech.belts.iter().flat_map(|b| b.gears.iter().flat_map(|g| [[b.gears[0].0, g.0], [b.frame, g.0]])));
@@ -842,25 +845,30 @@ impl Car {
     /// How hard each joint is to turn. What a motor or a spring moves turns easily, and so do wheels; the rest stays
     /// as it is built, as it does on the table (a steering that nothing drives would flap about).
     fn friction(&self) -> Vec<Rub> {
-        let m = &self.mech;
-        let slips = |most: f64| m.joints.iter().enumerate().filter(|(_, j)| j.rub <= most).flat_map(|(k, _)| (0..3).map(move |e| ((k, e), 0.0))).collect::<HashMap<_, _>>();
+        let mut m = self.mech.clone();
+        let slips = |most: f64| self.mech.joints.iter().enumerate().filter(|(_, j)| j.rub <= most).flat_map(|(k, _)| (0..3).map(move |e| ((k, e), 0.0))).collect::<HashMap<_, _>>();
         let mut moves = vec![false; m.joints.len()];
         let mark = |moves: &mut Vec<bool>, v: &[(DVec3, DVec3)], least: f64, most: f64| {
-            for (k, j) in m.joints.iter().enumerate() {
+            for (k, j) in self.mech.joints.iter().enumerate() {
                 moves[k] |= j.rub <= most && (v[j.b].1 - v[j.a].1).length() > least;
             }
         };
-        for k in (0..m.motors.len()).filter(|k| m.motors[*k].on && !m.motors[*k].stalled) {
-            let want: Vec<f64> = (0..m.motors.len()).map(|n| if n == k { 1.0 } else { 0.0 }).collect();
-            // (pins with friction only turn when it can't run without)
-            for most in [EASY, PIN] {
-                let v = m.solve(&want, &Given { slips: slips(most), ..Given::default() });
-                if most == PIN || m.speed_of(k, &v).unwrap_or(0.0) > 0.5 {
-                    mark(&mut moves, &v, 0.01, PIN);
-                    break;
+        // (in every gear that it has)
+        for told in self.mech.ways() {
+            m.told = Some(told);
+            for k in (0..m.motors.len()).filter(|k| m.motors[*k].on && !m.motors[*k].stalled) {
+                let want: Vec<f64> = (0..m.motors.len()).map(|n| if n == k { 1.0 } else { 0.0 }).collect();
+                // (pins with friction only turn when it can't run without)
+                for most in [EASY, PIN] {
+                    let v = m.solve(&want, &Given { slips: slips(most), ..Given::default() });
+                    if most == PIN || m.speed_of(k, &v).unwrap_or(0.0) > 0.5 {
+                        mark(&mut moves, &v, 0.01, PIN);
+                        break;
+                    }
                 }
             }
         }
+        m.told = None;
         let driven = moves.clone();
         for (k, s) in m.springs.iter().enumerate().filter(|s| s.1.range.is_some()) {
             let v = m.solve(&vec![0.0; m.motors.len()], &Given { slips: slips(EASY), push: Some((k, NEWTON * 10.0)), ..Given::default() });
@@ -880,7 +888,9 @@ impl Car {
         };
         let inner: HashSet<usize> = m.springs.iter().map(|s| s.joint).collect();
         let rub = |(k, j): (usize, &Joint)| {
-            let most = if self.wheels.iter().any(|w| on(w, j)) {
+            let most = if j.runs {
+                AXLE * 0.1
+            } else if self.wheels.iter().any(|w| on(w, j)) {
                 AXLE
             } else if moves[k] {
                 if j.rub >= PIN { ROUGH } else { AXLE }
@@ -891,7 +901,7 @@ impl Car {
             };
             Rub { joint: k, most, about: None, rest: DQuat::IDENTITY, pace: 0.0 }
         };
-        let mut out: Vec<Rub> = m.joints.iter().enumerate().filter(|(k, j)| j.drive.is_none() && !inner.contains(k)).map(rub).collect();
+        let mut out: Vec<Rub> = m.joints.iter().enumerate().filter(|(k, j)| j.drive.is_none() && !j.splined && !inner.contains(k)).map(rub).collect();
         // A wheel on balls that no motor steers.
         let hub = |b: usize| b > 0 && self.wheels.iter().any(|w| w.body == b || m.joints.iter().any(|o| (o.a == b || o.b == b) && on(w, o)));
         out.extend(m.joints.iter().enumerate().filter(|(k, j)| j.ball && !driven[*k] && (hub(j.a) || hub(j.b))).map(|(k, _)| Rub { joint: k, most: STUCK, about: Some(DVec3::Y), rest: DQuat::IDENTITY, pace: 0.0 }));
@@ -1482,6 +1492,10 @@ impl Car {
                     a.wish(&[(j.a, DVec3::ZERO, e * ARM), (j.b, DVec3::ZERO, -e * ARM)], mend * ARM * na.cross(nb).dot(e), FIRM);
                 }
             }
+            if j.splined {
+                let off = turned_about(bodies[j.a].rot, bodies[j.b].rot, j.axis[0]);
+                a.wish(&[(j.b, DVec3::ZERO, na * ARM), (j.a, DVec3::ZERO, -na * ARM)], -mend * ARM * off, FIRM);
+            }
             let Some(k) = j.drive else { continue };
             // A motor pulls the less the faster it turns, and its own insides take a moment to get going.
             let (m, p) = (&self.mech.motors[k], &self.power[k]);
@@ -1499,6 +1513,23 @@ impl Car {
             } else {
                 let hard = if order != 0.0 { 1.0 } else { 0.12 };
                 a.wish(&row, order.clamp(-1.0, 1.0) * free * ARM, hard * most / (free * ARM));
+            }
+        }
+        // Rings stay where they are pushed to. What they go into is not turned as fast at once, but in a moment.
+        let was = |row: &super::shift::Row| super::shift::pace(row, |b| (self.rigid[b].v, self.rigid[b].w));
+        for s in &self.mech.shifters {
+            let row = self.mech.slides(s, &com);
+            a.wish(&row, 0.0, HOLD.min(SLIDES * h / was(&row).abs().max(1e-9)));
+        }
+        for row in self.mech.coupled() {
+            a.wish(&row, was(&row) * 0.85, FIRM);
+        }
+        for (row, off) in self.mech.forked(&com) {
+            a.wish(&row, (-mend * off).clamp(-400.0, 400.0), FIRM);
+        }
+        for (row, room) in self.mech.limits(&com) {
+            if room + was(&row) * h < 0.0 {
+                a.wish(&row, if room > 0.0 { -room } else { -0.2 * room } / h, 1e6);
             }
         }
         for r in &self.rubs {
@@ -1908,63 +1939,116 @@ impl Car {
         rest.weight().1.y - was.y > 0.02
     }
 
-    /// Tries each motor on the floor to see what it does.
+    /// How its driving rings stand, with the numbers of the parts in the model.
+    pub fn in_gear(&self) -> Vec<super::shift::InGear> {
+        let of = |v: Vec<usize>| v.into_iter().map(|p| self.parts[p]).collect();
+        self.mech.in_gear().into_iter().map(|g| super::shift::InGear { ring: self.parts[g.ring], gears: of(g.gears), now: g.now.map(|p| self.parts[p]), by: of(g.by) }).collect()
+    }
+
+    /// Where a servo turns to change gear (degrees on its dial) and which gears are in there; empty for one that doesn't.
+    pub fn stops(&self, k: usize) -> Vec<(f64, Vec<usize>)> {
+        let built = self.mech.motors[k].built;
+        self.mech.stops(k).into_iter().map(|(a, g)| (built + a.to_degrees(), g.into_iter().map(|p| self.parts[p]).collect())).collect()
+    }
+
+    /// The gears in which motor `k` turns the wheels, the fastest first.
+    fn gears_for(&self, k: usize) -> Vec<Vec<Option<usize>>> {
+        let mut m = self.mech.clone();
+        let want: Vec<f64> = (0..m.motors.len()).map(|n| if n == k { 1.0 } else { 0.0 }).collect();
+        let slips: HashMap<_, _> = (0..m.joints.len()).flat_map(|k| (0..3).map(move |e| ((k, e), 0.0))).collect();
+        let mut out: Vec<(f64, Vec<Option<usize>>)> = Vec::new();
+        for told in m.ways().into_iter().skip(1) {
+            m.told = Some(told.clone());
+            let v = m.solve(&want, &Given { slips: slips.clone(), ..Given::default() });
+            let fast = self.wheels.iter().map(|w| (v[w.body].1 - v[0].1).length()).fold(0.0, f64::max);
+            if m.speed_of(k, &v).unwrap_or(0.0) > 0.5 && fast > 0.01 {
+                out.push((fast, told));
+            }
+        }
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Tries each motor on the floor to see what it does. One that is out of gear is tried in its gears.
     pub fn jobs(&self) -> Vec<Job> {
+        let (rest, idle) = self.settled();
+        let mut out: Vec<Job> = (0..self.power.len()).map(|k| rest.job(k, &idle)).collect();
+        for k in 0..out.len() {
+            if out[k] != Job::Other || self.mech.motors[k].servo {
+                continue;
+            }
+            for told in self.gears_for(k).into_iter().take(3) {
+                let mut c = rest.clone();
+                c.mech.told = Some(told);
+                let job = c.job(k, &idle);
+                if matches!(job, Job::Drives { .. } | Job::Steers { .. }) {
+                    out[k] = job;
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// It stands still on its wheels, with motors as strong as they are.
+    fn settled(&self) -> (Car, Vec<Order>) {
         let mut rest = self.clone();
         rest.boost = 1.0;
         let idle = vec![Order { to: 0.0, hold: true }; self.power.len()];
         rest.run(0.25, &idle);
+        (rest, idle)
+    }
+
+    /// What motor `k` does to a car that stands like that.
+    fn job(&self, k: usize, idle: &[Order]) -> Job {
+        let rest = self;
         let right = |way: DVec3| way.cross(DVec3::NEG_Y);
         let angle = |from: DVec3, to: DVec3| to.dot(right(from)).atan2(to.dot(from)).to_degrees();
-        (0..self.power.len())
-            .map(|k| {
-                let m = &self.mech.motors[k];
-                if m.stalled || !self.mech.joints.iter().any(|j| j.drive == Some(k)) {
-                    return Job::Nothing;
+        let m = &self.mech.motors[k];
+        if m.stalled || !self.mech.joints.iter().any(|j| j.drive == Some(k)) {
+            return Job::Nothing;
+        }
+        let told = |x: f64| idle.iter().enumerate().map(|(n, o)| Order { to: if n == k { x } else { 0.0 }, ..*o }).collect::<Vec<_>>();
+        // Whether a little of it turns the wheels to a side.
+        let mut try_it = rest.clone();
+        let small = 20f64.to_radians();
+        if m.servo { try_it.run(0.6, &told(small)) } else { try_it.run(0.12, &told(0.3)) }
+        let gone = try_it.mech.motors[k].angle;
+        let middle = rest.wheels.iter().map(|w| rest.com(w.body).dot(rest.heading())).sum::<f64>() / rest.wheels.len().max(1) as f64;
+        let turned = |c: &Car| -> f64 {
+            let v: Vec<f64> = c.wheels.iter().zip(&rest.wheels).map(|(w, was)| {
+                let side = (rest.com(was.body).dot(rest.heading()) - middle).signum();
+                (angle(c.heading(), c.rolls_to(w)) - angle(rest.heading(), rest.rolls_to(was))) * side
+            }).collect();
+            v.into_iter().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0)
+        };
+        let side = turned(&try_it);
+        if side.abs() > 3.0 && gone.abs() > 0.02 {
+            let (low, high) = m.allowed();
+            let ends = [low, high].map(|a| (a - m.built).to_radians());
+            // As far as turns the wheels by 30 degrees, and no farther than the servo goes.
+            let far = (30.0 / (side / gone).abs()).clamp(0.05, 1.2);
+            let way = (side / gone).signum();
+            let end = |x: f64| if m.servo { x.clamp(ends[0], ends[1]) } else { x };
+            return Job::Steers { right: end(way * far), left: end(-way * far) };
+        }
+        // One way and the other: a car may slip more easily one way. A slow motor gets longer.
+        let gone = |seconds: f64| {
+            let [a, b] = [1.0, -1.0].map(|x| {
+                let mut c = rest.clone();
+                // (bit by bit: a small one turns more than half round)
+                let (mut round, mut far) = (0.0, 0.0);
+                for _ in 0..(seconds / 0.05) as i32 {
+                    let (was, from) = (c.heading(), c.weight().1);
+                    c.run(0.05, &told(x * if m.servo { small } else { 1.0 }));
+                    round += angle(was, c.heading());
+                    far += (c.weight().1 - from).dot(was);
                 }
-                let told = |x: f64| idle.iter().enumerate().map(|(n, o)| Order { to: if n == k { x } else { 0.0 }, ..*o }).collect::<Vec<_>>();
-                // Whether a little of it turns the wheels to a side.
-                let mut try_it = rest.clone();
-                let small = 20f64.to_radians();
-                if m.servo { try_it.run(0.6, &told(small)) } else { try_it.run(0.12, &told(0.3)) }
-                let gone = try_it.mech.motors[k].angle;
-                let middle = rest.wheels.iter().map(|w| rest.com(w.body).dot(rest.heading())).sum::<f64>() / rest.wheels.len().max(1) as f64;
-                let turned = |c: &Car| -> f64 {
-                    let v: Vec<f64> = c.wheels.iter().zip(&rest.wheels).map(|(w, was)| {
-                        let side = (rest.com(was.body).dot(rest.heading()) - middle).signum();
-                        (angle(c.heading(), c.rolls_to(w)) - angle(rest.heading(), rest.rolls_to(was))) * side
-                    }).collect();
-                    v.into_iter().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0)
-                };
-                let side = turned(&try_it);
-                if side.abs() > 3.0 && gone.abs() > 0.02 {
-                    let (low, high) = m.allowed();
-                    let ends = [low, high].map(|a| (a - m.built).to_radians());
-                    // As far as turns the wheels by 30 degrees, and no farther than the servo goes.
-                    let far = (30.0 / (side / gone).abs()).clamp(0.05, 1.2);
-                    let way = (side / gone).signum();
-                    let end = |x: f64| if m.servo { x.clamp(ends[0], ends[1]) } else { x };
-                    return Job::Steers { right: end(way * far), left: end(-way * far) };
-                }
-                // One way and the other: a car may slip more easily one way. A slow motor gets longer.
-                let gone = |seconds: f64| {
-                    let [a, b] = [1.0, -1.0].map(|x| {
-                        let mut c = rest.clone();
-                        // (bit by bit: a small one turns more than half round)
-                        let (mut round, mut far) = (0.0, 0.0);
-                        for _ in 0..(seconds / 0.05) as i32 {
-                            let (was, from) = (c.heading(), c.weight().1);
-                            c.run(0.05, &told(x * if m.servo { small } else { 1.0 }));
-                            round += angle(was, c.heading());
-                            far += (c.weight().1 - from).dot(was);
-                        }
-                        (far, round)
-                    });
-                    ((a.0 - b.0) / 2.0, (a.1 - b.1) / 2.0)
-                };
-                [TRIAL, 2.0].map(gone).into_iter().find(|(ahead, round)| ahead.abs() > AHEAD || round.abs() > ROUND).map_or(Job::Other, |(ahead, right)| Job::Drives { ahead, right })
-            })
-            .collect()
+                (far, round)
+            });
+            ((a.0 - b.0) / 2.0, (a.1 - b.1) / 2.0)
+        };
+        [TRIAL, 2.0].map(gone).into_iter().find(|(ahead, round)| ahead.abs() > AHEAD || round.abs() > ROUND).map_or(Job::Other, |(ahead, right)| Job::Drives { ahead, right })
     }
 }
 

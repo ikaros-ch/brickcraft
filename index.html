@@ -30,12 +30,9 @@
     <nav aria-label="Main">
       <a href="viewer.html">3D viewer</a>
       <a href="studio-parts.html">Stud.io parts</a>
-      <a href="#steps">Steps</a>
       <a href="#driving">Play</a>
       <a href="#instructions">Instructions</a>
-      <a href="#parts">Parts</a>
       <a href="#bundles">Bundles</a>
-      <a href="#render">Rendering</a>
       <a href="#assistants">AI</a>
     </nav>
     <a class="repo" href="https://github.com/ikaros-ch/brickcraft">GitHub</a>
@@ -88,9 +85,8 @@
 <section id="building" class="split wrap" aria-labelledby="building-title">
   <div class="split-text">
     <h2 id="building-title">Parts that snap like the real ones</h2>
-    <p>Bring a part near another and it snaps into place: studs, pins, axles, clips, hinges, ball joints, and tyres on their rims. Minifigs go together piece by piece, and doors, windows and shutters go into their frames and swing open.</p>
-    <p>Pins, axles, beams and gears turn by themselves to go in where you point, and an axle goes on through a beam into the motor behind it.</p>
-    <p>For most parts the free LDraw library is enough, without BrickLink Studio. Where two parts don’t connect, choose Glue and click both: from then on they move as one.</p>
+    <p>Bring a part near another and it snaps into place: studs, pins, axles, hinges, tyres on their rims, even minifigs. Where two parts don’t connect, Glue holds them together.</p>
+    <p>You don’t need BrickLink Studio: for most parts the free LDraw library is enough.</p>
   </div>
   <div class="split-media">
     <img src="img/build.webp" width="1100" height="819" loading="lazy" alt="Two minifigs, one with a broom and one with a helmet and a spanner, in front of a small house with an open door and shutters">
@@ -100,11 +96,8 @@
 <section id="movement" class="split split-flip wrap" aria-labelledby="movement-title">
   <div class="split-text">
     <h2 id="movement-title">Press Play and it moves</h2>
-    <p>The Movement tool finds the motors in your model and turns everything they drive: axles, gears, wheels with their tyres, cranks and claws. Set the speed of each motor, or let it go to and fro. A servo turns from one angle to another, such as from -90° to 0°, and you see how far it can go before something is in its way.</p>
-    <p>Parts stop where another part blocks them, as they would in your hands. One click lets them pass through each other instead.</p>
-    <p>Springs squeeze when you press on a wheel, and differentials, bevel gears and universal joints pass the turning on.</p>
-    <p>Build your own gearbox and it changes gear: a driving ring slides along its axle and takes along the gear you push it into, with a lever, a fork or a rotary catch.</p>
-    <p>No motor? Click a gear, a wheel or an axle and turn it by hand.</p>
+    <p>The Movement tool turns everything your motors drive: axles, gears, chains, wheels and claws. Even a gearbox you built yourself changes gear.</p>
+    <p>No motor? Click a gear or a wheel and turn it by hand.</p>
   </div>
   <div class="split-media">
     <video id="gears" src="img/gears.mp4" poster="img/gears.webp" width="1084" height="662" preload="none" loop muted playsinline aria-label="A motor turning a row of coloured gears and a wheel with its tyre"></video>
@@ -117,7 +110,7 @@
 <section id="driving" class="wrap" aria-labelledby="driving-title">
   <div class="render-head">
     <h2 id="driving-title">Take it for a drive</h2>
-    <p>Open your car in the Play workspace and drive it with W, A, S and D, or with an Xbox, DualShock or DualSense controller. Its weight, the grip of its tyres, its springs and the real strength of each motor decide how it goes. A slider makes the motors up to five times as strong.</p>
+    <p>Drive your car in the Play workspace, with the keyboard or an Xbox, DualShock or DualSense controller. Its weight, tyres, springs and motors decide how it goes.</p>
   </div>
   <video class="screen drive" id="drive" src="img/drive.mp4" poster="img/drive.webp" width="1120" height="630" preload="none" loop muted playsinline aria-label="A small red car driving along a kart track made of plates and tiles"></video>
   <div class="controls">
@@ -125,68 +118,30 @@
   </div>
   <div class="pair">
     <figure>
-      <img class="screen" src="img/playground-map.webp" width="1000" height="667" loading="lazy" alt="The red car on the playground, a road between green plates and lamps, with signs that say CRASH and FORKLIFT and coloured walls behind it">
-      <figcaption>The playground: slopes, ice, mud, pallets for forklifts and walls to crash through</figcaption>
-    </figure>
-    <figure>
-      <img class="screen" src="img/crash.webp" width="1000" height="667" loading="lazy" alt="The red car driving through a wall of loose bricks, which fly in all directions">
-      <figcaption>Loose bricks fly, and parts of your car can break off too</figcaption>
-    </figure>
-  </div>
-  <p class="after">Crashed or missed a bend? Hold R, or Triangle or Y on a controller, and the car goes back the way it came. Let go, and it stands there whole, ready to drive on.</p>
-  <div class="pair">
-    <figure>
-      <img class="screen" src="img/stress-test.webp" width="1000" height="667" loading="lazy" alt="The red car on a red and white chequered floor while a cannon shoots coloured bricks at it; a board counts 27 hits">
-      <figcaption>The stress test: a brick cannon, a lift, a press, scales and more</figcaption>
-    </figure>
-    <figure>
       <img class="screen" src="img/track-night.webp" width="1000" height="667" loading="lazy" alt="The red car on the start line at night, in front of glowing barriers, scaffoldings full of minifigs and trees made of bricks">
-      <figcaption>The kart track at night, with spectators and lamps that shine</figcaption>
+      <figcaption>A kart track with a lap clock</figcaption>
     </figure>
-  </div>
-  <p class="after">Barriers, signs and lamps fall apart into their bricks when you hit them. Drive in daylight, at sunset, under clouds or at night. Chains, bike chains and caterpillar tracks turn with their gears, so you can drive a tank as well.</p>
-  <p class="after">Want it as in real life? Turn on Realistic: a motor then needs a cable to a hub, a battery box or a board with power, and a micro:bit robot needs its micro:bit. Lose it in a crash and the robot stops.</p>
-  <p class="after">The kart track has a pit lane, five layouts and a lap clock that keeps your best times. Give every motor and servo keys of its own, or a stick or trigger, for example to lift a fork. Does your car have a gearbox? Each press of its servo’s key goes one gear on while you drive. No car yet? The start page has a small one to try.</p>
-  <div class="pair">
     <figure>
       <img class="screen" src="img/offroad.webp" width="1000" height="667" loading="lazy" alt="The red car on a dirt road at the edge of a mud pool, with a pond, a stream and a rocky hill behind it, all made of plates">
-      <figcaption>Off the road: hills, mud, a stream, logs and a jump</figcaption>
-    </figure>
-    <figure>
-      <img class="screen" src="img/minifig-view.webp" width="1000" height="667" loading="lazy" alt="The same mud and pond over the front of the car, as its driver sees them">
-      <figcaption>The same spot through the eyes of the minifig at the wheel</figcaption>
+      <figcaption>Off the road: hills, mud and a stream</figcaption>
     </figure>
   </div>
-  <p class="after">The off-road course is built from plates like everything else, with a lap clock and three sizes. Sit a minifig in your car and you can drive with its eyes. Sticks and triggers work by degrees: half a push is half the power.</p>
   <div class="pair">
     <figure>
-      <img class="screen" src="img/render-track.webp" width="1000" height="667" loading="lazy" alt="The red car on its nose among bright loose bricks right behind the start line, with sunlight and soft shadows">
-      <figcaption>The moment of the crash, as Render sees it</figcaption>
+      <img class="screen" src="img/crash.webp" width="1000" height="667" loading="lazy" alt="The red car driving through a wall of loose bricks, which fly in all directions">
+      <figcaption>Parts can break off in a crash. Hold R to go back in time</figcaption>
     </figure>
-    <figure>
-      <img class="screen" src="img/render-offroad.webp" width="1000" height="667" loading="lazy" alt="The red car on a dirt road that climbs between green hills with trees, all made of plates in sunlight">
-      <figcaption>Off the road, with the same button</figcaption>
-    </figure>
-  </div>
-  <p class="after">Press Render at any moment: you get a photo-real picture of the car as it stands, with everything around it.</p>
-  <div class="pair">
     <figure>
       <img class="screen" src="img/volcano.webp" width="1000" height="667" loading="lazy" alt="A grey volcano with orange lava in its crater, a dirt road round it and a gate that says VOLCANO">
       <figcaption>A volcano to drive on, made by an AI assistant</figcaption>
     </figure>
-    <figure>
-      <img class="screen" src="img/showroom.webp" width="1000" height="667" loading="lazy" alt="A medieval house on a round stage in a hall with a chequered floor">
-      <figcaption>The showroom takes any model, not only cars</figcaption>
-    </figure>
   </div>
-  <p class="after">Ask the AI Assistant Chat for a place of your own, and it builds one from plates and bricks, drives through it and keeps it for you.</p>
 </section>
 
 <section id="instructions" class="split wrap" aria-labelledby="instructions-title">
   <div class="split-text">
     <h2 id="instructions-title">Instructions you can hand to someone</h2>
-    <p>Each step gets its own picture and parts box, and the booklet gets a cover and a parts list. Arrange pages by hand: move and size the pictures, add arrows, text and submodel callouts, then export PDF or PNG.</p>
-    <p>Page layouts made in Studio open too, and save back into the <code>.io</code> file.</p>
+    <p>Every step gets its own picture and parts box, and the booklet a cover and a parts list. Arrange the pages as you like, then export a PDF.</p>
     <p>Whoever builds it can open the file in the <a href="viewer.html">3D viewer</a>, also on a phone or tablet, and turn every step.</p>
   </div>
   <div class="split-media pages">
@@ -198,34 +153,18 @@
 <section id="parts" class="split split-flip wrap" aria-labelledby="parts-title">
   <div class="split-text">
     <h2 id="parts-title">Design the part you’re missing</h2>
-    <p>The Brick Creator makes bricks, plates, tiles and Technic blocks of any size. Cut real holes, add studs, clips, handles and decals, then place your part in the model straight away.</p>
-    <p>For a 3D printer, one button turns a detailed shape into a solid block with every stud and hole rebuilt.</p>
+    <p>The Brick Creator makes bricks, plates, tiles and Technic blocks of any size, with holes, studs, clips and decals, for your model or a 3D printer.</p>
   </div>
   <div class="split-media">
     <img class="screen" src="img/creator.webp" width="1440" height="900" loading="lazy" alt="The Brick Creator with a Technic brick selected, its handles showing, beside a plate and an axle">
   </div>
 </section>
 
-<section class="split wrap" aria-labelledby="cables-title">
-  <div class="split-text">
-    <h2 id="cables-title">Cables that plug in</h2>
-    <p>Click two ports to run an EV3, WeDo 2.0, SPIKE or Power Functions cable, with LEGO’s own plug and colour. Move a motor and its cable bends to follow.</p>
-    <p>To make your own cables, hoses and sockets, with your colours and plugs, choose My own under Flexible.</p>
-    <p>A new cable finds a clear way round the parts between its ends, or can fall and lie on the ground.</p>
-    <p>More cables come in <a href="#bundles">extra bundles</a>.</p>
-  </div>
-  <div class="split-media">
-    <img src="img/cables.webp" width="1100" height="610" loading="lazy" alt="A SPIKE hub with two motors plugged into its side ports by flat white cables">
-  </div>
-</section>
-
-<section id="bundles" class="split split-flip wrap" aria-labelledby="bundles-title">
+<section id="bundles" class="split wrap" aria-labelledby="bundles-title">
   <div class="split-text">
     <h2 id="bundles-title">Extra bundles</h2>
-    <p>A bundle is one <code>.brick</code> file that adds parts, sockets, cables and palettes. Download it, then double-click it or drop it on BrickCraft’s window.</p>
-    <h3>Robotic bricks</h3>
-    <p>155 parts for micro:bit robots: the BBC micro:bit V2, ELECFREAKS boards, robots, motors, servos, sensors and Octopus modules, and the Adafruit CLUE. It has seven kinds of cable (RJ11, servo, motor, 3-pin, 4-pin, and two RJ11 adapters) and lights on the boards and modules. Its M3 and M4 screws and M3 washer snap in, so an Octopus module goes on a LEGO beam as it does in real life.</p>
-    <p>Nine palettes sort them: PlanetX sensors, Octopus sensors, ELECFREAKS boards, microcontrollers, and what is in five kits: Nezha 48 in 1, Nezha Inventor’s Kit V2, Nezha Pro Space Science, Wukong 32 in 1 and the TPBot Science and Technology Pack. The robots Cutebot, Cutebot Pro and TPBot have lights you can switch on, and they drive in Play. The Cutebot’s ultrasonic sensor is a piece of its own that plugs into the robot. Needs BrickCraft 6.0.0 or later, 7.0.0 for driving and 7.4.0 for Realistic.</p>
+    <p>A bundle is one <code>.brick</code> file that adds parts to BrickCraft. Download it and double-click it.</p>
+    <p><strong>Robotic bricks</strong> has 155 parts for micro:bit robots: ELECFREAKS boards, robots, motors and sensors, the micro:bit V2 and the Adafruit CLUE, with cables that plug in and lights that switch on.</p>
     <div class="actions">
       <a class="btn" href="https://github.com/ikaros-ch/robotic-bricks-bundle/releases/latest/download/robotic-bricks.brick">Download robotic-bricks.brick</a>
       <a class="btn btn-line" href="https://github.com/ikaros-ch/robotic-bricks-bundle">See all the parts</a>
@@ -237,80 +176,40 @@
   </div>
 </section>
 
-<section id="colors" class="split wrap" aria-labelledby="colors-title">
-  <div class="split-text">
-    <h2 id="colors-title">Find the colour, keep the view</h2>
-    <p>The colours are sorted: first the reds, yellows, blues and so on, then the transparent, metallic, rubber and glitter ones. Or type a name to search.</p>
-    <p>Drag the lines in the side bar to give colours, steps, parts list or warnings the room they need. Right-click a section and choose Detach to make it a window of its own, for example on a second screen.</p>
-  </div>
-  <div class="split-media">
-    <img class="screen" src="img/bar.webp" width="960" height="760" loading="lazy" alt="BrickCraft with the colour menu open: small squares of colour in groups named Red, Orange, Yellow, Green, Transparent, Metallic and pearl, Rubber and more">
-  </div>
-</section>
-
 <section id="render" class="render" aria-labelledby="render-title">
   <div class="wrap render-head">
     <h2 id="render-title">Light it like a photograph</h2>
-    <p>Path tracing on your graphics card, with studio, daylight or night light, glowing parts, depth of field and animations. The forest around this house is one of the built-in surroundings.</p>
+    <p>Path tracing on your graphics card makes a photo-real picture of any model, by day or at night, with lamps and LEDs that shine.</p>
   </div>
   <img class="night" src="img/night.webp" srcset="img/night-960.webp 960w, img/night.webp 1920w" sizes="100vw" width="1920" height="1080" loading="lazy" alt="The same house at night in a forest of brick trees, its garden lamps glowing">
-  <div class="wrap pair">
-    <figure>
-      <img src="img/house/28.webp" width="1055" height="937" loading="lazy" alt="The house rendered with realistic light and shading">
-      <figcaption>Photo-real</figcaption>
-    </figure>
-    <figure>
-      <img src="img/toon.webp" loading="lazy" width="1055" height="937" alt="The house drawn in flat colours with dark outlines">
-      <figcaption>Cartoon, with outlines you can set</figcaption>
-    </figure>
-  </div>
-  <div class="wrap render-head">
-    <h3>Switch lights on one by one</h3>
-    <p>The LEDs of hubs, boards, light bricks and sensors each switch on separately, in their own colour and brightness, and in a photo render they light up what is around them. Draw on a display dot by dot, or add a light to any part by clicking the spot.</p>
-  </div>
-  <div class="wrap pair">
-    <figure>
-      <img src="img/lights.webp" width="750" height="490" loading="lazy" alt="A hub, a micro:bit board, an LED ring and three LED modules glowing in blue, yellow, green and red">
-      <figcaption>Each LED on its own, in a photo render</figcaption>
-    </figure>
-    <figure>
-      <img class="screen" src="img/lights-draw.webp" width="974" height="627" loading="lazy" alt="BrickCraft with an 8 by 16 LED matrix selected and a heart shape being drawn on its dots in the side panel">
-      <figcaption>Drawing on a display</figcaption>
-    </figure>
-  </div>
 </section>
 
 <section class="more wrap" aria-labelledby="more-title">
   <h2 id="more-title">Also in BrickCraft</h2>
   <ul>
-    <li>Studs that go into pin holes, as on real bricks</li>
-    <li>Screws, washers and nuts, and sensors and boards that turn by themselves to fit on a screw</li>
-    <li>A workplane that grows with your model, and parts that drop onto it</li>
-    <li>Newer versions of your bundles, found by Check for Updates</li>
-    <li>Warnings for parts that overlap or aren’t attached</li>
-    <li>Stability test and clutch-power check for weak joints</li>
+    <li>Stability test, and warnings for parts that overlap or aren’t attached</li>
     <li>Gear ratios, with arrows showing which way every gear turns</li>
-    <li>Cables, ribbed hoses, strings and rubber bands that sag and wrap</li>
-    <li>OBJ and STL models turned into brick sculptures, and pictures into mosaics</li>
+    <li>Cables, hoses, strings and rubber bands that bend and sag</li>
+    <li>3D models turned into brick sculptures, and pictures into mosaics</li>
     <li>A parts palette for any LEGO set, from its set number</li>
     <li>Submodels, reference pictures and up to four views at once</li>
-    <li>Dark, light and Studio themes, and a Greek translation in progress</li>
   </ul>
   <dl class="files">
     <div><dt>Opens</dt><dd>Studio <code>.io</code>, LDraw <code>.ldr</code> and <code>.mpd</code>, LDD <code>.lxf</code> and <code>.lxfml</code></dd></div>
-    <div><dt>Saves</dt><dd><code>.io</code>, <code>.ldr</code> and <code>.mpd</code>. An unedited save keeps every entry byte for byte.</dd></div>
+    <div><dt>Saves</dt><dd><code>.io</code>, <code>.ldr</code> and <code>.mpd</code>.</dd></div>
     <div><dt>Exports</dt><dd>PDF and PNG instructions, CSV parts list, BrickLink wanted list, OBJ, STL, Collada, POV-Ray</dd></div>
   </dl>
+  <p class="after"><a href="https://github.com/ikaros-ch/brickcraft#readme">Everything BrickCraft can do</a></p>
 </section>
 
 <section id="assistants" class="assistants" aria-labelledby="ai-title">
   <div class="wrap assistants-in">
     <div>
       <h2 id="ai-title">Let an assistant build with you</h2>
-      <p>BrickCraft speaks MCP, so Claude Code, opencode or Claude Desktop can place parts, check the model, lay out instructions and make places to drive in while you watch. There is also a chat window inside the app for Claude Code, Ollama and LM Studio.</p>
+      <p>BrickCraft speaks MCP, so Claude Code, opencode or Claude Desktop can build with you while you watch. The app also has a chat window for Claude Code, Ollama and LM Studio.</p>
     </div>
     <div class="command">
-      <p>To connect Claude Code, run this in PowerShell (the path is the installer’s default folder):</p>
+      <p>To connect Claude Code, run this in PowerShell:</p>
       <pre tabindex="0"><code id="mcp">claude mcp add brickcraft '--' "$env:LOCALAPPDATA\BrickCraft\brickcraft.exe" --mcp --window</code></pre>
       <button type="button" class="btn btn-line" id="copy">Copy command</button>
     </div>
@@ -321,14 +220,14 @@
   <div class="studs" aria-hidden="true"></div>
   <div class="wrap">
     <h2 id="download-title">Get BrickCraft</h2>
-    <p>Run the installer and choose your parts library: it can download the free LDraw library (about 137 MB), or use one you already have, including BrickLink Studio’s. Updates arrive through Help, then Check for Updates.</p>
-    <p><strong>A model from Studio can use parts the free LDraw library doesn’t have</strong>, or has under another number. If Studio is installed, BrickCraft takes them from there; without it they show as plain boxes. Since 6.0.0 the WeDo 2.0 hub and ball-joint brick show either way. To find them in the palette search, choose Studio’s library in Settings under Parts &amp; Studio. <a href="studio-parts.html">See all the Stud.io-only parts</a></p>
+    <p>Run the installer and let it download the free LDraw parts library (about 137 MB), or choose one you already have. Updates arrive through Help, then Check for Updates.</p>
+    <p>Models from Studio can use parts that only Studio has. With Studio installed they show as they are, without it as plain boxes. <a href="studio-parts.html">See which parts</a></p>
     <a class="btn btn-white" href="https://github.com/ikaros-ch/brickcraft/releases/latest/download/BrickCraft-Setup.exe">Download BrickCraft-Setup.exe</a>
     <p class="note">For Windows, about 36 MB. BrickCraft isn’t signed yet, so Windows may warn that the publisher is unknown.</p>
-    <p class="note"><strong>Windows 11’s Smart App Control blocks it.</strong> There’s no exception for a single app: you would have to turn Smart App Control off for every program, and leave it off while you use BrickCraft.</p>
+    <p class="note"><strong>Windows 11’s Smart App Control blocks it</strong>, and allows no exception for a single app.</p>
     <details class="sac">
       <summary>How to turn off Smart App Control</summary>
-      <p>This removes the protection for every app you run, not only BrickCraft. Turn it off only if you trust what you install.</p>
+      <p>You would have to turn Smart App Control off for every program, and leave it off while you use BrickCraft. That removes the protection for every app you run, so do it only if you trust what you install.</p>
       <ol>
         <li>Open <b>Settings</b>, then <b>Windows Update</b>, and install any waiting updates. Recent updates are what let you turn Smart App Control back on later.</li>
         <li>Open Start, type <b>Windows Security</b> and open it.</li>
@@ -346,7 +245,7 @@
 </main>
 
 <footer class="wrap">
-  <p>BrickCraft is released under the <a href="https://github.com/ikaros-ch/brickcraft/blob/main/LICENSE">MIT licence</a>. Every picture here was made with BrickCraft, using part shapes from the <a href="https://www.ldraw.org/">LDraw library</a> (CC BY). The electronics in the bundle and lights pictures are ELECFREAKS’ product designs, and the shape of the hub among the lights is from BrickLink Studio’s library.</p>
+  <p>BrickCraft is released under the <a href="https://github.com/ikaros-ch/brickcraft/blob/main/LICENSE">MIT licence</a>. Every picture here was made with BrickCraft, using part shapes from the <a href="https://www.ldraw.org/">LDraw library</a> (CC BY). The electronics in the bundle picture are ELECFREAKS’ product designs.</p>
   <p>LEGO® is a trademark of the LEGO Group, and BrickLink® and Studio belong to the LEGO Group’s BrickLink. Neither sponsors or endorses this project.</p>
 </footer>
 

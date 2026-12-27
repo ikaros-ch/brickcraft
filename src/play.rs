@@ -1127,11 +1127,11 @@ impl Editor {
         }
     }
 
-    fn play_meshes(&mut self) -> Vec<render::Mesh> {
+    fn play_meshes(&mut self) -> Vec<Arc<render::Mesh>> {
         self.dress_track();
         let p = self.play();
         let pieces = p.car.as_ref().map_or(vec![], |c| c.pieces(p.worn()));
-        let car: Vec<render::Mesh> = pieces.iter().map(|p| floor::seen(&mut self.lib, p)).collect();
+        let car: Vec<Arc<render::Mesh>> = pieces.iter().map(|p| Arc::new(floor::seen(&mut self.lib, p))).collect();
         car.into_iter().chain(self.play().ground.meshes().cloned()).collect()
     }
 }
@@ -1512,7 +1512,7 @@ impl App {
         let made = p.made;
         if let Some(rs) = frame.wgpu_render_state().filter(|_| self.stage.made != made) {
             let meshes = self.play_meshes();
-            self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).upload_pieces(&rs.device, &rs.queue, &meshes);
+            self.stage.gpu.get_or_insert_with(|| Gpu::new(rs)).set_pieces(&meshes);
             self.stage.made = made;
         }
         let p = self.play();

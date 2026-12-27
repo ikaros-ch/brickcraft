@@ -1583,8 +1583,8 @@ pub fn land_scenery(lib: &mut Library, m: &Arc<Made>) -> Scenery {
     let ground = Mesh { hills: Some(Arc::new(m.hills(|c| colours.get(c).rgba))), ..Mesh::default() };
     let of = Of::Land(m.clone());
     let p = props(lib, &of);
-    let mut meshes = vec![ground];
-    meshes.extend(p.kits.iter().map(|k| k.mesh(lib)));
+    let mut meshes = vec![Arc::new(ground)];
+    meshes.extend(p.kits.iter().map(|k| Arc::new(k.mesh(lib))));
     let low = Mat4::from_translation(Vec3::new(m.grid.low.x as f32 * 20.0, 0.0, m.grid.low.y as f32 * 20.0));
     Scenery { of, meshes, at: vec![(0, low)], props: p.poses() }
 }
@@ -1592,7 +1592,7 @@ pub fn land_scenery(lib: &mut Library, m: &Arc<Made>) -> Scenery {
 /// How the track looks: what is on it, each once, and where each is in its frame; the first is its ground.
 pub struct Scenery {
     pub of: Of,
-    pub meshes: Vec<Mesh>,
+    pub meshes: Vec<Arc<Mesh>>,
     pub at: Vec<(usize, Mat4)>,
     /// The same for what can break: one for each of its `solids`.
     pub props: Vec<(usize, Mat4)>,
@@ -1609,13 +1609,13 @@ pub fn scenery(lib: &mut Library, layout: usize, size: usize) -> Scenery {
     let ground = Mesh { mosaic: Some(ground(&lib.colours, layout, size)), ..Mesh::default() };
     let of = Of::Track(layout, size);
     let p = props(lib, &of);
-    let mut meshes: Vec<Mesh> = std::iter::once(ground).chain(p.kits.iter().map(|k| k.mesh(lib))).collect();
+    let mut meshes: Vec<Arc<Mesh>> = std::iter::once(ground).chain(p.kits.iter().map(|k| k.mesh(lib))).map(Arc::new).collect();
     let mut kerbs = Vec::new();
     for some in plan(layout).slopes(size) {
         let mut s = Shape::default();
         some.iter().for_each(|x| s.slope(x, unit(size)));
         kerbs.push((meshes.len(), Mat4::IDENTITY));
-        meshes.push(s.mesh(&lib.colours));
+        meshes.push(Arc::new(s.mesh(&lib.colours)));
     }
     Scenery { of, meshes, at: std::iter::once((0, Mat4::IDENTITY)).chain(kerbs).collect(), props: p.poses() }
 }

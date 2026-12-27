@@ -91,7 +91,8 @@ or only the library: `brickcraft --download-library <folder>`.
 - **Steering wheels:** choose how many degrees you turn a wheel such as the G27 to steer all the way. It was far too much
   before; now it is 90 to each side.
 - **Rumble:** a controller or wheel shakes when the car crashes or lands hard.
-- **Keys for exact angles:** give a servo keys such as "1 turns it to 45°", for a gearbox for example.
+- **Keys for exact angles:** give a servo keys such as "1 turns it to 45°", as many as you like. (A driving ring
+  between two clutch gears doesn't take them along yet, so such a gearbox doesn't change gear in BrickCraft.)
 - **Rewind goes back in real time:** it used to skip the time in which the car was slow or stuck, and so went back too far. It
   now goes back through a crash as well, and the lap clock with it.
 - **For AI assistants:** `play` has `realistic`, `sky`, `turn_to` and `visit`, `movement` tells which motors have no power, and

@@ -8,6 +8,7 @@ use crate::ldraw::Instance;
 use crate::pathtrace::{env, plates::Plates, Background, Lighting, Piece, Pieces, Scene, Settings};
 use crate::render::{self, Air, Camera, Floor, Mesh};
 use glam::{Mat4, Vec3};
+use std::sync::Arc;
 
 /// So many faces at most are built of real parts; what is left then has its plain shape.
 const MOST: usize = 1_600_000;
@@ -138,8 +139,8 @@ impl Editor {
         // What is only known by its look is taken from there.
         let mut parts: Vec<Vec<Instance>> = car;
         parts.extend(p.ground.parts().map(<[Instance]>::to_vec));
-        let looks: Vec<Mesh> = p.ground.meshes().cloned().collect();
-        let look = |k: usize| k.checked_sub(n).and_then(|k| looks.get(k));
+        let looks: Vec<Arc<Mesh>> = p.ground.meshes().cloned().collect();
+        let look = |k: usize| k.checked_sub(n).and_then(|k| looks.get(k)).map(|m| &**m);
 
         let mut made = Pieces::default();
         let mut near: Vec<Option<Piece>> = Vec::new();

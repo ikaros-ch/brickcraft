@@ -935,7 +935,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("One way", "Κανονικά"),
     ("Go to", "Πήγαινε στις"),
     ("+ Key for an angle", "+ Πλήκτρο για μοίρες"),
-    ("One press turns it to exactly that angle, e.g. to change gears. It begins with where it stands now: then press the key.", "Με ένα πάτημα γυρίζει ακριβώς σε αυτές τις μοίρες, π.χ. για να αλλάξεις ταχύτητα. Ξεκινά από εκεί που είναι τώρα: μετά πάτα το πλήκτρο."),
+    ("One press turns it to exactly that angle. It begins with where it stands now: then press the key.", "Με ένα πάτημα γυρίζει ακριβώς σε αυτές τις μοίρες. Ξεκινά από εκεί που είναι τώρα: μετά πάτα το πλήκτρο."),
     ("Drag it, or click and type. The motor shows it at once.", "Σύρε το, ή κάνε κλικ και γράψε. Το μοτέρ το δείχνει αμέσως."),
     ("Other way", "Ανάποδα"),
     ("Keys of its own", "Δικά του πλήκτρα"),

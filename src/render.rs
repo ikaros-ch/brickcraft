@@ -685,6 +685,10 @@ pub struct Gpu {
     apart: Vec3,
     /// What is drawn each at its own place (`draw_driven`), and for how many there are numbers.
     pieces: Vec<Piece>,
+    /// Plates that lay on the card for pieces that are gone, in case the next ones have them too.
+    spare: (Vec<Laid>, Vec<Slopes>),
+    /// How many pieces were sent so far.
+    sent: usize,
     places: usize,
 }
 
@@ -698,6 +702,12 @@ pub struct Marks {
 
 /// Something that is drawn at its own place, or at several.
 struct Piece {
+    of: std::sync::Arc<Mesh>,
+    /// From when it was first in a picture.
+    card: Option<OnCard>,
+}
+
+struct OnCard {
     near: Buffers,
     far: Option<Buffers>,
     mosaic: Option<Laid>,
@@ -724,7 +734,7 @@ struct Slopes {
 
 /// Something that `draw_driven` draws now.
 struct Shown<'a> {
-    piece: &'a Piece,
+    piece: &'a OnCard,
     at: Mat4,
     /// With its simpler look, and without its lines.
     simple: bool,
@@ -893,7 +903,7 @@ impl Gpu {
         });
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex { pos: [x, 0.0, z], nrm: [0.0; 3], col: [1.0; 4] });
         let square = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&corners), usage: wgpu::BufferUsages::VERTEX });
-        Gpu { tri, tri_blend, line, floor, sky, air, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, marks, marked: vec![], apart: Vec3::ZERO, pieces: vec![], places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
+        Gpu { tri, tri_blend, line, floor, sky, air, floor_depth, shadow, fading, mosaic, shade, cells, hill, cast, sun, suns: None, square, layout: bgl, marks, marked: vec![], apart: Vec3::ZERO, pieces: vec![], spare: (vec![], vec![]), sent: 0, places: 0, ubuf, bind, targets: None, tex_id: None, vb: Default::default(), moving: Default::default() }
     }
 
     /// Room for the numbers of `n` pieces.
@@ -918,35 +928,43 @@ impl Gpu {
     }
 
     /// What `draw_driven` draws, each at its own place.
-    pub fn upload_pieces(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, pieces: &[Mesh]) {
-        let (mut before, mut hills): (Vec<Laid>, Vec<Slopes>) = (vec![], vec![]);
-        for p in self.pieces.drain(..) {
-            before.extend(p.mosaic);
-            hills.extend(p.hills);
+    pub fn set_pieces(&mut self, pieces: &[std::sync::Arc<Mesh>]) {
+        // What is on the card already stays there: things that break by the dozen would send all the rest again.
+        let mut before: std::collections::HashMap<*const Mesh, OnCard> = std::mem::take(&mut self.pieces).into_iter().filter_map(|p| Some((std::sync::Arc::as_ptr(&p.of), p.card?))).collect();
+        self.pieces = pieces.iter().map(|m| Piece { of: m.clone(), card: before.remove(&std::sync::Arc::as_ptr(m)) }).collect();
+        // (the ground may be the same although what is on it is made anew)
+        self.spare = (vec![], vec![]);
+        for c in before.into_values() {
+            self.spare.0.extend(c.mosaic);
+            self.spare.1.extend(c.hills);
         }
-        self.pieces = pieces
-            .iter()
-            .map(|m| {
-                let all = || [&m.opaque, &m.trans, &m.lines].into_iter().flatten().map(|v| Vec3::from(v.pos));
-                let (low, high) = all().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
-                let mid = (low + high) / 2.0;
-                let mosaic = m.mosaic.as_ref().map(|x| match before.iter().position(|b| std::sync::Arc::ptr_eq(&b.of, x)) {
-                    Some(n) => before.swap_remove(n),
-                    None => self.lay(dev, queue, x),
-                });
-                let hills = m.hills.as_ref().map(|x| match hills.iter().position(|b| std::sync::Arc::ptr_eq(&b.of, x)) {
-                    Some(n) => hills.swap_remove(n),
-                    None => Slopes {
-                        laid: self.lay(dev, queue, &x.cells),
-                        faces: dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&x.faces), usage: wgpu::BufferUsages::VERTEX }),
-                        of: x.clone(),
-                    },
-                });
-                let reach = if mosaic.is_some() || hills.is_some() { f32::MAX } else { (high - low).length() / 2.0 };
-                let shines = shines(m, (high - low).length() / 2.0);
-                Piece { near: Self::buffers(dev, m), far: m.far.as_ref().map(|f| Self::buffers(dev, f)), mosaic, hills, shines, mid, reach }
-            })
-            .collect();
+    }
+
+    fn send(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, m: &Mesh) -> OnCard {
+        self.sent += 1;
+        let all = || [&m.opaque, &m.trans, &m.lines].into_iter().flatten().map(|v| Vec3::from(v.pos));
+        let (low, high) = all().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+        let mid = (low + high) / 2.0;
+        let mosaic = m.mosaic.as_ref().map(|x| match self.spare.0.iter().position(|b| std::sync::Arc::ptr_eq(&b.of, x)) {
+            Some(n) => self.spare.0.swap_remove(n),
+            None => self.lay(dev, queue, x),
+        });
+        let hills = m.hills.as_ref().map(|x| match self.spare.1.iter().position(|b| std::sync::Arc::ptr_eq(&b.of, x)) {
+            Some(n) => self.spare.1.swap_remove(n),
+            None => Slopes {
+                laid: self.lay(dev, queue, &x.cells),
+                faces: dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&x.faces), usage: wgpu::BufferUsages::VERTEX }),
+                of: x.clone(),
+            },
+        });
+        let reach = if mosaic.is_some() || hills.is_some() { f32::MAX } else { (high - low).length() / 2.0 };
+        let shines = shines(m, (high - low).length() / 2.0);
+        OnCard { near: Self::buffers(dev, m), far: m.far.as_ref().map(|f| Self::buffers(dev, f)), mosaic, hills, shines, mid, reach }
+    }
+
+    /// What is on the card of the piece `n`, once it was in a picture.
+    fn on_card(&self, n: usize) -> Option<&OnCard> {
+        self.pieces.get(n)?.card.as_ref()
     }
 
     /// Plates and tiles as pictures: one point for each stud, and again smaller and smaller for far away.
@@ -1132,6 +1150,11 @@ impl Gpu {
 
     /// The endless floor, the pieces' shadows on it and the pieces, each `at` its place.
     pub fn draw_driven(&mut self, dev: &wgpu::Device, queue: &wgpu::Queue, at: &[(usize, Mat4)], floor: &Floor) {
+        for (n, _) in at {
+            if let Some(m) = self.pieces.get(*n).filter(|p| p.card.is_none()).map(|p| p.of.clone()) {
+                self.pieces[*n].card = Some(self.send(dev, queue, &m));
+            }
+        }
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
         // What is out of sight is left out, and what is small gets the simpler look that it has for that.
         let row = [0, 1, 2, 3].map(|k| floor.view.row(k));
@@ -1139,14 +1162,14 @@ impl Gpu {
         let zoom = row[1].truncate().length();
         // (points on the screen for a stud one LDU away)
         let stud = 10.0 * zoom * self.targets.as_ref().map_or(600.0, |t| t.size[1] as f32);
-        let hilly = at.iter().any(|(n, _)| self.pieces.get(*n).is_some_and(|p| p.hills.is_some()));
+        let hilly = at.iter().any(|(n, _)| self.on_card(*n).is_some_and(|p| p.hills.is_some()));
         let light = Vec3::from(floor.air.sun).normalize();
         // (how far a shadow reaches beside what throws it)
         let slant = 1.05 + light.x.hypot(light.z) / light.y.abs().max(0.1);
         let wide = [floor.wide, floor.wide * 9.0];
         let mut seen: Vec<Shown> = Vec::new();
         for (n, m) in at {
-            let Some(p) = self.pieces.get(*n) else { continue };
+            let Some(p) = self.pieces.get(*n).and_then(|p| p.card.as_ref()) else { continue };
             let mid = m.transform_point3(p.mid);
             let far = mid.distance(floor.eye);
             let flat = p.mosaic.is_some() || p.hills.is_some();
@@ -1292,7 +1315,7 @@ impl Gpu {
         let mut lamps: Vec<(f32, Vec3, f32, Vec3)> = Vec::new();
         if a.dim() {
             for (n, m) in at {
-                for s in self.pieces.get(*n).iter().flat_map(|p| &p.shines) {
+                for s in self.on_card(*n).iter().flat_map(|p| &p.shines) {
                     let (p, reach) = (m.transform_point3(s.at), (5.5 * s.power.sqrt()).clamp(80.0, 2600.0));
                     let off = p.distance(floor.mid) / reach;
                     lamps.push((reach / (1.0 + off * off), p, reach, s.colour));
@@ -1436,14 +1459,14 @@ impl Headless {
 
 impl Headless {
     /// The pieces on the endless floor, each `at` its place.
-    pub fn driven(&mut self, pieces: &[Mesh], at: &[(usize, Mat4)], floor: &Floor, size: [u32; 2]) -> Result<image::RgbaImage, String> {
+    pub fn driven(&mut self, pieces: &[std::sync::Arc<Mesh>], at: &[(usize, Mat4)], floor: &Floor, size: [u32; 2]) -> Result<image::RgbaImage, String> {
         self.keep_pieces(pieces);
         self.kept(at, floor, size)
     }
 
     /// Sends pieces to the card for the pictures that follow.
-    pub fn keep_pieces(&mut self, pieces: &[Mesh]) {
-        self.gpu.upload_pieces(&self.dev, &self.queue, pieces);
+    pub fn keep_pieces(&mut self, pieces: &[std::sync::Arc<Mesh>]) {
+        self.gpu.set_pieces(pieces);
     }
 
     /// The marks on the ground for the pictures that follow.
@@ -1533,7 +1556,7 @@ mod tests {
         let mut brick = Mesh::default();
         let corner = |x: f32, z: f32| Vertex { pos: [x, 0.0, z], nrm: [0.0, -1.0, 0.0], col: [1.0, 0.0, 0.0, 1.0] };
         brick.opaque = [(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)].map(|(x, z)| corner(x, z)).to_vec();
-        let (pieces, size) = ([field, brick], [240, 160]);
+        let (pieces, size) = ([field, brick].map(std::sync::Arc::new), [240, 160]);
         for k in 0..60 {
             let at = Vec3::new(-700.0 + 73.7 * k as f32, 0.0, 311.3 + 41.9 * k as f32);
             let cam = Camera { target: at + Vec3::Y * -30.0, yaw: 0.37 * k as f32, pitch: 0.42, dist: 420.0, sees: 60_000.0, ..Default::default() };
@@ -1549,6 +1572,26 @@ mod tests {
             assert!(low.iter().all(|b| *b > 150), "picture {k}: dark without a shadow, {low:?}");
             assert!((90..140).contains(&mid), "picture {k}: no shadow under the brick, {mid}");
         }
+    }
+
+    /// When something breaks, only what is new goes to the card, and a piece that isn't in the picture doesn't.
+    #[test]
+    fn only_new_pieces_are_sent_to_the_card() {
+        let Ok(mut gpu) = Headless::new() else { return eprintln!("no graphics card: not tried") };
+        let one = |c: f32| std::sync::Arc::new(Mesh { opaque: [(0.0, 0.0), (40.0, 0.0), (0.0, 40.0)].map(|(x, z)| Vertex { pos: [x, -8.0, z], nrm: [0.0, -1.0, 0.0], col: [c, 0.0, 0.0, 1.0] }).to_vec(), ..Default::default() });
+        let field = std::sync::Arc::new(Mesh { mosaic: Some(std::sync::Arc::new(Mosaic { low: [-80.0; 2], wide: 8, cells: vec![[200, 200, 200, LIES]; 64] })), ..Default::default() });
+        let cam = Camera { target: Vec3::ZERO, yaw: 0.4, pitch: 0.7, dist: 300.0, sees: 9000.0, ..Default::default() };
+        let floor = Floor { view: cam.view_proj(1.0), eye: cam.eye(), colour: [0.5; 3], back: [0.3; 3], far: 9000.0, mid: Vec3::ZERO, wide: 400.0, air: Air::NONE };
+        let (a, b, c) = (one(1.0), one(0.8), one(0.6));
+        let at = |n: usize| (n, Mat4::from_translation(Vec3::X * 50.0 * n as f32));
+        let first = gpu.driven(&[field.clone(), a.clone(), b.clone()], &[at(0), at(1)], &floor, [64, 64]).unwrap();
+        assert_eq!(gpu.gpu.sent, 2, "the third isn't in the picture");
+        gpu.driven(&[field.clone(), a.clone(), b.clone(), c.clone()], &[at(0), at(1), at(3)], &floor, [64, 64]).unwrap();
+        assert_eq!(gpu.gpu.sent, 3, "only the new one");
+        // In another order, one gone, and the same ground under a new mesh.
+        let again = std::sync::Arc::new(Mesh { mosaic: field.mosaic.clone(), ..Default::default() });
+        assert!(gpu.driven(&[again, c, a], &[at(0), (2, at(1).1)], &floor, [64, 64]).unwrap() == first);
+        assert_eq!((gpu.gpu.sent, gpu.gpu.spare.0.len()), (4, 0), "its plates were there already");
     }
 
     /// Bricks that touch are drawn touching: no gap to look into, just two shades of their colour.

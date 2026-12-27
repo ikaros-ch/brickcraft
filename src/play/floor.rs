@@ -348,11 +348,11 @@ pub struct Ground {
     laid: Vec<Laid>,
     /// Which of the meshes each thing of `laid` has.
     looks: Vec<usize>,
-    meshes: Vec<Mesh>,
+    meshes: Vec<Arc<Mesh>>,
     /// The parts of each of them; none for what is only built for its look (`bricks::Kit`).
     parts: Vec<Vec<Instance>>,
     pub apart: Vec<Apart>,
-    apart_laid: Vec<(Laid, Mesh, Vec<Instance>)>,
+    apart_laid: Vec<(Laid, Arc<Mesh>, Vec<Instance>)>,
     pub picked: Option<Owner>,
     pub held: Option<Held>,
     /// Why something could not be put there, and since when that is shown.
@@ -377,7 +377,7 @@ pub struct Ground {
     scenery: Option<super::bricks::Scenery>,
     /// What the walls can fall apart into, and how that looks.
     broken: Option<Arc<super::bricks::Broken>>,
-    shards: Vec<Mesh>,
+    shards: Vec<Arc<Mesh>>,
 }
 
 impl Ground {
@@ -447,8 +447,8 @@ impl Ground {
     }
 
     /// One for each thing but the walls of the track, then those of the track, and what fell off the car.
-    pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
-        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(&self.shards).chain(self.fallen.iter().filter_map(|f| if let Look::Own(m) = &f.look { Some(&**m) } else { None }))
+    pub fn meshes(&self) -> impl Iterator<Item = &Arc<Mesh>> {
+        self.apart_laid.iter().map(|x| &x.1).chain(&self.meshes).chain(self.scenery.iter().flat_map(|s| &s.meshes)).chain(&self.shards).chain(self.fallen.iter().filter_map(|f| if let Look::Own(m) = &f.look { Some(m) } else { None }))
     }
 
     /// The parts that each of the `meshes` is built of, where that is known.
@@ -809,7 +809,7 @@ impl Editor {
                 continue;
             }
             let mesh = seen(&mut self.lib, &parts);
-            ground.apart_laid.push((Laid { owner: Owner::Apart(ground.apart.len()), thing: t, off: DVec3::ZERO, turn: 0.0 }, mesh, parts));
+            ground.apart_laid.push((Laid { owner: Owner::Apart(ground.apart.len()), thing: t, off: DVec3::ZERO, turn: 0.0 }, Arc::new(mesh), parts));
             ground.apart.push(Apart { parts: g.len(), at, turn: 0.0 });
         }
         let p = self.play.as_mut().unwrap();
@@ -903,6 +903,7 @@ impl Editor {
             }
         }
         let Some(p) = &mut self.play else { return };
+        let meshes = meshes.into_iter().map(Arc::new).collect();
         (p.ground.laid, p.ground.looks, p.ground.meshes, p.ground.parts, p.ground.walls) = (laid, looks, meshes, made_of, walls);
         if p.ground.broken.as_ref().map(Arc::as_ptr) != broken.as_ref().map(Arc::as_ptr) {
             (p.ground.broken, p.ground.shards) = (broken, vec![]);
@@ -951,7 +952,7 @@ impl Editor {
         }
         let g = &self.play().ground;
         if let Some(b) = g.broken.clone().filter(|b| g.shards.len() != b.shards.len()) {
-            self.play().ground.shards = b.shards.iter().map(|s| s.mesh(&mut self.lib)).collect();
+            self.play().ground.shards = b.shards.iter().map(|s| Arc::new(s.mesh(&mut self.lib))).collect();
         }
     }
 
@@ -1702,7 +1703,7 @@ mod tests {
         let c = p.car.as_ref().unwrap();
         let at = p.ground.poses(&c.world.things, DVec3::ZERO, None);
         assert!(at.iter().all(|x| x.0 < count));
-        let of: Vec<&Mesh> = p.ground.meshes().collect();
+        let of: Vec<&Arc<Mesh>> = p.ground.meshes().collect();
         assert!(at[at.len() - pieces..].iter().all(|x| !of[x.0].opaque.is_empty()));
         // Back in time it stands again.
         p.rewind(3.0);
@@ -1761,6 +1762,21 @@ mod tests {
         };
         let (on, off) = (lost(true), lost(false));
         assert!(on > 0 && off == 0, "{on} {off}");
+    }
+
+    /// Only what broke is new for the graphics card: all that stands there still is the very same as before.
+    #[test]
+    fn a_crash_makes_nothing_new_but_what_broke() {
+        let mut ed = super::super::tests::opened();
+        before_a_barrier(&mut ed, 700.0);
+        (ed.play().power, ed.play().brittle) = (5.0, true);
+        let (before, made) = (ed.play_meshes(), ed.play().made);
+        (0..120).for_each(|_| _ = ed.drive_on(1.0 / 60.0, &super::super::Wish { ahead: 1.0, ..Default::default() }));
+        let (after, car) = (ed.play_meshes(), ed.play().car.as_ref().unwrap().pieces(&[]).len());
+        assert!(ed.play().made > made && !ed.play().lost.is_empty() && before.len() > 20);
+        let new = after.iter().filter(|m| !before.iter().any(|b| Arc::ptr_eq(b, m))).count();
+        let fell = ed.play().ground.fallen.len();
+        assert!(new <= car + fell, "{new} new ones for {car} pieces of the car and {fell} that fell off, of {}", after.len());
     }
 
     use super::super::tests::{opened, playing};

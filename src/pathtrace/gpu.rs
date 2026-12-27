@@ -88,7 +88,7 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
     // The card chosen in the render window; when it has gone away (or none was chosen) the best one.
     let chosen = (set.gpu_index > 0).then(|| card_list(&inst).into_iter().nth(set.gpu_index as usize - 1)).flatten();
     // (the tests can have Windows' own stand-in for a card, which works on the processor)
-    let stand_in = cfg!(test) && std::env::var_os("BRICKCRAFT_SOFTWARE_CARD").is_some();
+    let stand_in = std::env::var_os("BRICKCRAFT_SOFTWARE_CARD").is_some();
     let chosen = if stand_in { block_on(inst.enumerate_adapters(wgpu::Backends::DX12)).into_iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu) } else { chosen };
     let adapter = match chosen {
         Some(a) => a,

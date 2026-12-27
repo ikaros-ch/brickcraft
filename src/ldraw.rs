@@ -1483,6 +1483,27 @@ impl Library {
         self.cmds.remove(&n);
     }
 
+    /// A copy to work with beside this one: with the parts that were used, and of the open file's own files only
+    /// those that are `wanted` or weren't used yet. All of them can be many megabytes.
+    pub fn copy_with(&self, wanted: impl Fn(&str) -> bool) -> Library {
+        Library {
+            root: self.root.clone(),
+            custom: self.custom.iter().filter(|(k, _)| wanted(k) || !self.parts.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            custom_root: self.custom_root.clone(),
+            designer_root: self.designer_root.clone(),
+            colours: self.colours.clone(),
+            places: self.places,
+            cmds: self.cmds.clone(),
+            parts: self.parts.clone(),
+        }
+    }
+
+    /// A part that was made with a copy of this library, ready to be shown.
+    pub fn put_made(&mut self, name: &str, bytes: Vec<u8>, shape: Arc<PartGeom>) {
+        self.put_virtual(name, bytes);
+        self.parts.insert(norm_name(name), shape);
+    }
+
     /// Drops the in-memory parts whose names start with `prefix` (Brick Creator regenerates them).
     pub fn forget_prefix(&mut self, prefix: &str) {
         self.custom.retain(|k, _| !k.starts_with(prefix));

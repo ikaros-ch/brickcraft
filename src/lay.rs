@@ -4,7 +4,7 @@
 //! every time: a flexible part's file is named after its shape.
 
 use crate::flex::{self, FlexKind, FlexSpec};
-use crate::ldraw::{Aabb, PartGeom};
+use crate::ldraw::{Aabb, Instance, Library, PartGeom};
 use glam::{Mat4, Vec3};
 use std::cmp::Reverse;
 use std::collections::hash_map::{Entry, HashMap};
@@ -298,6 +298,76 @@ pub fn lay(s: &FlexSpec, others: &[Other], plugs: &[Other], ground: f32) -> Way 
         }
     }
     best.unwrap().1
+}
+
+/// What the flexible part `i` was asked to do, and the line it lies along.
+pub fn laid(lib: &Library, i: &Instance) -> Option<(FlexSpec, Vec<Vec3>)> {
+    flex::laid(&i.name, &String::from_utf8_lossy(&lib.read_file(&i.name)?), &i.m)
+}
+
+/// These parts as something for a cable to be laid among.
+pub fn among(lib: &mut Library, parts: &[Instance]) -> Vec<Other> {
+    parts.iter().map(|i| Other { geom: lib.part(&i.name), m: i.m, flex: flex::is_flex(&i.name) }).collect()
+}
+
+/// Finds the way for a flexible part among `others` and makes its file: its name, how long it is in studs, and
+/// which of the others it goes through.
+pub fn file(lib: &mut Library, spec: &FlexSpec, others: &[Instance], ground: f32) -> (String, f32, Vec<usize>) {
+    let mut plugs = Vec::new();
+    for (name, text, m) in flex::plug_parts(spec) {
+        if let Some(text) = text.filter(|_| !lib.custom.contains_key(&name)) {
+            lib.put_virtual(&name, text.as_bytes().to_vec());
+        }
+        plugs.push(Other { geom: lib.part(&name), m, flex: true });
+    }
+    let way = lay(spec, &among(lib, others), &plugs, ground);
+    let (name, bytes, len) = flex::part_file_on(spec, way.line.as_deref(), ground);
+    lib.custom.insert(name.clone(), bytes);
+    (name, len, way.through)
+}
+
+/// Lays flexible parts of `all` anew, one after the other, each round those that lie there already.
+/// `all` has them as they lie then; returns what each goes through.
+pub fn each(lib: &mut Library, all: &mut [Instance], specs: &[(usize, FlexSpec)], ground: f32) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    for (n, (k, s)) in specs.iter().enumerate() {
+        let there: Vec<usize> = (0..all.len()).filter(|i| !specs[n..].iter().any(|s| s.0 == *i)).collect();
+        let others: Vec<Instance> = there.iter().map(|i| all[*i].clone()).collect();
+        let (name, _, through) = file(lib, s, &others, ground);
+        (all[*k].name, all[*k].m) = (name, Mat4::from_translation(s.a));
+        out.push(through.into_iter().map(|i| there[i]).collect());
+    }
+    out
+}
+
+/// Flexible parts that were laid anew, ready to be put into the model.
+pub struct Laid {
+    pub cables: Vec<Cable>,
+    pub n: usize,
+    /// What they go through, as there was no clear way.
+    pub through: Vec<Instance>,
+}
+
+pub struct Cable {
+    pub line: usize,
+    /// The part that is on the line until then.
+    pub was: String,
+    pub name: String,
+    pub m: Mat4,
+    pub bytes: Vec<u8>,
+    pub shape: Arc<PartGeom>,
+}
+
+impl Laid {
+    pub fn find(lib: &mut Library, mut all: Vec<Instance>, specs: &[(usize, FlexSpec)], ground: f32) -> Laid {
+        let was: Vec<String> = specs.iter().map(|s| all[s.0].name.clone()).collect();
+        let through = each(lib, &mut all, specs, ground);
+        let cables = specs.iter().zip(was).filter_map(|((k, _), was)| {
+            let i = &all[*k];
+            Some(Cable { line: i.line, was, name: i.name.clone(), m: i.m, bytes: lib.read_file(&i.name)?, shape: lib.part(&i.name) })
+        });
+        Laid { cables: cables.collect(), n: specs.len(), through: through.iter().flatten().map(|k| all[*k].clone()).collect() }
+    }
 }
 
 /// The radius of the tightest bend of a line, and where it is.
@@ -824,6 +894,55 @@ mod tests {
         ed.undo();
         let again = run(&mut ed, one, two, false).0;
         assert_eq!(ed.doc.part(again).unwrap().name, name);
+    }
+
+    /// The window stood still for up to 0.2 s after a part with a cable on it was let go.
+    #[test]
+    fn the_window_goes_on_while_a_cable_finds_its_way() {
+        let wall = || ("wall.dat", block(10.0, 60.0, 80.0), Vec3::new(0.0, -60.0, 0.0));
+        let build = || {
+            let (mut ed, one, two) = model(&[wall()]);
+            let line = run(&mut ed, one, two, false).0;
+            (ed, line, two)
+        };
+        let shift = |ed: &mut Editor, two: usize, z: f32| {
+            ed.push_undo();
+            ed.doc.part_mut(two).unwrap().m.w_axis.z += z;
+            ed.changed();
+        };
+        let at = |ed: &Editor, line: usize| (ed.doc.part(line).unwrap().name.clone(), ed.doc.part(line).unwrap().m);
+        let (mut waits, line, two) = build();
+        let first = at(&waits, line);
+        shift(&mut waits, two, 60.0);
+        let want = at(&waits, line);
+        assert!(want != first && waits.tools.laying.is_none(), "without a window it is laid at once");
+
+        let (mut ed, ..) = build();
+        ed.tools.lay_aside = true;
+        shift(&mut ed, two, 60.0);
+        assert_eq!(at(&ed, line), first, "the cable comes later");
+        let edits = ed.edits;
+        while ed.tools.laying.is_some() {
+            ed.take_laid(false);
+        }
+        assert!(at(&ed, line) == want && ed.edits > edits && ed.instances.iter().any(|i| i.name == want.0), "it lies as it does when one waits for it");
+        assert_eq!(ed.lib.read_file(&want.0), waits.lib.read_file(&want.0));
+        // One step back takes both back, and what is done meanwhile waits for the cable.
+        ed.undo();
+        assert_eq!((at(&ed, line), ed.undo.len()), (first.clone(), waits.undo.len() - 1));
+        shift(&mut ed, two, 60.0);
+        ed.undo();
+        assert!(ed.tools.laying.is_none() && at(&ed, line) == first);
+        ed.redo();
+        assert_eq!(at(&ed, line), want, "the step has the cable's new way in it");
+        shift(&mut ed, two, -60.0);
+        shift(&mut ed, two, 60.0);
+        ed.take_laid(true);
+        assert_eq!(at(&ed, line), want);
+        // Another model: the way isn't wanted any more.
+        shift(&mut ed, two, 20.0);
+        ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+        assert!(ed.tools.laying.is_none());
     }
 
     /// With nothing in between a cable is what it always was, to the byte.

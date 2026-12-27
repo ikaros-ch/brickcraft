@@ -742,10 +742,17 @@ fn plugs(s: &FlexSpec) -> Shape {
     out
 }
 
+/// How the names of the plugs that BrickCraft made begin.
+const PLUG: &str = "bc-plug-";
+
+pub fn is_plug(name: &str) -> bool {
+    name.starts_with(PLUG)
+}
+
 /// The plugs of a cable, each with a part's name, its file when no library has it, and where it goes.
 pub fn plug_parts(s: &FlexSpec) -> Vec<(String, Option<&'static str>, Mat4)> {
     let shape = plugs(s);
-    let own = shape.plugs.iter().map(|(m, text)| (format!("bc-plug-{:016x}.dat", hash(text.as_bytes())), Some(*text), *m));
+    let own = shape.plugs.iter().map(|(m, text)| (format!("{PLUG}{:016x}.dat", hash(text.as_bytes())), Some(*text), *m));
     shape.parts.iter().map(|(_, m, name)| (name.to_string(), None, *m)).chain(own).collect()
 }
 

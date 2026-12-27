@@ -20,6 +20,7 @@ mod cornerbrick;
 mod creator;
 mod exchange;
 mod flex;
+mod follow;
 mod glue;
 mod export;
 mod designer;
@@ -664,6 +665,25 @@ impl App {
 
 
 
+    /// Cables that found their ways while the window went on. A click or a key, that may do something to the model,
+    /// waits for them; turning the view doesn't.
+    fn bring_cables(&mut self, ctx: &egui::Context) {
+        if self.tools.laying.is_none() {
+            return;
+        }
+        let busy = ctx.input(|i| {
+            let acts = |e: &egui::Event| match e {
+                egui::Event::PointerButton { pressed, button, .. } => *pressed && *button != egui::PointerButton::Secondary,
+                egui::Event::Key { pressed, .. } => *pressed,
+                egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_) | egui::Event::MouseWheel { .. } | egui::Event::PointerGone => false,
+                _ => true,
+            };
+            i.events.iter().any(acts) || i.viewport().close_requested() || !i.raw.dropped_files.is_empty()
+        });
+        self.take_laid(busy);
+        ctx.request_repaint();
+    }
+
     fn save(&mut self, save_as: bool) {
         let target = match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
@@ -789,7 +809,9 @@ impl App {
 
         let hover = resp.hover_pos();
         if editing {
+            self.tools.lay_aside = true;
             self.view_input(&resp, hover, shift, ctrl);
+            self.tools.lay_aside = false;
             // Right click (not a drag): select what's under the mouse, then the original's menu.
             if resp.secondary_clicked() {
                 if let Some(p) = resp.interact_pointer_pos() {
@@ -1519,9 +1541,11 @@ impl eframe::App for App {
             self.pads = None;
             self.sound.stop();
         }
+        self.bring_cables(&ctx);
         // Tool calls from the MCP client run here, on the same Editor the window shows.
         if let Some(rx) = &self.mcp {
             let calls: Vec<mcp::Request> = rx.try_iter().collect();
+            self.ed.take_laid(!calls.is_empty());
             for (msg, reply) in calls {
                 let r = mcp::handle(&mut self.ed, &msg);
                 let _ = reply.send(r);
@@ -1529,6 +1553,7 @@ impl eframe::App for App {
         }
         if let Some(server) = &self.mcp_http {
             let calls: Vec<mcp::Request> = server.try_requests();
+            self.ed.take_laid(!calls.is_empty());
             for (msg, reply) in calls {
                 let r = mcp::handle(&mut self.ed, &msg);
                 let _ = reply.send(r);
@@ -2099,6 +2124,7 @@ impl crate::editor::Editor {
 
     /// Record an edit whose "before" state was saved earlier (drags).
     pub fn push_undo_doc(&mut self, before: Document) {
+        self.take_laid(true);
         self.undo.push(before);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -2148,6 +2174,7 @@ impl crate::editor::Editor {
         self.clipboard.iter_mut().for_each(|p| was.changed_part(now, p));
         self.lib.set_places(now);
         self.doc = doc;
+        self.tools.laying = None;
         self.edits += 1;
         self.ground_y = 0.0;
         self.place_y = 0.0;
@@ -2208,6 +2235,7 @@ impl crate::editor::Editor {
     }
 
     pub fn push_undo(&mut self) {
+        self.take_laid(true);
         self.undo.push(self.doc.clone());
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -2216,6 +2244,7 @@ impl crate::editor::Editor {
     }
 
     pub fn undo(&mut self) {
+        self.take_laid(true);
         if let Some(d) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.doc, d));
             self.selection.clear();
@@ -2224,6 +2253,7 @@ impl crate::editor::Editor {
     }
 
     pub fn redo(&mut self) {
+        self.take_laid(true);
         if let Some(d) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.doc, d));
             self.selection.clear();

@@ -2168,15 +2168,19 @@ impl Car {
     /// The gears in which motor `k` turns the wheels, the fastest first.
     fn gears_for(&self, k: usize) -> Vec<Vec<Option<usize>>> {
         let ways = self.mech.ways().into_iter().skip(1);
-        let mut out: Vec<(f64, Vec<Option<usize>>)> = ways.filter_map(|w| Some((self.turns_wheels(k, &w)?, w))).collect();
+        let mut out: Vec<(f64, Vec<Option<usize>>)> = ways.filter_map(|w| Some((self.turns_wheels(k, Some(&w))?, w))).collect();
         out.sort_by(|a, b| b.0.total_cmp(&a.0));
         out.into_iter().map(|x| x.1).collect()
     }
 
-    /// How fast motor `k` turns a wheel with its rings in those gears, if it does.
-    fn turns_wheels(&self, k: usize, gears: &[Option<usize>]) -> Option<f64> {
+    /// How fast motor `k` turns a wheel with its rings in those gears (or in the ones that they are in), if it does.
+    fn turns_wheels(&self, k: usize, gears: Option<&[Option<usize>]>) -> Option<f64> {
         let mut m = self.mech.clone();
-        m.told = Some(gears.to_vec());
+        if let Some(g) = gears {
+            m.told = Some(g.to_vec());
+        }
+        // (another motor on the same gears turns along)
+        m.motors.iter_mut().enumerate().filter(|(n, x)| *n != k && !x.servo).for_each(|(_, x)| x.on = false);
         let want: Vec<f64> = (0..m.motors.len()).map(|n| if n == k { 1.0 } else { 0.0 }).collect();
         let slips = (0..m.joints.len()).flat_map(|k| (0..3).map(move |e| ((k, e), 0.0))).collect();
         let v = m.solve(&want, &Given { slips, ..Given::default() });
@@ -2187,7 +2191,7 @@ impl Car {
     /// Whether none of those motors turns a wheel as long as all of its driving rings are out of gear.
     pub fn needs_gear(&self, motors: &[usize]) -> bool {
         let none = &self.mech.ways()[0];
-        !none.is_empty() && !motors.is_empty() && motors.iter().all(|k| self.turns_wheels(*k, none).is_none())
+        !none.is_empty() && !motors.is_empty() && motors.iter().all(|k| self.turns_wheels(*k, Some(none)).is_none())
     }
 
     /// Tries each motor on the floor to see what it does. One that is out of gear is tried in its gears.
@@ -2254,7 +2258,8 @@ impl Car {
             return Job::Steers { right: end(way * far), left: end(-way * far) };
         }
         // One way and the other: a car may slip more easily one way. A slow motor gets longer.
-        let gone = |seconds: f64| {
+        let gone = |(seconds, hold): (f64, bool)| {
+            let told = |x: f64| told(x).into_iter().map(|o| Order { hold, ..o }).collect::<Vec<_>>();
             let [a, b] = [1.0, -1.0].map(|x| {
                 let mut c = rest.clone();
                 // (bit by bit: a small one turns more than half round)
@@ -2269,7 +2274,12 @@ impl Car {
             });
             ((a.0 - b.0) / 2.0, (a.1 - b.1) / 2.0)
         };
-        [TRIAL, 2.0].map(gone).into_iter().find(|(ahead, round)| ahead.abs() > AHEAD || round.abs() > ROUND).map_or(Job::Other, |(ahead, right)| Job::Drives { ahead, right })
+        // Another motor that holds still can be in its way, on the same axle or at the car's other wheels: then those are
+        // let go.
+        let alone = self.mech.motors.iter().enumerate().all(|(n, m)| n == k || m.servo) || self.tracks.is_empty() && self.turns_wheels(k, None).is_none();
+        let ways = [(TRIAL, true), (2.0, true), (TRIAL, false), (2.0, false)];
+        let does = ways.into_iter().filter(|w| w.1 || !alone).map(gone).find(|(ahead, round)| ahead.abs() > AHEAD || round.abs() > ROUND);
+        does.map_or(Job::Other, |(ahead, right)| Job::Drives { ahead, right })
     }
 }
 
@@ -2290,7 +2300,7 @@ pub mod tests {
             })
             .collect();
         let hole = |x: i32| format!("0 !BC_CONN PinHole {x} 0 -30 0 0 1 0 60\n");
-        let studs = "0 !BC_CONN AntiStud 80 0 10 0 0 1\n0 !BC_CONN AntiStud 80 0 -10 0 0 -1\n";
+        let studs = [80, -80].map(|x| format!("0 !BC_CONN AntiStud {x} 0 10 0 0 1\n0 !BC_CONN AntiStud {x} 0 -10 0 0 -1\n")).concat();
         let lib = lib(&[
             ("box", &format!("Frame\n{}{}{}{studs}0 !BC_CONN Stud 0 -{high} 0 0 -1 0\n", solid([-100, -high, -30], [100, 0, 30]), hole(-80), hole(80))),
             // It stands on the box, held by one stud.
@@ -2456,6 +2466,27 @@ pub mod tests {
         assert!(to(1).distance(Vec3::NEG_X) < 0.01, "a quarter turn about its axle, clockwise: {}", to(1));
         let middle = Vec3::new(-58.9, -77.0, 135.1);
         assert!(d[1].m.transform_point3(middle).distance(middle) < 0.1);
+    }
+
+    /// Two motors on one axle, against each other, and one for the front wheels and one for the rear ones: each drives the
+    /// car, though the other one would hold it fast if it stood still.
+    #[test]
+    fn two_motors_drive_a_car_together() {
+        for (what, more, ways) in [("on one axle", at("motorb", 80.0, 0.0, 0.0, 0.0), -1.0), ("front and rear", at("motor", -80.0, 0.0, 0.0, 0.0), 1.0)] {
+            let (mut l, mut i, w) = model(40);
+            i.push(more);
+            let mut c = Car::new(&mut l, &i, &w).unwrap();
+            assert_eq!((c.motors().len(), c.wheels(), c.loose_wheels), (2, 4, 0), "{what}");
+            let jobs = c.jobs();
+            let [Job::Drives { ahead: a, .. }, Job::Drives { ahead: b, .. }] = jobs[..] else { panic!("{what}: {jobs:?}") };
+            assert!(a.signum() * b.signum() == ways && a.abs() > AHEAD && b.abs() > AHEAD, "{what}: {jobs:?}");
+            assert!(!c.needs_gear(&[0, 1]), "{what}");
+            c.settle();
+            let (from, way) = (c.weight().1, c.heading());
+            (0..20).for_each(|_| c.run(0.1, &[a, b].map(|x| Order { to: x.signum(), hold: false })));
+            let far = (c.weight().1 - from).dot(way);
+            assert!(far > 200.0 && c.tilt() < 3.0, "{what}: {far} ahead");
+        }
     }
 
     fn car(high: i32) -> Car {

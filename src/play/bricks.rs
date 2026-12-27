@@ -1302,7 +1302,7 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
     let mut add = |what: What, at: DVec2, yaw: f64| out.push(Stand { what, at: at * u, yaw });
     let (tyre, block) = (TYRES[size].0 * 2.0 / u, BLOCKS[size] / u);
     let mut blocks = 0;
-    for w in &p.walls {
+    let mut wall = |add: &mut dyn FnMut(What, DVec2, f64), w: &track::Wall| {
         let long: f64 = w.line.windows(2).map(|a| a[0].distance(a[1])).sum();
         let mut at = 0.0;
         while at + tyre <= long + 0.3 * tyre {
@@ -1316,7 +1316,8 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
                 at += block;
             }
         }
-    }
+    };
+    p.walls.iter().for_each(|w| wall(&mut add, w));
     let (at, way) = (p.main.at[0], p.main.way[0]);
     add(What::Gantry, at, yaw(way) - FRAC_PI_2);
     for l in track::LAMPS {
@@ -1325,7 +1326,7 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
     // Lanterns along it, now on one side and then on the other, where no other road is.
     for (n, w) in track::spaced(&p.main.at, 16.0).windows(2).enumerate() {
         let way = (w[1] - w[0]).normalize_or(DVec2::X);
-        let q = w[0] + way.perp() * (HALF + KERB + 1.3) * if n % 2 == 0 { 1.0 } else { -1.0 };
+        let q = w[0] + way.perp() * (HALF + KERB + 1.0) * if n % 2 == 0 { 1.0 } else { -1.0 };
         if p.off(q) > 1.0 && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > 1.0 + 60.0 / u) {
             add(What::Lantern, q, 0.0);
         }
@@ -1378,12 +1379,12 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
     }
     // Large trees wherever there is room for one, inside of the track too, a few together.
     let g = track::Grid::new(p, size, 4.0);
-    let mut large = Vec::<(DVec2, f64)>::new();
+    let (mut large, mut trees) = (Vec::<(DVec2, f64)>::new(), Vec::new());
     let far = DVec2::new(g.wide as f64, g.high as f64) * g.cell;
     let step = What::Oak.half(size)[0] * 20.0 / u * 2.3;
     let mut spots: Vec<(i64, i64)> = (0..(far.y / step) as i64).flat_map(|y| (0..(far.x / step) as i64).map(move |x| (x, y))).collect();
     // (one group after the other, until there are enough: those near the road first, but for every fourth)
-    spots.sort_by_key(|(x, y)| {
+    spots.sort_by_cached_key(|(x, y)| {
         let (gx, gy) = (x / 3, y / 3);
         let q = g.low + (DVec2::new(gx as f64, gy as f64) + 0.5) * 3.0 * step;
         let near = p.off(q) < 40.0 || hash(gx, gy + 20) < 0.25;
@@ -1393,19 +1394,22 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
         if large.len() >= LARGE {
             break;
         }
+        // (they stand in groups)
+        if hash(x, y + 80) >= 0.75 {
+            continue;
+        }
         let what = if hash(x + 7, y + 90) < 0.45 { What::Oak } else { What::Fir };
         let r = what.half(size)[0] * 20.0 / u;
         let q = g.low + (DVec2::new(x as f64, y as f64) + 0.5 + (DVec2::new(hash(x, y + 60), hash(x, y + 70)) - 0.5) * 0.7) * step;
-        // (they stand in groups, and none hides a bend)
-        let group = hash(x, y + 80) < 0.75;
+        // (none hides a bend)
         let round = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::NEG_X, DVec2::NEG_Y].map(|d| q + d * r);
-        let clear = p.off(q) > r + 5.0 && crowds.iter().all(|c| c.distance(q) > w.hypot(d) + r + 1.0) && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > r + 2.0 + 60.0 / u);
+        let clear = p.off(q) > r + GUARD + 1.2 && crowds.iter().all(|c| c.distance(q) > w.hypot(d) + r + 1.0) && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > r + 2.0 + 60.0 / u);
         let pit = [[60.0, 930.0], [150.0, 1160.0]].map(|c| p.from_map(c));
         let house = (q.cmpgt(pit[0].min(pit[1]) - r - 2.0) & q.cmplt(pit[0].max(pit[1]) + r + 2.0)).all();
         let lamp = track::LAMPS.iter().any(|l| p.from_map(*l).distance(q) < r + 4.0);
-        if group && clear && !house && !lamp && round.iter().all(|q| g.there(*q)) && large.iter().all(|(o, s)| o.distance(q) > r + s) {
+        if clear && !house && !lamp && round.iter().all(|q| g.there(*q)) && large.iter().all(|(o, s)| o.distance(q) > r + s) {
             large.push((q, r));
-            add(what, q, hash(x, y + 50) * TAU);
+            trees.push((what, q, hash(x, y + 50) * TAU));
         }
     }
     for (row, line) in track::TREES.iter().enumerate() {
@@ -1413,12 +1417,64 @@ pub fn stands(layout: usize, size: usize) -> Vec<Stand> {
         for (n, q) in track::spaced(&line, 2.6).into_iter().enumerate() {
             let (n, row) = (n as i64, row as i64);
             let q = q + (DVec2::new(hash(n, row), hash(n, row + 9)) - 0.5) * 7.0;
-            if p.off(q) > 4.5 && large.iter().all(|(o, r)| o.distance(q) > r + 1.0) && crowds.iter().all(|c| c.distance(q) > w.hypot(d) + 2.0) && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > 1.6 + 60.0 / u) && hash(n, row + 20) > 0.2 {
-                add(if hash(n, row + 30) < 0.4 { What::Cypress } else { What::Tree }, q, hash(n, row + 40) * TAU);
+            if p.off(q) > GUARD + 1.8 && large.iter().all(|(o, r)| o.distance(q) > r + 1.0) && crowds.iter().all(|c| c.distance(q) > w.hypot(d) + 2.0) && p.walls.iter().flat_map(|w| &w.line).all(|w| w.distance(q) > 1.6 + 60.0 / u) && hash(n, row + 20) > 0.2 {
+                trees.push((if hash(n, row + 30) < 0.4 { What::Cypress } else { What::Tree }, q, hash(n, row + 40) * TAU));
             }
         }
     }
+    // Barriers between the roads and the trees; a tree that none could be put before isn't there.
+    let at: Vec<DVec2> = trees.iter().map(|t| t.1).collect();
+    let guards = guards(p, &at, |q| {
+        let [w, d] = What::Crowd.half(size).map(|x| x * 20.0 / u);
+        let half = What::Gantry.half(size).map(|x| x * 20.0 / u);
+        let out = q - p.main.at[0];
+        let gantry = out.dot(p.main.way[0]).abs() < half[1] + 0.8 && out.perp_dot(p.main.way[0]).abs() < half[0] + 0.8;
+        !gantry && crowds.iter().all(|c| c.distance(q) > w.hypot(d) || { let n = p.off(q); n < KERB + 3.0 - 0.6 })
+    });
+    guards.iter().for_each(|w| wall(&mut add, w));
+    let lines: Vec<&[DVec2]> = p.walls.iter().chain(&guards).map(|w| &w.line[..]).collect();
+    for (what, q, turn) in trees {
+        if behind(p, &lines, q) {
+            add(what, q, turn);
+        }
+    }
     out
+}
+
+/// How far beyond the edge of a road the barriers before the trees stand.
+const GUARD: f64 = KERB + 2.2;
+
+/// Rows of barriers along the roads wherever a tree stands behind them, but not where another wall is already.
+fn guards(p: &track::Plan, trees: &[DVec2], free: impl Fn(DVec2) -> bool) -> Vec<track::Wall> {
+    let trees: Vec<(DVec2, f64)> = trees.iter().map(|t| (*t, p.off(*t) - GUARD + 9.0)).collect();
+    let (mut out, mut done) = (Vec::new(), Vec::<DVec2>::new());
+    for l in p.others.iter().chain([&p.main]) {
+        for side in [-1.0, 1.0] {
+            let line: Vec<DVec2> = (0..=l.steps()).map(|i| l.beside(i, side * (l.half + GUARD))).collect();
+            let line = track::spaced(&line, track::STEP);
+            let near = |all: &[DVec2], q: DVec2, far: f64| all.iter().any(|w| w.distance_squared(q) < far * far);
+            let can: Vec<bool> = line.iter().map(|q| p.off(*q) > GUARD - 0.15 && !near(&done, *q, 1.3) && p.walls.iter().all(|w| !near(&w.line, *q, 1.5)) && free(*q)).collect();
+            let want: Vec<bool> = line.iter().map(|q| trees.iter().any(|t| t.0.distance_squared(*q) < t.1 * t.1)).collect();
+            // (short gaps are closed)
+            let there = |i: usize| can[i] && want[i.saturating_sub(5)..(i + 6).min(want.len())].contains(&true);
+            let all: Vec<usize> = (0..line.len()).filter(|i| there(*i)).collect();
+            for run in all.chunk_by(|a, b| b - a == 1).filter(|r| r.len() > 3) {
+                out.push(track::Wall { line: run.iter().map(|i| line[*i]).collect(), tyres: false });
+            }
+            done.extend(all.iter().map(|i| line[*i]));
+        }
+    }
+    out
+}
+
+/// Whether some wall stands between a tree and the road next to it, seen from every place there.
+fn behind(p: &track::Plan, walls: &[&[DVec2]], tree: DVec2) -> bool {
+    let far = p.off(tree) + 5.0;
+    let edge = p.others.iter().chain([&p.main]).flat_map(|l| l.at.iter().map(move |q| (*q, l.half)));
+    let mut seen = edge.filter(|(q, half)| q.distance(tree) < far + half).map(|(q, half)| q + (tree - q).normalize_or_zero() * half);
+    let cross = |a: DVec2, b: DVec2, c: DVec2, d: DVec2| (b - a).perp_dot(c - a) * (b - a).perp_dot(d - a) <= 0.0 && (d - c).perp_dot(a - c) * (d - c).perp_dot(b - c) <= 0.0;
+    let near: Vec<&[DVec2]> = walls.iter().flat_map(|w| w.windows(2)).filter(|s| s[0].distance_squared(tree) < (far + 2.0).powi(2)).collect();
+    seen.all(|q| near.iter().any(|s| cross(q, tree, s[0], s[1])))
 }
 
 /// Something that stands on the ground: which of the `Props::kits` it is, where, how it is turned, and whether it stays
@@ -1670,12 +1726,39 @@ mod tests {
             let all = stands(layout, size);
             assert!(ALL.iter().all(|w| all.iter().any(|s| s.what == *w)), "{layout} {size}");
             let large = all.iter().filter(|s| matches!(s.what, What::Oak | What::Fir)).count();
-            assert!((100..1950).contains(&all.len()) && (60..=LARGE).contains(&large), "{layout} {size}: {}, {large} large trees", all.len());
+            assert!((100..3400).contains(&all.len()) && (60..=LARGE).contains(&large), "{layout} {size}: {}, {large} large trees", all.len());
             for (n, t) in solids(&mut library(), &Default::default(), &Of::Track(layout, size), None).0.iter().enumerate().filter(|t| all[t.0].what != What::Gantry) {
                 for q in t.points() {
                     let far = p.main.near(DVec2::new(q.x, q.z) / u).1;
                     assert!(far > HALF + 0.5, "{layout} {size}: {:?} at {:?} is {far} from the middle", all[n].what, all[n].at / u);
                 }
+            }
+        }
+    }
+
+    /// Barriers and tyres stand between every tree and the road, on all layouts.
+    #[test]
+    fn trees_stand_behind_barriers() {
+        let tree = |s: &Stand| matches!(s.what, What::Oak | What::Fir | What::Tree | What::Cypress);
+        for size in 0..3 {
+            for layout in 0..track::LAYOUTS.len() {
+                let (all, p, u) = (stands(layout, size), plan(layout), unit(size));
+                let walls: Vec<(DVec2, f64)> = all.iter().filter(|s| matches!(s.what, What::Tyres | What::Barrier | What::Blue | What::Orange)).map(|s| (s.at / u, s.what.half(size)[0] * 20.0 / u + 0.5)).collect();
+                let trees: Vec<DVec2> = all.iter().filter(|s| tree(s)).map(|s| s.at / u).collect();
+                let large = all.iter().filter(|s| matches!(s.what, What::Oak | What::Fir)).count();
+                assert!(large > 90 && trees.len() > large + 30, "{layout} {size}: {large} of {}", trees.len());
+                let mut open = 0;
+                for t in &trees {
+                    // From the nearest place of the road straight to the tree.
+                    let l = p.others.iter().chain([&p.main]).min_by(|a, b| (a.near(*t).1 - a.half).total_cmp(&(b.near(*t).1 - b.half))).unwrap();
+                    let from = l.at[l.near(*t).0];
+                    let n = (from.distance(*t) * 5.0) as usize;
+                    open += !(0..n).map(|k| from.lerp(*t, k as f64 / n as f64)).any(|q| walls.iter().any(|w| w.0.distance(q) < w.1)) as usize;
+                }
+                assert_eq!(open, 0, "{layout} {size}: of {} trees", trees.len());
+                let t = std::time::Instant::now();
+                stands(layout, size);
+                println!("{:.2?} {layout} {size}: {large} large, {} trees, {} pieces of wall", t.elapsed(), trees.len(), walls.len());
             }
         }
     }

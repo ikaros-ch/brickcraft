@@ -137,7 +137,7 @@ impl Lane {
     }
 
     /// Its pieces from one point to the next.
-    fn steps(&self) -> usize {
+    pub fn steps(&self) -> usize {
         if self.closed { self.at.len() } else { self.at.len() - 1 }
     }
 }
@@ -203,7 +203,7 @@ pub struct Wall {
     pub tyres: bool,
 }
 
-const STEP: f64 = 1.0;
+pub const STEP: f64 = 1.0;
 
 impl Wall {
     /// The place so far along it.

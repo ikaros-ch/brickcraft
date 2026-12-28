@@ -554,7 +554,7 @@ impl Land {
 pub const OWN: [(&str, &str, &str, &str); 5] = [
     ("off-road", "Off-road", "An off-road course with a lap clock: hills, ruts, mud, stones and logs.", include_str!("../../assets/off-road.json")),
     ("showroom", "Showroom", "A hall with a stage to show a model on.", include_str!("../../assets/showroom.json")),
-    ("playground", "Playground", "Something to try for every car: a yard for forklifts, slopes, bumps, ice and mud, a slalom, a football pitch, and walls to crash through.", include_str!("../../assets/playground.json")),
+    ("playground", "Playground", "Much to try for every car: a mountain with an ice slide, big jumps, a half-pipe and a crater, stairs, rocks, ditches, a village to wreck, a brick cannon and a free fall. In the middle a yard for forklifts, slopes, ice and mud, a slalom and a football pitch.", include_str!("../../assets/playground.json")),
     ("stress-test", "Stress test", "Machines that test a car: scales, a lift that lets it fall, walls that press it, plates that shake it, a brick cannon, a moose test and a road for springs.", include_str!("../../assets/stress-test.json")),
     ("derby", "Demolition derby", "An arena with cars that ram you and each other until only one is left. Hard hits cost them pieces; their sides and their rear hold the least.", include_str!("../../assets/derby.json")),
 ];

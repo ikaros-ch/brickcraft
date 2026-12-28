@@ -93,6 +93,8 @@ pub struct Settings {
     pub sun: Option<Vec3>,
     /// How much of the sky is full of clouds (Play's sky; 0: none).
     pub clouds: f32,
+    /// Ambient occlusion: how much darker it gets where surfaces meet than the light alone makes it (0 to 1).
+    pub corners: f32,
     /// Live preview: report pictures often.
     pub preview: bool,
     /// Fall to the ground: the model drops onto the floor and tips over until it rests the way
@@ -102,9 +104,17 @@ pub struct Settings {
     pub cables_fall: bool,
 }
 
+/// Ambient occlusion, as it is when nobody has chosen.
+pub const CORNERS: f32 = 0.7;
+
+/// How far off something may be to darken a surface (LDU): further in a picture of something large.
+fn corner_reach(cam: &Camera) -> f32 {
+    (cam.dist * 0.15).clamp(60.0, 400.0)
+}
+
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, sun: None, clouds: 0.0, preview: false, settle: false, cables_fall: false }
+        Settings { width: 1280, height: 720, samples: 64, bounces: 6, lighting: Lighting::Studio, background: Background::Environment, floor: true, aperture: 0.0, denoise: true, corners: CORNERS, exposure: 1.0, gpu: true, gpu_index: 0, floor_at: None, focus: None, light_turn: 0.0, light_strength: 1.0, sun: None, clouds: 0.0, preview: false, settle: false, cables_fall: false }
     }
 }
 
@@ -898,6 +908,8 @@ struct Ctx<'a> {
     set: Settings,
     lights: Vec<Light>,
     floor_y: f32,
+    /// `corner_reach`.
+    reach: f32,
 }
 
 /// What a surface is at a hit: position, shading normal, material.
@@ -1055,6 +1067,10 @@ impl Ctx<'_> {
         // Where the ray comes from when that is a matte surface, straight or through clear walls, and
         // the cosine it left at.
         let mut matte = None;
+        // Ambient occlusion: how far the ray gets that leaves the first matte surface tells how much stands round it. That
+        // darkens all the light from there; this is what there was before.
+        let mut corner = None;
+        let mut corners = self.set.corners.clamp(0.0, 1.0);
         for bounce in 0..self.set.bounces.max(1) {
             let Some(s) = hit.take() else {
                 radiance += through * if specular { self.sky(d, false) } else { environment(self.set.lighting, d) };
@@ -1108,6 +1124,9 @@ impl Ctx<'_> {
                         specular = m.rough < 0.1;
                         matte = None;
                     } else {
+                        if corners > 0.0 {
+                            corner = Some((radiance, std::mem::take(&mut corners)));
+                        }
                         through *= m.albedo;
                         o = s.p + s.n * 0.02;
                         radiance += through * self.direct(o, s.n, r);
@@ -1128,6 +1147,14 @@ impl Ctx<'_> {
                 through /= q;
             }
             hit = self.intersect(o, d);
+            if let (Some((before, much)), Some(s)) = (corner.take(), &hit) {
+                let near = 1.0 - (s.p.distance(o) / self.reach).powi(2);
+                if near > 0.0 && s.mat.emit == Vec3::ZERO {
+                    let left = 1.0 - much * near;
+                    radiance = before + (radiance - before) * left;
+                    through *= left;
+                }
+            }
         }
         (radiance, 1.0, albedo, normal)
     }
@@ -1190,7 +1217,7 @@ pub fn render_scene(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicB
     let aspect = w as f32 / h as f32;
     let view_dir = -cam.dir();
     let floor_y = set.floor_at.unwrap_or(if scene.tris.is_empty() { 0.0 } else { scene.hi.y });
-    let ctx = Ctx { scene, set, lights: lights(&set, view_dir), floor_y };
+    let ctx = Ctx { scene, set, lights: lights(&set, view_dir), floor_y, reach: corner_reach(cam) };
     let n = (w * h) as usize;
     let mut acc = vec![[0f32; 4]; n];
     let mut albedo = vec![Vec3::ZERO; n];
@@ -1382,6 +1409,7 @@ pub fn settings_from(a: &serde_json::Value, w: u32, h: u32) -> Settings {
         aperture: a.get("depth_of_field").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
         denoise: a.get("denoise").and_then(|v| v.as_bool()).unwrap_or(true),
         exposure: a.get("exposure").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+        corners: a.get("ambient_occlusion").and_then(|v| v.as_f64()).map_or(CORNERS, |v| v.clamp(0.0, 1.0) as f32),
         gpu: a.get("gpu").and_then(|v| v.as_bool()).unwrap_or(true),
         gpu_index: a.get("gpu_index").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         settle: a.get("fall_to_ground").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1785,6 +1813,46 @@ mod tests {
         }
     }
 
+    /// A brick beside a wall of bricks: from the side, and what of the picture is the open floor, and the corner.
+    fn a_corner() -> (Scene, Camera, Settings) {
+        let mut lib = Library::new(None);
+        let at = |x: f32, y: f32| Instance { line: 0, step: 0, m: glam::Mat4::from_translation(Vec3::new(x, y, 0.0)), color: 72, name: "3001.dat".into(), glow: None, glue: None };
+        let sc = scene(&mut lib, &[at(0.0, -24.0), at(0.0, -48.0), at(0.0, -72.0), at(0.0, -96.0)]);
+        let mut cam = Camera::default();
+        (cam.target, cam.dist) = (Vec3::new(0.0, -10.0, -20.0), 420.0);
+        let set = Settings { width: 96, height: 64, samples: 48, denoise: false, gpu: false, floor_at: Some(0.0), ..Default::default() };
+        (sc, cam, set)
+    }
+
+    #[test]
+    fn corners_are_darker_and_open_places_are_not() {
+        let (sc, cam, set) = a_corner();
+        let far = AtomicBool::new(false);
+        let look = |corners: f32| render_scene(&sc, &cam, Settings { corners, ..set }, &far, |_| true);
+        let (none, half, full) = (look(0.0), look(0.5), look(1.0));
+        let sum = |img: &image::RgbaImage, x: u32, y: u32| (0..64).map(|i| img.get_pixel(x * 8 + i % 8, y * 8 + i / 8).0[..3].iter().map(|c| *c as f32).sum::<f32>() / 3.0).sum::<f32>() / 64.0;
+        let gone = |img: &image::RgbaImage| (0..96).map(|i| sum(&none, i % 12, i / 12) - sum(img, i % 12, i / 12)).collect::<Vec<_>>();
+        let (some, much) = (gone(&half), gone(&full));
+        let most = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
+        println!("half {:.1}, full {:.1}", most(&some), most(&much));
+        assert!(most(&some) > 4.0 && most(&much) > 1.5 * most(&some), "{} {}", most(&some), most(&much));
+        // (nowhere is it brighter, and most of the picture, where nothing is near, stays as it is)
+        assert!(much.iter().all(|x| *x > -2.5), "{much:?}");
+        assert!(much.iter().filter(|x| x.abs() < 2.5).count() > 48, "{much:?}");
+    }
+
+    #[test]
+    fn the_graphics_card_darkens_corners_as_the_cpu_does() {
+        let (sc, cam, set) = a_corner();
+        let set = Settings { corners: 1.0, samples: 128, ..set };
+        let Ok((g, _)) = gpu::render(&sc, &cam, set, &AtomicBool::new(false), &mut |_| true) else { return };
+        let c = render_scene(&sc, &cam, set, &AtomicBool::new(false), |_| true);
+        let square = |img: &image::RgbaImage, x: u32, y: u32| (0..64).map(|i| img.get_pixel(x * 8 + i % 8, y * 8 + i / 8).0[0] as f32).sum::<f32>() / 64.0;
+        let worst = (0..96).map(|i| (square(&g, i % 12, i / 12) - square(&c, i % 12, i / 12)).abs()).fold(0.0, f32::max);
+        println!("worst {worst}");
+        assert!(worst < 8.0, "{worst}");
+    }
+
     /// So it does with the ground of Play, which has a way of its own through its studs: a road and hills, near and far.
     #[test]
     fn the_graphics_card_shows_the_ground_of_play_as_the_cpu_does() {
@@ -1858,7 +1926,7 @@ mod tests {
     /// and how far a try is from it.
     fn tries(sc: &Scene, floor: bool, o: [f32; 3], at: [f32; 3], n: u32) -> (f32, f32) {
         let set = Settings { lighting: Lighting::Black, floor, gpu: false, ..Default::default() };
-        let ctx = Ctx { scene: sc, set, lights: Vec::new(), floor_y: 0.0 };
+        let ctx = Ctx { scene: sc, set, lights: Vec::new(), floor_y: 0.0, reach: 24.0 };
         let (o, mut r) = (Vec3::from(o), Rng(0x9E37_79B9_7F4A_7C15));
         let (mut sum, mut squares) = (0.0f64, 0.0f64);
         for _ in 0..n {

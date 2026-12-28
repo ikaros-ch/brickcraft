@@ -14,11 +14,11 @@ struct U {
     bg: vec4<f32>,       // background colour (linear); w = floor height
     l0d: vec4<f32>, l0r: vec4<f32>, l1d: vec4<f32>, l1r: vec4<f32>,
     extra: vec4<u32>,    // x = first material of the surroundings (they cast no shadows); y = endless plate (0 none, 1 studs, 2 pin holes); z = lit faces
-    ground: vec4<f32>,   // the plate: top height, grid origin x, z
+    ground: vec4<f32>,   // the plate: top height, grid origin x, z; w = how far off something may be to darken a corner
     ground_c: vec4<f32>, // its colour (linear)
     plates: vec4<u32>,   // Play's plates (plates.rs): cells in a row (0: none), rows, the highest cell
     plates_at: vec4<f32>, // how they are turned (cosine, sine), where the first cell begins (x, z)
-    plates_look: vec4<f32>, // how rough they are and how much they shine; z = how much of the sky is full of clouds
+    plates_look: vec4<f32>, // how rough they are and how much they shine; z = how much of the sky is full of clouds; w = ambient occlusion
     heart: vec4<f32>, // what the picture is of; w = 1 / how far round it squared (Scene::near)
 };
 
@@ -535,6 +535,9 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
     var from_p = vec3<f32>(0.0);
     var from_cos = 0.0;
     var alive = true;
+    // Ambient occlusion (as in pathtrace.rs): 0 before the first matte surface, 1 until its ray meets something.
+    var corner = select(2u, 0u, u.plates_look.w > 0.0);
+    var before = vec3<f32>(0.0);
     // The rays that wait tell how much light the floor gets, and that is all there is to know.
     var sharing = false;
     waits = 0u;
@@ -563,6 +566,15 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
             continue;
         }
         s = met;
+        if (corner == 1u) {
+            corner = 2u;
+            let near = 1.0 - pow(distance(s.p, o) / u.ground.w, 2.0);
+            if (s.ok && near > 0.0 && dot(s.emit, vec3<f32>(1.0)) == 0.0) {
+                let left = 1.0 - u.plates_look.w * near;
+                radiance = before + (radiance - before) * left;
+                through *= left;
+            }
+        }
         let bounce = next;
         next += 1u;
         if (bounce == 0u) {
@@ -629,6 +641,10 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
                 specular = s.rough < 0.1;
                 matte = false;
             } else {
+                if (corner == 0u) {
+                    corner = 1u;
+                    before = radiance;
+                }
                 through *= s.albedo;
                 o = s.p + s.n * 0.02;
                 wait_o = o;

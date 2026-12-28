@@ -166,16 +166,16 @@ pub fn render(scene: &Scene, cam: &Camera, set: Settings, cancel: &AtomicBool, r
         for v in [l0.0, l0.1, l1.0, l1.1] {
             b.extend_from_slice(bytemuck::cast_slice(&v));
         }
-        let g = scene.ground;
+        let (g, reach) = (scene.ground, super::corner_reach(cam));
         let kind = g.map(|g| if g.holes { 2u32 } else { 1 }).unwrap_or(0);
         b.extend_from_slice(bytemuck::cast_slice(&[scene.env_mat, kind, scene.lamps.len() as u32, 0]));
-        let (gp, ga) = g.map(|g| ([g.y, g.ox, g.oz, 0.0], v4(g.albedo, 0.0))).unwrap_or(([0.0; 4], [0.0; 4]));
+        let (gp, ga) = g.map(|g| ([g.y, g.ox, g.oz, reach], v4(g.albedo, 0.0))).unwrap_or(([0.0, 0.0, 0.0, reach], [0.0; 4]));
         b.extend_from_slice(bytemuck::cast_slice(&gp));
         b.extend_from_slice(bytemuck::cast_slice(&ga));
         let (n, at) = scene.plates.as_ref().map_or(([0u32; 4], [1.0f32, 0.0, 0.0, 0.0]), |p| ([p.wide, p.deep, p.most, 0], [p.turn[0], p.turn[1], p.low[0], p.low[1]]));
         b.extend_from_slice(bytemuck::cast_slice(&n));
         b.extend_from_slice(bytemuck::cast_slice(&at));
-        b.extend_from_slice(bytemuck::cast_slice(&[PLATES.0, PLATES.1, set.clouds, 0.0]));
+        b.extend_from_slice(bytemuck::cast_slice(&[PLATES.0, PLATES.1, set.clouds, set.corners.clamp(0.0, 1.0)]));
         b.extend_from_slice(bytemuck::cast_slice(&scene.heart));
         b
     };

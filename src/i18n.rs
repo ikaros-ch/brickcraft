@@ -841,6 +841,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Left", "Αριστερά"),
     ("Intensity", "Ένταση"),
     ("Exposure", "Έκθεση"),
+    ("Shade in corners", "Σκιά στις γωνίες"),
+    ("Ambient occlusion: darkens the corners and gaps where parts meet, so that each part stands out. 0 leaves it to the light alone.", "Ambient occlusion: σκουραίνει τις γωνίες και τα κενά εκεί που ενώνονται τα κομμάτια, ώστε να ξεχωρίζει το καθένα. Στο 0 μένει μόνο ό,τι κάνει το φως."),
     ("Studio", "Studio"),
     ("Daylight", "Φως ημέρας"),
     ("Sunset", "Ηλιοβασίλεμα"),

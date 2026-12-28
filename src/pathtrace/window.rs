@@ -750,6 +750,11 @@ impl crate::App {
             ui.add(egui::Slider::new(&mut r.set.light_turn, -180.0..=180.0).suffix("°").text(crate::i18n::t("Rotation")));
             ui.add(egui::Slider::new(&mut r.set.light_strength, 0.0..=3.0).text(crate::i18n::t("Intensity")));
             ui.add(egui::Slider::new(&mut r.set.exposure, 0.3..=3.0).text(crate::i18n::t("Exposure")));
+            let mut corners = (r.set.corners * 100.0).round();
+            let tip = "Ambient occlusion: darkens the corners and gaps where parts meet, so that each part stands out. 0 leaves it to the light alone.";
+            if ui.add(egui::Slider::new(&mut corners, 0.0..=100.0).suffix(" %").text(crate::i18n::t("Shade in corners"))).on_hover_text(crate::i18n::t(tip)).changed() {
+                r.set.corners = corners / 100.0;
+            }
         });
         // (what is around the car in Play is what was put there)
         if !play {

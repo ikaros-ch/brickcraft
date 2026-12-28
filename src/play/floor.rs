@@ -1077,14 +1077,7 @@ impl Editor {
 
     /// The parts of the model in a file, for the floor.
     pub fn other_model(&mut self, path: &std::path::Path) -> Result<Item, String> {
-        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let (mut doc, custom) = if ext == "io" {
-            let io = crate::iofile::IoFile::read(path)?;
-            let primary = io.primary_ldraw().ok_or("the file has no model inside")?;
-            (Document::parse(io.get(primary).unwrap()), io.custom_parts())
-        } else {
-            crate::roundtrip::parse_ldraw(&std::fs::read(path).map_err(|e| e.to_string())?)
-        };
+        let (mut doc, custom) = crate::roundtrip::read_model(path)?;
         for (k, v) in custom {
             self.lib.custom.entry(k).or_insert(v);
         }

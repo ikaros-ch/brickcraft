@@ -98,7 +98,7 @@ pub const BUILD: &[Tab] = &[
             Group { name: "Steps", items: &[Cmd("HandleAddStep", ""), Cmd("HandleRemoveStep", ""), Cmd("HandleMergeStep", ""), Cmd("HandleFlipSteps", ""), Cmd("bc:StepBack", "Selection to previous step"), Cmd("bc:StepForward", "Selection to next step"), Cmd("bc:RemoveEmptySteps", "")] },
             Group {
                 name: "Submodels",
-                items: &[Cmd("HandleCreateIntoSubmodel", ""), Cmd("HandleEditSubmodel", ""), Cmd("HandleViewSubmodel", ""), Cmd("HandleReleaseSubmodel", ""), Cmd("HandleUnlinkSubmodel", ""), Cmd("HandleReturnToMainModel", "")],
+                items: &[Cmd("HandleCreateIntoSubmodel", ""), Cmd("bc:ImportSubmodel", "Submodel from a file…"), Cmd("HandleEditSubmodel", ""), Cmd("HandleViewSubmodel", ""), Cmd("HandleReleaseSubmodel", ""), Cmd("HandleUnlinkSubmodel", ""), Cmd("HandleReturnToMainModel", "")],
             },
             Group { name: "Visibility", items: &[Cmd("HandleHideOrShow", ""), Cmd("HandleShowAll", ""), Cmd("HandleShowOnlySelectedBricks", "")] },
         ],

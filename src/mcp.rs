@@ -91,6 +91,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("remove_step", "Remove a step (1-based; default the current one). Its parts join the step before.", json!({ "step": { "type": "integer" } }), &[]),
         tool("goto_step", "Show the model up to a step (1-based) and make it current, or all steps.", json!({ "step": { "type": "integer" }, "all": { "type": "boolean" } }), &[]),
         tool("move_to_step", "Move parts (default: the selection) into a step (1-based).", json!({ "step": { "type": "integer" }, "indices": indices("Part indices") }), &["step"]),
+        tool("import_model", "File > Import: adds another model file (.io, .ldr, .mpd, .dat) to the open one, in the current step. It comes in as one submodel beside the model, with its own steps, submodels, custom parts and cables, and is selected (move_selection, connect and rotate_selection then move all of it). loose: true adds its parts one by one where they are in that file instead; not for a file with submodels.", json!({ "path": { "type": "string" }, "loose": { "type": "boolean" } }), &["path"]),
         tool("create_submodel", "Turn the selected parts into a submodel; they stay where they were.", json!({ "name": { "type": "string" } }), &[]),
         tool("release_submodel", "Unpack the selected submodel back into separate parts.", json!({}), &[]),
         tool("list_submodels", "The model's submodels with their part counts; which one is being edited.", json!({}), &[]),
@@ -633,6 +634,15 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let t = targets(ed, a);
             let n = ed.move_parts_to_step(&t, s - 1);
             ok(json!({ "moved": n, "steps": ed.step_count() }))
+        }
+        "import_model" => {
+            let path = std::path::PathBuf::from(need(a, "path")?);
+            if a.get("loose").and_then(Value::as_bool) == Some(true) {
+                return ok(json!({ "parts": ed.import_model(&path)?, "selected": ed.selection }));
+            }
+            let (name, parts) = ed.import_submodel(&path)?;
+            let at = ed.doc.part(ed.selection[0]).unwrap().m.w_axis;
+            ok(json!({ "submodel": name, "parts": parts, "index": ed.selection[0], "position": [at.x, at.y, at.z] }))
         }
         "create_submodel" => {
             need_selection(ed)?;

@@ -84,6 +84,17 @@ pub fn parse_ldraw(bytes: &[u8]) -> (Document, HashMap<String, Vec<u8>>) {
     (doc, custom)
 }
 
+/// The model in an `.io`, `.mo`, `.ldr`, `.mpd` or `.dat` file as it is written there, and the parts that it brings along.
+pub fn read_model(path: &Path) -> Result<(Document, HashMap<String, Vec<u8>>), String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext == "io" || ext == "mo" {
+        let io = IoFile::read(path)?;
+        let primary = io.primary_ldraw().ok_or("the file has no model inside")?;
+        return Ok((Document::parse(io.get(primary).unwrap()), io.custom_parts()));
+    }
+    Ok(parse_ldraw(&std::fs::read(path).map_err(|e| e.to_string())?))
+}
+
 /// `--check <model>`: print the connectivity / collision warnings for a model without a
 /// window. Reads only; the model file is never written.
 pub fn check_model(path: &Path, lib: &mut Library) -> Result<Vec<crate::ldraw::Warning>, String> {
@@ -592,6 +603,73 @@ mod tests {
         let kept: Vec<&str> = io.entries.iter().map(|e| e.0.as_str()).filter(|n| n.starts_with("CustomParts/parts/")).collect();
         assert_eq!(kept, ["CustomParts/parts/board.dat", "CustomParts/parts/s/half.dat"]);
         assert_eq!(io.get("CustomParts/connectivity/board.conn"), Some(b"conn".as_slice()));
+    }
+
+    /// Another model comes in as one piece: its steps, its own submodels (also when the open model has some of these
+    /// names), its cables and custom parts, what is glued and which keys drive a motor. All of it is saved.
+    #[test]
+    fn a_model_comes_into_another_as_a_submodel() {
+        let dir = std::env::temp_dir().join(format!("brickcraft-submodel-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(dir.join("parts/box.dat"), "0 Box\n4 16 -10 0 -10 10 0 -10 10 0 10 -10 0 10\n4 16 -10 24 -10 10 24 -10 10 24 10 -10 24 10\n").unwrap();
+        let at = |x: i32, y: i32, z: i32, n: &str| format!("1 4 {x} {y} {z} 1 0 0 0 1 0 0 0 1 {n}");
+        let car = [
+            "0 FILE main.ldr".into(), "0 The car".into(), "0 Name: main.ldr".into(), "0 !BRICKCRAFT GLUE 1".into(), at(300, -24, 0, "box.dat"), "0 !BRICKCRAFT GLUE 1".into(), at(320, -24, 0, "box.dat"),
+            "0 STEP".into(), at(300, -48, 0, "Wheel.ldr"), "0 !BRICKCRAFT PLAY own speed=0.50".into(), at(340, -24, 0, "bc-flex-1.dat"), "0 NOFILE".into(), String::new(),
+            "0 FILE wheel.ldr".into(), "0 Name: wheel.ldr".into(), at(0, 0, 0, "box.dat"), at(0, 0, 20, "deep.ldr"), "0 NOFILE".into(), "0 FILE deep.ldr".into(), at(0, 0, 20, "box.dat"),
+        ].join("\r\n");
+        let cable = lib(&[("bc-flex-1.dat", b"0 Flexible Hose 1.0 Studs\n3 16 -10 0 -10 10 24 0 0 0 10\n")]);
+        let file = dir.join("Red  car.mpd");
+        std::fs::write(&file, ldraw_for_save(&cable, &Document::parse(car.as_bytes()), &file)).unwrap();
+        let open = |text: &str| {
+            let mut ed = crate::editor::Editor::new(Library::new(Some(dir.clone())), None, crate::creator::Creator::new(None, None));
+            ed.set_doc(Document::parse(text.as_bytes()), None, None, "Yard".into());
+            ed
+        };
+        let places = |ed: &crate::editor::Editor| ed.instances.iter().map(|i| (norm_name(&i.name), i.m.w_axis.truncate().to_array())).collect::<Vec<_>>();
+        // Alone in an empty model it stays where it is in its file.
+        let mut ed = open("0 Yard\n");
+        assert_eq!(ed.import_submodel(&file), Ok(("Red car.ldr".into(), 5)));
+        let alone = places(&ed);
+        assert_eq!(alone, [("box.dat", [300., -24., 0.]), ("box.dat", [320., -24., 0.]), ("box.dat", [300., -48., 0.]), ("box.dat", [300., -48., 40.]), ("bc-flex-1.dat", [340., -24., 0.])].map(|(n, p)| (n.to_string(), p)));
+        // Beside a model that has a wheel of its own, and twice.
+        let mut ed = open(&format!("0 FILE Yard.ldr\n{}\n{}\n0 NOFILE\n0 FILE wheel.ldr\n{}\n0 NOFILE\n", at(0, -24, 0, "box.dat"), at(0, -48, 0, "wheel.ldr"), at(0, 0, 0, "box.dat")));
+        let was = ed.doc.serialize();
+        let undo = ed.undo.len();
+        assert_eq!(ed.import_submodel(&file).unwrap().0, "Red car.ldr");
+        assert_eq!((ed.undo.len(), ed.selection.len(), ed.instances.len()), (undo + 1, 1, 7));
+        assert_eq!(ed.import_submodel(&file).unwrap().0, "Red car 2.ldr");
+        let names: Vec<String> = ed.doc.submodels().iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, ["Yard.ldr", "wheel.ldr", "Red car.ldr", "wheel 2.ldr", "deep.ldr", "Red car 2.ldr", "wheel 3.ldr", "deep 2.ldr"]);
+        let all = places(&ed);
+        assert_eq!(all.len(), 12);
+        for car in [&all[2..7], &all[7..]] {
+            let d: Vec<f32> = (0..3).map(|k| car[0].1[k] - alone[0].1[k]).collect();
+            assert!(car.iter().zip(&alone).all(|(a, b)| a.0 == b.0 && (0..3).all(|k| (a.1[k] - b.1[k] - d[k]).abs() < 0.01)), "{car:?}");
+            assert!(d[1] == 0.0, "on the same ground {d:?}");
+        }
+        assert!(all[2].1[0] >= 10.0 + 40.0 + 10.0 && all[7].1[0] >= all[6].1[0] + 40.0, "beside each other {all:?}");
+        let sub = ed.doc.find_submodel("Red car.ldr").unwrap();
+        assert_eq!(ed.doc.step_count(&sub), 2);
+        let held: Vec<_> = ed.doc.parts_with_steps(&sub).iter().map(|p| ed.doc.part(p.0).unwrap()).map(|p| (p.glue, p.play.clone())).collect();
+        assert_eq!(held, [(Some(1), None), (Some(1), None), (None, None), (None, Some("own speed=0.50".to_string()))]);
+        // Saved and opened again, the cable with it.
+        for kind in ["io", "mpd"] {
+            let to = dir.join(format!("yard.{kind}"));
+            ed.save_to(&to).unwrap();
+            let mut again = open("0 New\n");
+            again.load_file(&to).unwrap();
+            assert_eq!(places(&again), all, "{kind}");
+            assert!(!again.lib.part("bc-flex-1.dat").missing, "{kind}");
+        }
+        ed.undo();
+        ed.undo();
+        assert_eq!(ed.doc.serialize(), was);
+        // Nothing in it, or nothing there.
+        std::fs::write(dir.join("empty.ldr"), "0 Nothing\n").unwrap();
+        assert!(ed.import_submodel(&dir.join("empty.ldr")).is_err() && ed.import_submodel(&dir.join("gone.io")).is_err());
+        assert_eq!(ed.doc.serialize(), was);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

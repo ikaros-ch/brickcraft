@@ -1004,6 +1004,11 @@ mod tests {
         assert_eq!(read("parts/mine.dat").as_deref(), Some("0 Theirs"));
         // Again: nothing more to keep, and it still knows what was there first.
         assert!(!install().contains("of yours"));
+        // It is known which parts there are its own, and what it brought.
+        let known = parts_of(&[bundles.join("demo")], &root);
+        let own = known.iter().map(|(n, h)| (n.as_str(), *h)).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(own, [("mine.dat", hash(b"0 Theirs")), ("new.dat", hash(b"0 New")), ("same.dat", hash(b"0 Same"))].into());
+        assert!(parts_of(&[bundles.join("demo")], &t.join("elsewhere")).is_empty());
         // A newer version without a part takes it away, and keeps what the person changed since.
         std::fs::remove_file(src.join("parts/new.dat")).unwrap();
         write(src.join("parts/mine.dat"), "0 Theirs, newer");

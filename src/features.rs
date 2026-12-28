@@ -6,7 +6,8 @@ use crate::render::{self, Look};
 use crate::{App, Mode, PLATE, STUD};
 use eframe::egui::{self, Color32, Pos2, Stroke, Vec2 as EVec2};
 use glam::{Mat4, Vec3};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::fmt::Write as _;
 
@@ -472,6 +473,103 @@ impl crate::editor::Editor {
         self.selection = vec![idx];
         self.changed();
         Some(idx)
+    }
+
+    /// Puts the model of another file beside this one as a submodel, in the current step, with its steps and its own
+    /// submodels. One undo step. Returns its name here and how many parts it has.
+    pub fn import_submodel(&mut self, path: &Path) -> Result<(String, usize), String> {
+        let (mut from, custom) = crate::roundtrip::read_model(path)?;
+        Places::of(path).changed(self.lib.places(), &mut from);
+        let blocks = from.submodels();
+        let count = crate::ldraw::collect_instances(&from, &blocks[0]).len();
+        if count == 0 {
+            return Err("it has no parts".into());
+        }
+        let own = custom.keys().any(|k| !self.lib.custom.contains_key(k));
+        for (k, v) in custom {
+            self.lib.custom.entry(k).or_insert(v);
+        }
+        if own {
+            self.lib.clear_cache();
+        }
+        // What it is called here: as its file. A name that is taken already gets a number.
+        let mut taken: HashSet<String> = self.doc.submodels().iter().map(|s| norm_name(&s.name)).collect();
+        taken.insert(norm_name(&format!("{}.ldr", self.title)));
+        let mut free = |name: &str| {
+            let dot = name.rfind('.').filter(|d| *d > 0).unwrap_or(name.len());
+            let numbered = (2..).map(|k| format!("{} {k}{}", &name[..dot], &name[dot..]));
+            let new = std::iter::once(name.to_string()).chain(numbered).find(|n| !taken.contains(&norm_name(n))).unwrap();
+            taken.insert(norm_name(&new));
+            new
+        };
+        let stem = path.file_stem().map(|s| s.to_string_lossy().split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let name = free(&format!("{}.ldr", if stem.is_empty() { "Submodel" } else { &stem }));
+        let names: Vec<String> = std::iter::once(name.clone()).chain(blocks[1..].iter().map(|b| free(&b.name))).collect();
+        let new: HashMap<String, &String> = blocks.iter().zip(&names).filter(|b| !b.0.name.is_empty()).map(|(b, n)| (norm_name(&b.name), n)).collect();
+        // It is held at the middle of its underside, as those that are made here.
+        let mut boxed = |inst: Vec<crate::ldraw::Instance>| {
+            let mut bb = Aabb::empty();
+            for i in inst {
+                let b = self.lib.part(&i.name).body().transformed(&i.m);
+                bb.add(b.min);
+                bb.add(b.max);
+            }
+            bb
+        };
+        let (bb, there) = (boxed(crate::ldraw::collect_instances(&from, &blocks[0])), boxed(self.instances.clone()));
+        let round = |v: Vec3, y: f32| Vec3::new((v.x / 10.0).round() * 10.0, y, (v.z / 10.0).round() * 10.0);
+        let origin = round(bb.center(), (bb.max.y / PLATE).round() * PLATE);
+        // It stands beside the model, on the same ground; alone it stays where it is in its file.
+        let at = if there.is_empty() {
+            origin
+        } else {
+            let mid = there.center();
+            let x = there.max.x + 2.0 * STUD + origin.x - bb.min.x;
+            Vec3::new((x / 10.0).ceil() * 10.0, there.max.y + origin.y - bb.max.y, (mid.z / 10.0).round() * 10.0)
+        };
+        let mut lines = Vec::new();
+        for (k, (b, n)) in blocks.iter().zip(&names).enumerate() {
+            lines.push(Line::Raw(format!("0 FILE {n}")));
+            for l in &from.lines[b.start..b.end] {
+                let mut l = l.clone();
+                match &mut l {
+                    Line::Raw(r) if r.trim() == "0 NOFILE" || r.trim_start().starts_with("0 FILE ") => continue,
+                    Line::Raw(r) if r.trim_start().starts_with("0 Name:") => *r = format!("0 Name: {n}"),
+                    Line::Raw(_) => {}
+                    Line::Part(p) => {
+                        if let Some(n) = new.get(&norm_name(&p.name)) {
+                            (p.name, p.orig) = (n.to_string(), None);
+                        }
+                        if k == 0 && origin != Vec3::ZERO {
+                            (p.m, p.orig) = (Mat4::from_translation(-origin) * p.m, None);
+                        }
+                    }
+                }
+                lines.push(l);
+            }
+            while matches!(lines.last(), Some(Line::Raw(r)) if r.trim().is_empty()) {
+                lines.pop();
+            }
+            lines.push(Line::Raw("0 NOFILE".into()));
+        }
+        let step = if self.all_steps && self.mode == crate::Mode::Build { self.step_count() - 1 } else { self.step };
+        self.push_undo();
+        if !self.doc.lines.iter().any(|l| matches!(l, Line::Raw(r) if r.trim_start().starts_with("0 FILE"))) {
+            let main = format!("{}.ldr", if self.title.is_empty() { "main" } else { self.title.as_str() });
+            self.doc.lines.insert(0, Line::Raw(format!("0 FILE {main}")));
+        }
+        // (an old file of one byte a letter has no room for every name)
+        let plain = |l: &Line| match l {
+            Line::Raw(r) => r.chars().all(|c| (c as u32) < 256),
+            Line::Part(p) => p.name.chars().all(|c| (c as u32) < 256),
+        };
+        self.doc.latin1 &= lines.iter().all(plain);
+        self.doc.lines.extend(lines);
+        let sm = self.sm();
+        let (idx, _) = self.doc.insert_part(&sm, step, PartLine { color: 16, m: Mat4::from_translation(at), name: name.clone(), orig: None, hidden: false, glow: None, glue: None, play: None });
+        self.selection = vec![idx];
+        self.changed();
+        Ok((name, count))
     }
 
     /// Replaces a selected submodel reference with the parts inside it. One undo step.

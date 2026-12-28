@@ -45,7 +45,8 @@ pub const WINDOW_ONLY: &[(&str, &str)] = &[
     ("HandleOpenLDraw", "open_model"),
     ("HandleSaveModel", "save_model"),
     ("HandleSaveAsModel", "save_model"),
-    ("HandleImportModel", "window"),
+    ("HandleImportModel", "import_model"),
+    ("bc:ImportSubmodel", "import_model"),
     ("HandleImportMosaic", "window"),
     ("HandleImport3DModel", "import_3d_model"),
     ("HandleExportAsMosick", "export"),
@@ -122,7 +123,8 @@ pub const COMMANDS: &[Cmd] = &[
     c("File", "Save As…", "HandleSaveAsModel", "", Done, ""),
     sep("File"),
     c("File/Import", "LDD model (.lxf, .lxfml)…", "HandleOpenLDD", "", Done, "Uses LDD's part table (ldraw.xml) from the Studio or LDD install; 96% of parts land where Studio puts them"),
-    c("File/Import", "Model into this one…", "HandleImportModel", "", Partial, "Adds the main model's parts at the current step; multi-part files are opened instead"),
+    c("File/Import", "Model as a submodel…", "bc:ImportSubmodel", "", Done, "Puts another model (.io, .ldr, .mpd) beside this one as one piece, with its steps and its own submodels"),
+    c("File/Import", "Model as loose parts…", "HandleImportModel", "", Done, "Adds the parts of another model at the current step; one with submodels comes in as a submodel"),
     c("File/Import", "3D model (OBJ, STL) as bricks…", "HandleImport3DModel", "", Partial, "Studio's sculpture: same grid, walls, base, bricks, colours and steps; bricks are merged by BrickCraft's own rule"),
     c("File/Import", "Picture as mosaic…", "HandleImportMosaic", "", Partial, "Opens the Mosaic tool: flat mosaics from a picture"),
     c("File/Import", "Palettes and custom parts (.bcpack.json)…", "bc:ImportExchange", "", Done, "Palette folders of the same name are replaced"),
@@ -507,6 +509,17 @@ impl App {
             "bc:ExampleCar" => self.go_to(ctx, Next::Car),
             "HandleSaveModel" => self.save(false),
             "HandleSaveAsModel" => self.save(true),
+            "bc:ImportSubmodel" => {
+                if let Some(p) = rfd::FileDialog::new().set_title(crate::i18n::t("Model as a submodel…")).add_filter("Models", &["io", "ldr", "mpd", "dat"]).pick_file() {
+                    self.status = match self.import_submodel(&p) {
+                        Ok((name, n)) => {
+                            self.fit_view();
+                            format!("{} {} ({n} {})", crate::i18n::t("Added as a submodel:"), name.trim_end_matches(".ldr"), crate::i18n::t(if n == 1 { "part" } else { "parts" }))
+                        }
+                        Err(e) => format!("{} {}", crate::i18n::t("Could not import:"), crate::i18n::t(&e)),
+                    };
+                }
+            }
             "HandleImportModel" => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Models", &["io", "ldr", "mpd", "dat"]).pick_file() {
                     self.status = match self.import_model(&p) {
@@ -1505,16 +1518,9 @@ impl crate::editor::Editor {
 
     /// Adds the main model of another file at the current step (one undo step).
     pub fn import_model(&mut self, path: &Path) -> Result<usize, String> {
-        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let (mut doc, custom) = if ext == "io" {
-            let io = crate::iofile::IoFile::read(path)?;
-            let primary = io.primary_ldraw().ok_or("the file has no model inside")?;
-            (Document::parse(io.get(primary).unwrap()), io.custom_parts())
-        } else {
-            crate::roundtrip::parse_ldraw(&std::fs::read(path).map_err(|e| e.to_string())?)
-        };
+        let (mut doc, custom) = crate::roundtrip::read_model(path)?;
         if doc.submodels().len() > 1 {
-            return Err("it has submodels: open it instead, or save its main model as a single file".into());
+            return Err("it has submodels: choose Model as a submodel instead".into());
         }
         Places::of(path).changed(self.lib.places(), &mut doc);
         let mut parts: Vec<PartLine> = doc.lines.iter().filter_map(|l| if let Line::Part(p) = l { Some(p.clone()) } else { None }).collect();

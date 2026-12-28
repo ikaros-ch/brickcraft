@@ -5,7 +5,10 @@
 //! be done with one player is done with the second in the same way.
 
 use super::*;
+use crate::ldraw::{Document, Places};
 use crate::render::Marks;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// How much room is left between the cars when one is put beside the other.
 const GAP: f64 = 40.0;
@@ -23,6 +26,67 @@ fn others(inst: &mut [crate::ldraw::Instance]) {
     inst.iter_mut().filter(|i| i.color == most).for_each(|i| i.color = new);
 }
 
+/// What Play knows of the model of a car that is not the open one.
+pub struct Other {
+    pub name: String,
+    /// The line of each part in that model.
+    pub lines: Vec<usize>,
+}
+
+/// Another model than the open one, which the second player drives. Its file is never written.
+pub struct Guest {
+    name: String,
+    file: Option<PathBuf>,
+    doc: Document,
+    custom: HashMap<String, Vec<u8>>,
+    places: Places,
+    /// What was chosen for it in Play: its keys, which end is the front, and what its motors do.
+    kept: Option<(Drive, bool, Vec<(usize, Option<&'static str>, Own)>)>,
+}
+
+/// What the second player drives.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Second {
+    /// The same car as the first.
+    Same,
+    Example,
+    File(PathBuf),
+}
+
+/// What can be chosen in the menu of the two players.
+pub(super) enum Choice {
+    Alone,
+    Second(Second),
+    Browse,
+}
+
+/// The menu that asks who plays and with which car.
+pub(super) fn choices(ui: &mut egui::Ui, tk: &look::Tokens, p: &Play, open: Option<&Path>) -> Option<Choice> {
+    let mut out = None;
+    let name = p.guest().map(|o| o.name.clone());
+    let mut line = |ui: &mut egui::Ui, now: bool, what: &str, tip: &str, c: Choice| {
+        let r = ui.selectable_label(now, what);
+        if (if tip.is_empty() { r } else { r.on_hover_text(tip) }).clicked() {
+            out = Some(c);
+        }
+    };
+    ui.set_max_width(260.0);
+    if p.two() {
+        line(ui, false, t("One player"), "", Choice::Alone);
+    }
+    line(ui, p.two() && name.is_none(), t("Two players, the same car"), "", Choice::Second(Second::Same));
+    ui.separator();
+    ui.add(egui::Label::new(egui::RichText::new(t("Two players, another car for player 2:")).small().color(tk.text_dim)).wrap());
+    line(ui, name.as_deref() == Some(t("Example Car")), t("Example Car"), "", Choice::Second(Second::Example));
+    let recent = crate::commands::recent_files().into_iter().filter(|f| Some(f.as_path()) != open);
+    for f in recent.filter(|f| f.extension().is_some_and(|e| ["io", "mo", "ldr", "mpd"].iter().any(|k| e.eq_ignore_ascii_case(k)))).take(8) {
+        let stem = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        line(ui, name.as_ref() == Some(&stem), &stem, &f.display().to_string(), Choice::Second(Second::File(f.clone())));
+    }
+    line(ui, false, t("From a file..."), "", Choice::Browse);
+    out
+}
+
 impl Play {
     /// A player without a car.
     pub(super) fn empty() -> Play {
@@ -30,6 +94,7 @@ impl Play {
             key: String::new(),
             who: 0,
             mate: None,
+            other: None,
             car: None,
             controls: vec![],
             drive: Drive::default(),
@@ -105,10 +170,13 @@ impl Play {
     /// The other player takes this one's place: what both have in common stays there.
     pub(super) fn change_seats(&mut self) {
         use std::mem::swap;
+        let unlike = self.unlike();
         let Some(mut o) = self.mate.take() else { return };
         swap(self, &mut *o);
         swap(&mut self.key, &mut o.key);
-        swap(&mut self.trouble, &mut o.trouble);
+        if !unlike {
+            swap(&mut self.trouble, &mut o.trouble);
+        }
         swap(&mut self.ground, &mut o.ground);
         swap(&mut self.guessed, &mut o.guessed);
         swap(&mut self.power, &mut o.power);
@@ -120,6 +188,16 @@ impl Play {
             swap(&mut a.world, &mut b.world);
         }
         self.mate = Some(o);
+    }
+
+    /// The model that the second player drives, when it is another than the open one.
+    pub fn guest(&self) -> Option<&Arc<Other>> {
+        self.other.as_ref().or_else(|| self.mate.as_ref()?.other.as_ref())
+    }
+
+    /// Whether the two drive different cars.
+    pub fn unlike(&self) -> bool {
+        self.guest().is_some()
     }
 
     /// Does this with the first player and then with the second.
@@ -135,7 +213,8 @@ impl Play {
         }
     }
 
-    /// One or two players. The second has the same car, beside the first one.
+    /// One or two players. The second has the same car, beside the first one. (`Editor::two_players` knows if another
+    /// one was chosen.)
     pub fn two_players(&mut self, two: bool) {
         if self.who == 1 {
             self.change_seats();
@@ -160,8 +239,7 @@ impl Play {
         car.repaint(others);
         let mut controls = controls.clone();
         controls.iter_mut().for_each(|c| (c.to, c.on, c.goal, c.was) = (0.0, 0.0, None, [false; 2]));
-        self.mate = Some(Box::new(Play {
-            who: 1,
+        self.join(Play {
             car: Some(car),
             controls,
             drive: self.drive.clone(),
@@ -169,12 +247,16 @@ impl Play {
             needs_gear: self.needs_gear,
             drives: self.drives,
             flipped: self.flipped,
-            eye: self.eye,
-            far: self.far,
             face: self.face.clone(),
-            skids: skids::Skids::second(),
             ..Play::empty()
-        }));
+        });
+    }
+
+    /// This one plays too, with their car beside the first one.
+    fn join(&mut self, o: Play) {
+        self.trail.forget();
+        let made = o.made.max(self.made) + 1;
+        self.mate = Some(Box::new(Play { who: 1, eye: self.eye, far: self.far, skids: skids::Skids::second(), made, ..o }));
         self.tell_mate();
         self.change_seats();
         self.beside();
@@ -185,7 +267,12 @@ impl Play {
 
     /// The other player's car has the same settings as this one's: which key does what for whom is in both.
     pub fn tell_mate(&mut self) {
+        let unlike = self.unlike();
         let Some(m) = &mut self.mate else { return };
+        if unlike {
+            m.drive.real = self.drive.real;
+            return self.each(Play::assign);
+        }
         m.drive = self.drive.clone();
         let whole = m.whole.iter_mut().flat_map(|w| w.1.iter_mut());
         for c in m.controls.iter_mut().chain(whole) {
@@ -199,6 +286,9 @@ impl Play {
     /// Whether something was chosen for this player that the other one's car doesn't know yet.
     pub(super) fn knows_more(&self) -> bool {
         let Some(m) = &self.mate else { return false };
+        if self.unlike() {
+            return m.drive.real != self.drive.real;
+        }
         let alike = |c: &Control| m.controls.iter().find(|o| (o.part, o.side) == (c.part, c.side)).is_none_or(|o| o.own == c.own);
         m.drive != self.drive || !self.controls.iter().all(alike)
     }
@@ -308,10 +398,129 @@ impl Editor {
     pub fn take_seat(&mut self, who: usize) {
         self.play.iter_mut().filter(|p| p.who != who).for_each(|p| p.change_seats());
     }
+
+    /// One or two players. The second has the same car as the first, or the one that was chosen for them.
+    pub fn two_players(&mut self, two: bool) {
+        self.play();
+        self.take_seat(0);
+        self.keep_guest();
+        let there = self.play().two();
+        if two && !there && self.play().car.is_some() {
+            if let Some(o) = self.guest_car() {
+                return self.play().join(o);
+            }
+        }
+        self.play().two_players(two);
+    }
+
+    /// Two play, and this is what the second one drives.
+    pub fn second_car(&mut self, what: Second) -> Result<(), String> {
+        if self.play().car.is_none() {
+            return Err(t("There is nothing to drive yet. Build a car or open one.").into());
+        }
+        let new = match what {
+            Second::Same => None,
+            // (the open model is there already, with what was changed since it was saved)
+            Second::File(f) if Some(&f) == self.path.as_ref() => None,
+            Second::Example => {
+                let doc = Document::parse(include_bytes!("../../assets/example-car.ldr"));
+                Some(Guest { name: t("Example Car").into(), file: None, doc, custom: HashMap::new(), places: Places::Studio, kept: None })
+            }
+            Second::File(f) => {
+                let (doc, custom) = crate::roundtrip::read_model(&f)?;
+                let name = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                Some(Guest { name, places: Places::of(&f), file: Some(f), doc, custom, kept: None })
+            }
+        };
+        self.keep_guest();
+        let old = std::mem::replace(&mut self.guest, new);
+        if let (Some(new), Some(old)) = (&mut self.guest, &old) {
+            // (the same one again: with the keys that it had)
+            if (&new.name, &new.file) == (&old.name, &old.file) && new.doc.serialize() == old.doc.serialize() {
+                new.kept = old.kept.clone();
+            }
+        }
+        let car = self.guest_car();
+        if self.guest.is_some() && car.is_none() {
+            self.guest = old;
+            return Err(t("There is nothing to drive in it.").into());
+        }
+        self.play().two_players(false);
+        match car {
+            Some(o) => self.play().join(o),
+            None => self.play().two_players(true),
+        }
+        Ok(())
+    }
+
+    /// The car that was chosen for the second player, if it is another model.
+    fn guest_car(&mut self) -> Option<Play> {
+        let g = self.guest.take()?;
+        let mut doc = g.doc.clone();
+        g.places.changed(self.lib.places(), &mut doc);
+        let new: Vec<_> = g.custom.iter().filter(|c| !self.lib.custom.contains_key(c.0)).map(|c| (c.0.clone(), c.1.clone())).collect();
+        if !new.is_empty() {
+            self.lib.custom.extend(new);
+            self.lib.clear_cache();
+        }
+        let sm = doc.submodels()[0].clone();
+        let inst = crate::ldraw::collect_instances(&doc, &sm);
+        let weights = self.part_weights();
+        let mut p = fitted(&mut self.lib, &weights, &inst, &doc, &sm);
+        // (it is not the open model in which its keys could be written)
+        p.controls.iter_mut().for_each(|c| c.line = None);
+        if let Some((drive, flipped, own)) = &g.kept {
+            if p.flipped != *flipped {
+                p.flipped = *flipped;
+                p.turn_round();
+            }
+            p.drive = drive.clone();
+            for c in &mut p.controls {
+                own.iter().filter(|o| (o.0, o.1) == (c.part, c.side)).for_each(|o| c.own = o.2.clone());
+            }
+        }
+        p.other = Some(Arc::new(Other { name: g.name.clone(), lines: inst.iter().map(|i| i.line).collect() }));
+        self.guest = Some(g);
+        p.car.is_some().then_some(p)
+    }
+
+    /// Remembers what was chosen for the second player's own car, before it is made anew or taken away.
+    pub(super) fn keep_guest(&mut self) {
+        let (Some(g), Some(p)) = (&mut self.guest, &self.play) else { return };
+        let Some(p) = p.players().into_iter().find(|p| p.other.is_some()) else { return };
+        // (first those that broke off, which are as they were then)
+        let all = p.whole.iter().flat_map(|w| &w.1).chain(&p.controls);
+        g.kept = Some((p.drive.clone(), p.flipped, all.map(|c| (c.part, c.side, c.own.clone())).collect()));
+    }
+}
+
+impl App {
+    /// Does what was chosen in the menu of the two players.
+    pub(super) fn choose_second(&mut self, c: Choice) {
+        let what = match c {
+            Choice::Alone => {
+                self.stage.shows = 0;
+                return self.two_players(false);
+            }
+            Choice::Second(s) => s,
+            Choice::Browse => match rfd::FileDialog::new().set_title(t("The car of player 2")).add_filter("Models", &["io", "mo", "ldr", "mpd"]).pick_file() {
+                Some(f) => Second::File(f),
+                None => return,
+            },
+        };
+        self.play().ground.says = None;
+        if let Err(e) = self.second_car(what) {
+            let e = t(&e).to_string();
+            self.play().ground.says = Some((e.clone(), std::time::Instant::now()));
+            self.status = e;
+        }
+        // (the panel tells what the new car can do)
+        self.stage.shows = self.play().unlike() as usize;
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::floor::{Do, Item, Kind as Sort};
     use super::super::tests::{opened, playing};
     use super::*;
@@ -547,6 +756,148 @@ mod tests {
         // Another model, or the same after a change, is for two as well.
         ed.play = None;
         assert!(!ed.play().two());
+    }
+
+    /// A model with these parts in a file of that name.
+    pub fn file(name: &str, parts: &[crate::ldraw::Instance]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("brickcraft-second-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |i: &crate::ldraw::Instance| {
+            let m = i.m;
+            let r = [m.x_axis, m.y_axis, m.z_axis];
+            let turn: Vec<String> = (0..3).flat_map(|row| r.map(|c| c[row].to_string())).collect();
+            format!("1 {} {} {} {} {} {}\n", i.color, m.w_axis.x, m.w_axis.y, m.w_axis.z, turn.join(" "), i.name)
+        };
+        let file = dir.join(format!("{name}.ldr"));
+        std::fs::write(&file, format!("0 {name}\n{}", parts.iter().map(line).collect::<String>())).unwrap();
+        file
+    }
+
+    fn of(ed: &mut Editor, who: usize) -> &mut Play {
+        // (after a change of the model both sit down anew)
+        ed.play();
+        ed.take_seat(who);
+        ed.play()
+    }
+
+    #[test]
+    fn the_second_player_can_have_another_car() {
+        let mut ed = opened();
+        let plain = ed.doc.serialize();
+        let mut parts = model(40).1;
+        parts[0].color = 14;
+        let f = file("van", &parts);
+        ed.second_car(Second::File(f.clone())).unwrap();
+        let p = ed.play();
+        assert!(p.two() && p.who() == 0 && p.unlike() && p.guest().unwrap().name == "van" && !p.in_the_way());
+        let cars: Vec<&Car> = p.players().iter().map(|p| p.car.as_ref().unwrap()).collect();
+        assert!(!cars[0].in_each_other(cars[1]) && cars[0].heading().dot(cars[1].heading()) > 0.99);
+        // It is that car, with its own colours, and what it can do.
+        assert_eq!((cars[1].built().len(), cars[1].built()[0].color), (parts.len(), 14));
+        assert!(p.steers() && p.notes().is_empty());
+        assert!(!of(&mut ed, 1).steers() && ed.play().goes() && ed.play().notes().is_empty());
+        ed.take_seat(0);
+        let start = at(&mut ed);
+        go(&mut ed, [&ahead(), &ahead()], 1.5);
+        let now = at(&mut ed);
+        assert!(now.iter().zip(&start).all(|(a, b)| a.distance(*b) > 60.0), "{start:?} {now:?}");
+        // Their keys, and which end is the front, are of that car alone and stay with it.
+        assert_eq!((of(&mut ed, 0).wish(&pressed("key:ArrowUp")).ahead, of(&mut ed, 1).wish(&pressed("key:ArrowUp")).ahead), (0.0, 1.0));
+        let p = of(&mut ed, 1);
+        p.give(Slot::Car(0), keys::list("key:Home")[0], Kind::Xbox);
+        p.controls[0].own.speed = 0.5;
+        p.flip();
+        assert!(!p.knows_more());
+        p.tell_mate();
+        let theirs = |ed: &mut Editor| {
+            let p = of(ed, 1);
+            let v = (p.unlike(), p.flipped, p.controls[0].own.speed, p.wish(&pressed("key:Home")).ahead);
+            ed.take_seat(0);
+            v
+        };
+        let first = |ed: &mut Editor| {
+            let p = of(ed, 0);
+            (p.flipped, p.controls.iter().all(|c| c.own == Own::default()), p.drive == Drive::default(), p.controls.len())
+        };
+        assert_eq!((theirs(&mut ed), first(&mut ed)), ((true, true, 0.5, 1.0), (false, true, true, 2)));
+        ed.keep_controls();
+        assert_eq!(ed.doc.serialize(), plain, "the open model has nothing of it");
+        // After a change of the model, and when somebody plays alone for a while.
+        ed.add_part("box.dat", glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 900.0)), 4);
+        assert_eq!((theirs(&mut ed), first(&mut ed)), ((true, true, 0.5, 1.0), (false, true, true, 2)));
+        ed.two_players(false);
+        assert!(!ed.play().two() && !ed.play().unlike());
+        ed.two_players(true);
+        assert_eq!(theirs(&mut ed), (true, true, 0.5, 1.0));
+        // The same car again.
+        ed.second_car(Second::Same).unwrap();
+        let p = ed.play();
+        assert!(p.two() && !p.unlike() && p.mate.as_ref().unwrap().car.as_ref().unwrap().built().len() == p.car.as_ref().unwrap().built().len());
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn another_car_for_the_second_player_must_be_there() {
+        let mut ed = playing(robot());
+        let (none, still) = (file("nothing", &[]), file("crate", &model(40).1[..1]));
+        for f in [none.clone(), none.with_file_name("gone.io")] {
+            assert!(ed.second_car(Second::File(f)).is_err() && !ed.play().two() && ed.guest.is_none());
+        }
+        // One without a motor can be pushed about, and only that player is told why it doesn't drive.
+        ed.second_car(Second::File(still.clone())).unwrap();
+        assert!(ed.play().notes().is_empty() && ed.play().drives);
+        assert!(!of(&mut ed, 1).drives && !ed.play().notes().is_empty());
+        ed.take_seat(0);
+        assert!(ed.play().notes().is_empty());
+        // Something wrong leaves the one that was there.
+        assert!(ed.second_car(Second::File(none.clone())).is_err());
+        assert!(ed.play().two() && ed.play().guest().unwrap().name == "crate");
+        go(&mut ed, [&ahead(), &ahead()], 0.5);
+        [none, still].iter().for_each(|f| drop(std::fs::remove_file(f)));
+        // Without a car of the first there is nothing for two.
+        ed.instances.clear();
+        ed.edits += 1;
+        assert!(ed.second_car(Second::Same).is_err());
+    }
+
+    /// Nobody gets a key by themselves that was chosen for the other car.
+    #[test]
+    fn different_cars_share_the_keys() {
+        let mut ed = opened();
+        let f = file("arm", &model(40).1);
+        ed.second_car(Second::File(f.clone())).unwrap();
+        let p = of(&mut ed, 1);
+        p.controls[0].own.own = true;
+        p.assign();
+        assert_eq!(p.by(Slot::Motor(0, 0))[0], keys::list("key:8")[0]);
+        let p = of(&mut ed, 0);
+        p.give(Slot::Car(4), keys::list("key:8")[0], Kind::Xbox);
+        p.tell_mate();
+        let p = of(&mut ed, 1);
+        assert!(p.controls[0].own.own && p.by(Slot::Motor(0, 0))[0] == keys::list("key:7")[0], "{:?}", p.by(Slot::Motor(0, 0)));
+        ed.take_seat(0);
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn what_breaks_off_another_car_comes_back_on_it() {
+        let mut ed = playing(robot());
+        let mut parts = model(40).1;
+        parts.push(crate::motion::tests::at("mast", 0.0, -40.0, 0.0, 0.0));
+        let f = file("mast", &parts);
+        ed.second_car(Second::File(f.clone())).unwrap();
+        let p = of(&mut ed, 1);
+        (p.brittle, p.rest) = (true, 0.0);
+        let c = p.car.as_mut().unwrap();
+        let (mid, q) = (c.weight().1, DQuat::from_rotation_z(1.5));
+        c.stand_as(&c.stand().iter().map(|p| (mid + q * (p.0 - mid) - DVec3::Y * 4000.0, q * p.1)).collect::<Vec<_>>());
+        ed.take_seat(0);
+        go(&mut ed, [&Wish::default(), &Wish::default()], 2.5);
+        assert!(ed.play().lost.is_empty() && !of(&mut ed, 1).lost.is_empty());
+        ed.play().upright();
+        assert!(ed.play().lost.is_empty() && ed.play().car.as_ref().unwrap().parts.len() == parts.len());
+        ed.take_seat(0);
+        let _ = std::fs::remove_file(f);
     }
 
     #[test]

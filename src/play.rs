@@ -239,6 +239,8 @@ pub struct Play {
     /// in the one that is not the other's mate.
     who: usize,
     mate: Option<Box<Play>>,
+    /// The model of this car, when it is another than the open one.
+    pub other: Option<Arc<two::Other>>,
     pub car: Option<Car>,
     pub controls: Vec<Control>,
     pub drive: Drive,
@@ -400,10 +402,11 @@ impl Play {
         let own = || self.controls.iter().filter(|c| c.job() == Job::Other);
         let mut used: Vec<Input> = self.ways.iter().flatten().copied().collect();
         used.extend(own().flat_map(|c| chosen(c, who)));
-        if two {
+        if let Some(m) = &self.mate {
             // (nobody gets a key that the other one has)
-            let other = self.drive.of(1 - who).iter().flatten().copied().chain(own().flat_map(|c| chosen(c, 1 - who)));
-            used.extend(other.filter(|i| !i.pad()));
+            let o = if self.unlike() { m } else { &*self };
+            let theirs = o.controls.iter().filter(|c| c.job() == Job::Other).flat_map(|c| chosen(c, 1 - who));
+            used.extend(o.drive.of(1 - who).iter().flatten().copied().chain(theirs).filter(|i| !i.pad()));
         }
         let spare = if who == 0 { SPARE } else { SPARE_TWO };
         let mut spare = spare.map(|p| p.map(keys::list)).into_iter().filter(|p| !p.iter().flatten().any(|i| !i.pad() && used.contains(i))).collect::<Vec<_>>().into_iter();
@@ -699,7 +702,8 @@ impl Play {
         let Some(car) = &self.car else { return };
         if let Some(c) = &self.ground.course {
             if let Some((seconds, power)) = self.race.go(c, car.weight().1, dt, self.power) {
-                let best = !self.race.again && self.ground.items.iter_mut().find(|i| i.kind.ground()).is_some_and(|i| i.beaten(power, seconds));
+                // (the model keeps the best of its own car)
+                let best = !self.race.again && self.other.is_none() && self.ground.items.iter_mut().find(|i| i.kind.ground()).is_some_and(|i| i.beaten(power, seconds));
                 self.race.tell(seconds, best);
             }
         }
@@ -726,6 +730,11 @@ impl Play {
 
     /// Its front is the other end.
     pub fn flip(&mut self) {
+        if self.unlike() {
+            // (what is the front of one is not that of the other)
+            self.flipped = !self.flipped;
+            return self.turn_round();
+        }
         self.each(|p| {
             p.flipped = !p.flipped;
             p.turn_round();
@@ -1013,6 +1022,104 @@ impl Play {
     }
 }
 
+/// The minifig that drives: of those that look ahead the foremost.
+fn driver(lib: &mut crate::ldraw::Library, inst: &[crate::ldraw::Instance], car: &Car, turned: bool) -> Option<Face> {
+    let ahead = if turned { -car.ahead } else { car.ahead };
+    let of = |lib: &mut crate::ldraw::Library, k: usize| (lib.description(&inst[k].name), inst[k].m.as_dmat4(), lib.part(&inst[k].name).body());
+    let mut best: Option<(f64, Face, DVec3)> = None;
+    for k in car.parts.iter().copied() {
+        let (desc, m, b) = of(lib, k);
+        if !crate::figures::is_head(&desc) {
+            continue;
+        }
+        // (the eyes are a little above the middle of a head, at the front of it)
+        let mid = m.transform_point3(b.center().as_dvec3());
+        let eyes = m.transform_point3(DVec3::new(b.center().x as f64, (b.min.y + (b.max.y - b.min.y) * 0.45) as f64, b.min.z as f64 - 0.5));
+        let looks = m.transform_vector3(DVec3::NEG_Z).normalize_or_zero();
+        let good = (looks.dot(ahead) * 2.0).round() * 1e4 + eyes.dot(ahead);
+        if looks != DVec3::ZERO && best.as_ref().is_none_or(|x| good > x.0) {
+            best = Some((good, Face { head: k, eyes, looks, up: m.transform_vector3(DVec3::NEG_Y).normalize_or_zero(), worn: vec![k] }, mid));
+        }
+    }
+    let (_, mut face, mid) = best?;
+    for k in car.parts.iter().copied().filter(|k| *k != face.head) {
+        let (desc, m, b) = of(lib, k);
+        if crate::figures::is_figure(&desc) && m.transform_point3(b.center().as_dvec3()).distance(mid) < 20.0 {
+            face.worn.push(k);
+        }
+    }
+    Some(face)
+}
+
+/// These parts of `doc` as something to drive: the car that they are, what each motor does on it, its keys as the model
+/// has them, and why it can't drive.
+fn fitted(lib: &mut crate::ldraw::Library, weights: &crate::clutch::Weights, inst: &[crate::ldraw::Instance], doc: &crate::ldraw::Document, sm: &crate::ldraw::SubModel) -> Play {
+    let car = Car::new(lib, inst, weights);
+    let mut jobs = car.as_ref().map_or(vec![], |c| c.jobs());
+    let drives = jobs.iter().any(|j| matches!(j, Job::Drives { .. })) && car.as_ref().is_some_and(|c| c.wheels() > c.loose_wheels || c.wheels() == 0);
+    if !drives {
+        // (what moves it a little without a wheel on an axle turns something else)
+        jobs.iter_mut().filter(|j| matches!(j, Job::Drives { .. })).for_each(|j| *j = Job::Other);
+    }
+    // (a model that is not in a file has no lines)
+    let lines = Some(crate::ldraw::own_lines(doc, sm)).filter(|l| l.len() == inst.len());
+    let drive = doc.drive(sm);
+    let mut called = |k: usize| crate::ldraw::shown_name(&inst[k].name, &lib.description(&inst[k].name));
+    let parts: Vec<usize> = car.iter().flat_map(|c| c.motors().iter().map(|m| c.parts[m.part])).collect();
+    let sides: Vec<Option<&'static str>> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.wheel.map(|w| if w == crate::motion::Side::Left { "left" } else { "right" }))).collect();
+    let servos: Vec<bool> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.servo)).collect();
+    let which: Vec<Option<&str>> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.which())).collect();
+    let names: Vec<String> = parts.iter().zip(which).map(|(k, w)| (called(*k), w)).map(|(n, w)| w.map_or(n.clone(), |w| format!("{n} ({w})"))).collect();
+    let controls: Vec<Control> = jobs
+        .iter()
+        .enumerate()
+        .map(|(k, job)| {
+            let alike = names.iter().filter(|n| **n == names[k]).count();
+            let nth = names[..=k].iter().filter(|n| **n == names[k]).count();
+            let name = if alike > 1 { format!("{} ({nth})", names[k]) } else { names[k].clone() };
+            let i = &inst[parts[k]];
+            let lowers = *job == Job::Other && car.as_ref().is_some_and(|c| c.lowers(k));
+            let b = lib.part(&i.name).bbox();
+            let line = lines.as_ref().map(|l| l[parts[k]]);
+            let own = Own::read(line.and_then(|l| doc.part(l)).and_then(|p| p.play.as_deref()), sides[k]);
+            Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], spots: vec![], stops: car.as_ref().map_or(vec![], |c| c.stops(k)), place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, goal: None, on: 0.0, was: [false; 2] }
+        })
+        .collect();
+    let geared: std::collections::BTreeSet<usize> = car.iter().flat_map(|c| c.in_gear()).flat_map(|g| g.gears).collect();
+    let teeth = geared.into_iter().filter_map(|p| crate::motion::shift::teeth(lib, &inst[p].name).map(|n| (p, n))).collect();
+    let mut trouble = Vec::new();
+    if let Some(c) = &car {
+        let loose = c.loose_wheels;
+        if jobs.is_empty() {
+            trouble.push(t("It has no motor. In Build, search for \"Power Functions motor\", add one and put the axle of a wheel in it.").to_string());
+        }
+        if c.wheels() == 0 && c.tracks() == 0 {
+            trouble.push(t("It has no wheels.").to_string());
+        }
+        if loose > 0 {
+            trouble.push(format!("{} {loose}. {}", t("Wheels that are not on an axle:"), t("In Build, use Connect to push each onto its axle.")));
+        }
+        for (k, c) in controls.iter().enumerate().filter(|c| c.1.good == Job::Nothing) {
+            let held = car.as_ref().is_some_and(|x| x.motors()[k].stalled);
+            trouble.push(format!("{}: {}", c.name, if held { t("the parts on it hold it fast.") } else { t("nothing is in it that it could turn.") }));
+        }
+        if !drives && loose == 0 && c.wheels() + c.tracks() > 0 && jobs.iter().any(|j| *j != Job::Nothing) {
+            trouble.push(t("No motor turns a wheel that stands on the floor.").to_string());
+        }
+    } else {
+        trouble.push(t("There is nothing to drive yet. Build a car or open one.").to_string());
+    }
+    let ahead: Vec<usize> = controls.iter().enumerate().filter(|c| matches!(c.1.good, Job::Drives { .. })).map(|c| c.0).collect();
+    let needs_gear = car.as_ref().is_some_and(|c| c.needs_gear(&ahead));
+    let flipped = drive.turned;
+    let face = car.as_ref().and_then(|c| driver(lib, inst, c, flipped));
+    let mut p = Play { car, teeth, controls, drive, trouble, needs_gear, drives, guessed: weights.source.is_none(), flipped, face, ..Play::empty() };
+    if flipped {
+        p.turn_round();
+    }
+    p
+}
+
 impl Editor {
     /// The model to play with, made anew after an edit.
     pub fn play(&mut self) -> &mut Play {
@@ -1117,108 +1224,21 @@ impl Editor {
         p.made += 1;
     }
 
-    /// The minifig that drives: of those that look ahead the foremost.
-    fn driver(&mut self, car: &Car, turned: bool) -> Option<Face> {
-        let inst = &self.instances;
-        let ahead = if turned { -car.ahead } else { car.ahead };
-        let of = |lib: &mut crate::ldraw::Library, k: usize| (lib.description(&inst[k].name), inst[k].m.as_dmat4(), lib.part(&inst[k].name).body());
-        let mut best: Option<(f64, Face, DVec3)> = None;
-        for k in car.parts.iter().copied() {
-            let (desc, m, b) = of(&mut self.lib, k);
-            if !crate::figures::is_head(&desc) {
-                continue;
-            }
-            // (the eyes are a little above the middle of a head, at the front of it)
-            let mid = m.transform_point3(b.center().as_dvec3());
-            let eyes = m.transform_point3(DVec3::new(b.center().x as f64, (b.min.y + (b.max.y - b.min.y) * 0.45) as f64, b.min.z as f64 - 0.5));
-            let looks = m.transform_vector3(DVec3::NEG_Z).normalize_or_zero();
-            let good = (looks.dot(ahead) * 2.0).round() * 1e4 + eyes.dot(ahead);
-            if looks != DVec3::ZERO && best.as_ref().is_none_or(|x| good > x.0) {
-                best = Some((good, Face { head: k, eyes, looks, up: m.transform_vector3(DVec3::NEG_Y).normalize_or_zero(), worn: vec![k] }, mid));
-            }
-        }
-        let (_, mut face, mid) = best?;
-        for k in car.parts.iter().copied().filter(|k| *k != face.head) {
-            let (desc, m, b) = of(&mut self.lib, k);
-            if crate::figures::is_figure(&desc) && m.transform_point3(b.center().as_dvec3()).distance(mid) < 20.0 {
-                face.worn.push(k);
-            }
-        }
-        Some(face)
-    }
-
     fn make_play(&mut self, key: String) {
+        self.keep_guest();
         let mut before = self.play.take();
         let weights = self.part_weights();
-        let inst = self.instances.clone();
-        let car = Car::new(&mut self.lib, &inst, &weights);
-        let mut jobs = car.as_ref().map_or(vec![], |c| c.jobs());
-        let drives = jobs.iter().any(|j| matches!(j, Job::Drives { .. })) && car.as_ref().is_some_and(|c| c.wheels() > c.loose_wheels || c.wheels() == 0);
-        if !drives {
-            // (what moves it a little without a wheel on an axle turns something else)
-            jobs.iter_mut().filter(|j| matches!(j, Job::Drives { .. })).for_each(|j| *j = Job::Other);
-        }
-        // (a model that is not in a file has no lines)
         let sm = self.sm();
-        let lines = Some(crate::ldraw::own_lines(&self.doc, &sm)).filter(|l| l.len() == inst.len());
-        let drive = self.doc.drive(&sm);
-        let mut called = |k: usize| crate::ldraw::shown_name(&inst[k].name, &self.lib.description(&inst[k].name));
-        let parts: Vec<usize> = car.iter().flat_map(|c| c.motors().iter().map(|m| c.parts[m.part])).collect();
-        let sides: Vec<Option<&'static str>> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.wheel.map(|w| if w == crate::motion::Side::Left { "left" } else { "right" }))).collect();
-        let servos: Vec<bool> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.servo)).collect();
-        let which: Vec<Option<&str>> = car.iter().flat_map(|c| c.motors().iter().map(|m| m.which())).collect();
-        let names: Vec<String> = parts.iter().zip(which).map(|(k, w)| (called(*k), w)).map(|(n, w)| w.map_or(n.clone(), |w| format!("{n} ({w})"))).collect();
-        let controls: Vec<Control> = jobs
-            .iter()
-            .enumerate()
-            .map(|(k, job)| {
-                let alike = names.iter().filter(|n| **n == names[k]).count();
-                let nth = names[..=k].iter().filter(|n| **n == names[k]).count();
-                let name = if alike > 1 { format!("{} ({nth})", names[k]) } else { names[k].clone() };
-                let i = &inst[parts[k]];
-                let lowers = *job == Job::Other && car.as_ref().is_some_and(|c| c.lowers(k));
-                let b = self.lib.part(&i.name).bbox();
-                let line = lines.as_ref().map(|l| l[parts[k]]);
-                let own = Own::read(line.and_then(|l| self.doc.part(l)).and_then(|p| p.play.as_deref()), sides[k]);
-                Control { part: parts[k], name, good: *job, servo: servos[k], own, by: Default::default(), line, side: sides[k], spots: vec![], stops: car.as_ref().map_or(vec![], |c| c.stops(k)), place: i.m.transform_point3((b.min + b.max) / 2.0).as_dvec3(), lowers, to: 0.0, goal: None, on: 0.0, was: [false; 2] }
-            })
-            .collect();
-        let geared: std::collections::BTreeSet<usize> = car.iter().flat_map(|c| c.in_gear()).flat_map(|g| g.gears).collect();
-        let teeth = geared.into_iter().filter_map(|p| crate::motion::shift::teeth(&mut self.lib, &inst[p].name).map(|n| (p, n))).collect();
-        let mut trouble = Vec::new();
-        if let Some(c) = &car {
-            let loose = c.loose_wheels;
-            if jobs.is_empty() {
-                trouble.push(t("It has no motor. In Build, search for \"Power Functions motor\", add one and put the axle of a wheel in it.").to_string());
-            }
-            if c.wheels() == 0 && c.tracks() == 0 {
-                trouble.push(t("It has no wheels.").to_string());
-            }
-            if loose > 0 {
-                trouble.push(format!("{} {loose}. {}", t("Wheels that are not on an axle:"), t("In Build, use Connect to push each onto its axle.")));
-            }
-            for (k, c) in controls.iter().enumerate().filter(|c| c.1.good == Job::Nothing) {
-                let held = car.as_ref().is_some_and(|x| x.motors()[k].stalled);
-                trouble.push(format!("{}: {}", c.name, if held { t("the parts on it hold it fast.") } else { t("nothing is in it that it could turn.") }));
-            }
-            if !drives && loose == 0 && c.wheels() + c.tracks() > 0 && jobs.iter().any(|j| *j != Job::Nothing) {
-                trouble.push(t("No motor turns a wheel that stands on the floor.").to_string());
-            }
-        } else {
-            trouble.push(t("There is nothing to drive yet. Build a car or open one.").to_string());
-        }
-        let ahead: Vec<usize> = controls.iter().enumerate().filter(|c| matches!(c.1.good, Job::Drives { .. })).map(|c| c.0).collect();
-        let needs_gear = car.as_ref().is_some_and(|c| c.needs_gear(&ahead));
+        let mut p = fitted(&mut self.lib, &weights, &self.instances, &self.doc, &sm);
         before.iter_mut().filter(|b| b.who == 1).for_each(|b| b.change_seats());
         let two = before.as_ref().is_some_and(|b| b.mate.is_some());
-        let made = before.as_ref().map_or(0, |b| b.made) + 1;
-        let sky = before.as_ref().map_or_else(|| sky::Sky::kept(&crate::load_settings()), |b| b.sky);
-        let (power, eye, middle, open, brittle) = before.map_or((1.0, Eye::Behind, true, None, drive.real), |b| (b.power, b.eye, b.show_middle, b.open, b.brittle || drive.real && !b.drive.real));
-        let flipped = drive.turned;
-        let face = car.as_ref().and_then(|c| self.driver(c, flipped));
-        let mut p = Play { key, car, teeth, open: open.filter(|k| *k < controls.len()), controls, drive, trouble, needs_gear, drives, guessed: weights.source.is_none(), power, flipped, eye, show_middle: middle, face, made, brittle, sky, ..Play::empty() };
-        if flipped {
-            p.turn_round();
+        p.key = key;
+        p.sky = before.as_ref().map_or_else(|| sky::Sky::kept(&crate::load_settings()), |b| b.sky);
+        p.brittle = p.drive.real;
+        if let Some(b) = before {
+            (p.made, p.power, p.eye, p.show_middle) = (b.made + 1, b.power, b.eye, b.show_middle);
+            p.open = b.open.filter(|k| *k < p.controls.len());
+            p.brittle = b.brittle || p.drive.real && !b.drive.real;
         }
         p.assign();
         p.restart();
@@ -1228,14 +1248,14 @@ impl Editor {
         p.restart();
         p.settle();
         if two {
-            p.two_players(true);
+            self.two_players(true);
         }
     }
 
     /// Writes into the model what its motors are driven by, once that was changed. It is the same car still.
     pub fn keep_controls(&mut self) {
         let key = self.model_key();
-        let Some(p) = self.play.as_ref().filter(|p| p.key == key) else { return };
+        let Some(p) = self.play.as_ref().filter(|p| p.key == key && p.other.is_none()) else { return };
         let sm = self.sm();
         let said = |c: &Control| c.line.and_then(|l| self.doc.part(l)).map(|q| Own::read(q.play.as_deref(), c.side));
         let new: Vec<(usize, Option<String>)> = (p.controls.iter())
@@ -1520,9 +1540,10 @@ impl App {
     }
 
     pub(crate) fn play_ribbon(&mut self, ui: &mut egui::Ui, tk: &look::Tokens) {
-        use crate::ribbon::{big_button, small_button, text_width};
-        let p = self.play();
+        use crate::ribbon::{big_button, small_button, small_menu_button, text_width};
+        let shows = self.stage.shows;
         App::group_box(ui, "Drive", tk, |ui| {
+            let p = self.play();
             let (icon, label) = if p.paused { (Icon::Motion, "Go on") } else { (Icon::Pause, "Pause") };
             if big_button(ui, icon, &t(label), p.paused, true, &t("Stop the time, or let it go on (P)")).clicked() {
                 p.paused = !p.paused;
@@ -1540,9 +1561,14 @@ impl App {
             if big_button(ui, Icon::Home, &t("To the start"), false, true, &t("Put the car back where it began (Backspace)")).clicked() {
                 p.act(Act::Restart);
             }
+            // (of two different cars the one that the panel shows)
+            let of = if p.unlike() { shows } else { 0 };
+            self.take_seat(of);
+            let p = self.play();
             if big_button(ui, Icon::Flip, &t("Turn round"), p.flipped, true, &t("When the other end of the car is its front: turns the controls round")).clicked() {
                 p.flip();
             }
+            self.take_seat(0);
         });
         App::group_rule(ui, tk);
         let was = (self.sound.on, self.sound.volume);
@@ -1594,7 +1620,8 @@ impl App {
         App::group_rule(ui, tk);
         self.floor_ribbon(ui, tk);
         App::group_rule(ui, tk);
-        let (mut render, mut two, mut full) = (false, false, false);
+        let (mut render, mut two, mut full) = (false, None, false);
+        let open = self.path.clone();
         let shows = self.photo.ui.open;
         App::group_box(ui, "Camera", tk, |ui| {
             render = big_button(ui, Icon::Render, &t("Render"), shows, true, &t("A photo-real picture of the car as it stands now, with all that is around it")).clicked();
@@ -1605,7 +1632,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let last = three.len() < 3;
                     let more: &[&str] = if last { &["Two players", "Full screen"] } else { &[] };
-                    let w = three.iter().map(|e| e.1).chain(more.iter().copied()).map(|e| text_width(ui, &t(e), 12.0)).fold(80.0, f32::max) + 18.0;
+                    let w = three.iter().map(|e| e.1).chain(more.iter().copied()).map(|e| text_width(ui, &t(e), 12.0)).fold(80.0, f32::max) + if last { 32.0 } else { 18.0 };
                     for &(eye, name) in three {
                         let can = eye != Eye::Driver || p.face().is_some();
                         let tip = if can { "C: the next one. Right-drag turns it, the wheel zooms." } else { "Put a minifig on the car, and you can drive with its eyes." };
@@ -1621,20 +1648,23 @@ impl App {
                         }
                     }
                     if last {
-                        let r = small_button(ui, &t("Two players"), w, p.car.is_some(), &t("Two people play: each has a car, half of the screen and keys or a controller of their own."));
-                        if p.two() {
-                            ring(ui, &r);
+                        let tip = t("Two people play: each has a car, half of the screen and keys or a controller of their own. The cars can be different ones.");
+                        if p.car.is_none() {
+                            small_button(ui, &t("Two players"), w, false, &tip);
+                        } else {
+                            let r = small_menu_button(ui, &t("Two players"), w, &tip);
+                            if p.two() {
+                                ring(ui, &r);
+                            }
+                            egui::Popup::menu(&r).show(|ui| two = two::choices(ui, tk, p, open.as_deref()));
                         }
-                        two = r.clicked();
                         full = small_button(ui, &t("Full screen"), w, true, &t("Only the game, on the whole screen (F11)")).clicked();
                     }
                 });
             }
         });
-        if two {
-            let p = self.play();
-            p.two_players(!p.two());
-            self.stage.shows = 0;
+        if let Some(c) = two {
+            self.choose_second(c);
         }
         if full {
             self.fill_screen(&ui.ctx().clone(), true);

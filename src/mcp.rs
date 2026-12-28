@@ -125,7 +125,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("cable_socket", "Your own sockets on a part (its file name, any part of the library or your own): where a cable plugs in. Every copy of the part has them, also in other models. action list: all its sockets, and which are your own. add: name (letters, digits, - and _; your cable's start and end ask for it), the place x y z and the way it opens ax ay az in the part's own LDraw coordinates (LDU, y down), turn: quarter turns that bring the plug's top up. remove: your own with that name, or only the one at x y z.", json!({ "action": { "type": "string", "enum": ["list", "add", "remove"] }, "part": { "type": "string" }, "name": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" }, "ax": { "type": "number" }, "ay": { "type": "number" }, "az": { "type": "number" }, "turn": { "type": "number" } }), &["action", "part"]),
         tool("gear_ratios", "Build > Gear Ratios as data: every gear (teeth, train, speed for one turn of its train's driver, negative = turns the other way), the meshing pairs, those on one chain, the gears sharing an axle, and each train's driver and overall ratio. The axles of a differential turn as fast as its case (straight on); its small gears between them don't turn then.", json!({}), &[]),
         tool("movement", "Movement tool as data: every motor and servo that turns something. For a servo the angles it knows (from, to) and the one it stands at as the model is built; `clear` is how far each can turn before another part is in its way, and `stops` those parts. Use it to choose a servo's angles for a program. `springs` are the shock absorbers that can move, with how far each can be squeezed (mm); with weight (grams on all wheels together) also how far each is squeezed then. In a `realistic` project (a switch of play) `no_power` says why a motor has none, e.g. that no cable leads to a hub. A gearbox: `driving_rings` lists each ring that slides on a joiner, the gears it can go into, the one it is `in` now (null: out of gear, nothing is passed on) and the fork or catch that pushes it; a servo that pushes one has `gears`, the angles to turn it `at` and the gears that are in there (none: out of gear).", json!({ "weight": { "type": "number" } }), &[]),
-        tool("play", "The Play workspace as data: drives the model about on an endless floor, with its weight, tyre grip and the real strength of its motors. Drives on for `seconds` from where it is (0 only looks) with ahead / right (-1 to 1) or brake. Returns the speed (m/s), the place (studs from the start: ahead, right) and which way it looks (degrees to the right of the start), whether it stands on its wheels, in which gear its `driving_rings` are (a servo that changes gear has `gears`; each press of its key goes one gear on, or send it `at` one with turn_to), grams on the front and rear wheels, what each motor does, and in `trouble` why it can't drive. Things can stand on the floor to climb, hit, push or lift (`things`, `playground`); `floor` lists them and which were knocked over or pushed away. What stands on a track, a course or a playground falls apart when a car runs into it. A kart track with a lap clock can lie there too (`track`), and parts can break off in a crash (`break_off`). Use it to see whether a car works before it is built. No car yet: run_command bc:ExampleCar opens a small one. picture: true also gives a picture.", json!({ "seconds": { "type": "number", "description": "0 to 30" }, "ahead": { "type": "number" }, "right": { "type": "number" }, "brake": { "type": "boolean" }, "motors": { "type": "object", "description": "turns the other motors: their index and -1 to 1, e.g. {\"12\": 1}" }, "power": { "type": "number", "description": "how strong the motors are, 0.5 to 5; 1 as the real ones" }, "press": { "type": "object", "description": "drives with keys as they are bound (with two players only those of the first), each pressed 0 to 1 all that time, e.g. {\"key:W\": 1, \"pad:lx+\": 0.5}" }, "controls": { "type": "object", "description": "binds keys and saves them in the model. For the whole car: {\"car\": {\"ahead\": [\"key:W\", \"pad:r2\"]}} (ahead, back, left, right, brake); for a motor by its index (a part with two: \"3 left\"): {\"12\": {\"one_way\": [\"key:I\"], \"other_way\": [\"key:K\"], \"own_keys\": true (it no longer drives the car), \"speed\": 0.05 to 1, \"turned\": true, \"let_go\": \"stays\", \"back\" (a servo; one on a stick, a trigger or the mouse then stands as far as that is pushed) or \"goes_on\", \"from\" / \"to\": degrees of a servo, \"angles\": [{\"at\": 45, \"keys\": [\"key:1\"]}] (one press turns it to exactly that angle, where it stays)}}. Names: key:A, key:ArrowUp, key:Space; mouse:left, right, middle, wheel-up, x- x+ y- y+ (the mouse's place); pad:south east west north (A B X Y or cross circle square triangle), l1 r1 l2 r2 l3 r3, up down left right, lx- lx+ ly- ly+ rx- rx+ ry- ry+ (sticks)" }, "first_controls": { "type": "boolean", "description": "all keys as they were at first" }, "again": { "type": "string", "enum": ["start", "upright"], "description": "first put it back to the start, or on its wheels where it is" }, "turn_to": { "type": "object", "description": "turns servos (or other motors with keys of their own) to an exact angle in degrees, where they stay: their index and the angle, e.g. {\"12\": 45}. Let some seconds pass for it" }, "visit": { "type": "string", "enum": crate::motion::machines::Kind::ALL.map(|k| k.word()), "description": "puts the car before that machine of the floor (`machines` in the answer lists them and what they show). Drive onto a lift, scales, press or shaker and stop there; the cannon shoots at once" }, "rewind": { "type": "number", "description": "first let it go back the way it came, with all that it pushed, by so many seconds of driving (as holding R does); it stands there whole" }, "turn_round": { "type": "boolean", "description": "its other end is the front" }, "players": { "type": "integer", "description": "1, or 2: then a second car like this one stands beside it, for a second person. Both are in the same place: they push each other and the same things, and each has their own lap clock. again: start puts both back" }, "second": { "type": "object", "description": "what the second player does meanwhile: ahead, right, brake, press, motors, turn_to, again, rewind, camera and far as for the first. Their keys are the arrows and 0; controls has car2 for them, and one_way2, other_way2 and keys2 for a motor. `second` in the answer tells of their car, with its place from the first car's start" }, "things": { "type": "array", "description": "puts these on the floor as well, and saves them in the model: {\"kind\": \"ramp\" (it rises ahead), \"bumps\", \"stairs\", \"wall\", \"cone\", \"ball\", \"brick\", \"brick-wall\" (loose bricks), \"light\" (bricks that shine) or \"model\", \"at\": [ahead, right] in studs from the start, \"turn\": degrees to the right, \"size\": 0, 1 or 2, \"colour\": a code; a model: \"file\": its path, \"loose\": true (the car can push it)}. Without `at` it goes to a free place ahead", "items": { "type": "object" } }, "playground": { "type": "boolean", "description": "puts some of everything ahead of the car" }, "clear_floor": { "type": "boolean", "description": "first takes away all that was put there" }, "track": { "description": "lays a kart track with a lap clock and takes away what else stood there (`things` of the same call are put on it), 0 small, 1 medium (a lap of about 106 m) or 2 large; false takes it away. The car begins at its start. `track` in the answer then tells the laps, the time now, the next checkpoint and the best time, and `line` is the middle of the road, [ahead, right] in studs from the start" }, "offroad": { "description": "the same with an off-road course: hills, washboard, stones, mud, a ford, logs and a jump on a lap of about 16 m. 0 small, 1 medium, 2 large, or false. make_playground makes others" }, "line": { "type": "boolean", "description": "tells the line of the lap again" }, "layout": { "type": "string", "enum": ["full", "fast", "outer", "inner", "short"], "description": "which way round the track, inner being the shortest" }, "break_off": { "type": "boolean", "description": "parts that are not held well fall off in a hard crash, also with what stands beside a track; `fell_off` lists their indices, and again puts the car together. The model never changes" }, "realistic": { "type": "boolean", "description": "motors run only with a cable to a hub, a battery box or a board that has power (a micro:bit or CLUE in its slot), and cables tear when pulled too far or hit hard; `no_power` says of each motor why it has none. Also switches break_off on, and is saved in the model" }, "sky": { "type": "string", "enum": ["daylight", "sunset", "cloudy", "night", "plain"], "description": "the sky and its light, also of a photo-real picture; at night lamps and glowing parts light up what is round them" }, "camera": { "type": "string", "enum": ["behind", "beside", "above", "minifig"], "description": "where the picture is taken from; minifig: with the eyes of the one that sits in the car" }, "far": { "type": "number", "description": "how far from the car, in studs" }, "look_at": { "type": "array", "items": { "type": "number" }, "description": "a picture of this place instead of the car: [ahead, right] in studs from the start" }, "look_turn": { "type": "number", "description": "which way that picture looks, degrees to the right" }, "picture": { "type": "boolean" }, "picture_size": { "type": "array", "items": { "type": "integer" }, "description": "[wide, high] in points, 900 by 600 if not given" }, "photoreal": { "type": "boolean", "description": "that picture photo-real (path-traced): the car as it stands at that moment, on the track, the course or the floor with all that is there; quality or samples, lighting (that of the sky if not given), background, depth_of_field, exposure and gpu as in render_view" }, "quality": { "type": "string", "enum": ["Draft", "Medium", "High", "Ultra"] }, "samples": { "type": "integer" }, "lighting": { "type": "string", "enum": ["studio", "daylight", "sunset", "cloudy", "night", "dark", "black"] }, "background": { "type": "string" }, "depth_of_field": { "type": "number" }, "exposure": { "type": "number" }, "gpu": { "type": "boolean" }, "path": { "type": "string", "description": "saves the picture there too (PNG)" }, "sound": { "type": "string", "description": "saves what is to be heard in these seconds as this file (WAV): motors, tyres, crashing bricks and the bell of the lap clock" } }), &[]),
+        tool("play", "The Play workspace as data: drives the model about on an endless floor, with its weight, tyre grip and the real strength of its motors. Drives on for `seconds` from where it is (0 only looks) with ahead / right (-1 to 1) or brake. Returns the speed (m/s), the place (studs from the start: ahead, right) and which way it looks (degrees to the right of the start), whether it stands on its wheels, in which gear its `driving_rings` are (a servo that changes gear has `gears`; each press of its key goes one gear on, or send it `at` one with turn_to), grams on the front and rear wheels, what each motor does, and in `trouble` why it can't drive. Things can stand on the floor to climb, hit, push or lift (`things`, `playground`); `floor` lists them and which were knocked over or pushed away. What stands on a track, a course or a playground falls apart when a car runs into it. A kart track with a lap clock can lie there too (`track`), and parts can break off in a crash (`break_off`). Use it to see whether a car works before it is built. No car yet: run_command bc:ExampleCar opens a small one. picture: true also gives a picture.", json!({ "seconds": { "type": "number", "description": "0 to 30" }, "ahead": { "type": "number" }, "right": { "type": "number" }, "brake": { "type": "boolean" }, "motors": { "type": "object", "description": "turns the other motors: their index and -1 to 1, e.g. {\"12\": 1}" }, "power": { "type": "number", "description": "how strong the motors are, 0.5 to 5; 1 as the real ones" }, "press": { "type": "object", "description": "drives with keys as they are bound (with two players only those of the first), each pressed 0 to 1 all that time, e.g. {\"key:W\": 1, \"pad:lx+\": 0.5}" }, "controls": { "type": "object", "description": "binds keys and saves them in the model. For the whole car: {\"car\": {\"ahead\": [\"key:W\", \"pad:r2\"]}} (ahead, back, left, right, brake); for a motor by its index (a part with two: \"3 left\"): {\"12\": {\"one_way\": [\"key:I\"], \"other_way\": [\"key:K\"], \"own_keys\": true (it no longer drives the car), \"speed\": 0.05 to 1, \"turned\": true, \"let_go\": \"stays\", \"back\" (a servo; one on a stick, a trigger or the mouse then stands as far as that is pushed) or \"goes_on\", \"from\" / \"to\": degrees of a servo, \"angles\": [{\"at\": 45, \"keys\": [\"key:1\"]}] (one press turns it to exactly that angle, where it stays)}}. Names: key:A, key:ArrowUp, key:Space; mouse:left, right, middle, wheel-up, x- x+ y- y+ (the mouse's place); pad:south east west north (A B X Y or cross circle square triangle), l1 r1 l2 r2 l3 r3, up down left right, lx- lx+ ly- ly+ rx- rx+ ry- ry+ (sticks)" }, "first_controls": { "type": "boolean", "description": "all keys as they were at first" }, "again": { "type": "string", "enum": ["start", "upright"], "description": "first put it back to the start, or on its wheels where it is" }, "turn_to": { "type": "object", "description": "turns servos (or other motors with keys of their own) to an exact angle in degrees, where they stay: their index and the angle, e.g. {\"12\": 45}. Let some seconds pass for it" }, "visit": { "type": "string", "enum": crate::motion::machines::Kind::ALL.map(|k| k.word()), "description": "puts the car before that machine of the floor (`machines` in the answer lists them and what they show). Drive onto a lift, scales, press or shaker and stop there; the cannon shoots at once" }, "rewind": { "type": "number", "description": "first let it go back the way it came, with all that it pushed, by so many seconds of driving (as holding R does); it stands there whole" }, "turn_round": { "type": "boolean", "description": "its other end is the front" }, "players": { "type": "integer", "description": "1, or 2: then a second car like this one (or another one: `model` in `second`) stands beside it, for a second person. Both are in the same place: they push each other and the same things, and each has their own lap clock. again: start puts both back" }, "second": { "type": "object", "description": "what the second player does meanwhile: ahead, right, brake, press, motors, turn_to, again, rewind, camera and far as for the first. model: what they drive, the path of another model file (.io, .ldr, .mpd), \"example\" or \"same\" (the same car as the first); it stays until another is chosen, and that file is not changed. Their keys are the arrows and 0; controls has car2 for them, and one_way2, other_way2 and keys2 for a motor. Another model has controls and turn_round of its own in here, with the indices of its own parts, which `second.motors` in the answer tells. `second` in the answer tells of their car, with its place from the first car's start" }, "things": { "type": "array", "description": "puts these on the floor as well, and saves them in the model: {\"kind\": \"ramp\" (it rises ahead), \"bumps\", \"stairs\", \"wall\", \"cone\", \"ball\", \"brick\", \"brick-wall\" (loose bricks), \"light\" (bricks that shine) or \"model\", \"at\": [ahead, right] in studs from the start, \"turn\": degrees to the right, \"size\": 0, 1 or 2, \"colour\": a code; a model: \"file\": its path, \"loose\": true (the car can push it)}. Without `at` it goes to a free place ahead", "items": { "type": "object" } }, "playground": { "type": "boolean", "description": "puts some of everything ahead of the car" }, "clear_floor": { "type": "boolean", "description": "first takes away all that was put there" }, "track": { "description": "lays a kart track with a lap clock and takes away what else stood there (`things` of the same call are put on it), 0 small, 1 medium (a lap of about 106 m) or 2 large; false takes it away. The car begins at its start. `track` in the answer then tells the laps, the time now, the next checkpoint and the best time, and `line` is the middle of the road, [ahead, right] in studs from the start" }, "offroad": { "description": "the same with an off-road course: hills, washboard, stones, mud, a ford, logs and a jump on a lap of about 16 m. 0 small, 1 medium, 2 large, or false. make_playground makes others" }, "line": { "type": "boolean", "description": "tells the line of the lap again" }, "layout": { "type": "string", "enum": ["full", "fast", "outer", "inner", "short"], "description": "which way round the track, inner being the shortest" }, "break_off": { "type": "boolean", "description": "parts that are not held well fall off in a hard crash, also with what stands beside a track; `fell_off` lists their indices, and again puts the car together. The model never changes" }, "realistic": { "type": "boolean", "description": "motors run only with a cable to a hub, a battery box or a board that has power (a micro:bit or CLUE in its slot), and cables tear when pulled too far or hit hard; `no_power` says of each motor why it has none. Also switches break_off on, and is saved in the model" }, "sky": { "type": "string", "enum": ["daylight", "sunset", "cloudy", "night", "plain"], "description": "the sky and its light, also of a photo-real picture; at night lamps and glowing parts light up what is round them" }, "camera": { "type": "string", "enum": ["behind", "beside", "above", "minifig"], "description": "where the picture is taken from; minifig: with the eyes of the one that sits in the car" }, "far": { "type": "number", "description": "how far from the car, in studs" }, "look_at": { "type": "array", "items": { "type": "number" }, "description": "a picture of this place instead of the car: [ahead, right] in studs from the start" }, "look_turn": { "type": "number", "description": "which way that picture looks, degrees to the right" }, "picture": { "type": "boolean" }, "picture_size": { "type": "array", "items": { "type": "integer" }, "description": "[wide, high] in points, 900 by 600 if not given" }, "photoreal": { "type": "boolean", "description": "that picture photo-real (path-traced): the car as it stands at that moment, on the track, the course or the floor with all that is there; quality or samples, lighting (that of the sky if not given), background, depth_of_field, exposure and gpu as in render_view" }, "quality": { "type": "string", "enum": ["Draft", "Medium", "High", "Ultra"] }, "samples": { "type": "integer" }, "lighting": { "type": "string", "enum": ["studio", "daylight", "sunset", "cloudy", "night", "dark", "black"] }, "background": { "type": "string" }, "depth_of_field": { "type": "number" }, "exposure": { "type": "number" }, "gpu": { "type": "boolean" }, "path": { "type": "string", "description": "saves the picture there too (PNG)" }, "sound": { "type": "string", "description": "saves what is to be heard in these seconds as this file (WAV): motors, tyres, crashing bricks and the bell of the lap clock" } }), &[]),
         tool("make_playground", "Makes a place for Play from a description: an off-road course, a race track with hills, a parkour, a showroom... Hills, roads, water, walls, signs, trees; cars feel all of it. Read playground_guide first. It needs a car in the open model (run_command bc:ExampleCar opens one). Without anything to lay it tells what lies there now. Returns its size, roads, `look_at_this` (what looks like a mistake), and pictures. It is kept in the model; `save` also puts it in the person's list in Play (More places).", json!({
             "playground": { "type": "object", "description": "all of it: {\"name\", \"ground\": {...}, \"build\": [...], \"things\": [...]}" },
             "example": { "type": "string", "enum": crate::play::land::OWN.iter().map(|o| o.0).collect::<Vec<_>>(), "description": "begins with one that BrickCraft has" },
@@ -1774,17 +1774,16 @@ fn in_gear(g: &crate::motion::shift::InGear, mut part: impl FnMut(usize) -> Valu
     json!({ "ring": part(g.ring), "in": g.now.map(&mut part), "gears": g.gears.iter().map(|k| part(*k)).collect::<Vec<_>>(), "pushed_by": g.by.iter().map(|k| part(*k)).collect::<Vec<_>>() })
 }
 
-fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
-    use crate::motion::drive::Job;
-    use crate::play::keys::{Drive, Input, LetGo, Now, Own, Spot, SLOWEST, SPOTS, WAYS};
-    use crate::play::sound::{Mixer, RATE, wav};
-    let line: Vec<usize> = ed.instances.iter().map(|i| i.line).collect();
+/// Gives the car of this player the keys that `said` (`controls`) tells. `line`: the index of each part.
+fn bind(p: &mut crate::play::Play, line: &[usize], said: Option<&Value>) -> Result<(), String> {
+    use crate::play::keys::{Input, LetGo, Own, Spot, SLOWEST, SPOTS, WAYS};
+    let two = p.who() == 1;
     let keys = |v: &Value| -> Result<Vec<Input>, String> {
         v.as_array().ok_or("a list of keys, e.g. [\"key:I\", \"pad:up\"]")?.iter().map(|k| Input::parse(k.as_str().unwrap_or("")).ok_or(format!("there is no {k}: e.g. key:W, key:ArrowUp, mouse:left, pad:r2, pad:lx+"))).collect()
     };
-    let p = ed.play();
-    for (k, x) in a.get("controls").and_then(Value::as_object).into_iter().flatten() {
-        if let Some(who) = ["car", "car2"].iter().position(|c| k == c) {
+    for (k, x) in said.and_then(Value::as_object).into_iter().flatten() {
+        // (what is said of the second player's car itself is always about them)
+        if let Some(who) = ["car", "car2"].iter().position(|c| k == c).map(|w| w.max(p.who())) {
             for (way, v) in x.as_object().into_iter().flatten() {
                 let at = WAYS.iter().position(|w| w == way).ok_or(format!("{k}: ahead, back, left, right or brake, not {way}"))?;
                 p.drive.of_mut(who)[at] = keys(v)?;
@@ -1800,8 +1799,8 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         let by = |k: &str, was: &Option<Vec<Input>>| x.get(k).map_or(Ok(was.clone()), |v| keys(v).map(Some));
         c.own = Own {
             own,
-            by: [by("one_way", &old.by[0])?, by("other_way", &old.by[1])?],
-            second: [by("one_way2", &old.second[0])?, by("other_way2", &old.second[1])?],
+            by: if two { old.by } else { [by("one_way", &old.by[0])?, by("other_way", &old.by[1])?] },
+            second: [by(if two { "one_way" } else { "one_way2" }, &old.second[0])?, by(if two { "other_way" } else { "other_way2" }, &old.second[1])?],
             speed: far("speed", Some(old.speed)).unwrap_or(1.0).clamp(SLOWEST, 1.0),
             turned: flag(x, "turned").unwrap_or(old.turned),
             let_go: match text(x, "let_go") {
@@ -1817,12 +1816,64 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
                 None => old.spots,
                 Some(all) => {
                     let own = |s: &Value, k: &str| s.get(k).map_or(Ok(vec![]), &keys);
-                    let one = |s: &Value| Ok::<_, String>(Spot { at: s["at"].as_f64().ok_or("angles: each has at (degrees) and keys")?, by: own(s, "keys")?, second: own(s, "keys2")? });
+                    let one = |s: &Value| Ok::<_, String>(Spot { at: s["at"].as_f64().ok_or("angles: each has at (degrees) and keys")?, by: if two { vec![] } else { own(s, "keys")? }, second: own(s, if two { "keys" } else { "keys2" })? });
                     all.iter().take(SPOTS).map(one).collect::<Result<_, _>>()?
                 }
             },
         };
     }
+    Ok(())
+}
+
+/// The motors of this player's car: what each does and what turns it.
+fn motors(p: &crate::play::Play, line: &[usize]) -> Value {
+    use crate::motion::drive::Job;
+    use crate::play::keys::{Input, LetGo};
+    let Some(c) = &p.car else { return json!([]) };
+    let round = |x: f64, by: f64| (x * by).round() / by;
+    let named = |b: &[Input]| b.iter().map(Input::text).collect::<Vec<_>>();
+    let motors = c.motors();
+    let one = |(k, x): (usize, &crate::play::Control)| {
+        let dead = p.dead.iter().find(|d| d.0 == k);
+        let does = match x.job() {
+            Job::Drives { .. } => "drives",
+            Job::Steers { .. } => "steers",
+            Job::Other => "turns something else",
+            Job::Nothing => "turns nothing",
+        };
+        let mut v = json!({ "index": line[x.part], "name": x.name, "kind": if motors[k].servo { "servo" } else { "motor" }, "does": does, "speed": x.own.speed });
+        if let Some((_, why)) = dead {
+            v["no_power"] = json!(why);
+        }
+        if x.job() == Job::Other {
+            v["keys"] = json!({ "one_way": named(&x.by[0]), "other_way": named(&x.by[1]) });
+            v["let_go"] = json!(match x.own.let_go {
+                LetGo::Stays => "stays",
+                LetGo::Back => "back",
+                LetGo::GoesOn => "goes_on",
+            });
+            if !x.stops.is_empty() {
+                v["gears"] = x.stops.iter().map(|(at, g)| json!({ "at": round(*at, 1.0), "gears": g.iter().map(|k| line[*k]).collect::<Vec<_>>() })).collect();
+            }
+            if !x.own.spots.is_empty() {
+                v["angles"] = x.own.spots.iter().map(|s| json!({ "at": s.at, "keys": named(&s.by) })).collect();
+            }
+            if motors[k].servo {
+                let [from, to] = x.reach(&motors[k]);
+                v["turns"] = json!({ "from": round(from, 1.0), "to": round(to, 1.0), "now": round(motors[k].built + motors[k].angle.to_degrees(), 1.0) });
+            }
+        }
+        v
+    };
+    p.controls.iter().enumerate().map(one).collect()
+}
+
+fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
+    use crate::play::keys::{Drive, Now, Own, WAYS};
+    use crate::play::sound::{Mixer, RATE, wav};
+    let line: Vec<usize> = ed.instances.iter().map(|i| i.line).collect();
+    let p = ed.play();
+    bind(p, &line, a.get("controls"))?;
     if flag(a, "first_controls") == Some(true) {
         (p.drive.by, p.drive.second) = (Drive::default().by, Drive::default().second);
         p.controls.iter_mut().for_each(|c| c.own = Own::default());
@@ -1840,12 +1891,43 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         Some(n) => Some(n.as_u64().filter(|n| (1..=2).contains(n)).ok_or("players: 1 or 2")? == 2),
         None => second.as_object().is_some_and(|s| !s.is_empty()).then_some(true),
     };
+    let model = text(second, "model");
     if let Some(two) = two {
-        ed.play().two_players(two);
-        if two && !ed.play().two() {
+        if ed.play().car.is_none() && two {
             return Err("There is no car for two players yet: build one, or run_command bc:ExampleCar.".into());
         }
+        use crate::play::two::Second;
+        match model {
+            Some(_) if !two => return Err("second: a model is only for two players".into()),
+            Some(m) => ed
+                .second_car(match m {
+                    "same" => Second::Same,
+                    "example" => Second::Example,
+                    file => Second::File(file.into()),
+                })
+                .map_err(|e| format!("second: {e}"))?,
+            None => ed.two_players(two),
+        }
     }
+    // (the parts of another model have their own places in their file)
+    let line2 = ed.play().guest().map_or(line.clone(), |o| o.lines.clone());
+    ed.take_seat(1);
+    let p = ed.play();
+    if p.who() == 1 {
+        let keyed = second.get("controls").is_some();
+        let told = bind(p, &line2, second.get("controls"));
+        if keyed {
+            p.assign();
+            p.tell_mate();
+        }
+        if flag(second, "turn_round").is_some_and(|f| f != p.flipped) {
+            p.flip();
+        }
+        if let Err(e) = told {
+            return seat_back(ed, format!("second: {e}"));
+        }
+    }
+    ed.take_seat(0);
     for (who, a) in [a, second].into_iter().enumerate() {
         ed.take_seat(who);
         let p = ed.play();
@@ -1906,7 +1988,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     turn_to(ed.play(), &line, a)?;
     ed.take_seat(1);
     if ed.play().who() == 1 {
-        if let Err(e) = turn_to(ed.play(), &line, second) {
+        if let Err(e) = turn_to(ed.play(), &line2, second) {
             return seat_back(ed, format!("second: {e}"));
         }
     }
@@ -1932,7 +2014,12 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     if flag(a, "turn_round").is_some_and(|f| f != p.flipped) {
         p.flip();
     }
-    let does = [Does::read(p, &line, a)?, Does::read(p, &line, second).map_err(|e| format!("second: {e}"))?];
+    let first = Does::read(p, &line, a)?;
+    ed.take_seat(1);
+    let other = Does::read(ed.play(), &line2, second);
+    ed.take_seat(0);
+    let does = [first, other.map_err(|e| format!("second: {e}"))?];
+    p = ed.play();
     let seconds = num(a, "seconds").map_or(0.0, |s| (s as f64).clamp(0.0, 30.0));
     // (what the car did before isn't heard now)
     let mut mixer = Mixer::default();
@@ -1968,7 +2055,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
     }
     p = ed.play();
     let round = |x: f64, by: f64| (x * by).round() / by;
-    let named = |b: &[Input]| b.iter().map(Input::text).collect::<Vec<_>>();
+    let named = |b: &[crate::play::keys::Input]| b.iter().map(|i| i.text()).collect::<Vec<_>>();
     let mut out = json!({ "drives": p.drives, "steers": p.steers(), "trouble": p.notes(), "power": p.power, "realistic": p.drive.real });
     if let Some(f) = sound {
         // (until the last of it has died away)
@@ -1978,43 +2065,10 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         out["sound"] = json!({ "saved": f, "seconds": round(samples.len() as f64 / 2.0 / RATE as f64, 100.0), "loudest": round(loudest, 100.0) });
     }
     if let Some(c) = &p.car {
-        let motors = c.motors();
-        let one = |(k, x): (usize, &crate::play::Control)| {
-            let dead = p.dead.iter().find(|d| d.0 == k);
-            let does = match x.job() {
-                Job::Drives { .. } => "drives",
-                Job::Steers { .. } => "steers",
-                Job::Other => "turns something else",
-                Job::Nothing => "turns nothing",
-            };
-            let mut v = json!({ "index": line[x.part], "name": x.name, "kind": if motors[k].servo { "servo" } else { "motor" }, "does": does, "speed": x.own.speed });
-            if let Some((_, why)) = dead {
-                v["no_power"] = json!(why);
-            }
-            if x.job() == Job::Other {
-                v["keys"] = json!({ "one_way": named(&x.by[0]), "other_way": named(&x.by[1]) });
-                v["let_go"] = json!(match x.own.let_go {
-                    LetGo::Stays => "stays",
-                    LetGo::Back => "back",
-                    LetGo::GoesOn => "goes_on",
-                });
-                if !x.stops.is_empty() {
-                    v["gears"] = x.stops.iter().map(|(at, g)| json!({ "at": round(*at, 1.0), "gears": g.iter().map(|k| line[*k]).collect::<Vec<_>>() })).collect();
-                }
-                if !x.own.spots.is_empty() {
-                    v["angles"] = x.own.spots.iter().map(|s| json!({ "at": s.at, "keys": named(&s.by) })).collect();
-                }
-                if motors[k].servo {
-                    let [from, to] = x.reach(&motors[k]);
-                    v["turns"] = json!({ "from": round(from, 1.0), "to": round(to, 1.0), "now": round(motors[k].built + motors[k].angle.to_degrees(), 1.0) });
-                }
-            }
-            v
-        };
         out["keys"] = WAYS.iter().zip(&p.drive.by).map(|(w, b)| (w.to_string(), json!(named(b)))).collect::<serde_json::Map<_, _>>().into();
         let [ahead, right, looks] = p.gone();
         let [front, rear, body] = c.balance();
-        out["motors"] = p.controls.iter().enumerate().map(one).collect();
+        out["motors"] = motors(p, &line);
         let rings = c.in_gear();
         if !rings.is_empty() {
             out["driving_rings"] = rings.iter().map(|g| in_gear(g, |k| p.teeth.get(&k).map_or(json!({ "index": line[k] }), |n| json!({ "index": line[k], "teeth": n })))).collect();
@@ -2030,7 +2084,12 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
                 "keys": WAYS.iter().zip(o.drive.of(1)).map(|(w, b)| (w.to_string(), json!(named(b)))).collect::<serde_json::Map<_, _>>(),
             });
             if p.brittle {
-                v["fell_off"] = o.lost.iter().map(|k| json!(line[*k])).collect();
+                v["fell_off"] = o.lost.iter().map(|k| json!(line2[*k])).collect();
+            }
+            if let Some(m) = &o.other {
+                v["model"] = json!(m.name);
+                (v["drives"], v["steers"], v["trouble"], v["motors"]) = (json!(o.drives), json!(o.steers()), json!(o.notes()), motors(o, &line2));
+                v["grams"] = json!(round(car.weight().0, 1.0));
             }
             if p.ground.course.is_some() {
                 v["laps"] = o.race.laps.iter().map(|x| round(*x, 100.0)).collect();
@@ -2965,6 +3024,42 @@ mod tests {
         assert!(v["second"].is_null() && v["track"].is_object(), "{v}");
         let v = ask(json!({ "players": 2, "seconds": 4, "ahead": 1, "second": { "ahead": 1 } }));
         assert!(v["second"]["now"].is_number() && v["track"]["now"].is_number(), "{v}");
+    }
+
+    /// The second player in another model, with the keys and the indices of its own parts.
+    #[test]
+    fn two_players_drive_different_cars() {
+        let (lib, parts, weights) = crate::motion::drive::tests::robot();
+        let mut ed = Editor::new(lib, None, crate::creator::Creator::new(None, None));
+        ed.clutch_weights = Some(std::sync::Arc::new(weights));
+        parts.iter().for_each(|i| drop(ed.add_part(&i.name, i.m, 4)));
+        let file = crate::play::two::tests::file("mcp", &crate::motion::drive::tests::model(40).1);
+        let before = ed.doc.serialize();
+        let mut ask = |a: Value| {
+            let r = handle(&mut ed, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "play", "arguments": a } })).unwrap();
+            let text = r["result"]["content"][0]["text"].as_str().unwrap().to_string();
+            serde_json::from_str::<Value>(&text).unwrap_or(json!(text))
+        };
+        let v = ask(json!({ "second": { "model": file } }));
+        let s = &v["second"];
+        assert!(s["model"] == "mcp" && s["drives"] == true && s["steers"] == false && v["steers"] == true && s["trouble"] == json!([]), "{v}");
+        assert!(v["motors"].as_array().unwrap().len() == 2 && s["motors"].as_array().unwrap().len() == 1, "{v}");
+        // (the motor is the second part of that file, below its title)
+        assert_eq!((&s["motors"][0]["index"], &s["motors"][0]["does"]), (&json!(2), &json!("drives")), "{v}");
+        let v = ask(json!({ "seconds": 1.5, "ahead": -1, "second": { "ahead": 1 } }));
+        assert!(v["place"]["ahead"].as_f64().unwrap() < -5.0 && v["second"]["place"]["ahead"].as_f64().unwrap() > 5.0, "{v}");
+        let v = ask(json!({ "second": { "controls": { "2": { "own_keys": true, "one_way": ["key:Home"], "speed": 0.5 }, "car": { "brake": ["key:End"] } } } }));
+        let m = &v["second"]["motors"][0];
+        assert!(m["does"] == "turns something else" && m["keys"]["one_way"] == json!(["key:Home"]) && m["speed"] == 0.5 && v["second"]["keys"]["brake"] == json!(["key:End"]), "{v}");
+        assert!(v["motors"][0]["speed"] == 1.0 && v["motors"][0]["does"] == "drives", "{v}");
+        // That is nowhere in the open model.
+        assert!(ask(json!({ "second": { "controls": { "77": {} } } })).as_str().is_some_and(|s| s.contains("no motor 77")));
+        assert!(ask(json!({ "second": { "model": "nowhere.io" } })).is_string() && ask(json!({}))["second"]["model"] == "mcp");
+        let v = ask(json!({ "second": { "model": "same" } }));
+        assert!(v["second"]["model"].is_null() && v["second"]["stands"] == true, "{v}");
+        assert!(ask(json!({ "players": 1, "second": { "model": "same" } })).is_string());
+        assert_eq!(ed.doc.serialize(), before);
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

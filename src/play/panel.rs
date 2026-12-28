@@ -436,6 +436,19 @@ impl App {
                         }
                     }
                 });
+                if who == 1 {
+                    let name = self.play().guest().map_or(t("the same as player 1's").to_string(), |o| o.name.clone());
+                    let name = if name.chars().count() > 26 { name.chars().take(25).chain(['…']).collect() } else { name };
+                    let label = format!("{} {name}", t("Car:"));
+                    let r = crate::ribbon::small_menu_button(ui, &label, crate::ribbon::text_width(ui, &label, 12.0) + 32.0, &t("Which car player 2 drives"));
+                    let (open, mut chosen) = (self.path.clone(), None);
+                    let p = self.play();
+                    egui::Popup::menu(&r).show(|ui| chosen = super::two::choices(ui, &tk, p, open.as_deref()));
+                    if let Some(c) = chosen {
+                        self.take_seat(0);
+                        return self.choose_second(c);
+                    }
+                }
             }
             let p = self.play();
             let notes = p.notes();
@@ -460,7 +473,7 @@ impl App {
                     wrapped(ui, egui::RichText::new(t(crate::wiring::LAY)).color(tk.text_dim));
                 }
             }
-            if !p.drives && ui.button(t("Try the example car")).clicked() {
+            if !p.drives && p.other.is_none() && ui.button(t("Try the example car")).clicked() {
                 return self.go_to(&ui.ctx().clone(), crate::Next::Car);
             }
             let p = self.play();

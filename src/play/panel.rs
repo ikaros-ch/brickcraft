@@ -513,6 +513,18 @@ impl App {
                 if body > 0.01 * all {
                     line(ui, "On parts that drag", body);
                 }
+                for open in car.treads() {
+                    let [_, grass, road, loose, wet, ice] = crate::motion::drive::Car::tyre_grips(open);
+                    let row = ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(t("Tyres")).color(tk.text_dim));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(t(crate::motion::tread::kind(open))).color(tk.text));
+                        });
+                    });
+                    let grips = [("on a road", road), ("on grass", grass), ("on sand and gravel", loose), ("in mud and water", wet), ("on ice", ice)];
+                    let list = grips.map(|(on, g)| format!("{} {g:.2}", t(on))).join("\n");
+                    row.response.on_hover_text(format!("{}\n{list}", t("How well they grip, by their tread. Smooth tyres are best on a road, tyres with deep grooves off it.")));
+                }
                 ui.checkbox(&mut p.show_middle, t("Show the middle of the weight")).on_hover_text(t("A black and white mark in the car. The higher it is, the sooner the car tips over."));
                 if p.guessed {
                     ui.add(egui::Label::new(egui::RichText::new(t("Without Stud.io the weights are worked out from the size of the parts.")).small().color(tk.text_dim)).wrap());

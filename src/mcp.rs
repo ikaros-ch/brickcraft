@@ -2120,6 +2120,12 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
                 out["track"]["line"] = c.way(4).map(place).collect();
             }
         }
+        // How well its tyres grip: 1 is as much sideways as it weighs.
+        let tyre = |open: f64| {
+            let [_, grass, road, loose, wet, ice] = crate::motion::drive::Car::tyre_grips(open).map(|g| round(g, 100.0));
+            json!({ "tread": crate::motion::tread::kind(open), "grooves": round(open, 100.0), "road": road, "grass": grass, "loose": loose, "wet": wet, "ice": ice })
+        };
+        out["tyres"] = json!(c.treads().into_iter().map(tyre).collect::<Vec<_>>());
         out["grams"] = json!({ "all": round(c.weight().0, 1.0), "front_wheels": round(front, 1.0), "rear_wheels": round(rear, 1.0), "dragging": round(body, 1.0), "from_size_only": p.guessed });
         if !c.world.machines.is_empty() {
             let one = |m: &crate::motion::machines::Machine| {

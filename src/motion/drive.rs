@@ -111,6 +111,8 @@ pub(super) struct Wheel {
     pub(super) radius: f64,
     half: f64,
     grip: f64,
+    /// How open its tread is (see `tread.rs`).
+    open: f64,
     /// What it carries (grams) and how fast it slides over the floor.
     pub(super) load: f64,
     pub(super) slides: f64,
@@ -133,6 +135,12 @@ pub struct Skid {
 impl Wheel {
     pub(super) fn tyre(&self) -> bool {
         self.grip > PLASTIC
+    }
+
+    /// How well it grips on a ground (see `things::GRIPS`), less well while it slides.
+    fn holds(&self, on: u8) -> f64 {
+        let tread = if self.tyre() { super::tread::grips(self.open, on) } else { 1.0 };
+        self.grip * tread * if self.slides > 40.0 { 0.85 } else { 1.0 }
     }
 }
 
@@ -531,7 +539,7 @@ fn six(v: DVec3, w: DVec3) -> Six {
 // ---------------------------------------------------------------- how a car is made
 
 /// A part that is round about one of its axes: its middle, that axis, how far it reaches and half as wide as it treads.
-fn round(g: &crate::ldraw::PartGeom) -> Option<(Vec3, Vec3, f32, f32)> {
+pub(super) fn round(g: &crate::ldraw::PartGeom) -> Option<(Vec3, Vec3, f32, f32)> {
     let b = g.body();
     let (mid, size) = (b.center(), b.max - b.min);
     [2, 0, 1].into_iter().find_map(|k| {
@@ -964,9 +972,10 @@ impl Car {
             }
             let desc = lib.description(name);
             if let Some((mid, axis, radius, half)) = Some(&desc).filter(|d| is_wheel(d)).and_then(|_| round(&g)) {
+                let (grip, open) = if rubber(&desc) { (RUBBER, super::tread::open(&g, name, (mid, axis))) } else { (PLASTIC, 0.5) };
                 let at = m.transform_point3(mid).as_dvec3() - mech.bodies[*body].from;
                 let axis = m.transform_vector3(axis).as_dvec3().normalize_or_zero();
-                wheels.push(Wheel { body: *body, at, axis, radius: radius as f64, half: half as f64, grip: if rubber(&desc) { RUBBER } else { PLASTIC }, load: 0.0, slides: 0.0 });
+                wheels.push(Wheel { body: *body, at, axis, radius: radius as f64, half: half as f64, grip, open, load: 0.0, slides: 0.0 });
                 continue;
             }
             let own = solid(&g);
@@ -1261,6 +1270,19 @@ impl Car {
     /// How far it leans, any way (degrees).
     pub fn tilt(&self) -> f64 {
         (self.mech.bodies[0].rot * DVec3::Y).y.clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    /// How open the treads of its tyres are, each kind once, the smoothest first (see `tread.rs`).
+    pub fn treads(&self) -> Vec<f64> {
+        let mut all: Vec<f64> = self.wheels.iter().filter(|w| w.tyre()).map(|w| w.open).collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+        all
+    }
+
+    /// How well a tyre with such a tread grips on nothing, grass, a road, loose ground, what is wet and ice.
+    pub fn tyre_grips(open: f64) -> [f64; 6] {
+        std::array::from_fn(|k| RUBBER * super::tread::grips(open, k as u8) * super::things::GRIPS[k])
     }
 
     /// Whether it stands on its wheels, more or less.
@@ -1576,7 +1598,9 @@ impl Car {
                 let far = near.len().max(1) - 1;
                 let take: std::collections::BTreeSet<usize> = (0..MOST).map(|k| (k * far + (MOST - 1) / 2) / (MOST - 1)).chain(deepest).filter(|k| *k < near.len()).collect();
                 for (k, at, gap, up) in take.into_iter().map(|k| near[k]) {
-                    let grip = t.grip * world.turf.as_ref().map_or(1.0, |x| x.grips(at));
+                    // (its ribs dig in as an open tread does)
+                    let ribs = world.turf.as_ref().map_or(1.0, |x| super::tread::grips(1.0, x.on(at)).max(1.0) * x.grips(at));
+                    let grip = t.grip * ribs;
                     out.push(Contact { body: belt.frame, wheel: None, belt: self.along(n, k), hit: None, side: None, lines: on_floor(up), id: id + k * 2 + side, r: at - com, gap, grip, creep: 0.0 });
                 }
             }
@@ -1620,7 +1644,7 @@ impl Car {
             let creep = |k: usize| if all > 0.0 { creep / (edge(k) / all).max(0.1) } else { creep * 2.0 };
             let down = DVec3::Y - a * a.y;
             let mut touch = |k: usize, p: DVec3, (gap, n_): (f64, DVec3)| {
-                let grip = w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 } * world.turf.as_ref().map_or(1.0, |t| t.grips(p));
+                let grip = w.holds(world.turf.as_ref().map_or(0, |t| t.on(p))) * world.turf.as_ref().map_or(1.0, |t| t.grips(p));
                 out.push(Contact { body: w.body, wheel: Some(n), belt: None, hit: None, side: None, lines: on_floor(n_), id: n * 4 + k, r: p - com, gap, grip, creep: creep(k) });
             };
             if down.length() > 0.3 {
@@ -2083,7 +2107,7 @@ impl Car {
             Tread::Wheel(n) => {
                 let w = &self.wheels[n];
                 let turns = turns.dot(rot * w.axis).abs() * w.radius;
-                (Some(n), w.grip * if w.slides > 40.0 { 0.85 } else { 1.0 }, CREEP * turns / (w.grip * w.load.max(2.0) * FALL * self.step))
+                (Some(n), w.holds(0), CREEP * turns / (w.grip * w.load.max(2.0) * FALL * self.step))
             }
             Tread::Ball => (None, ROLLS, 0.0),
             Tread::Plain => (None, PLASTIC, 0.0),
@@ -2531,9 +2555,11 @@ pub mod tests {
 
     #[test]
     fn rubber_holds_on_a_slope_until_it_is_too_steep() {
-        // Across, so that the wheels can't roll: rubber holds up to 40 degrees (its grip is 0.85).
-        for (degrees, slides) in [(37.0, false), (43.0, true)] {
+        // Across, so that the wheels can't roll: rubber holds up to 40 degrees (its grip is 0.85), smooth tyres
+        // up to 44 and those with an open tread up to 36.
+        for (open, degrees, slides) in [(0.5, 38.0, false), (0.5, 42.5, true), (0.0, 42.5, false), (0.0, 47.0, true), (1.0, 33.0, false), (1.0, 38.0, true)] {
             let mut c = car(20);
+            c.wheels.iter_mut().for_each(|w| w.open = open);
             let was = c.weight().1;
             on_a_slope(&mut c, degrees, DVec3::Z, STILL, 1.0);
             let gone = c.weight().1.distance(was);

@@ -72,6 +72,23 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.7.0
+
+- **Demolition derby:** a new place in *Play* (*More places*). Six LEGO cars with drivers ram you and each other as soon as
+  you drive in. Hard hits cost them bumpers, bonnet and roof, until they fall into their bricks; their sides and their rear
+  hold the least. When all are out, the next round begins. Two players can drive in it together.
+- **A much larger playground:** three and a half times as large. Round the old one there is now a mountain with a winding road
+  and an ice slide, big jumps, a half-pipe, a crater, stairs, rocks, moguls, ditches, a village to wreck, a brick cannon and
+  a free fall.
+- **Tyres grip by their tread:** smooth tyres hold best on a road, tyres with deep, open grooves hold best on grass, sand and
+  mud. The panel in *Play* says what your tyres are good for.
+- **Ambient occlusion in Render:** corners and gaps between parts are darker, so that each part stands out. *Shade in corners*
+  under the light settings makes it stronger, weaker or turns it off.
+- **Loose bricks no longer shoot off:** in a heap of bricks, one that was just pushed could fly away far too fast. Heaps of
+  bricks also need much less computing.
+- **For AI assistants:** `make_playground` has the example `derby` and builds arenas with `rivals`, `play` tells where each rival
+  is and how much it still holds, and what the tyres are good for. `render_view` has `ambient_occlusion`.
+
 ## What's new in 7.6.3
 
 - **Motors as fast and strong as the real ones:** in *Play*, the three SPIKE motors, the E-motor, the train motor and the

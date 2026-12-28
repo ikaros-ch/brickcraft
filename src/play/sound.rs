@@ -119,6 +119,7 @@ struct Popper {
     hard: f32,
     strays: f32,
     air: Soft,
+    rests: Soft,
     bands: [Band; 2],
 }
 
@@ -372,7 +373,10 @@ impl Mixer {
             let whirs = turn(&mut e.whine, 90.0 + tone * 26.0);
             let starter = (wave(whirs) + 0.4 * wave(whirs * 2.0)) * 0.55 * starts;
             // (valves, belt and gears go on ticking when it only runs out)
-            all += loud * ((blast + pipe) * (0.25 + works) + starter + 0.12 * pop * self.dice.wild());
+            let sum = (blast + pipe) * (0.25 + works) + starter + 0.12 * pop * self.dice.wild();
+            // (only what swings can be heard)
+            e.rests.to = sum;
+            all += 0.5 * loud * (sum - e.rests.next(0.03));
         }
         all
     }

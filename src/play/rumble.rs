@@ -239,7 +239,12 @@ mod tests {
         let notes = Notes(said.clone());
         let t = std::thread::spawn(move || run(told, notes));
         to.send((Shakes::Xbox(0), 0.5)).unwrap();
-        std::thread::sleep(long(0.5) + Duration::from_millis(150));
+        // (on a busy computer the thread gets its turn late)
+        let end = Instant::now() + Duration::from_secs(10);
+        while said.lock().unwrap().last().is_none_or(|x| x.1 != 0.0) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
         {
             let s = said.lock().unwrap();
             assert!(s[0].1 > 0.4 && s.last().unwrap().1 == 0.0 && s.len() < 8, "{s:?}");

@@ -1149,7 +1149,8 @@ impl Ctx<'_> {
             hit = self.intersect(o, d);
             if let (Some((before, much)), Some(s)) = (corner.take(), &hit) {
                 let near = 1.0 - (s.p.distance(o) / self.reach).powi(2);
-                if near > 0.0 && s.mat.emit == Vec3::ZERO {
+                // (light comes through a clear part)
+                if near > 0.0 && s.mat.emit == Vec3::ZERO && s.mat.kind != Kind::Glass {
                     let left = 1.0 - much * near;
                     radiance = before + (radiance - before) * left;
                     through *= left;
@@ -1817,7 +1818,9 @@ mod tests {
     fn a_corner() -> (Scene, Camera, Settings) {
         let mut lib = Library::new(None);
         let at = |x: f32, y: f32| Instance { line: 0, step: 0, m: glam::Mat4::from_translation(Vec3::new(x, y, 0.0)), color: 72, name: "3001.dat".into(), glow: None, glue: None };
-        let sc = scene(&mut lib, &[at(0.0, -24.0), at(0.0, -48.0), at(0.0, -72.0), at(0.0, -96.0)]);
+        // (and a clear one beside it, which darkens nothing)
+        let clear = Instance { color: 47, m: glam::Mat4::from_translation(Vec3::new(110.0, -24.0, 0.0)), ..at(0.0, 0.0) };
+        let sc = scene(&mut lib, &[at(0.0, -24.0), at(0.0, -48.0), at(0.0, -72.0), at(0.0, -96.0), clear]);
         let mut cam = Camera::default();
         (cam.target, cam.dist) = (Vec3::new(0.0, -10.0, -20.0), 420.0);
         let set = Settings { width: 96, height: 64, samples: 48, denoise: false, gpu: false, floor_at: Some(0.0), ..Default::default() };

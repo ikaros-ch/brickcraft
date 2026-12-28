@@ -569,7 +569,7 @@ fn trace(o_in: vec3<f32>, d_in: vec3<f32>, idx: u32) -> vec4<f32> {
         if (corner == 1u) {
             corner = 2u;
             let near = 1.0 - pow(distance(s.p, o) / u.ground.w, 2.0);
-            if (s.ok && near > 0.0 && dot(s.emit, vec3<f32>(1.0)) == 0.0) {
+            if (s.ok && near > 0.0 && dot(s.emit, vec3<f32>(1.0)) == 0.0 && s.kind != 1u) {
                 let left = 1.0 - u.plates_look.w * near;
                 radiance = before + (radiance - before) * left;
                 through *= left;

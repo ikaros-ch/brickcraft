@@ -72,6 +72,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.11.0
+
+- **A clutch for petrol engines in *Play*:** hold Q, or B or circle on a controller, and the engine revs freely; let go, and it
+  grips all at once. In a bend that kicks the tail out. With the brake held too, the rear wheels lock: that starts a drift even
+  at top speed. Both can be changed under *Controls*.
+- **RC bricks 1.1.0:** a two-storey rack and a small tray make cars on liftarms shorter, and a
+  [guide with pictures](https://github.com/ikaros-ch/rc-bricks-bundle/blob/main/GUIDE.md) shows how to connect the engine.
+- **Fixed:** laying a cable could fail with an error in larger models.
+- **For AI assistants:** `play` can hold the clutch.
+
 ## What's new in 7.10.0
 
 - **Petrol engines in *Play*:** press E, or press in the left stick, to start one. It idles, the clutch grips when it revs up,

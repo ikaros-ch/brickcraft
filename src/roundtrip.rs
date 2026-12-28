@@ -209,6 +209,11 @@ pub fn io_for_save(lib: &mut Library, doc: &Document, io: Option<IoFile>, encryp
             }
         }
         for n in have.keys().filter(|n| n.ends_with(".dat")) {
+            // (the part too, as it was shown)
+            if let Some(b) = lib.from_bundle(n) {
+                let own = |e: &str| crate::ldraw::norm_name(e).strip_prefix("customparts/").is_some_and(|e| e.strip_prefix("parts/").unwrap_or(e) == n);
+                io.entries.iter_mut().filter(|e| own(&e.0)).for_each(|e| e.1 = b.clone());
+            }
             for (sub, ext) in STUDIO_SIDE_FILES {
                 let side = format!("customparts/{sub}/{}.{ext}", n.trim_end_matches(".dat"));
                 if let (Some(e), Some(b)) = (io.entries.iter_mut().find(|e| crate::ldraw::norm_name(&e.0) == side), lib.installed_side(n, sub, ext)) {
@@ -519,6 +524,40 @@ mod tests {
         for (n, want) in [("a", new(hole(7.0))), ("b", new(hole(1.0))), ("c", vec![])] {
             assert_eq!(saved.get(&format!("CustomParts/connectivity/{n}.conn")), Some(want.as_slice()), "{n}");
         }
+    }
+
+    /// A bundle's part was drawn anew: a model that brings the old one along shows the new one and is saved with it.
+    /// Any other part stays as the model has it.
+    #[test]
+    fn an_installed_bundles_part_takes_the_place_of_the_models() {
+        let dir = std::env::temp_dir().join(format!("brickcraft-bundled-{}", std::process::id()));
+        let part = |name: &str| format!("0 {name}\n3 16 0 0 0 10 0 0 0 0 10\n").into_bytes();
+        let mut io = IoFile::default();
+        for n in ["board", "own", "changed"] {
+            for (sub, ext, bytes) in [("parts", "dat", part("New")), ("connectivity", "conn", vec![])] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+                std::fs::write(dir.join(sub).join(format!("{n}.{ext}")), bytes).unwrap();
+            }
+        }
+        io.set_entry("CustomParts/board.dat", part("Old"));
+        io.set_entry("CustomParts/connectivity/board.conn", b"old".to_vec());
+        ["own", "changed"].iter().for_each(|n| io.set_entry(&format!("CustomParts/parts/{n}.dat"), part("Old")));
+        let mut l = Library::new(None);
+        l.set_custom_root(Some(dir.clone()));
+        l.bundled = std::sync::Arc::new([("board.dat".to_string(), crate::flex::hash(&part("New"))), ("changed.dat".to_string(), 7)].into());
+        l.set_custom(io.custom_parts());
+        let names = ["Board.dat", "own.dat", "changed.dat"].map(|n| l.part(n).desc.clone());
+        let doc = Document::parse(format!("1 4 {AT} board.dat\n").as_bytes());
+        let (copy, conn) = (l.copy_with(|_| true).own_file("board.dat"), l.side_file("board.dat", "connectivity", "conn"));
+        let saved = io_for_save(&mut l, &doc, Some(io), None);
+        let (_, custom) = parse_ldraw(&ldraw_for_save(&l, &doc, Path::new("m.ldr")));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names, ["New", "Old", "Old"]);
+        assert_eq!((copy, conn), (Some(part("New")), None));
+        assert_eq!(saved.get("CustomParts/board.dat"), Some(part("New").as_slice()));
+        assert_eq!(saved.get("CustomParts/connectivity/board.conn"), Some(&[][..]));
+        assert_eq!(saved.get("CustomParts/parts/own.dat"), Some(part("Old").as_slice()));
+        assert!(String::from_utf8_lossy(&custom["board.dat"]).contains("New"));
     }
 
     #[test]

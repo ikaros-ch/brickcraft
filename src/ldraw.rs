@@ -1504,6 +1504,8 @@ pub struct Library {
     /// A folder of the person's own parts (laid out like an LDraw folder: parts/, p/),
     /// read where it is at runtime.
     pub custom_root: Option<PathBuf>,
+    /// The part files there that an installed bundle brought, with what they hold (`flex::hash`).
+    pub bundled: Arc<HashMap<String, u64>>,
     /// Parts made in the Brick Creator (searched before everything but the open file's own).
     pub designer_root: Option<PathBuf>,
     pub colours: ColourTable,
@@ -1521,7 +1523,7 @@ impl Library {
                 colours.load_ldconfig(&b);
             }
         }
-        Library { root, custom: HashMap::new(), custom_root: None, designer_root: None, colours, places: Places::default(), cmds: HashMap::new(), parts: HashMap::new() }
+        Library { root, custom: HashMap::new(), custom_root: None, bundled: Default::default(), designer_root: None, colours, places: Places::default(), cmds: HashMap::new(), parts: HashMap::new() }
     }
 
     /// A part that exists only in memory (Brick Creator preview).
@@ -1539,6 +1541,7 @@ impl Library {
             root: self.root.clone(),
             custom: self.custom.iter().filter(|(k, _)| wanted(k) || !self.parts.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
             custom_root: self.custom_root.clone(),
+            bundled: self.bundled.clone(),
             designer_root: self.designer_root.clone(),
             colours: self.colours.clone(),
             places: self.places,
@@ -1567,6 +1570,7 @@ impl Library {
     }
 
     pub fn set_custom_root(&mut self, dir: Option<PathBuf>) {
+        self.bundled = Arc::new(dir.as_deref().map(crate::bundle::parts_in).unwrap_or_default());
         self.custom_root = dir;
         self.parts.clear();
         self.cmds.clear();
@@ -1610,14 +1614,27 @@ impl Library {
             .or_else(|| from_disk(&self.root).filter(|b| !b.is_empty()))
     }
 
-    /// The connection or collider file of a part that the open model brings along, as the very same part
-    /// has it in the custom parts folder. The model's is from when it was saved; this one may have been put
-    /// right since.
+    /// The connection or collider file of a part that the open model brings along, as the custom parts folder
+    /// has it for the very same part or for a bundle's. The model's is from when it was saved; this one may have
+    /// been put right since.
     pub fn installed_side(&self, part: &str, folder: &str, ext: &str) -> Option<Vec<u8>> {
         let n = norm_name(part);
         let (own, root) = (self.custom.get(&n)?, self.custom_root.as_ref()?);
+        let side = std::fs::read(root.join(folder).join(n.trim_end_matches(".dat")).with_added_extension(ext)).ok();
+        if self.from_bundle(&n).is_some() {
+            return Some(side.unwrap_or_default());
+        }
         std::fs::read(root.join("parts").join(&n)).ok().filter(|b| b == own)?;
-        std::fs::read(root.join(folder).join(n.trim_end_matches(".dat")).with_added_extension(ext)).ok()
+        side
+    }
+
+    /// A part that the open model brings along, as an installed bundle has it: that one is shown, as the model's is
+    /// from when it was saved and the bundle's may have been drawn anew since. Not if the file was changed after
+    /// the bundle came.
+    pub fn from_bundle(&self, name: &str) -> Option<Vec<u8>> {
+        let n = norm_name(name);
+        let (hash, root) = (self.bundled.get(&n)?, self.custom_root.as_ref()?);
+        std::fs::read(root.join("parts").join(&n)).ok().filter(|b| crate::flex::hash(b) == *hash)
     }
 
     /// A part file that isn't the parts library's: the open file's own, the Brick Creator's or
@@ -1625,7 +1642,7 @@ impl Library {
     pub fn own_file(&self, name: &str) -> Option<Vec<u8>> {
         let n = norm_name(name);
         if let Some(b) = self.custom.get(&n) {
-            return Some(b.clone());
+            return Some(self.from_bundle(&n).unwrap_or_else(|| b.clone()));
         }
         if let Some(root) = &self.designer_root {
             if let Ok(b) = std::fs::read(root.join("parts").join(&n)) {

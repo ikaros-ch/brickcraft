@@ -16,8 +16,8 @@ pub const LAYOUTS: [(&str, &str); 5] = [
     ("Full", "All the way round, through the bends."),
     ("Fast", "Straight down the escape road instead of the two bends beside it."),
     ("Outer", "Round the outside only."),
-    ("Inner", "The start straight and the bends inside. The shortest."),
-    ("Short", "Without the start straight."),
+    ("Inner", "The long straight and the bends inside. The shortest."),
+    ("Short", "Without the long straight and the bends inside."),
 ];
 
 /// The roads as seen on a map (to the right, down), each through these points.
@@ -43,6 +43,10 @@ const PIT: Road = &[[309.0, 1150.7], [268.7, 1148.9], [234.3, 1148.9], [207.8, 1
 const GATEWAY: Road = &[[97.5, 955.6], [141.5, 955.5], [181.2, 956.8], [207.7, 958.7]];
 /// A small track for children beside the pit.
 const SMALL: Road = &[[132.0, 1010.0], [145.0, 1006.0], [152.0, 1018.0], [144.0, 1035.0], [149.0, 1055.0], [150.0, 1078.0], [139.0, 1088.0], [129.0, 1078.0], [131.0, 1055.0], [135.0, 1035.0], [128.0, 1022.0]];
+
+/// Where a lap of each layout starts: beside the garages of the pit. The two that don't pass there start where the pit
+/// lane leaves the road, and where it comes back.
+const START: [[f64; 2]; 5] = [[219.3, 1030.0], [219.3, 1030.0], [219.3, 1030.0], [285.0, 1147.5], [325.0, 978.6]];
 
 /// How long one of these is (LDU) for the middle size, a tenth of a real track, and how much the sizes differ.
 const UNIT: f64 = 110.0;
@@ -289,7 +293,10 @@ impl Plan {
             3 => join(&[FIRST, LOW_TURN, INSIDE, HOME]),
             _ => join(&[&[[512.0, 907.4]], TOP, BENDS, FAR, MIDDLE, HIGH_TURN, NORTH]),
         };
-        let line = smooth(&line, true);
+        let mut line = smooth(&line, true);
+        let begin = DVec2::new(START[layout][0], -START[layout][1]);
+        let nearest = (0..line.len()).min_by(|a, b| line[*a].distance(begin).total_cmp(&line[*b].distance(begin)));
+        line.rotate_left(nearest.unwrap_or(0));
         let start = Lane::new(line.clone(), true, HALF, Is::Track);
         // The car stands in the first place, left of the middle.
         let first = start.way[0];
@@ -1063,15 +1070,34 @@ mod tests {
         }
     }
 
+    /// Each lap starts beside the pit, on a straight as long as the places behind the line need, and the road there
+    /// is this layout's own.
+    #[test]
+    fn a_lap_starts_beside_the_pit() {
+        for (layout, (name, _)) in LAYOUTS.iter().enumerate() {
+            let p = plan(layout);
+            let n = p.main.at.len();
+            let pit = p.others.iter().find(|l| l.is == Is::Open).unwrap();
+            let far = pit.near(p.main.at[0]).1;
+            assert!(far < 56.0, "{name}: the pit lane is {far} away");
+            let places = ((-SIDE_LINE + 7.0 * 7.0 + 2.0) / EVERY) as usize;
+            let bend = (0..places).map(|k| p.main.way[n - 1 - k].dot(p.main.way[0])).fold(1.0, f64::min);
+            assert!(bend > 0.94, "{name}: a bend among the places, {bend}");
+            // The way it is driven: up past the garages, along the long straight, away from the pit.
+            let way = p.way_from_map([0.0, -1.0]);
+            assert!(layout > 2 || way.dot(p.main.way[0]) > 0.95, "{name}");
+        }
+    }
+
     #[test]
     fn what_lies_where() {
         let c = Course::new(&Item { turn: 90.0, at: [300.0, -80.0], ..track(0) });
         let at = |p: DVec2| c.turf.on(DVec3::new(p.x, 0.0, p.y));
         assert!(c.line.iter().all(|p| at(*p) == 2) && at(c.start.0.xz()) == 2 && at(DVec2::splat(5e5)) == 0);
-        assert_eq!(at(c.start.0.xz() + right(c.start.1.xz()) * 108.0 * 20.0), 1);
+        assert_eq!(at(c.start.0.xz() - right(c.start.1.xz()) * 72.0 * 20.0), 1);
         // On the map it is where it was drawn from.
         let start = c.on_map(c.line[0]);
-        assert!((start - DVec2::from(FIRST[0])).length() < 0.01, "{start}");
+        assert!((start - DVec2::from(START[0])).length() < 2.0, "{start}");
         assert!((90.0..115.0).contains(&c.long()), "{}", c.long());
     }
 

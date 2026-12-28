@@ -470,6 +470,16 @@ pub fn palette_dirs() -> Vec<PathBuf> {
     folders().iter().map(|d| d.join("palettes")).collect()
 }
 
+/// The part files that the installed bundles put into this custom parts folder, with what they hold (`hash`).
+pub fn parts_in(root: &Path) -> HashMap<String, u64> {
+    parts_of(&folders(), root)
+}
+
+fn parts_of(folders: &[PathBuf], root: &Path) -> HashMap<String, u64> {
+    let of = |own: &PathBuf| Record::read(own).filter(|r| r.root == root).map(|r| r.files).unwrap_or_default();
+    folders.iter().flat_map(of).filter_map(|(n, p)| Some((crate::ldraw::norm_name(n.strip_prefix("parts/")?), p.hash))).collect()
+}
+
 /// An installed bundle, for the lists.
 pub struct Installed {
     pub info: Info,

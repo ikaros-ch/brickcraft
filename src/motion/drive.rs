@@ -39,6 +39,12 @@ const SINKS: f64 = 0.05;
 const AXLE: f64 = 0.08 * NCM;
 const ROUGH: f64 = 0.4 * NCM;
 const STUCK: f64 = 60.0 * NCM;
+/// The fastest that a petrol engine turns a shaft of the model (radians a second): faster, and the joints come apart.
+const FASTEST: f64 = 260.0;
+/// How hard the brake on a petrol engine's gearbox holds.
+const BRAKE: f64 = 60.0 * NCM;
+/// From kg m2 to grams times LDU squared.
+const KGM2: f64 = 6.25e9;
 /// How hard a driving ring is to push.
 const SLIDES: f64 = 0.5 * N;
 /// At most so many places where it touches things count.
@@ -269,6 +275,15 @@ pub(super) struct Power {
     outs: f64,
     /// How much of its strength it needs (0 to 1).
     pub(super) works: f64,
+    /// What its petrol engine asks of it in this step, and whether the brake is on.
+    asks: Option<(super::engine::Asks, bool)>,
+}
+
+impl Power {
+    /// How much an engine pushes the shaft for each radian a second that it lags, no harder than its clutch holds.
+    fn pushes(&self, a: &super::engine::Asks, h: f64) -> f64 {
+        (a.weight * KGM2).min(a.most * NCM * h / (a.speed - self.pace).abs().max(1e-6))
+    }
 }
 
 /// What of a body touches a thing.
@@ -1116,7 +1131,7 @@ impl Car {
             .enumerate()
             .map(|(k, m)| {
                 let Does { rpm, ncm, .. } = Does::of(&inst[m.part].name, m.strong, m.servo);
-                Power { free: rpm * TAU / 60.0, stall: ncm * NCM, pace: 0.0, off: 0.0, works: 0.0, outs: mech.joints.iter().filter(|j| j.drive == Some(k)).count().max(1) as f64 }
+                Power { free: rpm * TAU / 60.0, stall: ncm * NCM, pace: 0.0, off: 0.0, works: 0.0, asks: None, outs: mech.joints.iter().filter(|j| j.drive == Some(k)).count().max(1) as f64 }
             })
             .collect();
         let matrix = Blocks::new(n, &pairs);
@@ -1457,7 +1472,7 @@ impl Car {
         let mut alone: Vec<Vec<Instance>> = vec![vec![]; with.len()];
         for (k, i) in self.inst.iter().enumerate() {
             let at = with.iter().position(|b| *b == built.of[k]).filter(|_| apart.contains(&self.parts[k]));
-            match built.inside.iter().any(|x| x.part == k) {
+            match built.in_pieces(k) {
                 true => own.extend(built.drawn(k, i).into_iter().map(|i| vec![i])),
                 false if built.on_chain(k).is_some() => links.push(vec![i.clone()]),
                 false => at.map_or(&mut out[built.of[k]], |n| &mut alone[n]).push(i.clone()),
@@ -1481,12 +1496,12 @@ impl Car {
         built.reset();
         let to = DMat4::from_translation(-base);
         let mut out: Vec<Mat4> = self.mech.bodies.iter().map(|b| (to * DMat4::from_rotation_translation(b.rot, b.pos) * DMat4::from_translation(-b.from)).as_mat4()).collect();
-        for k in self.mech.inside.iter().map(|x| x.part).collect::<std::collections::BTreeSet<_>>() {
+        for k in (0..self.inst.len()).filter(|k| self.mech.in_pieces(*k)) {
             let i = &self.inst[k];
             out.extend(self.mech.drawn(k, i).iter().zip(built.drawn(k, i)).map(|(now, was)| (to * now.m.as_dmat4() * was.m.as_dmat4().inverse()).as_mat4()));
         }
         // (each link of a chain goes its own way)
-        let links = (0..self.inst.len()).filter(|k| self.mech.on_chain(*k).is_some() && !built.inside.iter().any(|x| x.part == *k));
+        let links = (0..self.inst.len()).filter(|k| self.mech.on_chain(*k).is_some() && !built.in_pieces(*k));
         let gone: Vec<Mat4> = links.map(|k| out[self.mech.of[k]] * self.mech.chained(k, &self.inst[k].m) * self.inst[k].m.inverse()).collect();
         out.extend(gone);
         out
@@ -1575,7 +1590,8 @@ impl Car {
 
     /// Tells which of its motors have no power.
     pub fn unplug(&mut self, dead: impl Iterator<Item = bool>) {
-        self.mech.motors.iter_mut().zip(dead).for_each(|(m, d)| m.dead = d);
+        let on: Vec<usize> = self.mech.trains.iter().filter_map(|t| t.motor).collect();
+        self.mech.motors.iter_mut().zip(dead).enumerate().for_each(|(k, (m, d))| m.dead = if m.petrol { !on.contains(&k) } else { d });
     }
 
     /// Gives its parts other colours.
@@ -1817,10 +1833,52 @@ impl Car {
         out
     }
 
+    /// Whether it has a petrol engine, and how that runs.
+    pub fn engine(&self) -> Option<&super::engine::Runs> {
+        self.mech.trains.first().map(|t| &t.runs)
+    }
+
+    /// Starts its engines, or stops them if one runs.
+    pub fn turn_key(&mut self) {
+        let on = self.mech.trains.iter().any(|t| t.runs.state != super::engine::State::Off);
+        self.mech.trains.iter_mut().for_each(|t| if on { t.runs.stop() } else { t.runs.start() });
+    }
+
+    /// Whether an engine of it turns.
+    pub fn hums(&self) -> bool {
+        self.mech.trains.iter().any(|t| t.runs.state != super::engine::State::Off || t.runs.rpm > 1.0)
+    }
+
+    /// The petrol engines: `to` is the pedal, and a pedal against the way it rolls is the brake.
+    fn burn(&mut self, h: f64, orders: &[Order]) {
+        for t in &mut self.mech.trains {
+            let r = &mut t.runs;
+            r.boost = self.boost;
+            let order = t.motor.and_then(|m| orders.get(m)).copied().unwrap_or_default();
+            let pace = t.motor.map_or(0.0, |m| self.power[m].pace);
+            let mut brake = order.hold && order.to == 0.0;
+            r.throttle = 0.0;
+            if order.to.abs() > 0.02 {
+                if r.gears.is_some() && pace * order.to < -0.6 {
+                    brake = true;
+                } else {
+                    r.gear = if order.to > 0.0 { super::engine::Gear::Ahead } else { super::engine::Gear::Back };
+                    r.throttle = order.to.abs().min(1.0);
+                }
+            }
+            let mut asks = r.go(h);
+            asks.speed = asks.speed.clamp(-FASTEST, FASTEST);
+            if let Some(m) = t.motor {
+                self.power[m].asks = Some((asks, brake));
+            }
+        }
+    }
+
     /// First: everything goes on as it does, held by its joints, and what of it is near the floor.
     fn begin(&mut self, world: &World, h: f64, orders: &[Order]) -> Turn {
+        self.burn(h, orders);
         // What only leans on it as it stands there may go to sleep.
-        let pushes = |(k, p): (usize, &Power)| if self.mech.motors[k].dead { false } else if self.mech.motors[k].servo { p.off > 0.3 } else { orders.get(k).is_some_and(|o| o.to != 0.0) };
+        let pushes = |(k, p): (usize, &Power)| if p.asks.is_some_and(|a| a.0.most > 0.0 && a.0.speed != 0.0) { true } else if self.mech.motors[k].dead { false } else if self.mech.motors[k].servo { p.off > 0.3 } else { orders.get(k).is_some_and(|o| o.to != 0.0) };
         let stirs = self.moves() || self.power.iter().enumerate().any(pushes);
         let mut a = std::mem::replace(&mut self.matrix, Blocks { row: vec![], below: vec![], then: vec![], data: vec![], y: vec![] });
         a.clear();
@@ -1868,6 +1926,14 @@ impl Car {
             let (m, p) = (&self.mech.motors[k], &self.power[k]);
             let (free, stall) = (p.free * self.boost, p.stall * self.boost / p.outs);
             let row = [(j.b, DVec3::ZERO, na * ARM), (j.a, DVec3::ZERO, -na * ARM)];
+            if m.petrol {
+                let Some((asks, brake)) = p.asks else { continue };
+                a.wish(&row, asks.speed * ARM, p.pushes(&asks, h) / (ARM * ARM * p.outs));
+                if brake {
+                    a.wish(&row, 0.0, HOLD.min(BRAKE * h / (p.pace.abs() * ARM * ARM * p.outs).max(1e-9)));
+                }
+                continue;
+            }
             let most = stall * h / ARM;
             let Order { to: order, hold } = orders.get(k).copied().filter(|_| !m.dead).unwrap_or_default();
             a.wish(&row, p.pace * ARM, stall * 0.04 / (free * ARM * ARM));
@@ -2116,7 +2182,18 @@ impl Car {
             t.load += (own.map(|x| x.1[0]).sum::<f64>() / h / FALL - t.load) * (h * 8.0).min(1.0);
         }
         for (k, p) in self.power.iter_mut().enumerate() {
+            let hard = p.asks.map(|(a, _)| (a, p.pushes(&a, h)));
             p.pace = self.mech.speed_of(k, &v).unwrap_or(0.0);
+            if self.mech.motors[k].petrol {
+                self.mech.motors[k].angle += p.pace * h;
+                let Some((asks, hard)) = hard else { continue };
+                let push = hard * (asks.speed - p.pace) / NCM;
+                p.works = (push / h * NCM / p.stall).abs().min(1.0);
+                if let Some(t) = self.mech.trains.iter_mut().find(|t| t.motor == Some(k)) {
+                    t.runs.took(push, p.pace, h);
+                }
+                continue;
+            }
             let m = &mut self.mech.motors[k];
             // (one without power is where it should be wherever it is)
             let order = if m.dead { if m.servo { m.angle } else { 0.0 } } else { orders.get(k).copied().unwrap_or_default().to };
@@ -2133,6 +2210,7 @@ impl Car {
                 e => w.dot(self.mech.bodies[j.a].rot * e.unwrap_or(j.axis[0])).abs(),
             };
         }
+        self.mech.show_turned();
         let turns = self.mech.turned_by(&v, h);
         for (b, (body, r)) in self.mech.bodies.iter_mut().zip(&mut self.rigid).enumerate() {
             (r.v, r.w) = v[b];
@@ -2375,6 +2453,8 @@ impl Car {
         let mut rest = self.clone();
         rest.boost = 1.0;
         let idle = vec![Order { to: 0.0, hold: true }; self.power.len()];
+        // (what an engine does is tried with it running)
+        rest.mech.trains.iter_mut().for_each(|t| (t.runs.state, t.runs.rpm) = (super::engine::State::Runs, t.runs.engine.idle));
         rest.run(0.25, &idle);
         (rest, idle)
     }
@@ -2824,6 +2904,88 @@ pub mod tests {
         fast.boost = 2.0;
         on_a_slope(&mut fast, 0.0, DVec3::ZERO, go, 2.0);
         assert!((fast.speed() - 0.5).abs() < 0.04, "{}", fast.speed());
+    }
+
+    /// The car of `model` with a petrol engine, a clutch and a gearbox in place of its motor; `clutch`: with that.
+    pub fn petrol(clutch: bool) -> Model {
+        let (mut lib, mut parts, weights) = model(40);
+        for (name, text) in [
+            ("engine", format!("Test Engine\n{}{}{}0 !BC_CONN TestCrankShaft 0 0 0 0 0 1\n", solid([-4, -4, -5], [4, 4, 5]), solid([-2, -2, 36], [2, 2, 44]), solid([-15, -45, 12], [15, 10, 30]))),
+            ("clutch", "Test Clutch\n0 !BC_CONN TestCrankHoleShaft 0 0 0 0 0 1\n0 !BC_CONN TestDrumShaft 0 0 20 0 0 1".to_string()),
+            ("gearbox", "Test Gearbox\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20\n0 !BC_CONN TestDrumHoleShaft 0 -60 10 0 0 1".to_string()),
+        ] {
+            lib.put_virtual(&format!("{name}.dat"), format!("0 {text}\n").into_bytes());
+        }
+        parts[1] = at("gearbox", 80.0, 0.0, 0.0, 0.0);
+        parts.push(at("engine", 80.0, -60.0, -10.0, 0.0));
+        if clutch {
+            parts.push(at("clutch", 80.0, -60.0, -10.0, 0.0));
+        }
+        (lib, parts, weights)
+    }
+
+    /// It stands while the engine idles, drives off when it revs, brakes, and backs up; and without a clutch nothing turns.
+    #[test]
+    fn a_petrol_engine_drives_a_car() {
+        let (mut lib, parts, weights) = petrol(true);
+        let mut c = Car::new(&mut lib, &parts, &weights).unwrap();
+        assert!(c.motors().len() == 1 && c.motors()[0].petrol && !c.motors()[0].dead, "{}", c.about(&mut lib));
+        let jobs = c.jobs();
+        let Job::Drives { ahead, .. } = jobs[0] else { panic!("{jobs:?}") };
+        let told = |x: f64| [Order { to: x * ahead.signum(), hold: false }];
+        let go = |c: &mut Car, seconds: f64, x: f64| (0..(seconds * 60.0) as i32).for_each(|_| c.run(1.0 / 60.0, &told(x)));
+        let say = |c: &Car| format!("{:.2} m/s, {:?}", c.speed(), c.engine().unwrap());
+        c.settle();
+        go(&mut c, 1.0, 1.0);
+        assert!(c.speed().abs() < 0.01 && !c.hums(), "it is off: {}", say(&c));
+        c.turn_key();
+        go(&mut c, 3.0, 0.0);
+        assert!(c.speed().abs() < 0.02 && (c.engine().unwrap().rpm - 4000.0).abs() < 250.0, "it idles: {}", say(&c));
+        go(&mut c, 3.0, 1.0);
+        // 12000 turns a minute, 12 times slower, on wheels of 16 mm: 1.68 metres a second.
+        assert!(c.speed() > 1.55 && c.speed() < 1.75 && c.stands(), "it drives: {}", say(&c));
+        for j in &c.mech.joints {
+            let p = [(j.a, j.at[0]), (j.b, j.at[1])].map(|(b, p)| c.mech.bodies[b].pos + c.mech.bodies[b].rot * p);
+            assert!(j.slides || p[0].distance(p[1]) < 1.0, "a joint gave {:.2}: {}", p[0].distance(p[1]), say(&c));
+        }
+        let was = c.speed();
+        go(&mut c, 0.5, -1.0);
+        assert!(c.speed() < was * 0.6 && c.speed() > -1.0, "it brakes: {}", say(&c));
+        go(&mut c, 3.0, -1.0);
+        assert!(c.speed() < -1.0 && c.stands(), "it backs up: {}", say(&c));
+        go(&mut c, 4.0, 0.0);
+        c.turn_key();
+        go(&mut c, 3.0, 0.0);
+        assert!(!c.hums(), "{}", say(&c));
+        // (an engine that is not joined to the gearbox drives nothing)
+        let (mut lib, parts, weights) = petrol(false);
+        let c = Car::new(&mut lib, &parts, &weights).unwrap();
+        assert!(c.motors()[0].dead);
+    }
+
+    /// What turns with an engine is drawn where it has turned to: its shaft, the throttle's arm and each piece of a belt.
+    #[test]
+    fn what_turns_with_an_engine_is_seen_to() {
+        let (mut lib, parts, weights) = petrol(true);
+        let mut c = Car::new(&mut lib, &parts, &weights).unwrap();
+        let k = parts.iter().position(|p| p.name == "engine.dat").unwrap();
+        assert_eq!(c.pieces(&[]).len(), c.poses(DVec3::ZERO).len());
+        c.mech.reset();
+        let was = c.mech.drawn(k, &parts[k]);
+        assert_eq!(was.len(), 1 + 2 + 20);
+        let faces: Vec<usize> = was.iter().map(|p| lib.part(&p.name).tris.len()).collect();
+        assert_eq!((faces.iter().sum::<usize>(), faces[1] > 0, faces[2] > 0, faces[0] > 0), (lib.part("engine.dat").tris.len(), true, true, true));
+        c.turn_key();
+        (0..90).for_each(|_| c.run(1.0 / 60.0, &[Order { to: 0.0, hold: true }]));
+        (0..3).for_each(|_| c.run(1.0 / 60.0, &[Order { to: 1.0, hold: true }]));
+        let now = c.mech.drawn(k, &parts[k]);
+        let own = |n: usize| c.mech.placed(k, &parts[k].m).inverse() * now[n].m;
+        assert!(own(0).abs_diff_eq(Mat4::IDENTITY, 1e-3), "its block stands still");
+        assert!(!own(1).abs_diff_eq(Mat4::IDENTITY, 1e-3) && !own(3).abs_diff_eq(Mat4::IDENTITY, 1e-3));
+        let arm = own(2).transform_vector3(Vec3::X).angle_between(Vec3::X).to_degrees();
+        assert!((arm - 60.0).abs() < 1.0, "{arm}");
+        c.mech.reset();
+        assert!(c.mech.drawn(k, &parts[k]).iter().zip(&was).all(|(a, b)| a.m.abs_diff_eq(b.m, 1e-3)));
     }
 
     /// A heavy stand with a motor, what `more` puts on it, and arms that weigh `grams` and lie level. Gears and arms are

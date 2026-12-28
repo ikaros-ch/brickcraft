@@ -207,13 +207,15 @@ enum Act {
     Restart,
     Eye,
     Pause,
+    Start,
 }
 
-const ACTS: [(Act, Key, PadIn, &str); 4] = [
+const ACTS: [(Act, Key, PadIn, &str); 5] = [
     (Act::Upright, Key::R, PadIn::North, "on its wheels (held: back)"),
     (Act::Restart, Key::Backspace, PadIn::Select, "to the start"),
     (Act::Eye, Key::C, PadIn::West, "camera"),
     (Act::Pause, Key::P, PadIn::Start, "pause"),
+    (Act::Start, Key::T, PadIn::L3, "engine on or off"),
 ];
 
 /// The key of the first or the second player for that. What is for both has only one.
@@ -222,6 +224,7 @@ fn act_key(a: Act, key: Key, who: usize) -> Option<Key> {
         (0, _) => Some(key),
         (_, Act::Upright) => Some(Key::Enter),
         (_, Act::Eye) => Some(Key::Period),
+        (_, Act::Start) => Some(Key::Comma),
         _ => None,
     }
 }
@@ -563,6 +566,7 @@ impl Play {
                 self.settle();
             }
             Act::Pause => self.paused = !self.paused,
+            Act::Start => self.car.iter_mut().for_each(|c| c.turn_key()),
         }
     }
 
@@ -641,7 +645,7 @@ impl Play {
         let near = |now: f64, to: f64, by: f64| now + (to - now).clamp(-by, by);
         self.pedal = near(self.pedal, if w.brake { 0.0 } else { w.ahead.clamp(-1.0, 1.0) }, dt * 5.0);
         self.wheel = near(self.wheel, w.right.clamp(-1.0, 1.0), dt * 5.0);
-        let asked = self.pedal != 0.0 || self.wheel != 0.0 || w.other.iter().any(|o| o.1 != 0.0);
+        let asked = self.car.as_ref().is_some_and(|c| c.hums()) || self.pedal != 0.0 || self.wheel != 0.0 || w.other.iter().any(|o| o.1 != 0.0);
         self.driven |= asked;
         let orders = self.orders(w, dt);
         (orders, asked || self.going)

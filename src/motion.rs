@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 pub mod breaks;
 pub mod drive;
+pub mod engine;
 pub mod heard;
 mod hulls;
 pub mod machines;
@@ -372,6 +373,8 @@ pub struct Motor {
     /// to which a servo turns (degrees; `built` is how the model is built).
     pub on: bool,
     /// It has no power (`wiring`), whatever it is told.
+    /// It turns only when a petrol engine drives it.
+    pub petrol: bool,
     pub dead: bool,
     pub speed: f64,
     pub from: f64,
@@ -414,6 +417,9 @@ pub struct Mechanism {
     told: Option<Vec<Option<usize>>>,
     inside: Vec<Inside>,
     springs: Vec<Spring>,
+    /// Its petrol engines, and the parts whose pieces are seen to turn with them (and how far they have).
+    pub(crate) trains: Vec<engine::Train>,
+    seen: Vec<(usize, &'static engine::Moves, engine::Turned)>,
     pull: Option<Pull>,
     given: Given,
     /// Nothing that springs, presses or pulls moves it any more.
@@ -913,6 +919,12 @@ impl Mechanism {
                 all += inside.last().unwrap().what.groups.len() - 1;
             }
         }
+        let trains = engine::trains(lib, inst, &motors.iter().map(|m| m.part).collect::<Vec<_>>());
+        let turning: Vec<_> = trains.iter().flat_map(|t| &t.parts).filter_map(|p| Some((*p, lib.own_moves(&inst[*p].name)?, [0.0; 6]))).collect();
+        for (k, m) in motors.iter_mut().enumerate() {
+            m.petrol = engine::driven(lib, &inst[m.part].name);
+            m.dead = m.petrol && !trains.iter().any(|t| t.motor == Some(k));
+        }
         let mut links = links(lib, inst, &inside, &out);
         let (cases, frames) = differentials(lib, inst, &teeth, &mut links);
         // (those whose gears are there turn by their teeth)
@@ -1191,7 +1203,7 @@ impl Mechanism {
             m.on = m.stalled || joints.iter().any(|j| j.drive == Some(k));
         }
         let sprung = springs.iter().any(|s| s.range.is_some());
-        (rolls || sprung || !on_joiners.is_empty() || motors.iter().any(|m| m.on)).then(|| {
+        (rolls || sprung || !trains.is_empty() || !on_joiners.is_empty() || motors.iter().any(|m| m.on)).then(|| {
             let pieces: Vec<(usize, usize, String, Mat4)> =
                 inside.iter().flat_map(|x| x.what.groups.iter().enumerate().flat_map(|(g, ps)| ps.iter().map(|p| (x.part, of[x.number(g)], p.name.clone(), p.m)).collect::<Vec<_>>())).collect();
             let walls = (!rolls).then(|| {
@@ -1200,7 +1212,7 @@ impl Mechanism {
                 o.let_in(shifts.iter().flat_map(|s| s.others().map(|p| (s.ring, p))));
                 Arc::new(o)
             });
-            let mut m = Mechanism { bodies, of, joints, meshes, differentials, cased, belts, shifters: vec![], told: None, inside, springs, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
+            let mut m = Mechanism { bodies, of, joints, meshes, differentials, cased, belts, shifters: vec![], told: None, inside, springs, trains, seen: turning, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
             m.set_shifters(shifts, &on_joiners);
             m.loosen();
             m
@@ -1331,7 +1343,25 @@ impl Mechanism {
 
     /// Whether part `k` is in a body that can move.
     pub fn moves(&self, k: usize) -> bool {
-        self.numbers(k).any(|n| self.of.get(n).is_some_and(|b| *b > 0)) || self.on_chain(k).is_some()
+        self.numbers(k).any(|n| self.of.get(n).is_some_and(|b| *b > 0)) || self.on_chain(k).is_some() || self.turns_inside(k)
+    }
+
+    /// Whether part `k` is drawn in pieces.
+    pub fn in_pieces(&self, k: usize) -> bool {
+        self.turns_inside(k) || self.inside.iter().any(|x| x.part == k)
+    }
+
+    /// Whether pieces of part `k` are seen to turn with an engine.
+    pub fn turns_inside(&self, k: usize) -> bool {
+        self.seen.iter().any(|s| s.0 == k)
+    }
+
+    /// Shows them as far round as the engines have turned.
+    pub(crate) fn show_turned(&mut self) {
+        for t in &self.trains {
+            let turned = t.turned(t.motor.map_or(0.0, |m| self.motors[m].angle));
+            self.seen.iter_mut().filter(|s| t.parts.contains(&s.0)).for_each(|s| s.2 = turned);
+        }
     }
 
     /// The numbers of part `k` among all that moves: its own, and those of its other pieces.
@@ -1359,6 +1389,10 @@ impl Mechanism {
 
     /// What to draw for part `k` where it is now: itself, or the pieces it moves in.
     pub fn drawn(&self, k: usize, i: &Instance) -> Vec<Instance> {
+        if let Some((_, moves, turned)) = self.seen.iter().find(|s| s.0 == k) {
+            let m = self.placed(k, &i.m);
+            return moves.now(turned).into_iter().enumerate().map(|(n, own)| Instance { m: m * own, name: format!("{}{n}/{}", crate::ldraw::OWN_PIECE, i.name), ..i.clone() }).collect();
+        }
         let Some(n) = self.inside.iter().position(|x| x.part == k) else {
             return vec![Instance { m: self.placed(k, &i.m), ..i.clone() }];
         };
@@ -1370,7 +1404,7 @@ impl Mechanism {
 
     /// The same, but of a robot that stands still only its wheels, or (`turning` is false) all but these.
     fn drawn_if(&self, k: usize, i: &Instance, turning: bool) -> Vec<Instance> {
-        let robot = self.of[k] == 0 && self.inside.iter().any(|x| x.part == k && x.what.driven());
+        let robot = self.of[k] == 0 && (self.turns_inside(k) || self.inside.iter().any(|x| x.part == k && x.what.driven()));
         let mut own = self.drawn(k, i);
         match (robot, turning) {
             (true, true) => own.drain(1..).collect(),
@@ -1494,6 +1528,7 @@ impl Mechanism {
             (m.angle, m.swing, m.against) = (0.0, 0.0, None);
         }
         self.belts.iter_mut().for_each(|b| b.gone = 0.0);
+        self.seen.iter_mut().for_each(|s| s.2 = [0.0; 6]);
         (self.pull, self.weight, self.given, self.still) = (None, 0.0, Given::default(), true);
     }
 
@@ -1930,7 +1965,7 @@ impl Motor {
     fn new(part: usize, servo: bool, dial: Option<[f32; 3]>) -> Motor {
         let built = dial.map_or(0.0, |d| d[2] as f64);
         let dial = dial.map(|d| (d[0] as f64, d[1] as f64));
-        Motor { part, servo, by_hand: false, wheel: None, strong: None, on: true, dead: false, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, gears: vec![], angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
+        Motor { part, servo, by_hand: false, wheel: None, strong: None, petrol: false, on: true, dead: false, speed: if servo { 20.0 } else { 30.0 }, from: built - 45.0, to: built + 45.0, built, dial, free: None, gears: vec![], angle: 0.0, stalled: false, against: None, pushed: 0.0, kept: false, swing: 0.0 }
     }
 
     /// What tells it from others of its part, in words.

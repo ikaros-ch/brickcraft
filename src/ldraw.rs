@@ -993,6 +993,11 @@ pub struct PartExtra {
     /// Its own wheels, each with a motor, and the balls it rolls on: of a robot that is a single part.
     pub wheels: Vec<OwnWheel>,
     pub balls: Vec<(Vec3, f32)>,
+    /// A petrol engine, and what it drives through; and what of the part is seen to turn with it.
+    pub engine: Option<crate::motion::engine::Engine>,
+    pub clutch: Option<crate::motion::engine::Clutch>,
+    pub gears: Option<crate::motion::engine::Gears>,
+    pub moves: crate::motion::engine::Moves,
     /// What it weighs.
     pub grams: Option<f32>,
     /// The socket that must have something in it for it to run, and what belongs there; or "yes" or "no", if it always
@@ -1064,6 +1069,8 @@ pub fn shown_name(file: &str, desc: &str) -> String {
 pub fn reload_extras() -> &'static Extras {
     let mut m = Extras::new();
     read_extras(include_str!("../assets/part-extras.txt"), Some(&mut m));
+    #[cfg(test)]
+    read_extras(crate::motion::engine::TESTED, Some(&mut m));
     for t in crate::bundle::texts("part-extras.txt") {
         read_extras(&t, Some(&mut m));
     }
@@ -1148,6 +1155,39 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 if ok {
                     m.entry(desc.to_string()).or_default().power = Some((slot.to_string(), what.trim().to_string()));
                 }
+                ok
+            }
+            Some(("engine", desc, v)) => {
+                let x = crate::motion::engine::Engine::read(v);
+                if x.is_some() {
+                    m.entry(desc.to_string()).or_default().engine = x;
+                }
+                x.is_some()
+            }
+            Some(("clutch", desc, v)) => {
+                let x = crate::motion::engine::Clutch::read(v);
+                if x.is_some() {
+                    m.entry(desc.to_string()).or_default().clutch = x;
+                }
+                x.is_some()
+            }
+            Some(("gears", desc, v)) => {
+                let x = crate::motion::engine::Gears::read(v);
+                if x.is_some() {
+                    m.entry(desc.to_string()).or_default().gears = x;
+                }
+                x.is_some()
+            }
+            Some(("spin", desc, v)) => {
+                let x = crate::motion::engine::Spin::read(v);
+                let (ok, all) = (x.is_some(), &mut m.entry(desc.to_string()).or_default().moves.spins);
+                all.extend(x.filter(|x| !all.contains(x)).into_iter().collect::<Vec<_>>());
+                ok
+            }
+            Some(("belt", desc, v)) => {
+                let x = crate::motion::engine::Loop::read(v);
+                let (ok, all) = (x.is_some(), &mut m.entry(desc.to_string()).or_default().moves.loops);
+                all.extend(x.filter(|x| !all.contains(x)).into_iter().collect::<Vec<_>>());
                 ok
             }
             Some(("grams", desc, v)) => {
@@ -1840,8 +1880,40 @@ impl Library {
         (x.wheels.iter().map(|w| w.moved(&there)).collect(), x.balls.iter().map(|b| (there.transform_point3(b.0), b.1)).collect())
     }
 
+    /// What of part `name` is seen to turn with an engine.
+    pub fn own_moves(&mut self, name: &str) -> Option<&'static crate::motion::engine::Moves> {
+        self.extra(name, |x| !x.moves.is_empty()).map(|x| &x.moves)
+    }
+
+    /// The pieces of a part that turns with an engine, all at once: there are many.
+    fn own_moving(&mut self, k: usize, whole: &str, moves: &crate::motion::engine::Moves) -> PartGeom {
+        let g = self.part(whole);
+        let mut all: Vec<PartGeom> = (0..moves.len()).map(|k| PartGeom { desc: if k == 0 { g.desc.clone() } else { "Moving Piece".into() }, no_collision: g.no_collision, ..PartGeom::default() }).collect();
+        g.tris.iter().for_each(|t| all[moves.piece(&t.0)].tris.push(*t));
+        g.edges.iter().for_each(|e| all[moves.piece(&e[..])].edges.push(*e));
+        for g in &mut all {
+            let mut b = Aabb::empty();
+            g.tris.iter().flat_map(|t| t.0).for_each(|p| b.add(p));
+            if !b.is_empty() {
+                (g.bbox, g.body) = (Some(b), Some(b));
+            }
+        }
+        let mut own = PartGeom::default();
+        for (n, g) in all.into_iter().enumerate() {
+            if n == k {
+                own = g;
+            } else {
+                self.parts.insert(format!("{OWN_PIECE}{n}/{whole}"), Arc::new(g));
+            }
+        }
+        own
+    }
+
     /// Piece `k` of a part with wheels of its own: see `OWN_PIECE`.
     fn own_piece(&mut self, k: usize, whole: &str) -> PartGeom {
+        if let Some(m) = self.own_moves(whole) {
+            return self.own_moving(k, whole, m);
+        }
         let g = self.part(whole);
         let wheels = self.own_wheels(whole).0;
         let mine = |p: &[Vec3]| wheels.iter().position(|w| w.holds(p)).map_or(0, |n| n + 1) == k;

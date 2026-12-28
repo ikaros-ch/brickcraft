@@ -72,6 +72,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.9.0
+
+- **Point at a tyre or a motor** and wait a moment, in your model, in the parts palette or in *Play*. A tyre tells its tread, its
+  width and how well it grips on every ground; a motor tells its speed (rpm), torque (N cm) and power (W). In *Play* the numbers
+  are what it does right now.
+- **Gear Ratios shows torque:** with a motor in the train you see the torque on every gear, and the speed and torque that reach the
+  wheels, as if nothing were lost to friction. A motor that nobody has measured yet says that its numbers are a guess.
+- **For AI assistants:** a new tool `part_numbers` tells what a motor or a tyre can do; `gear_ratios` and `play` tell the speed,
+  torque and power of the motors.
+
 ## What's new in 7.8.0
 
 - **Tyre width counts towards grip:** in *Play*, a wide tyre holds a little better than a narrow one on a road, and much better

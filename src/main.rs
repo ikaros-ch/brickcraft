@@ -40,6 +40,7 @@ mod measure;
 mod ownflex;
 mod pagedesign;
 mod palette;
+mod point;
 mod partpic;
 mod pathtrace;
 mod play;
@@ -933,6 +934,10 @@ impl App {
                 let dark = self.dark;
                 self.draw_spots(&painter, rect, hover, dark);
             }
+            // A tyre or a motor tells what it can do.
+            if let Some(card) = hover.and_then(|p| self.told_by_part(&ctx, p)) {
+                card.beside_mouse(&ctx, resp.layer_id);
+            }
         }
     }
 
@@ -1034,7 +1039,14 @@ impl App {
                     Some(c) => format!("{desc}\n{name}\n{}", self.lib.colours.name(c)),
                     None => format!("{desc}\n{name}"),
                 };
-                if resp.on_hover_text(tip).clicked() {
+                let resp = resp.on_hover_ui(|ui| {
+                    ui.label(tip);
+                    if let Some(c) = self.told_by_piece(name) {
+                        ui.separator();
+                        point::Card { title: String::new(), ..c.clone() }.show(ui);
+                    }
+                });
+                if resp.clicked() {
                     if let Some(c) = it.colour {
                         self.cur_color = c;
                     }
@@ -2607,6 +2619,11 @@ impl crate::editor::Editor {
     pub fn pick_instance(&mut self, o: Vec3, d: Vec3) -> Option<(usize, f32)> {
         let (seen, boxed) = self.meets(o, d, &[]);
         seen.or(boxed)
+    }
+
+    /// The part whose surface a ray meets first (none where it only passes close by one).
+    pub fn seen_part(&mut self, o: Vec3, d: Vec3) -> Option<usize> {
+        self.meets(o, d, &[]).0.map(|s| s.0)
     }
 
     /// The nearest surface a ray meets on a part that isn't in `without` (cables aside): how far along, and

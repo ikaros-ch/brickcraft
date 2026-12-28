@@ -203,6 +203,8 @@ pub struct Tools {
     pub motion: Option<crate::motion::Motion>,
     /// The gear report and the model state it was made for.
     pub gear_cache: Option<(String, crate::motion::ratios::GearReport)>,
+    /// What the part under the mouse tells.
+    pub rest: Option<crate::point::Rest>,
     pub mosaic_img: Option<image::RgbaImage>,
     pub mosaic_name: String,
     pub mosaic_width: u32,
@@ -250,6 +252,7 @@ impl Default for Tools {
             gears_on: false,
             motion: None,
             gear_cache: None,
+            rest: None,
             mosaic_img: None,
             mosaic_name: String::new(),
             mosaic_width: 32,
@@ -2209,7 +2212,7 @@ impl crate::editor::Editor {
         };
         let col = |train: usize| GEAR_TRAIN_RGB[train % GEAR_TRAIN_RGB.len()];
         // (the small gears in a differential only have the colour)
-        for g in r.gears.iter().filter(|g| !g.inside) {
+        for (k, g) in r.gears.iter().enumerate().filter(|g| !g.1.inside) {
             let c = col(g.train);
             let radius = g.radius;
             let u = g.axis.any_orthonormal_vector();
@@ -2237,6 +2240,8 @@ impl crate::editor::Editor {
             if let Some((p, _)) = self.to_screen(g.centre - Vec3::Y * (radius + 6.0)) {
                 let label = if g.driver { format!("{}  DRIVER", g.label()) } else { format!("{}  ×{:.2}", g.label(), g.speed.abs()) };
                 let label = if g.differential { format!("{label}  DIFFERENTIAL") } else { label };
+                // With a motor: the torque it has at most.
+                let label = r.does(k).map_or(label.clone(), |d| format!("{label}  {}", crate::point::numbers(&d)[1]));
                 pill(p + EVec2::new(0.0, -12.0), &label, c, 12.0);
             }
         }
@@ -2252,26 +2257,12 @@ impl crate::editor::Editor {
                 pill(p, &text, Color32::from_rgb(255, 214, 90), 12.5);
             }
         }
-        // Legend.
-        let w = 300.0;
-        let rows = r.trains.len().max(1) as f32;
-        // Top left, under the step title (the orientation cube is top right).
-        let panel = Rect::from_min_size(view.left_top() + EVec2::new(14.0, 48.0), EVec2::new(w, 44.0 + rows * 40.0));
-        painter.rect_filled(panel.translate(EVec2::new(0.0, 3.0)), 12.0, Color32::from_black_alpha(70));
-        painter.rect_filled(panel, 12.0, Color32::from_rgba_unmultiplied(20, 22, 28, 240));
-        painter.text(panel.left_top() + EVec2::new(16.0, 12.0), egui::Align2::LEFT_TOP, "GEAR RATIOS", font(13.0), Color32::from_rgb(255, 214, 90));
-        if r.trains.is_empty() {
-            painter.text(panel.left_top() + EVec2::new(16.0, 40.0), egui::Align2::LEFT_TOP, "No gears in this model.", font(12.5), Color32::from_gray(210));
-        }
-        for (k, &(d, motor)) in r.trains.iter().enumerate() {
-            let y = panel.top() + 40.0 + k as f32 * 40.0;
-            let c = col(k);
-            painter.rect_filled(Rect::from_min_size(Pos2::new(panel.left() + 14.0, y + 2.0), EVec2::new(5.0, 30.0)), 2.0, c);
+        // Legend. A train that a motor drives has two more lines: what goes in and what comes out.
+        let heads: Vec<(String, String)> = r.trains.iter().enumerate().map(|(k, &(d, motor))| {
             let n = r.gears.iter().filter(|g| g.train == k && !g.inside).count();
             let driver = &r.gears[d];
             let head = format!("{} {} · {} gear{}", if motor { "Motor →" } else { "Driver" }, driver.label(), n.max(1), if n > 1 { "s" } else { "" });
             let head = if r.gears.iter().any(|g| g.train == k && g.differential) { format!("{head} · differential") } else { head };
-            painter.text(Pos2::new(panel.left() + 28.0, y), egui::Align2::LEFT_TOP, head, font(12.5), Color32::WHITE);
             let line = match r.output(k) {
                 None => "Single gear".to_string(),
                 Some(o) => {
@@ -2281,7 +2272,31 @@ impl crate::editor::Editor {
                     if (s - 1.0).abs() < 0.01 { format!("Output {out}: 1 : 1, {dir}") } else if s < 1.0 { format!("Output {out}: {:.2} : 1 slower, ×{:.2} torque, {dir}", 1.0 / s, 1.0 / s) } else { format!("Output {out}: ×{s:.2} faster, {dir}") }
                 }
             };
+            (head, line)
+        }).collect();
+        let more: Vec<Vec<String>> = (0..r.trains.len()).map(|k| r.told(k)).collect();
+        let small = |s: &str| painter.layout_no_wrap(s.to_string(), font(11.5), Color32::from_gray(200)).size().x;
+        let w = more.iter().flatten().chain(heads.iter().map(|h| &h.1)).map(|s| small(s) + 44.0).fold(300.0, f32::max);
+        let high = |k: usize| 40.0 + more[k].len() as f32 * 16.0;
+        let rows: f32 = (0..more.len()).map(high).sum::<f32>().max(40.0);
+        // Top left, under the step title (the orientation cube is top right).
+        let panel = Rect::from_min_size(view.left_top() + EVec2::new(14.0, 48.0), EVec2::new(w, 44.0 + rows));
+        painter.rect_filled(panel.translate(EVec2::new(0.0, 3.0)), 12.0, Color32::from_black_alpha(70));
+        painter.rect_filled(panel, 12.0, Color32::from_rgba_unmultiplied(20, 22, 28, 240));
+        painter.text(panel.left_top() + EVec2::new(16.0, 12.0), egui::Align2::LEFT_TOP, "GEAR RATIOS", font(13.0), Color32::from_rgb(255, 214, 90));
+        if r.trains.is_empty() {
+            painter.text(panel.left_top() + EVec2::new(16.0, 40.0), egui::Align2::LEFT_TOP, "No gears in this model.", font(12.5), Color32::from_gray(210));
+        }
+        for k in 0..heads.len() {
+            let y = panel.top() + 40.0 + (0..k).map(high).sum::<f32>();
+            let c = col(k);
+            painter.rect_filled(Rect::from_min_size(Pos2::new(panel.left() + 14.0, y + 2.0), EVec2::new(5.0, high(k) - 10.0)), 2.0, c);
+            let (head, line) = &heads[k];
+            painter.text(Pos2::new(panel.left() + 28.0, y), egui::Align2::LEFT_TOP, head, font(12.5), Color32::WHITE);
             painter.text(Pos2::new(panel.left() + 28.0, y + 17.0), egui::Align2::LEFT_TOP, line, font(11.5), Color32::from_gray(200));
+            for (n, s) in more[k].iter().enumerate() {
+                painter.text(Pos2::new(panel.left() + 28.0, y + 33.0 + n as f32 * 16.0), egui::Align2::LEFT_TOP, s, font(11.5), Color32::from_rgb(255, 214, 90));
+            }
         }
     }
 

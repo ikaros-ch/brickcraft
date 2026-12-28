@@ -1425,6 +1425,20 @@ impl PartGeom {
     pub fn bbox(&self) -> Aabb {
         self.bbox.unwrap_or(Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) })
     }
+    /// How far along (in lengths of `d`, nearer than `limit`) a line from `o` meets the part, in its own frame.
+    pub fn met(&self, o: Vec3, d: Vec3, limit: f32) -> Option<f32> {
+        let b = self.bbox();
+        let (p, q) = ((b.min - o) / d, (b.max - o) / d);
+        // (a line along a side of the box gives no number there)
+        let span = (0..3).filter(|k| d[*k].abs() > 1e-9).fold((0.0f32, limit), |s, k| (s.0.max(p[k].min(q[k])), s.1.min(p[k].max(q[k]))));
+        let beside = (0..3).any(|k| d[k].abs() <= 1e-9 && !(b.min[k]..=b.max[k]).contains(&o[k]));
+        if beside || span.0 > span.1 {
+            return None;
+        }
+        let near = self.tris.iter().filter_map(|(t, _)| crate::meshsimplify::ray_tri(o, d, t)).fold(limit, f32::min);
+        (near < limit).then_some(near)
+    }
+
     pub fn body(&self) -> Aabb {
         self.body.or(self.bbox).unwrap_or(Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) })
     }

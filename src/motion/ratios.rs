@@ -1,6 +1,7 @@
 //! Gear Ratios: which gears turn each other, how fast and which way, told from the same teeth, axles, chains and
 //! differentials as in Movement. Nothing has to be held by a frame for it, and nothing is driven.
 
+use super::drive::Does;
 use super::*;
 
 /// One gear in a gear report: where it is, its train, and how fast and which way it turns
@@ -22,6 +23,8 @@ pub struct GearNode {
     pub differential: bool,
     /// One of the small gears in a differential.
     pub inside: bool,
+    /// How many times the torque of its train's driver it has at most (0: it stands still between two others).
+    pub times: f32,
 }
 
 /// The model's gear trains: gears that mesh, share an axle or a chain or are joined by a differential turn
@@ -37,6 +40,10 @@ pub struct GearReport {
     pub shared: Vec<(usize, usize)>,
     /// Per train: its driver (index into `gears`) and whether a motor drives it.
     pub trains: Vec<(usize, bool)>,
+    /// Per train: the motors that drive it (their lines), and what they do together at its driver.
+    pub power: Vec<Option<(Vec<usize>, Does)>>,
+    /// The gear of each train that turns with a wheel (of several the slowest).
+    pub wheels: Vec<Option<usize>>,
 }
 
 impl GearNode {
@@ -47,6 +54,38 @@ impl GearNode {
 }
 
 impl GearReport {
+    /// How fast gear `k` turns with nothing to push, and the torque it has at most, if a motor drives it. (As if nothing
+    /// were lost to friction.)
+    pub fn does(&self, k: usize) -> Option<Does> {
+        let (g, (_, d)) = (&self.gears[k], self.power.get(self.gears[k].train)?.as_ref()?);
+        (g.times > 0.0).then(|| Does { rpm: d.rpm * g.speed.abs() as f64, ncm: d.ncm * g.times as f64, ..*d })
+    }
+
+    /// What the motors of a train put in, and what comes out at the wheels or else at its last gear, in words. Nothing without a motor.
+    pub fn told(&self, train: usize) -> Vec<String> {
+        use crate::i18n::t;
+        let Some(Some((of, d))) = self.power.get(train) else { return vec![] };
+        let line = |what: String, d: &Does| {
+            let [rpm, ncm, watts] = crate::point::numbers(d);
+            (format!("{what}: {rpm}, {ncm}"), watts)
+        };
+        let who = if of.len() > 1 { format!("{} {}", of.len(), t("motors together")) } else { t("Motor").to_string() };
+        let (first, watts) = line(who, d);
+        let guess = if d.known { "" } else { t(" (a guess)") };
+        let mut out = vec![format!("{first}, {watts}{guess}")];
+        let end = self.wheels[train].or(self.output(train));
+        if let Some((k, d)) = end.and_then(|k| Some((k, self.does(k)?))) {
+            // (behind a differential a gear inside it turns with the wheel, and another one on the other side)
+            let place = match self.wheels[train] {
+                Some(_) if self.gears[k].inside => t("At each wheel").to_string(),
+                Some(_) => t("At the wheels").to_string(),
+                None => format!("{} {}", t("Comes out at"), self.gears[k].label()),
+            };
+            out.push(line(place, &d).0);
+        }
+        out
+    }
+
     /// A train's slowest or fastest gear, for its overall ratio.
     pub fn output(&self, train: usize) -> Option<usize> {
         let (d, _) = *self.trains.get(train)?;
@@ -99,12 +138,14 @@ pub fn gear_report(lib: &mut Library, inst: &[Instance]) -> GearReport {
 
     let n = teeth.len();
     let mut r = GearReport::default();
-    // Who turns whom, and how fast for one turn of its own.
-    let mut next: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
-    let mut join = |a: usize, b: usize, k: f32| {
-        next[a].push((b, k));
-        next[b].push((a, if k == 0.0 { 0.0 } else { 1.0 / k }));
+    // Who turns whom, how fast for one turn of its own, and how much of its torque that gets.
+    let mut next: Vec<Vec<(usize, f32, f32)>> = vec![Vec::new(); n];
+    let mut split = |a: usize, b: usize, k: f32, gets: f32| {
+        let back = |x: f32| if x == 0.0 { 0.0 } else { 1.0 / x };
+        next[a].push((b, k, gets));
+        next[b].push((a, back(k), back(gets)));
     };
+    let mut join = |a: usize, b: usize, k: f32| split(a, b, k, 1.0 / k.abs());
     let alike = |a: &Ring, b: &Ring| a.axis.dot(b.axis).signum();
     for a in 0..n {
         for b in a + 1..n {
@@ -138,10 +179,11 @@ pub fn gear_report(lib: &mut Library, inst: &[Instance]) -> GearReport {
         let Some(crown) = on(c.case) else { continue };
         crowns.insert(crown);
         for side in c.sides.iter().filter_map(|p| on(*p)).filter(|k| *k != crown) {
-            join(crown, side, alike(&teeth[crown].1, &teeth[side].1));
+            // (either side gets half of what turns the case)
+            split(crown, side, alike(&teeth[crown].1, &teeth[side].1), 0.5);
         }
         for k in (0..n).filter(|k| c.between.contains(&teeth[*k].0)) {
-            join(crown, k, 0.0);
+            split(crown, k, 0.0, 0.0);
         }
     }
 
@@ -159,6 +201,7 @@ pub fn gear_report(lib: &mut Library, inst: &[Instance]) -> GearReport {
             driver: false,
             differential: crowns.contains(&k),
             inside: inside.contains(p),
+            times: 0.0,
         });
     }
     let on_motor = |k: usize| driven.contains(&body[teeth[k].0]);
@@ -170,17 +213,42 @@ pub fn gear_report(lib: &mut Library, inst: &[Instance]) -> GearReport {
         }
         let t = r.trains.len();
         r.trains.push((start, on_motor(start)));
-        (r.gears[start].train, r.gears[start].speed, r.gears[start].driver) = (t, 1.0, true);
+        (r.gears[start].train, r.gears[start].speed, r.gears[start].driver, r.gears[start].times) = (t, 1.0, true, 1.0);
         let mut todo = vec![start];
         while let Some(a) = todo.pop() {
-            for &(b, k) in &next[a] {
+            for &(b, k, gets) in &next[a] {
                 if r.gears[b].train == usize::MAX {
-                    (r.gears[b].train, r.gears[b].speed) = (t, r.gears[a].speed * k);
+                    (r.gears[b].train, r.gears[b].speed, r.gears[b].times) = (t, r.gears[a].speed * k, r.gears[a].times * gets);
                     todo.push(b);
                 }
             }
         }
     }
+    // What the motors of each train do together. (Not those on the other side of a differential from its driver: they only
+    // hold against it there.)
+    let rolls: HashSet<usize> = (0..inst.len()).filter(|p| is_wheel(&lib.description(&inst[*p].name))).map(|p| body[p]).collect();
+    let with_wheel: Vec<usize> = (0..n).filter(|k| r.gears[*k].speed != 0.0 && rolls.contains(&body[teeth[*k].0])).collect();
+    let slow = |k: &&usize| r.gears[**k].speed.abs();
+    r.wheels = (0..r.trains.len()).map(|t| with_wheel.iter().filter(|k| r.gears[**k].train == t).min_by(|a, b| slow(a).total_cmp(&slow(b))).copied()).collect();
+    let mut strong: Vec<Vec<(usize, Does, f64)>> = vec![Vec::new(); r.trains.len()];
+    for l in &links {
+        let How::Driven(m) = l.how else { continue };
+        let (_, part, ring) = &out[m];
+        let of = out[..m].iter().filter(|o| o.1 == *part).count();
+        let on = (0..n).filter(|k| body[teeth[*k].0] == body[l.parts[1]] && r.gears[*k].times > 0.0);
+        let Some(g) = on.min_by_key(|k| r.gears[*k].line).map(|k| &r.gears[k]).filter(|g| (g.times * g.speed.abs() - 1.0).abs() < 1e-3) else { continue };
+        let i = &inst[*part];
+        let told = outputs(lib, &i.name).get(of).and_then(|o| o.1);
+        // (a servo that turns wheels stands for the motor of the same shape)
+        let servo = ring.kind == Kind::Servo && r.wheels[g.train].is_none();
+        if !strong[g.train].iter().any(|s| s.0 == m) {
+            strong[g.train].push((m, Does::of(&i.name, told, servo), g.speed.abs() as f64));
+        }
+    }
+    r.power = strong.iter().map(|all| {
+        let lines = all.iter().map(|s| inst[out[s.0].1].line).collect();
+        Some((lines, Does::together(&all.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>())?))
+    }).collect();
     r
 }
 
@@ -241,6 +309,45 @@ mod tests {
                 assert!(s[1] < 0.0, "{name}: gears side by side turn against each other: {s:?}");
             }
         }
+    }
+
+    /// A motor's torque behind gears: as many times more as they are slower, half of it on either side of a differential,
+    /// and that of two motors on one train together.
+    #[test]
+    fn gears_tell_the_torque_of_their_motors() {
+        let (mut l, i) = chained();
+        let r = gear_report(&mut l, &i);
+        let own = r.does(r.trains[0].0).unwrap();
+        let slow = r.does(1).unwrap();
+        assert!(own.ncm > 0.0 && (slow.ncm / own.ncm - 3.0).abs() < 1e-3 && (own.rpm / slow.rpm - 3.0).abs() < 1e-3, "{own:?} {slow:?}");
+        assert!((own.watts() - slow.watts()).abs() < 1e-6, "gears give no power");
+        assert_eq!(r.power[0].as_ref().unwrap().0.len(), 1);
+        // (no wheel: what comes out at the last gear is told; with one, what the wheel gets)
+        assert!(r.wheels[0].is_none() && r.told(0)[1].starts_with("Comes out at"), "{:?}", r.told(0));
+        let mut rolling = i.clone();
+        let on = i[5].m; // the large gear
+        l.put_virtual("rim.dat", b"0 Wheel Rim 20 x 30\n3 16 0 0 0 1 0 0 0 1 0\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n".to_vec());
+        rolling.push(Instance { m: on * Mat4::from_translation(Vec3::new(0.0, 0.0, 20.0)), name: "rim.dat".into(), line: 99, ..i[0].clone() });
+        let w = gear_report(&mut l, &rolling);
+        assert!(w.wheels[0] == Some(1) && w.told(0)[1].starts_with("At the wheels"), "{:?} {:?}", w.wheels, w.told(0));
+        // No motor: nothing is told.
+        let (mut l, i) = open_case();
+        let r = gear_report(&mut l, &i);
+        assert!(r.power.iter().all(|p| p.is_none()) && (0..r.gears.len()).all(|k| r.does(k).is_none()));
+        // Behind the case each side has as much speed and half the torque; what stands still between them has none.
+        let case = r.gears.iter().find(|g| g.differential).unwrap();
+        let sides: Vec<&GearNode> = r.gears.iter().filter(|g| g.inside && g.speed != 0.0).collect();
+        assert!(!sides.is_empty() && sides.iter().all(|g| (g.times / case.times - 0.5).abs() < 1e-3), "{r:#?}");
+        assert!(r.gears.iter().filter(|g| g.speed == 0.0).all(|g| g.times == 0.0));
+        // Two alike on one axle: twice the torque, no faster. One behind a gear three times as fast gives three times its own.
+        let d = Does { rpm: 300.0, ncm: 10.0, known: true };
+        let two = Does::together(&[(d, 1.0), (d, 1.0)]).unwrap();
+        assert!((two.rpm - 300.0).abs() < 1e-9 && (two.ncm - 20.0).abs() < 1e-9);
+        let geared = Does::together(&[(d, 3.0)]).unwrap();
+        assert!((geared.rpm - 100.0).abs() < 1e-9 && (geared.ncm - 30.0).abs() < 1e-9);
+        // A slow one beside a fast one: between the two.
+        let mixed = Does::together(&[(d, 1.0), (Does { rpm: 100.0, ..d }, 1.0)]).unwrap();
+        assert!((mixed.rpm - 150.0).abs() < 1e-9 && Does::together(&[]).is_none());
     }
 
     /// The gears on a chain, and a gear loose on an axle.

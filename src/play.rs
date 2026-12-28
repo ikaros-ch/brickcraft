@@ -1381,6 +1381,8 @@ pub struct Stage {
     hand: usize,
     /// Since when it fills the screen.
     full: Option<std::time::Instant>,
+    /// What the part under the mouse told, when and where.
+    tells: Option<(std::time::Instant, Pos2, Option<crate::point::Card>)>,
 }
 
 /// The colours of the two players.
@@ -1974,6 +1976,14 @@ impl App {
             painter.rect_filled(r.expand2(Vec2::new(8.0, 4.0)), 6.0, tk.panel.gamma_multiply(0.94));
             painter.galley(r.min, g, tk.text);
         }
+        // (and how it runs)
+        if let Some((c, k)) = p.pointed.and_then(|k| Some((p.controls.get(k)?, k))).filter(|c| before(car.now_at(c.0.part, c.0.place))) {
+            let text = crate::point::running(&car.works(k)).map(|x| x.1).join("   ");
+            let g = painter.layout_no_wrap(text, FontId::proportional(12.5), tk.text);
+            let r = Rect::from_min_size(seen(car.now_at(c.part, c.place)) + Vec2::new(24.0, 17.0), g.size());
+            painter.rect_filled(r.expand2(Vec2::new(8.0, 4.0)), 6.0, tk.panel.gamma_multiply(0.94));
+            painter.galley(r.min, g, tk.text);
+        }
         // How fast it goes.
         let v = car.speed().abs();
         let big = painter.layout_no_wrap(format!("{v:.2}"), FontId::proportional(36.0), tk.text);
@@ -2035,6 +2045,31 @@ impl App {
         };
         if let Some(s) = say {
             note(&painter, &tk, &s, Pos2::new(rect.center().x, rect.top() + 34.0), rect.width() - 60.0);
+        }
+        self.play_tells(ui, rect);
+    }
+
+    /// What the tyre or the motor under the mouse does right now, in a card beside it.
+    fn play_tells(&mut self, ui: &egui::Ui, view: Rect) {
+        let ctx = ui.ctx();
+        let (at, since, down) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.time_since_last_movement(), i.pointer.any_down()));
+        let Some(at) = at.filter(|_| !down && ui.rect_contains_pointer(view)) else { return };
+        let hidden = self.view.fullscreen && since > 2.5;
+        let p = self.play();
+        // (nor while the mouse steers)
+        let steers = [Mouse::ToLeft, Mouse::ToRight, Mouse::ToTop, Mouse::ToBottom].iter().any(|m| p.uses(Input::Mouse(*m)));
+        let Some(shown) = p.shown.filter(|_| !hidden && !steers && p.asks.is_none() && p.ground.held.is_none()) else { return };
+        // Ten times a second is enough for the numbers to be read.
+        let fresh = |t: &(std::time::Instant, Pos2, Option<crate::point::Card>)| t.0.elapsed().as_secs_f32() < 0.1 && t.1.distance(at) < 1.0;
+        if !self.stage.tells.as_ref().is_some_and(fresh) {
+            let base = self.play().base();
+            let ndc = Vec3::new((at.x - view.left()) / view.width() * 2.0 - 1.0, 1.0 - (at.y - view.top()) / view.height() * 2.0, 0.5);
+            let far = shown.view.inverse().project_point3(ndc);
+            let card = self.told_in_play(shown.eye.as_dvec3() + base, (far - shown.eye).normalize().as_dvec3());
+            self.stage.tells = Some((std::time::Instant::now(), at, card));
+        }
+        if let Some((_, _, Some(card))) = &self.stage.tells {
+            card.beside_mouse(ctx, ui.layer_id());
         }
     }
 }

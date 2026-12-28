@@ -457,7 +457,8 @@ New in the Robotic bricks bundle since 5.2.0:
 ## What's new in 5.0.5
 
 - **Flexible parts** (Build > Make > Flexible): click two connectors to run a cable, a ribbed hose, a string or a rubber band between them. Cables sag with a Slack slider; bands wrap round two axles or pulleys. They are saved inside the .io file.
-- **Gears:** a Gears heading in the parts palette, and **Gear Ratios** (Build > Analyze): each gear train in its own colour (bevel gears, chains, gearboxes and differentials too), spinning arrows showing which way and how fast every gear turns, the ratio on every meshing pair, and each train's overall ratio and torque.
+- **Gears:** a Gears heading in the parts palette, and **Gear Ratios** (Build > Analyze): each gear train in its own colour (bevel gears, chains, gearboxes and differentials too), spinning arrows showing which way and how fast every gear turns, the ratio on every meshing pair, and each train's overall ratio. With a motor in the train it also shows the torque on every gear, and the speed and torque that reach the wheels (as if nothing were lost to friction).
+- **Point at a tyre or a motor** and wait a moment, in the model, in the parts palette or in *Play*: a tyre tells its tread, its width and how well it grips on every ground, a motor its speed (rpm), torque (N cm) and power (W). In *Play* the numbers are what it does right now.
 - **The model check warns when gears don't mesh** (too close and jamming, or too far apart).
 - **Render: Fall to the ground** drops the model onto the floor and tips it over until it rests the way it would really land.
 - **Instructions:**
@@ -853,6 +854,7 @@ What the tools cover:
 
 - Models: `new_model`, `open_model`, `save_model` (.io / .ldr / .mpd), `model_info`, `list_parts`,
   `search_palette` ("2x4", "technic beam", "3001"), `list_colors`, `check_model`,
+  `part_numbers` (what a motor or a tyre can do), `gear_ratios` (with the torque of its motors),
   `export` (ldr, mpd, io, obj, stl, dae, pov, csv, wantedlist, pdf).
 - Building: `place_part`, `select`, `move_selection`, `rotate_selection`, `clone_selection`,
   `delete_selection`, `split_selection`, `merge_selection`, `glue_parts`, `set_color`, `hide_parts`,

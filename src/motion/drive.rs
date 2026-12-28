@@ -47,8 +47,8 @@ const BUMPS: usize = 32;
 /// Turns a minute with nothing to push, and the newton centimetres at which it stops, by the number of a motor's part.
 /// Measured by others, or from LEGO's own data sheets (54675, 54696, 68488); the Powered Up L and XL (bb0959, bb0960) about
 /// right. What a part says of itself (`motor` in a part-extras.txt) goes first.
-fn strength(name: &str, servo: bool) -> (f64, f64) {
-    match number(name).trim_start_matches("bl_").split('c').next().unwrap_or_default() {
+fn strength(name: &str) -> Option<(f64, f64)> {
+    Some(match number(name).trim_start_matches("bl_").split('c').next().unwrap_or_default() {
         "58120" => (405.0, 11.0),
         "99499" => (390.0, 18.0),
         "58121" => (220.0, 40.0),
@@ -69,9 +69,51 @@ fn strength(name: &str, servo: bool) -> (f64, f64) {
         "87574" => (1900.0, 3.6),
         "2894" => (1500.0, 3.5),
         "99498" => (60.0, 25.0),
-        _ if servo => (60.0, 10.0),
-        _ => (150.0, 10.0),
+        _ => return None,
+    })
+}
+
+/// How fast a motor turns with nothing to push (turns a minute), the newton centimetres at which it stops, and whether
+/// that is known of it or only what is usual.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Does {
+    pub rpm: f64,
+    pub ncm: f64,
+    pub known: bool,
+}
+
+impl Does {
+    pub fn of(name: &str, strong: Option<super::Strength>, servo: bool) -> Does {
+        let known = strong.map(|s| s.of(servo).map(f64::from).into()).or_else(|| strength(name));
+        let (rpm, ncm) = known.unwrap_or(if servo { (60.0, 10.0) } else { (150.0, 10.0) });
+        Does { rpm, ncm, known: known.is_some() }
     }
+
+    /// The most power it gives (watts): at half its speed, where it has half its torque.
+    pub fn watts(&self) -> f64 {
+        watts(self.rpm, self.ncm) / 4.0
+    }
+
+    /// What a train of gears gets from several motors, each `rate` times as fast as what is asked for: their torques add
+    /// up, and they hold each other to a speed between theirs.
+    pub fn together(all: &[(Does, f64)]) -> Option<Does> {
+        let ncm: f64 = all.iter().map(|(d, rate)| d.ncm * rate).sum();
+        let slows: f64 = all.iter().map(|(d, rate)| d.ncm * rate * rate / d.rpm).sum();
+        (ncm > 0.0 && slows > 0.0).then(|| Does { rpm: ncm / slows, ncm, known: all.iter().all(|a| a.0.known) })
+    }
+}
+
+/// The power at so many turns a minute and newton centimetres.
+pub fn watts(rpm: f64, ncm: f64) -> f64 {
+    rpm * TAU / 60.0 * ncm / 100.0
+}
+
+/// How a motor runs right now, and what it could do at most (with the power chosen in Play).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Works {
+    pub rpm: f64,
+    pub ncm: f64,
+    pub most: Does,
 }
 
 /// One body: its weight, how it resists turning (in its own frame, about its middle), and how it moves.
@@ -145,7 +187,26 @@ pub struct Tyre {
     pub grips: [f64; 6],
 }
 
+/// What a tyre is by itself, before anything rests on it: as well as it grips with the usual weight for its width.
+pub fn tyre(lib: &mut Library, name: &str) -> Option<Tyre> {
+    let desc = lib.description(name);
+    if !is_wheel(&desc) || !rubber(&desc) {
+        return None;
+    }
+    let g = lib.part(name);
+    let (mid, axis, ..) = round(&g)?;
+    let (open, wide) = super::tread::open(&g, name, (mid, axis));
+    let grips = std::array::from_fn(|k| RUBBER * super::tread::grips(open, k as u8) * super::things::GRIPS[k]);
+    Some(Tyre { open, wide: wide[1] * 0.4, load: 0.0, width: "", grips })
+}
+
 impl Wheel {
+    /// What it is as a tyre that carries so much.
+    fn tells(&self, load: f64) -> Tyre {
+        let grips = std::array::from_fn(|k| RUBBER * super::tread::grips(self.open, k as u8) * super::tread::bears(self.wide, self.radius, load, k as u8) * super::things::GRIPS[k]);
+        Tyre { open: self.open, wide: self.wide[1] * 0.4, load, width: super::tread::width(self.wide, self.radius, load), grips }
+    }
+
     pub(super) fn tyre(&self) -> bool {
         self.grip > PLASTIC
     }
@@ -1054,7 +1115,7 @@ impl Car {
             .iter()
             .enumerate()
             .map(|(k, m)| {
-                let (rpm, ncm) = m.strong.map_or_else(|| strength(&inst[m.part].name, m.servo), |s| s.of(m.servo).map(f64::from).into());
+                let Does { rpm, ncm, .. } = Does::of(&inst[m.part].name, m.strong, m.servo);
                 Power { free: rpm * TAU / 60.0, stall: ncm * NCM, pace: 0.0, off: 0.0, works: 0.0, outs: mech.joints.iter().filter(|j| j.drive == Some(k)).count().max(1) as f64 }
             })
             .collect();
@@ -1293,12 +1354,59 @@ impl Car {
         // (in the air none carries anything: then what is its share of the car)
         let share = self.weight().0 / self.wheels.len().max(1) as f64;
         let one = |of: &[&Wheel]| {
-            let (w, load) = (of[0], of.iter().map(|w| w.load).sum::<f64>() / of.len() as f64);
-            let load = if load > 2.0 { load } else { share };
-            let grips = std::array::from_fn(|k| RUBBER * super::tread::grips(w.open, k as u8) * super::tread::bears(w.wide, w.radius, load, k as u8) * super::things::GRIPS[k]);
-            Tyre { open: w.open, wide: w.wide[1] * 0.4, load, width: super::tread::width(w.wide, w.radius, load), grips }
+            let load = of.iter().map(|w| w.load).sum::<f64>() / of.len() as f64;
+            of[0].tells(if load > 2.0 { load } else { share })
         };
         all.chunk_by(same).map(one).collect()
+    }
+
+    /// The part (by its number in the car) that a line from `from` that goes `way` meets first, and how far along.
+    pub fn part_at(&self, lib: &mut Library, from: DVec3, way: DVec3) -> Option<(usize, f64)> {
+        // (seen from near the car, for the numbers to be fine enough)
+        let mid = self.mech.bodies[0].pos;
+        let (o, d) = ((from - mid).as_vec3(), way.as_vec3());
+        let mut best: Option<(usize, f32)> = None;
+        for (k, i) in self.inst.iter().enumerate() {
+            for p in self.mech.drawn(k, i) {
+                let back = (DMat4::from_translation(-mid) * p.m.as_dmat4()).as_mat4().inverse();
+                let g = lib.part(&p.name);
+                let limit = best.map_or(f32::MAX, |b| b.1);
+                if let Some(t) = g.met(back.transform_point3(o), back.transform_vector3(d), limit) {
+                    best = Some((k, t));
+                }
+            }
+        }
+        best.map(|(k, t)| (k, t as f64))
+    }
+
+    /// The tyre on a wheel's part `k` where `at` is on it (the rim counts too), and what is under it (`things::GRIPS`), if
+    /// it stands on anything.
+    pub fn tyre_at(&self, k: usize, at: DVec3) -> Option<(Tyre, Option<usize>)> {
+        // (a robot that is a single part has wheels that are pieces of it)
+        let pieces = |b: usize| self.mech.inside.iter().filter(|x| x.part == k).any(|x| (0..x.what.groups.len()).any(|g| self.mech.of[x.number(g)] == b));
+        let own = self.wheels.iter().filter(|w| w.tyre() && (w.body == self.mech.of[k] || pieces(w.body))).filter_map(|w| {
+            let b = &self.mech.bodies[w.body];
+            let (mid, axis) = (b.pos + b.rot * w.at, b.rot * w.axis);
+            let along = (at - mid).dot(axis);
+            ((at - mid - axis * along).length() < w.radius * 1.03 && along.abs() < w.wide[1].max(w.half * 2.0) + 10.0).then_some((along.abs(), w, mid))
+        });
+        let (_, w, mid) = own.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let stands = w.load > 2.0;
+        let on = self.world.turf.as_ref().map_or(0, |t| t.on(mid)) as usize;
+        Some((w.tells(if stands { w.load } else { self.weight().0 / self.wheels.len().max(1) as f64 }), stands.then_some(on)))
+    }
+
+    /// The file of its part `k`.
+    pub fn name_of(&self, k: usize) -> String {
+        self.inst[k].name.clone()
+    }
+
+    /// How motor `k` runs now.
+    pub fn works(&self, k: usize) -> Works {
+        let (m, p) = (&self.mech.motors[k], &self.power[k]);
+        let most = Does::of(&self.inst[m.part].name, m.strong, m.servo);
+        let most = Does { rpm: most.rpm * self.boost, ncm: most.ncm * self.boost, ..most };
+        Works { rpm: p.pace.abs() * 60.0 / TAU, ncm: if m.dead { 0.0 } else { p.works * most.ncm }, most }
     }
 
     /// Whether it stands on its wheels, more or less.
@@ -2595,6 +2703,39 @@ pub mod tests {
         };
         let (narrow, wide) = (slid(6.0), slid(90.0));
         assert!(narrow > 100.0 && wide < 3.0, "{narrow} {wide}");
+    }
+
+    /// What the mouse points at: the wheel in front, not what is behind it, wherever the car has driven to; and what the
+    /// motor does then.
+    #[test]
+    fn a_line_meets_the_parts_of_a_car_that_drives() {
+        let (mut l, i, w) = model(40);
+        let mut c = Car::new(&mut l, &i, &w).unwrap();
+        assert!(c.tyre_at(3, c.now_at(c.parts[3], i[c.parts[3]].m.w_axis.truncate().as_dvec3())).is_some_and(|t| t.0.load > 60.0 && t.1.is_none()), "before it stands: its share, on no ground");
+        on_a_slope(&mut c, 0.0, DVec3::ZERO, STILL, 1.0);
+        for goes in [false, true] {
+            if goes {
+                on_a_slope(&mut c, 0.0, DVec3::ZERO, Order { to: 1.0, hold: true }, 3.0);
+                assert!(c.speed().abs() > 0.1, "it drives");
+            }
+            for n in 0..c.wheels.len() {
+                let x = &c.wheels[n];
+                let b = &c.mech.bodies[x.body];
+                let (mid, axis) = (b.pos + b.rot * x.at, b.rot * x.axis);
+                let out = axis * (mid - c.weight().1).dot(axis).signum();
+                // (beside its axle)
+                let from = mid + out * 400.0 + DVec3::Y * x.radius * 0.6;
+                let (k, far) = c.part_at(&mut l, from, -out).unwrap();
+                assert!(i[c.parts[k]].name.contains("wheel") && far < 400.0, "{goes} {n}: {} at {far}", i[c.parts[k]].name);
+                let (told, on) = c.tyre_at(k, from - out * far).unwrap();
+                assert!((told.load - x.load).abs() < 1e-9 && on == Some(0), "{goes} {n}: {} {} {on:?}", told.load, x.load);
+                assert!(c.part_at(&mut l, from, out).is_none(), "nothing is out there");
+            }
+        }
+        let now = c.works(0);
+        assert!(now.most.known == (Does::of(&i[1].name, None, false).known) && now.rpm > 0.5 * now.most.rpm && now.ncm < 0.5 * now.most.ncm, "at speed it needs little torque: {now:?}");
+        c.boost = 2.0;
+        assert!((c.works(0).most.rpm / now.most.rpm - 2.0).abs() < 1e-9 && (c.works(0).most.watts() / now.most.watts() - 4.0).abs() < 1e-9);
     }
 
     #[test]

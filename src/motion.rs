@@ -132,6 +132,14 @@ impl From<[f32; 2]> for Strength {
     }
 }
 
+/// What a motor turns: each of its outputs, with how fast and strong it says that it is.
+pub fn outputs(lib: &mut Library, name: &str) -> Vec<(Ring, Option<Strength>)> {
+    let own = rings(lib, name);
+    let strong = lib.extra(name, |x| !x.motors.is_empty()).map_or(&[][..], |x| &x.motors);
+    // (the last one is for all the outputs that are left)
+    own.into_iter().filter(Ring::drives).enumerate().map(|(k, r)| (r, strong.get(k).or(strong.last()).copied())).collect()
+}
+
 /// What turns in a part: as listed for it, else read from its name.
 pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
     let n = lib.now_called(name);
@@ -170,7 +178,7 @@ fn goes_round(desc: &str) -> bool {
 }
 
 /// Whether a part is a wheel or a tyre, by its description.
-fn is_wheel(desc: &str) -> bool {
+pub fn is_wheel(desc: &str) -> bool {
     let d = desc.trim_start_matches(['~', '=', '_', ' ']);
     let d = d.strip_prefix("Technic ").unwrap_or(d);
     d.starts_with("Wheel") || d.starts_with("Wedge Belt Wheel") || is_tyre(d)
@@ -870,15 +878,13 @@ impl Mechanism {
         let mut motors: Vec<Motor> = Vec::new();
         let mut out: Vec<(usize, usize, Ring)> = Vec::new();
         for (p, i) in inst.iter().enumerate() {
-            let mut strong = lib.extra(&i.name, |x| !x.motors.is_empty()).map_or(&[][..], |x| &x.motors);
+            let mut strong = outputs(lib, &i.name).into_iter().map(|o| o.1);
             for r in rings(lib, &i.name) {
                 let r = Ring { at: i.m.transform_point3(r.at), axis: i.m.transform_vector3(r.axis).normalize_or_zero(), ..r };
                 if r.drives() {
                     out.push((motors.len(), p, r));
                     let servo = r.kind == Kind::Servo;
-                    motors.push(Motor { strong: strong.first().copied(), ..Motor::new(p, servo, r.dial) });
-                    // (the last one is for all the outputs that are left)
-                    strong = if strong.len() > 1 { &strong[1..] } else { strong };
+                    motors.push(Motor { strong: strong.next().flatten(), ..Motor::new(p, servo, r.dial) });
                 } else {
                     teeth.push((p, r));
                 }

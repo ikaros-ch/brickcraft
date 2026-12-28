@@ -9,6 +9,7 @@ use parry3d_f64::math::{Pose, Rotation, Vector};
 use parry3d_f64::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
 use parry3d_f64::shape::SharedShape;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// How well plastic holds on plastic, and how much of its speed a ball keeps when it bounces.
@@ -233,6 +234,19 @@ pub struct Thing {
     pub felt: DVec3,
     /// It stands fast, but gives way along this line, with so many grams (a machine drives it).
     glides: Option<(DVec3, f64)>,
+    /// It rolls on wheels of its own.
+    pub rolls: Option<Rolls>,
+}
+
+/// How something rolls that looks along -z in its own frame: how fast its wheels go round (LDU a second), how hard they
+/// can pull altogether (grams times LDU a second, a second), how far the front ones are turned (to +x, radians) and how
+/// well they grip.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rolls {
+    pub goes: f64,
+    pub pull: f64,
+    pub steer: f64,
+    pub grip: f64,
 }
 
 /// How something that stands fast falls apart when it is hit hard: into which of its world's `shards`, where the whole
@@ -303,7 +317,7 @@ impl Thing {
         let corners: Vec<DVec3> = out.into_iter().map(|p| p.as_dvec3() - com).collect();
         let reach = corners.iter().map(|c| c.length()).fold(0.0, f64::max);
         let pieces: Vec<Piece> = pieces.into_iter().map(|p| p.moved(-com)).collect();
-        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, breaks: None, gone: false, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO, felt: DVec3::ZERO, glides: None };
+        let mut t = Thing { pieces: Arc::new(pieces), corners: Arc::new(corners), ball: None, grams, inertia, com, reach, fixed, breaks: None, gone: false, at: (com, DQuat::IDENTITY), v: DVec3::ZERO, w: DVec3::ZERO, since: ((com, DQuat::IDENTITY), 0.0), asleep: false, ease: 0.0, turn: DMat3::ZERO, felt: DVec3::ZERO, glides: None, rolls: None };
         t.weigh();
         t
     }
@@ -398,6 +412,14 @@ impl Thing {
         }
     }
 
+    /// Something next to it moves: it is awake, but as calm as it was until that moves it too.
+    fn rouse(&mut self) {
+        if self.asleep {
+            self.asleep = false;
+            self.weigh();
+        }
+    }
+
     fn speed(&self, r: DVec3) -> DVec3 {
         self.v + self.w.cross(r)
     }
@@ -429,6 +451,9 @@ struct Touch {
     lines: [DVec3; 3],
     r: [DVec3; 2],
     grip: f64,
+    /// How fast the wheel there goes along the first line on the floor, and how hard it can pull in this step.
+    tread: f64,
+    pull: f64,
     want: f64,
     /// How fast they came closer.
     near: f64,
@@ -607,7 +632,7 @@ pub struct World {
     /// The pieces that its things can fall apart into, each as it lies in the whole, and which things did so since that
     /// was last asked for: their pieces are the last things here, in the same order.
     pub shards: Arc<Vec<Thing>>,
-    pub broken: Vec<usize>,
+    pub broken: Vec<(usize, Range<usize>)>,
     /// What is being pushed, and how hard and long.
     strained: Vec<(usize, f64)>,
     pub machines: Vec<super::machines::Machine>,
@@ -680,16 +705,31 @@ impl World {
                 (b.y - low.y).abs() < 3.0 && a.x < high.x - 1.0 && b.x > low.x + 1.0 && a.z < high.z - 1.0 && b.z > low.z + 1.0
             };
             all.extend((0..self.things.len()).filter(|k| self.things[*k].breaks.is_some() && !self.things[*k].gone && on(&self.things[*k])));
-            for s in &self.shards[b.first..b.first + b.count] {
-                let mut s = s.clone();
-                s.lies(at + q * s.com, q);
-                self.things.push(s);
-            }
-            self.broken.push(n);
+            self.shed(n, b.first..b.first + b.count, (at, q));
             // (what leaned on it)
             let (mid, reach) = (self.things[n].at.0, self.things[n].reach);
             self.things.iter_mut().filter(|t| t.at.0.distance(mid) < t.reach + reach + 4.0).for_each(|t| t.wake());
         }
+    }
+
+    /// These of its pieces come off thing `n`, which is there; they fly on as it did.
+    fn shed(&mut self, n: usize, which: Range<usize>, (at, q): Place) {
+        let (mid, v, w) = (self.things[n].at.0, self.things[n].v, self.things[n].w);
+        for s in &self.shards[which.clone()] {
+            let mut s = s.clone();
+            s.lies(at + q * s.com, q);
+            if !self.things[n].fixed {
+                (s.v, s.w) = (v + w.cross(s.at.0 - mid), w);
+            }
+            self.things.push(s);
+        }
+        self.broken.push((n, which));
+    }
+
+    /// Thing `n` loses these of its pieces, and goes on without them.
+    pub(super) fn drop(&mut self, n: usize, which: Range<usize>) {
+        let t = &self.things[n];
+        self.shed(n, which, (t.origin(), t.at.1));
     }
 
     /// Nothing is asleep.
@@ -793,8 +833,8 @@ impl World {
                 }
                 let stirs = |t: &Thing| t.moves() && t.since.1 < SLEEPS;
                 let (x, y) = (stirs(a), stirs(b));
-                if x { self.things[k].wake() }
-                if y { self.things[n].wake() }
+                if x { self.things[k].rouse() }
+                if y { self.things[n].rouse() }
                 let bounce = self.bounce(n).max(self.bounce(k));
                 for s in found {
                     self.touch(&mut out, n, Some(k), s, bounce, h);
@@ -828,12 +868,19 @@ impl World {
     fn touch(&self, out: &mut Vec<Touch>, one: usize, two: Option<usize>, s: Spot, bounce: f64, h: f64) {
         let (a, b) = (&self.things[one], two.map(|k| &self.things[k]));
         let r = [s.at - a.at.0, b.map_or(DVec3::ZERO, |b| s.at - b.at.0)];
-        let lines = across(s.way);
+        let (mut lines, mut grip, mut tread, mut pull) = (across(s.way), GRIP, 0.0, f64::MAX);
+        // (it rolls as long as it isn't on its side)
+        if let Some(x) = a.rolls.filter(|_| two.is_none() && (a.at.1 * DVec3::NEG_Y).dot(s.way) > 0.6) {
+            let front = (a.at.1.inverse() * r[0]).z < 0.0;
+            let way = a.at.1 * DQuat::from_rotation_y(if front { -x.steer } else { 0.0 }) * DVec3::NEG_Z;
+            let way = (way - s.way * way.dot(s.way)).normalize_or(lines[1]);
+            lines = [s.way, way, s.way.cross(way)];
+            (grip, tread, pull) = (x.grip * self.turf.as_ref().map_or(1.0, |t| t.grips(s.at)), x.goes, x.pull * h / 4.0);
+        }
         let closer = -(a.speed(r[0]) - b.map_or(DVec3::ZERO, |b| b.speed(r[1]))).dot(s.way);
-        let gives = lines.map(|e| (a.gives(r[0], e) + b.map_or(0.0, |b| b.gives(r[1], e))) * 1.0001 + 1e-12);
         // (a ball always touches at the same place)
         let seat = if a.ball.is_some() { DVec3::ZERO } else { a.at.1.inverse() * r[0] };
-        out.push(Touch { one, two, lines, r, grip: GRIP, want: World::wanted(s.gap, closer, bounce, h), near: closer, gives, push: self.pressed.at(s.id, seat), id: s.id, seat });
+        out.push(Touch { one, two, lines, r, grip, tread, pull, want: World::wanted(s.gap, closer, bounce, h), near: closer, gives: [0.0; 3], push: self.pressed.at(s.id, seat), id: s.id, seat });
     }
 
     /// How fast a point at `r` from the middle of thing `n` goes along `e`.
@@ -857,15 +904,47 @@ pub fn hit(pieces: &[Piece], at: Place, from: DVec3, way: DVec3) -> Option<f64> 
 /// What the things do to each other in one step, bit by bit.
 pub struct Pushes {
     all: Vec<Touch>,
+    /// Those of `all` that have to do with each other: up to which one, how often in a row they agreed, and whether a car
+    /// pushes there too.
+    heaps: Vec<(usize, u8, bool)>,
     /// When less than this changes in a round it is done.
     pub enough: f64,
 }
 
 impl Pushes {
-    /// Begins with what each place pushed with in the last step.
-    pub fn new(w: &mut World, h: f64) -> Pushes {
+    /// Begins with what each place pushed with in the last step. The cars touch these things.
+    pub fn new(w: &mut World, h: f64, cars: impl Iterator<Item = usize>) -> Pushes {
         let light = w.things.iter().filter(|t| t.moves()).map(|t| t.grams).fold(1e3, f64::min);
-        let p = Pushes { all: w.touches(h), enough: 2e-5 * light * FALL * h };
+        let mut all = w.touches(h);
+        // (only now it is known what is awake: what sleeps stands fast)
+        for t in &mut all {
+            let (a, b) = (&w.things[t.one], t.two.map(|k| &w.things[k]));
+            t.gives = t.lines.map(|e| (a.gives(t.r[0], e) + b.map_or(0.0, |b| b.gives(t.r[1], e))) * 1.0001 + 1e-12);
+        }
+        let mut of: Vec<usize> = (0..w.things.len()).collect();
+        for t in &all {
+            if let Some(b) = t.two.filter(|b| w.things[t.one].moves() && w.things[*b].moves()) {
+                let (a, b) = (super::root(&mut of, t.one), super::root(&mut of, b));
+                of[a] = b;
+            }
+        }
+        let mut driven = vec![false; of.len()];
+        for n in cars {
+            driven[super::root(&mut of, n)] = true;
+        }
+        let mut heap = |t: &Touch| super::root(&mut of, t.two.filter(|_| !w.things[t.one].moves()).unwrap_or(t.one));
+        all.sort_by_cached_key(&mut heap);
+        let mut heaps: Vec<(usize, u8, bool)> = Vec::new();
+        let mut last = usize::MAX;
+        for (k, t) in all.iter().enumerate() {
+            let n = heap(t);
+            if n != last {
+                heaps.push((0, 0, driven[n]));
+                last = n;
+            }
+            heaps.last_mut().unwrap().0 = k + 1;
+        }
+        let p = Pushes { all, heaps, enough: 2e-5 * light * FALL * h };
         for t in &p.all {
             for k in 0..3 {
                 Self::give(w, t, k, t.push[k]);
@@ -888,17 +967,34 @@ impl Pushes {
 
     /// Once round; how much the pushes still changed.
     pub fn round(&mut self, w: &mut World) -> f64 {
+        let (mut worst, mut from) = (0.0f64, 0);
+        for (to, calm, driven) in &mut self.heaps {
+            let heap = &mut self.all[from..*to];
+            from = *to;
+            // (what lies there and agrees needs no more)
+            if *calm > 1 && !*driven {
+                continue;
+            }
+            let most = Self::heap(w, heap);
+            *calm = if most < self.enough { *calm + 1 } else { 0 };
+            worst = worst.max(most);
+        }
+        worst
+    }
+
+    fn heap(w: &mut World, all: &mut [Touch]) -> f64 {
         let mut most = 0.0f64;
         // (there and back: a push gets through a stack in one go either way)
-        self.all.reverse();
-        for t in &mut self.all {
+        all.reverse();
+        for t in all {
             let speed = |w: &World, k: usize| w.along(t.one, t.r[0], t.lines[k]) - t.two.map_or(0.0, |b| w.along(b, t.r[1], t.lines[k]));
             let up = (t.push[0] + (t.want - speed(w, 0)) / t.gives[0]).max(0.0);
             let by = up - t.push[0];
             t.push[0] = up;
             Self::give(w, t, 0, by);
             let soft = t.gives[1].max(t.gives[2]);
-            let side = share([1, 2].map(|k| t.push[k] - speed(w, k) / soft), up * t.grip);
+            let along = (t.push[1] - (speed(w, 1) - t.tread) / soft).clamp(-t.pull, t.pull);
+            let side = share([along, t.push[2] - speed(w, 2) / soft], up * t.grip);
             let was = [t.push[1], t.push[2]];
             (t.push[1], t.push[2]) = (side[0], side[1]);
             for k in 0..2 {
@@ -953,22 +1049,16 @@ impl Pushes {
             let stays = at.distance(t.at.0) + q.angle_between(t.at.1) * t.reach < STILL;
             t.since = if stays { (t.since.0, t.since.1 + h) } else { (t.at, 0.0) };
         }
-        // Together with all that it touches.
-        let mut of: Vec<usize> = (0..w.things.len()).collect();
+        // What has lain still for a while falls asleep, unless something that it touches still moves.
+        let stirs = |t: &Thing| t.moves() && t.since.1 < SLEEPS;
+        let mut near: Vec<bool> = w.things.iter().map(stirs).collect();
         for t in &self.all {
-            if let Some(b) = t.two.filter(|b| !w.things[t.one].fixed && !w.things[*b].fixed) {
-                let (a, b) = (super::root(&mut of, t.one), super::root(&mut of, b));
-                of[a] = b;
-            }
+            let Some(b) = t.two else { continue };
+            let (x, y) = (stirs(&w.things[t.one]), stirs(&w.things[b]));
+            (near[t.one], near[b]) = (near[t.one] || y, near[b] || x);
         }
-        let mut stirs = vec![false; of.len()];
-        for k in 0..of.len() {
-            stirs[super::root(&mut of, k)] |= w.things[k].moves() && w.things[k].since.1 < SLEEPS;
-        }
-        for k in 0..of.len() {
-            let still = !stirs[super::root(&mut of, k)];
-            let t = &mut w.things[k];
-            if still && t.moves() {
+        for (t, near) in w.things.iter_mut().zip(near) {
+            if !near && t.moves() && t.rolls.is_none_or(|r| r.goes == 0.0) {
                 (t.asleep, t.v, t.w) = (true, DVec3::ZERO, DVec3::ZERO);
                 t.weigh();
             }
@@ -993,7 +1083,7 @@ mod tests {
     fn run(w: &mut World, seconds: f64) {
         for _ in 0..(seconds / H).round() as usize {
             w.fall(DVec3::Y * FALL, H);
-            let mut p = Pushes::new(w, H);
+            let mut p = Pushes::new(w, H, std::iter::empty());
             for _ in 0..p.rounds() {
                 if p.round(w) < p.enough {
                     break;
@@ -1036,6 +1126,55 @@ mod tests {
         w.things[1].wake();
         run(&mut w, 2.0);
         assert!((w.things[5].at.0.y + 24.0 * 4.0 + 12.0).abs() < 0.7, "{}", w.things[5].at.0.y);
+    }
+
+    /// What wakes in the middle of a step must not be pushed as though it stood fast.
+    #[test]
+    fn a_brick_that_is_woken_between_two_others_does_not_shoot_off() {
+        for (more, off) in [(0, 0.0), (1, 0.0), (2, 0.0), (3, 0.0), (0, 25.0), (1, 25.0), (2, 25.0), (3, 25.0)] {
+            let mut w = World::default();
+            // (heavy ones that are awake and lie still, a light one that sleeps, and one that comes flying)
+            for k in 0..=more {
+                let heavy = put(&mut w, Thing::solid(&[block([60.0, 60.0], 40.0)], 400.0, false), [0.0, 0.0, -120.1 * k as f64], 0.0);
+                w.things[heavy].since = (w.things[heavy].at, 1.0);
+            }
+            let light = put(&mut w, brick(), [off, 0.0, 80.1], 0.0);
+            let ram = put(&mut w, Thing::solid(&[block([60.0, 60.0], 40.0)], 400.0, false), [0.0, 0.0, 161.0], 0.0);
+            w.things[light].asleep = true;
+            w.things[light].weigh();
+            w.things[ram].v = DVec3::Z * -1000.0;
+            let mut most = 0.0f64;
+            for _ in 0..60 {
+                run(&mut w, H);
+                most = w.things.iter().map(|t| t.v.length()).fold(most, f64::max);
+            }
+            assert!(most < 1500.0, "{more} {off}: {most}");
+        }
+    }
+
+    #[test]
+    fn what_runs_into_a_heap_throws_nothing_faster_than_it_came() {
+        let mut w = World::default();
+        for k in 0..48usize {
+            let at = [(k % 4) as f64 * 62.0 - 93.0, -30.0 * (k / 8) as f64 - 5.0, (k / 4 % 2) as f64 * 34.0 - 17.0];
+            put(&mut w, brick(), at, (k * k % 7) as f64 * 0.21);
+        }
+        run(&mut w, 3.0);
+        assert!(!w.moves(), "they lie there");
+        let ram = put(&mut w, Thing::solid(&[block([60.0, 90.0], 60.0)], 240.0, false), [0.0, -2.0, 900.0], 0.0);
+        let mut most = 0.0f64;
+        for k in 0..12 {
+            let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+            w.things[ram].put(DVec3::new(k as f64 * 14.0 - 77.0, -2.0, 500.0 * side), 0.0);
+            w.things[ram].v = DVec3::Z * -1500.0 * side;
+            for _ in 0..90 {
+                run(&mut w, H);
+                most = w.things.iter().map(|t| t.v.length()).fold(most, f64::max);
+            }
+        }
+        assert!(most < 4000.0, "{most}");
+        run(&mut w, 6.0);
+        assert!(!w.moves(), "and they come to rest again");
     }
 
     #[test]

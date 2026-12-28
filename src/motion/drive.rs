@@ -864,7 +864,7 @@ fn tick(world: &mut World, cars: &mut [(&mut Car, &[Order])], h: f64) {
                 t.touch.push(x);
             }
         }
-        pushes = Some(Pushes::new(world, h));
+        pushes = Some(Pushes::new(world, h, now.iter().flat_map(|t| &t.touch).filter_map(|c| Some(c.hit.as_ref()?.thing))));
     }
     if let ([a, b], [one, two]) = (&*cars, &mut now[..]) {
         meet_each_other(a.0, b.0, one, two, h);

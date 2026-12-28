@@ -20,6 +20,7 @@ pub mod heard;
 mod hulls;
 pub mod machines;
 pub mod ratios;
+pub mod rivals;
 pub mod shift;
 pub mod things;
 pub mod tread;

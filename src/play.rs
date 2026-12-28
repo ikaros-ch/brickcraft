@@ -16,6 +16,7 @@ pub mod sound;
 pub mod bricks;
 pub mod land;
 pub mod machines;
+pub mod rivals;
 pub mod track;
 pub mod two;
 
@@ -825,6 +826,8 @@ impl Play {
         // (the cannon looks at it, from as far as its bricks fly well)
         let (off, way) = match m.kind {
             Kind::Cannon => (DVec3::NEG_Z * 1100.0, DVec3::Z),
+            // (in the arena, before all of them)
+            Kind::Rivals => (DVec3::Z * m.half.y * 0.75, DVec3::NEG_Z),
             _ => (DVec3::Z * (m.half.y + c.size() + 60.0), DVec3::NEG_Z),
         };
         let (at, way) = (m.at + m.turn * off, m.turn * way);

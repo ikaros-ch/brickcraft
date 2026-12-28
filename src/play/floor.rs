@@ -370,6 +370,8 @@ pub struct Ground {
     pub machines: Vec<super::machines::Installed>,
     /// The box round each item, in its own frame.
     boxes: Vec<[DVec3; 2]>,
+    /// The wheels of the cars of a derby: which thing each is on, how it looks and where it is on that.
+    rolling: Vec<(usize, usize, Mat4)>,
     /// The items as the model has them.
     kept: Vec<Item>,
     walls: Vec<Laid>,
@@ -472,6 +474,7 @@ impl Ground {
         let first = self.apart_laid.len();
         let look = |k: usize| if k < first { k } else { first + self.looks[k - first] };
         let mut out: Vec<(usize, Mat4)> = things.iter().take(first + self.laid.len()).enumerate().filter(|t| !t.1.gone).map(|(k, t)| (look(k), t.pose(base))).collect();
+        out.extend(self.rolling.iter().filter_map(|(k, mesh, m)| Some((first + mesh, things.get(first + k).filter(|t| !t.gone)?.pose(base) * *m))));
         let n = first + self.meshes.len();
         if let (Some(s), Some(i)) = (&self.scenery, self.under()) {
             let to = Mat4::from_translation((DVec3::new(i.at[0], 0.0, i.at[1]) - base).as_vec3()) * Mat4::from_rotation_y(i.turn.to_radians() as f32);
@@ -515,18 +518,17 @@ impl Play {
     }
 
     /// These things in the car's world fell apart: their pieces are its last things, in that order.
-    pub(super) fn fell_apart(&mut self, broken: Vec<usize>) {
+    pub(super) fn fell_apart(&mut self, broken: Vec<(usize, std::ops::Range<usize>)>) {
         let Some(c) = &self.car else { return };
         let first = self.ground.all().count();
-        for n in broken {
-            let Some(b) = c.world.things[n].breaks else { continue };
-            for k in b.first..b.first + b.count {
+        for (n, which) in broken {
+            self.heard.get_or_insert_default().snaps += which.len();
+            for k in which {
                 self.ground.count += 1;
                 let f = Fallen { id: self.ground.count, of: Some(n), look: Look::Shard(k), parts: Default::default(), who: 0, shape: 0 };
                 self.trail.fell(&f, &c.world.things[first + self.ground.fallen.len()]);
                 self.ground.fallen.push(f);
             }
-            self.heard.get_or_insert_default().snaps += b.count;
         }
         self.tidy();
     }
@@ -607,11 +609,19 @@ impl Play {
     /// The boards of the machines show what those have to tell now.
     pub(super) fn count_up(&mut self) {
         let Some(c) = &self.car else { return };
+        let mut rolling = Vec::new();
         for (m, w) in self.ground.machines.iter().zip(&c.world.machines) {
             for (n, d) in m.numbers.iter().zip(super::machines::shown(w.state.reads)) {
                 self.ground.looks[*n] = m.digits + d;
             }
+            for (k, (n, looks)) in m.machine.parts.iter().zip(&m.rivals).enumerate() {
+                self.ground.looks[m.first + n] = looks[(w.state.minds[k].lost as usize).min(2)];
+                let [front, rear] = w.wheels(k, super::rivals::RADIUS);
+                let all = [front, front, rear, rear].into_iter().enumerate();
+                rolling.extend(all.map(|(j, q)| (m.first + n, m.wheel, super::rivals::wheel_at(j, q))));
+            }
         }
+        self.ground.rolling = rolling;
     }
 
     /// Puts what is this one's there again, over what lies there now.
@@ -850,7 +860,8 @@ impl Editor {
                 under = i.made();
                 let of = under.clone().map_or(super::bricks::Of::Track(i.layout, i.size), super::bricks::Of::Land);
                 let (all, b) = super::bricks::solids(&mut self.lib, &weights, &of, last.clone());
-                broken = Some(b);
+                let mut groups = b.rivals.iter();
+                broken = Some(b.clone());
                 walls = all.into_iter().map(|thing| Laid { owner, thing, off: DVec3::ZERO, turn: 0.0 }).collect();
                 let mut digits = std::collections::HashMap::new();
                 for s in under.iter().flat_map(|m| &m.machines) {
@@ -858,18 +869,31 @@ impl Editor {
                     let (at, q) = s.place();
                     let first = laid.len();
                     let ahead = s.kind == crate::motion::machines::Kind::Cannon;
-                    let zero = *digits.entry((s.size.min(1), ahead)).or_insert_with(|| {
+                    let zero = *digits.entry((s.class().min(1), ahead)).or_insert_with(|| {
                         let from = meshes.len();
-                        for k in super::machines::numbers(s.size, ahead) {
+                        for k in super::machines::numbers(s.class(), ahead) {
                             meshes.push(k.mesh(&mut self.lib));
                             made_of.push(vec![]);
                         }
                         from
                     });
-                    let mut m = super::machines::Installed { machine, first, numbers: [0; 4], digits: zero };
+                    let mut m = super::machines::Installed { machine, first, numbers: [0; 4], digits: zero, rivals: vec![], wheel: 0 };
+                    let derby = s.kind == crate::motion::machines::Kind::Rivals;
+                    let board = all.iter().find(|p| p.role == super::machines::Role::Stands).map_or(DVec3::ZERO, |p| p.at);
+                    if derby {
+                        m.wheel = meshes.len();
+                        meshes.push(super::rivals::wheel().mesh(&mut self.lib));
+                        made_of.push(vec![]);
+                    }
                     for (n, p) in all.into_iter().enumerate() {
                         use super::machines::Role;
-                        laid.push(Laid { owner, thing: p.thing, off: at + q * p.at, turn: s.yaw });
+                        let mut off = at + q * p.at;
+                        if let (true, Some(land)) = (derby, &under) {
+                            // (its cars and its board stand on the ground wherever that is)
+                            let (foot, reach) = if p.role == Role::Rival { (off, 11.0) } else { (at + q * board, 2.0) };
+                            off.y -= land.top_near(glam::DVec2::new(foot.x, foot.z) / 20.0, reach);
+                        }
+                        laid.push(Laid { owner, thing: p.thing, off, turn: s.yaw + p.turn });
                         match p.role {
                             Role::Number(k) => {
                                 m.numbers[k] = first + n;
@@ -877,6 +901,20 @@ impl Editor {
                                 continue;
                             }
                             Role::Moves => m.machine.parts.push(n),
+                            Role::Rival => {
+                                // (each on this land has its own number)
+                                let k = built.iter().map(|b: &super::machines::Installed| b.rivals.len()).sum::<usize>() + m.rivals.len();
+                                m.machine.parts.push(n);
+                                m.machine.groups.extend(groups.next().cloned());
+                                let looks_of = [0, 1, 2].map(|lost| {
+                                    meshes.push(super::rivals::car(k, lost..3, false).mesh(&mut self.lib));
+                                    made_of.push(vec![]);
+                                    meshes.len() - 1
+                                });
+                                looks.push(looks_of[0]);
+                                m.rivals.push(looks_of);
+                                continue;
+                            }
                             Role::Shot if m.machine.shots.is_empty() => m.machine.shots = n..n + 1,
                             Role::Shot => m.machine.shots.end = n + 1,
                             Role::Stands => {}

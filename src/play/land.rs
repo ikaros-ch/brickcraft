@@ -421,8 +421,15 @@ impl Piece {
             "start" => Piece::Start { at: r.at()?, yaw: r.yaw()? },
             _ if Machine::ALL.iter().any(|k| k.word() == what) => {
                 let kind = *Machine::ALL.iter().find(|k| k.word() == what).unwrap();
-                let high = if kind == Machine::Lift { r.num("high", Some(300.0), LIFTS[0], LIFTS[1])? } else { 0.0 };
-                Piece::Machine { kind, size: size(1.0)?, high, at: r.at()?.round(), yaw: r.yaw()? }
+                let high = match kind {
+                    Machine::Lift => r.num("high", Some(300.0), LIFTS[0], LIFTS[1])?,
+                    // (how many there are)
+                    Machine::Rivals => r.num("count", Some(5.0), 1.0, crate::motion::rivals::MOST as f64)?.round(),
+                    _ => 0.0,
+                };
+                // (an arena is as big as it is said to be)
+                let size = if kind == Machine::Rivals { (r.num("wide", Some(200.0), 100.0, 800.0)? / 2.0).round() as usize } else { size(1.0)? };
+                Piece::Machine { kind, size, high, at: r.at()?.round(), yaw: r.yaw()? }
             }
             _ => match stand(what, 1) {
                 Some(_) => Piece::Stand { what: stand(what, size(1.0)?).unwrap(), at: r.at()?, yaw: r.yaw()?, up: r.num("up", Some(0.0), -TALL, TALL)?, firm: r.flag("firm")? },
@@ -530,6 +537,7 @@ impl Land {
                     *clear *= by;
                 }
                 Piece::Start { at, .. } => *at *= by,
+                Piece::Machine { kind: Machine::Rivals, size, at, .. } => (*size, *at) = ((*size as f64 * by).round() as usize, (*at * by).round()),
                 Piece::Machine { size, high, at, .. } => {
                     *size = if by < 0.75 { size.saturating_sub(1) } else if by > 1.25 { (*size + 1).min(2) } else { *size };
                     (*at, *high) = ((*at * by).round(), (*high * by).min(LIFTS[1]));
@@ -543,11 +551,12 @@ impl Land {
 // ---------------------------------------------------------------- those that BrickCraft has
 
 /// The lands of its own: the word in a file, the name, what it does, and what it is made of.
-pub const OWN: [(&str, &str, &str, &str); 4] = [
+pub const OWN: [(&str, &str, &str, &str); 5] = [
     ("off-road", "Off-road", "An off-road course with a lap clock: hills, ruts, mud, stones and logs.", include_str!("../../assets/off-road.json")),
     ("showroom", "Showroom", "A hall with a stage to show a model on.", include_str!("../../assets/showroom.json")),
     ("playground", "Playground", "Something to try for every car: a yard for forklifts, slopes, bumps, ice and mud, a slalom, a football pitch, and walls to crash through.", include_str!("../../assets/playground.json")),
     ("stress-test", "Stress test", "Machines that test a car: scales, a lift that lets it fall, walls that press it, plates that shake it, a brick cannon, a moose test and a road for springs.", include_str!("../../assets/stress-test.json")),
+    ("derby", "Demolition derby", "An arena with cars that ram you and each other until only one is left. Hard hits cost them pieces; their sides and their rear hold the least.", include_str!("../../assets/derby.json")),
 ];
 pub const PLAYGROUND: usize = 2;
 
@@ -914,6 +923,8 @@ impl Made {
                 let steep = (0..if path.closed { n } else { n.saturating_sub(over) }).map(rise).fold(0.0, f64::max);
                 self.ways.push(Way { at: line, half: path.half, closed: path.closed, lap: *lap, steep });
             }
+            // (they drive on whatever is there)
+            Piece::Machine { kind: Machine::Rivals, size, high, at, yaw } => self.machines.push(Site { kind: Machine::Rivals, size: *size, high: *high, at: *at, yaw: *yaw, up: 0.0 }),
             // It stands on level ground, which is dug out where its plates are.
             Piece::Machine { kind, size, at, yaw, .. } => {
                 let on = Area { at: *at, half: machines::half(*kind, *size), yaw: *yaw, round: false };
@@ -1052,13 +1063,20 @@ impl Made {
                 }
             }
             Piece::Start { at, yaw } => self.start = Some((*at, *yaw)),
-            Piece::Machine { kind, size, high, at, yaw } => {
+            Piece::Machine { kind, size, high, at, yaw } if *kind != Machine::Rivals => {
                 if let Some(s) = self.machines.iter_mut().find(|s| (s.kind, s.size, s.at, s.yaw) == (*kind, *size, *at, *yaw)) {
                     s.high = high * 8.0;
                 }
             }
             _ => {}
         }
+    }
+
+    /// How high the ground is at most within so many studs of a place (LDU).
+    pub fn top_near(&self, at: DVec2, reach: f64) -> f64 {
+        let n = reach.ceil() as i32;
+        let all = (-n..=n).flat_map(|x| (-n..=n).map(move |z| DVec2::new(x as f64, z as f64)));
+        all.filter_map(|d| self.grid.cell(at + d)).map(|k| self.high[k]).max().unwrap_or(0) as f64 * 8.0
     }
 
     /// The turf that the wheels feel, for a land whose middle is at `at` and that is turned by `yaw`.

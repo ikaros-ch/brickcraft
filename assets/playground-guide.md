@@ -9,7 +9,7 @@ The tool is `make_playground`. It needs a car in the open model (`open_model`, o
 
 ## The way to work
 1. **Ask at most one question**, and only if you can't guess: what is it for? Otherwise decide yourself.
-2. **Start from an example** when it helps: `{"example": "off-road"}` `{"example": "playground"}` or `{"example": "showroom"}` lays one and gives
+2. **Start from an example** when it helps: `{"example": "off-road"}` `{"example": "playground"}`, `{"example": "derby"}` or `{"example": "showroom"}` lays one and gives
    you its whole description to change.
 3. **Make a plan on the map first.** Write down the size, the line of the road with a height at every place, and one
    idea for each part of it. A place is good when every stretch has something of its own.
@@ -101,6 +101,10 @@ them becomes level by itself. A car drives on from behind (against `turn`) and s
 | `press` | two walls press the car from both sides with 30, 60 or 120 N by `scale`. The number is the force |
 | `shaker` | four plates shake it: all together, left against right, front against rear. The number says how much of the shaking gets through to the car (100 %: all; good springs make it less) |
 | `cannon` | shoots bricks at a car up to 100 studs ahead of it, and counts the hits |
+| `rivals` | an arena `wide` 100 to 800 studs across with `count` 1 to 8 cars. As soon as a car drives in they ram it and each other, lose pieces, and fall into bricks. The number is how many are left; when none is, all begin again |
+
+`rivals` drive on whatever is there and take no `scale`: shape the ground as you like, but give their arena a wall
+(`block` with `firm`: true, 15 plates high) a little outside it. Your car comes in from behind.
 
 They need room: 50 to 100 studs from one middle to the next. `play` with `visit` puts the car before one, and `machines` in
 its answer tells what each shows. With `break_off` on, weak cars come apart in them.
@@ -140,6 +144,10 @@ photo-real picture.
 **Test ground.** `concrete`, level, with the machines in a row on each side and room to turn between them. A moose test: a
 lane of cones 26 wide and 70 long, 55 studs further on one of 28 beside it and 26 long, and after another 55 the first
 lane again. See the example `stress-test`.
+
+**Derby.** `rivals` 180 to 260 studs wide with 4 to 6 cars; more on less room get stuck. `dirt` where they meet, `mud` along the
+wall, one low mound in the middle, two jumps, some barrels as `things`, spectators all round. A firm wall of 24 blocks makes
+a circle. See the example `derby`.
 
 **Colours.** Two or three paints that belong together and one bright colour for what matters (gates, jumps, the
 stage). Trees in groups with room between them look better than an even spread: use several `scatter` with `at` and `size`.

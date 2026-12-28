@@ -2,6 +2,7 @@
 //! walls that press what is between them, and plates that shake it. Each waits until the car is where it works.
 
 use super::drive::FALL;
+use super::rivals::{MOST, Mind};
 use super::things::{Place, Thing, World};
 use glam::{DQuat, DVec2, DVec3};
 use std::ops::Range;
@@ -17,17 +18,19 @@ pub enum Kind {
     Press,
     /// Four plates that shake: all together, side against side, front against rear.
     Shaker,
+    /// Cars that ram yours and each other (see `rivals.rs`).
+    Rivals,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Lift, Kind::Cannon, Kind::Scales, Kind::Press, Kind::Shaker];
+    pub const ALL: [Kind; 6] = [Kind::Lift, Kind::Cannon, Kind::Scales, Kind::Press, Kind::Shaker, Kind::Rivals];
 
     pub fn word(self) -> &'static str {
-        ["lift", "cannon", "scales", "press", "shaker"][self as usize]
+        ["lift", "cannon", "scales", "press", "shaker", "rivals"][self as usize]
     }
 
     pub fn name(self) -> &'static str {
-        ["Lift", "Cannon", "Scales", "Press", "Shaker"][self as usize]
+        ["Lift", "Cannon", "Scales", "Press", "Shaker", "Rivals"][self as usize]
     }
 
     pub fn tip(self) -> &'static str {
@@ -37,12 +40,13 @@ impl Kind {
             "Shows how much the things on it weigh.",
             "Stop between its walls: they press as hard as they can, then let go.",
             "Stop on its plates: they shake the car. The number is how much of the shaking gets through; springs make it less.",
+            "Cars that ram you and each other as soon as you drive in. Hard hits cost them pieces, until they fall into bricks. Their fronts hold the most.",
         ][self as usize]
     }
 
     /// What its board shows, in what.
     pub fn unit(self) -> &'static str {
-        ["cm", "hits", "g", "N", "%"][self as usize]
+        ["cm", "hits", "g", "N", "%", "left"][self as usize]
     }
 }
 
@@ -60,18 +64,20 @@ pub struct Rider {
 pub struct State {
     /// What it does now, and for how many seconds.
     pub stage: u8,
-    clock: f64,
+    pub(super) clock: f64,
     /// How far each of its moving parts is from where it was built (LDU; radians for the cannon), and how fast it goes.
     pub now: [f64; 4],
-    pace: f64,
+    pub(super) pace: f64,
     /// What its board shows.
     pub reads: f64,
     /// Something goes on: it may not fall asleep.
-    busy: bool,
+    pub(super) busy: bool,
     /// Which brick is shot next, and which have hit nothing yet.
     next: usize,
     live: u64,
     sums: [f64; 2],
+    /// What the cars of a derby are up to.
+    pub minds: [Mind; MOST],
 }
 
 #[derive(Clone, Debug)]
@@ -88,7 +94,9 @@ pub struct Machine {
     pub high: f64,
     pub force: f64,
     pub state: State,
-    home: Vec<Place>,
+    /// Which of the world's shards each car of a derby loses first, then, and at last.
+    pub groups: Vec<[Range<usize>; 3]>,
+    pub(super) home: Vec<Place>,
 }
 
 /// It counts as standing when it is slower than this (LDU a second).
@@ -117,7 +125,7 @@ const ROUNDS: [(f64, f64, f64); 3] = [(6.0, 1.0, 6.0), (4.0, 1.0, 5.0), (4.0, 1.
 
 impl Machine {
     pub fn new(kind: Kind, half: DVec2, high: f64, force: f64) -> Machine {
-        Machine { kind, parts: vec![], shots: 0..0, at: DVec3::ZERO, turn: DQuat::IDENTITY, half, high, force, state: State::default(), home: vec![] }
+        Machine { kind, parts: vec![], shots: 0..0, at: DVec3::ZERO, turn: DQuat::IDENTITY, half, high, force, state: State::default(), groups: vec![], home: vec![] }
     }
 
     /// What it does now, in a word or two.
@@ -135,6 +143,8 @@ impl Machine {
             (Kind::Shaker, 2) => "shakes left against right",
             (Kind::Shaker, 3) => "shakes front against rear",
             (Kind::Scales, _) => "weighs",
+            (Kind::Rivals, 1) => "fight",
+            (Kind::Rivals, 2) => "are all out; the next round begins soon",
             (_, 0) => "waits for a car",
             _ => "waits until the car leaves",
         }
@@ -329,6 +339,7 @@ impl Machine {
                     }
                 }
             }
+            Kind::Rivals => {}
             Kind::Shaker => {
                 s.busy = (1..=3).contains(&s.stage);
                 match s.stage {
@@ -406,6 +417,9 @@ impl World {
     pub fn install(&mut self, mut all: Vec<Machine>) {
         for m in &mut all {
             m.home = m.parts.iter().map(|n| self.things[*n].at).collect();
+            if m.kind == Kind::Rivals {
+                m.state.reads = m.left() as f64;
+            }
         }
         self.machines = all;
     }
@@ -414,6 +428,11 @@ impl World {
     pub fn machines_as(&mut self, all: &[State]) {
         for (m, s) in self.machines.iter_mut().zip(all) {
             m.state = *s;
+            if m.kind == Kind::Rivals {
+                // (they are things like all others, and at rest now)
+                m.state.minds.iter_mut().for_each(|x| x.was = DVec3::ZERO);
+                continue;
+            }
             for (k, n) in m.parts.iter().enumerate() {
                 let t = &mut self.things[*n];
                 t.glides(None);
@@ -431,6 +450,10 @@ impl World {
     pub(super) fn work(&mut self, h: f64, cars: &[Rider]) {
         let mut all = std::mem::take(&mut self.machines);
         for m in &mut all {
+            if m.kind == Kind::Rivals {
+                m.drive(self, h, cars);
+                continue;
+            }
             let near = |r: &&Rider| r.at.distance_squared(m.at);
             if let Some(r) = cars.iter().min_by(|a, b| near(a).total_cmp(&near(b))) {
                 m.work(self, h, r);
@@ -441,7 +464,7 @@ impl World {
 
     pub(super) fn carry(&mut self, h: f64) {
         let mut all = std::mem::take(&mut self.machines);
-        all.iter_mut().for_each(|m| m.carry(self, h));
+        all.iter_mut().filter(|m| m.kind != Kind::Rivals).for_each(|m| m.carry(self, h));
         self.machines = all;
     }
 

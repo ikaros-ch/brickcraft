@@ -6,7 +6,8 @@ use crate::motion::machines::{Kind, Machine};
 use crate::motion::things::Thing;
 use glam::{DQuat, DVec2, DVec3, Mat4, Vec3};
 
-/// One of them on a land: how big, how high it lifts (LDU), where (studs), how it is turned, and how high it stands (LDU).
+/// One of them on a land: how big (how many studs an arena reaches from its middle), how high it lifts (LDU) or how many
+/// cars there are, where (studs), how it is turned, and how high it stands (LDU).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Site {
     pub kind: Kind,
@@ -27,6 +28,7 @@ const SLAB: f64 = 16.0;
 pub fn half(kind: Kind, size: usize) -> DVec2 {
     match kind {
         Kind::Cannon => DVec2::splat([6.0, 6.0, 8.0][size]),
+        Kind::Rivals => DVec2::splat(size as f64),
         Kind::Press => DVec2::new([20.0, 27.0, 38.0][size], [16.0, 22.0, 32.0][size]),
         _ => HALF[size].into(),
     }
@@ -44,6 +46,9 @@ pub fn pit(kind: Kind) -> f64 {
 /// How far around its middle it reaches (studs).
 pub fn reach(kind: Kind, size: usize) -> f64 {
     let h = half(kind, size);
+    if kind == Kind::Rivals {
+        return h.x + 8.0;
+    }
     h.length() + if kind == Kind::Press { h.x } else { 12.0 }
 }
 
@@ -123,6 +128,8 @@ pub enum Role {
     Stands,
     /// A brick that is shot.
     Shot,
+    /// A car of a derby.
+    Rival,
     /// The numbers, from the highest place on.
     Number(usize),
 }
@@ -131,13 +138,15 @@ pub enum Role {
 pub struct Piece {
     pub kit: Kit,
     pub at: DVec3,
+    /// How it is turned (radians).
+    pub turn: f64,
     pub role: Role,
     pub thing: Thing,
 }
 
 fn of(kit: Kit, at: [f64; 3], role: Role, grams: f64) -> Piece {
     let thing = Thing::solid(&kit.plain.solids, grams, role != Role::Shot);
-    Piece { kit, at: DVec3::new(at[0], -at[1], at[2]), role, thing }
+    Piece { kit, at: DVec3::new(at[0], -at[1], at[2]), turn: 0.0, role, thing }
 }
 
 /// Everything that a machine is built of, and what it is.
@@ -147,7 +156,7 @@ pub fn built(s: &Site) -> (Vec<Piece>, Machine) {
     let mut out = Vec::new();
     let mut m = Machine::new(s.kind, half * 20.0, 0.0, 0.0);
     // Its board stands ahead of it, high enough to drive out under it.
-    let (mut board, mut foot, mut ahead) = (-(hz + 160.0), [240.0, 480.0, 480.0][s.size], false);
+    let (mut board, mut foot, mut ahead) = (-(hz + 160.0), [240.0, 480.0, 480.0][s.class()], false);
     match s.kind {
         Kind::Lift => {
             m.high = s.high;
@@ -207,6 +216,10 @@ pub fn built(s: &Site) -> (Vec<Piece>, Machine) {
                 out.push(of(bricks::block([6, deep], rows + 1, &[4, 4, 320], Some(72), 0.0), [-way * (hx + 160.0), 0.0, 0.0], Role::Stands, 2000.0));
             }
         }
+        Kind::Rivals => {
+            // (how each looks depends on what it has lost)
+            out.extend(super::rivals::begin(s.high as usize, hx).into_iter().map(|(at, turn)| Piece { kit: Kit::default(), at, turn, role: Role::Rival, thing: super::rivals::solid() }));
+        }
         Kind::Cannon => {
             // (it looks ahead; the board is behind it and is read from ahead)
             (board, foot, ahead) = (hz + 340.0, 240.0, true);
@@ -234,8 +247,8 @@ pub fn built(s: &Site) -> (Vec<Piece>, Machine) {
         }
     }
     // The board: what it is about, and four numbers under it.
-    let px = point(s.size);
-    let text = ["DROP CM", "HITS", "GRAMS", "NEWTONS", "SHAKES %"][s.kind as usize];
+    let px = point(s.class());
+    let text = ["DROP CM", "HITS", "GRAMS", "NEWTONS", "SHAKES %", "RIVALS"][s.kind as usize];
     let digits = 24 * px;
     let studs = (text.chars().count() * 6 + 3).max(digits + 2).next_multiple_of(2);
     let high = 7 * px + 2;
@@ -255,7 +268,7 @@ pub fn built(s: &Site) -> (Vec<Piece>, Machine) {
     let top = foot + high as f64 * 24.0;
     k.plain.block([-w, foot, back.min(0.0) * 2.0], [w, top, back.max(0.0) * 2.0], 0);
     k.solid([-w, foot, -20.0], [w, top, 20.0]);
-    bricks::board(&mut k, text, [1, 1], studs, top, [15, [4, 1, 1, 4, 25][s.kind as usize]], 0.8);
+    bricks::board(&mut k, text, [1, 1], studs, top, [15, [4, 1, 1, 4, 25, 4][s.kind as usize]], 0.8);
     out.push(of(k, [0.0, 0.0, board], Role::Stands, 1000.0));
     let way = if ahead { -1.0 } else { 1.0 };
     for n in 0..4 {
@@ -288,9 +301,17 @@ pub struct Installed {
     pub first: usize,
     pub numbers: [usize; 4],
     pub digits: usize,
+    /// How each car of a derby looks, whole and with less and less on it, and how their wheels look.
+    pub rivals: Vec<[usize; 3]>,
+    pub wheel: usize,
 }
 
 impl Site {
+    /// Small, medium or large: how big its board is.
+    pub fn class(&self) -> usize {
+        if self.kind == Kind::Rivals { usize::from(self.size > 80) + usize::from(self.size > 160) } else { self.size }
+    }
+
     /// Where it stands in the frame of the land, and how it is turned.
     pub fn place(&self) -> (DVec3, DQuat) {
         (DVec3::new(self.at.x * 20.0, -self.up, self.at.y * 20.0), DQuat::from_rotation_y(self.yaw))

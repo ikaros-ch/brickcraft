@@ -1,6 +1,7 @@
 //! What stands on Play's floor, built of real parts: the ramps and cones, and everything on the track. Each has a plain
 //! shape besides, that it is as solid as, and that is drawn far away or when the parts library lacks a part.
 
+use crate::motion::machines::Kind as Machine;
 use super::floor::{Item, Kind};
 use super::land::{Made, Placed, Stuff};
 use super::track::{self, on, plan, unit, Grid, HALF, KERB};
@@ -169,6 +170,13 @@ impl Kit {
         [self.parts.len(), self.plain.faces.len()]
     }
 
+    /// What `add` puts in stays in one piece when it falls apart.
+    pub(super) fn together(&mut self, add: impl FnOnce(&mut Kit)) {
+        let from = self.parts.len();
+        add(self);
+        self.stay.push(from..self.parts.len());
+    }
+
     /// What was added since there were so many gives off light.
     pub(super) fn glows(&mut self, [parts, faces]: [usize; 2], strength: f32) {
         self.glow.push((parts..self.parts.len(), strength));
@@ -226,7 +234,7 @@ impl Kit {
     }
 
     /// A minifig that stands there and looks ahead, dressed by chance; some of them cheer.
-    fn fig(&mut self, [x, up, z]: [f64; 3], chance: impl Fn(i64) -> f64) {
+    pub(super) fn fig(&mut self, [x, up, z]: [f64; 3], chance: impl Fn(i64) -> f64) {
         let of = |n: i64, all: &[u32]| all[(chance(n) * 0.999 * all.len() as f64) as usize];
         let (coat, legs) = (of(1, &[4, 1, 14, 2, 15, 25, 5, 322, 0, 73]), of(2, &[1, 0, 19, 72, 28, 15, 272]));
         let (hair, colour) = [("21788.dat", of(3, &[0, 6, 19, 84])), ("62711.dat", of(3, &[6, 14, 84, 0])), ("86035.dat", of(3, &[4, 1, 15, 0])), ("41334.dat", of(3, &[4, 2, 1]))][(chance(4) * 3.99) as usize];
@@ -1522,6 +1530,8 @@ pub struct Broken {
     pub things: Arc<Vec<Thing>>,
     /// Which of the shards are those of each kit.
     own: Vec<Range<usize>>,
+    /// And those of the cars of a derby: what each loses first, then, and at last.
+    pub rivals: Vec<[Range<usize>; 3]>,
 }
 
 /// What stands on a ground as things, in its frame, and how it falls apart (`last`, if that is of the same ground).
@@ -1534,7 +1544,17 @@ pub fn solids(lib: &mut Library, weights: &crate::clutch::Weights, of: &Of, last
             shards.extend(k.shards(lib, weights));
             own.push(from..shards.len());
         }
-        Arc::new(Broken { of: of.clone(), things: Arc::new(shards.iter().map(|s: &Shard| s.thing.clone()).collect()), shards, own })
+        let count = if let Of::Land(m) = of { m.machines.iter().filter(|s| s.kind == Machine::Rivals).map(|s| s.high as usize).sum() } else { 0 };
+        let rivals = (0..count)
+            .map(|n| {
+                [0, 1, 2].map(|g| {
+                    let from = shards.len();
+                    shards.extend(super::rivals::car(n, g..g + 1, true).shards(lib, weights));
+                    from..shards.len()
+                })
+            })
+            .collect();
+        Arc::new(Broken { of: of.clone(), rivals, things: Arc::new(shards.iter().map(|s: &Shard| s.thing.clone()).collect()), shards, own })
     });
     let one = |s: &Stood| {
         let (k, q) = (&p.kits[s.kit], glam::DQuat::from_rotation_y(s.yaw));

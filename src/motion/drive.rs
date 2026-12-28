@@ -113,6 +113,8 @@ pub(super) struct Wheel {
     grip: f64,
     /// How open its tread is (see `tread.rs`).
     open: f64,
+    /// How wide it treads on what is hard and on what is soft (LDU).
+    wide: [f64; 2],
     /// What it carries (grams) and how fast it slides over the floor.
     pub(super) load: f64,
     pub(super) slides: f64,
@@ -132,6 +134,17 @@ pub struct Skid {
     pub on: u8,
 }
 
+/// A kind of tyre on a car: how open its tread is (0 to 1), how wide it treads where it sinks in (mm), what each carries
+/// (grams), a remark if that is much or little for its width, and how well it grips on nothing, grass, a road, loose
+/// ground, what is wet and ice.
+pub struct Tyre {
+    pub open: f64,
+    pub wide: f64,
+    pub load: f64,
+    pub width: &'static str,
+    pub grips: [f64; 6],
+}
+
 impl Wheel {
     pub(super) fn tyre(&self) -> bool {
         self.grip > PLASTIC
@@ -139,7 +152,7 @@ impl Wheel {
 
     /// How well it grips on a ground (see `things::GRIPS`), less well while it slides.
     fn holds(&self, on: u8) -> f64 {
-        let tread = if self.tyre() { super::tread::grips(self.open, on) } else { 1.0 };
+        let tread = if self.tyre() { super::tread::grips(self.open, on) * super::tread::bears(self.wide, self.radius, self.load, on) } else { 1.0 };
         self.grip * tread * if self.slides > 40.0 { 0.85 } else { 1.0 }
     }
 }
@@ -972,10 +985,10 @@ impl Car {
             }
             let desc = lib.description(name);
             if let Some((mid, axis, radius, half)) = Some(&desc).filter(|d| is_wheel(d)).and_then(|_| round(&g)) {
-                let (grip, open) = if rubber(&desc) { (RUBBER, super::tread::open(&g, name, (mid, axis))) } else { (PLASTIC, 0.5) };
+                let (grip, (open, wide)) = if rubber(&desc) { (RUBBER, super::tread::open(&g, name, (mid, axis))) } else { (PLASTIC, (0.5, [2.0 * half as f64; 2])) };
                 let at = m.transform_point3(mid).as_dvec3() - mech.bodies[*body].from;
                 let axis = m.transform_vector3(axis).as_dvec3().normalize_or_zero();
-                wheels.push(Wheel { body: *body, at, axis, radius: radius as f64, half: half as f64, grip, open, load: 0.0, slides: 0.0 });
+                wheels.push(Wheel { body: *body, at, axis, radius: radius as f64, half: half as f64, grip, open, wide, load: 0.0, slides: 0.0 });
                 continue;
             }
             let own = solid(&g);
@@ -1272,17 +1285,20 @@ impl Car {
         (self.mech.bodies[0].rot * DVec3::Y).y.clamp(-1.0, 1.0).acos().to_degrees()
     }
 
-    /// How open the treads of its tyres are, each kind once, the smoothest first (see `tread.rs`).
-    pub fn treads(&self) -> Vec<f64> {
-        let mut all: Vec<f64> = self.wheels.iter().filter(|w| w.tyre()).map(|w| w.open).collect();
-        all.sort_by(f64::total_cmp);
-        all.dedup_by(|a, b| (*a - *b).abs() < 0.02);
-        all
-    }
-
-    /// How well a tyre with such a tread grips on nothing, grass, a road, loose ground, what is wet and ice.
-    pub fn tyre_grips(open: f64) -> [f64; 6] {
-        std::array::from_fn(|k| RUBBER * super::tread::grips(open, k as u8) * super::things::GRIPS[k])
+    /// Its tyres, each kind once, the smoothest first (see `tread.rs`).
+    pub fn tyres(&self) -> Vec<Tyre> {
+        let mut all: Vec<&Wheel> = self.wheels.iter().filter(|w| w.tyre()).collect();
+        all.sort_by(|a, b| a.open.total_cmp(&b.open).then(a.wide[1].total_cmp(&b.wide[1])).then(a.radius.total_cmp(&b.radius)));
+        let same = |a: &&Wheel, b: &&Wheel| (a.open - b.open).abs() < 0.02 && (a.wide[1] - b.wide[1]).abs() < 1.0 && (a.radius - b.radius).abs() < 1.0;
+        // (in the air none carries anything: then what is its share of the car)
+        let share = self.weight().0 / self.wheels.len().max(1) as f64;
+        let one = |of: &[&Wheel]| {
+            let (w, load) = (of[0], of.iter().map(|w| w.load).sum::<f64>() / of.len() as f64);
+            let load = if load > 2.0 { load } else { share };
+            let grips = std::array::from_fn(|k| RUBBER * super::tread::grips(w.open, k as u8) * super::tread::bears(w.wide, w.radius, load, k as u8) * super::things::GRIPS[k]);
+            Tyre { open: w.open, wide: w.wide[1] * 0.4, load, width: super::tread::width(w.wide, w.radius, load), grips }
+        };
+        all.chunk_by(same).map(one).collect()
     }
 
     /// Whether it stands on its wheels, more or less.
@@ -2556,15 +2572,50 @@ pub mod tests {
     #[test]
     fn rubber_holds_on_a_slope_until_it_is_too_steep() {
         // Across, so that the wheels can't roll: rubber holds up to 40 degrees (its grip is 0.85), smooth tyres
-        // up to 44 and those with an open tread up to 36.
+        // up to 44 and those with an open tread up to 36. (All as wide as usual for a car of this weight.)
         for (open, degrees, slides) in [(0.5, 38.0, false), (0.5, 42.5, true), (0.0, 42.5, false), (0.0, 47.0, true), (1.0, 33.0, false), (1.0, 38.0, true)] {
             let mut c = car(20);
-            c.wheels.iter_mut().for_each(|w| w.open = open);
+            c.wheels.iter_mut().for_each(|w| (w.open, w.wide) = (open, [70.0; 2]));
             let was = c.weight().1;
             on_a_slope(&mut c, degrees, DVec3::Z, STILL, 1.0);
             let gone = c.weight().1.distance(was);
             assert!(c.stands() && (gone > 100.0) == slides && (slides || gone < 3.0), "at {degrees} it slid {gone}");
         }
+    }
+
+    /// On a hard floor a narrow tyre holds a little less than a wide one: the same slope is too steep for it.
+    #[test]
+    fn a_narrow_tyre_lets_go_a_little_sooner_than_a_wide_one() {
+        let slid = |wide: f64| {
+            let mut c = car(20);
+            c.wheels.iter_mut().for_each(|w| (w.open, w.wide) = (0.5, [wide; 2]));
+            let was = c.weight().1;
+            on_a_slope(&mut c, 39.5, DVec3::Z, STILL, 1.0);
+            c.weight().1.distance(was)
+        };
+        let (narrow, wide) = (slid(6.0), slid(90.0));
+        assert!(narrow > 100.0 && wide < 3.0, "{narrow} {wide}");
+    }
+
+    #[test]
+    fn a_car_tells_its_tyres_with_their_width_and_what_they_carry() {
+        let mut c = car(40);
+        on_a_slope(&mut c, 0.0, DVec3::ZERO, STILL, 2.0);
+        let all = c.tyres();
+        assert_eq!(all.len(), 1);
+        assert!((all[0].load - 282.0 / 4.0).abs() < 1.0 && all[0].wide > 1.0, "{} {}", all[0].load, all[0].wide);
+        // What it tells is what counts under its wheels.
+        c.wheels.iter_mut().for_each(|w| (w.load, w.slides) = (70.5, 0.0));
+        let told = c.tyres()[0].grips;
+        for on in 0..6 {
+            assert!((told[on] - c.wheels[0].holds(on as u8) * super::super::things::GRIPS[on]).abs() < 1e-9);
+        }
+        // In the air each tells its share of the car.
+        c.wheels.iter_mut().for_each(|w| w.load = 0.0);
+        assert!((c.tyres()[0].load - 282.0 / 4.0).abs() < 1.0);
+        // Two kinds are told apart by their width alone.
+        c.wheels[0].wide = [90.0; 2];
+        assert_eq!(c.tyres().len(), 2);
     }
 
     #[test]

@@ -513,17 +513,19 @@ impl App {
                 if body > 0.01 * all {
                     line(ui, "On parts that drag", body);
                 }
-                for open in car.treads() {
-                    let [_, grass, road, loose, wet, ice] = crate::motion::drive::Car::tyre_grips(open);
+                for tyre in car.tyres() {
+                    let [_, grass, road, loose, wet, ice] = tyre.grips;
                     let row = ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(t("Tyres")).color(tk.text_dim));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(t(crate::motion::tread::kind(open))).color(tk.text));
+                            ui.label(egui::RichText::new(format!("{}, {:.0} mm", t(crate::motion::tread::kind(tyre.open)), tyre.wide)).color(tk.text));
                         });
                     });
                     let grips = [("on a road", road), ("on grass", grass), ("on sand and gravel", loose), ("in mud and water", wet), ("on ice", ice)];
                     let list = grips.map(|(on, g)| format!("{} {g:.2}", t(on))).join("\n");
-                    row.response.on_hover_text(format!("{}\n{list}", t("How well they grip, by their tread. Smooth tyres are best on a road, tyres with deep grooves off it.")));
+                    let tip = t("How well they grip now, by their tread, their width and the weight on them. Smooth tyres are best on a road, tyres with deep grooves off it. On soft ground wide tyres hold better.");
+                    let width = if tyre.width.is_empty() { String::new() } else { format!("\n{}", t(tyre.width)) };
+                    row.response.on_hover_text(format!("{tip}\n{list}{width}"));
                 }
                 ui.checkbox(&mut p.show_middle, t("Show the middle of the weight")).on_hover_text(t("A black and white mark in the car. The higher it is, the sooner the car tips over."));
                 if p.guessed {

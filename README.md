@@ -72,6 +72,14 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.8.0
+
+- **Tyre width counts towards grip:** in *Play*, a wide tyre holds a little better than a narrow one on a road, and much better
+  on sand, on snow and in mud. The weight on it counts too: a heavy car on thin tyres digs in where the ground is soft.
+- **The panel says more about your tyres:** how wide they tread and, when you point at them, how well they hold on every ground
+  right now, and whether they are narrow or wide for the weight they carry.
+- **For AI assistants:** `play` tells the width of each kind of tyre, what each carries and how well it grips.
+
 ## What's new in 7.7.1
 
 - **The playground's mountain road has wider hairpins:** in 7.7.0 the second one was too tight for a car like the example car,

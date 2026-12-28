@@ -306,6 +306,12 @@ pub struct Loop {
     line: Vec<Vec2>,
     along: Vec<f32>,
     pieces: usize,
+    /// How far along it the first of them begins.
+    first: f32,
+    /// Of a rubber tread: the edge and the width of the rims that go in it (`tyres`), and where: a middle and a radius
+    /// each, as far out as its ridges are evenly apart.
+    pub rims: Option<[f32; 2]>,
+    pub wheels: Vec<Vec3>,
 }
 
 impl Loop {
@@ -323,7 +329,25 @@ impl Loop {
         line.push(line[0]);
         let mut along = vec![0.0];
         line.windows(2).for_each(|w| along.push(along.last().unwrap() + w[0].distance(w[1])));
-        Some(Loop { by: By::read(by)?, radius: f[0], thick: f[2], z: [f[3], f[4]], line, along, pieces: f[1] as usize })
+        let wheels = f[5..].chunks(3).map(|c| Vec3::new(c[0], c[1], c[2])).collect();
+        Some(Loop { by: By::read(by)?, radius: f[0], thick: f[2], z: [f[3], f[4]], line, along, pieces: f[1] as usize, first: 0.0, rims: None, wheels })
+    }
+
+    /// `tread <part> = 38 50  36 0 9 -25 25  -120 0 38.2  120 0 38.2`: a rubber tread in one piece, round wheels that turn
+    /// about the part's z. The edge and the width of their rims; how many ridges it has, how far along it the first one
+    /// begins, how thick it is and from where to where along z it goes; then the middle of each wheel, and how far out from
+    /// there the ridges are evenly apart. What turns it is told in LDU (`Out`).
+    pub fn read_tread(text: &str) -> Option<Loop> {
+        let f: Vec<&str> = text.split_whitespace().collect();
+        let [edge, wide, ridges, first] = numbers(&f.get(..4)?.join(" "))?.map(|v| v as f32);
+        let round = Loop::read(&format!("out 1 {ridges} {}", f[4..].join(" ")))?;
+        (edge > 0.0 && wide > 0.0).then_some(Loop { first, rims: Some([edge, wide]), ..round })
+    }
+
+    /// Where its pieces begin, one after the other, in the middle of its width.
+    pub fn places(&self) -> Vec<Vec3> {
+        let one = self.long() / self.pieces as f32;
+        (0..self.pieces).map(|k| self.at(self.first + k as f32 * one).w_axis.truncate() + Vec3::Z * (self.z[0] + self.z[1]) / 2.0).collect()
     }
 
     fn long(&self) -> f32 {
@@ -347,7 +371,7 @@ impl Loop {
             return None;
         }
         let mid = points.iter().map(|p| p.truncate()).sum::<Vec2>() / points.len() as f32;
-        Some((near(mid).1 / self.long() * self.pieces as f32) as usize % self.pieces)
+        Some(((near(mid).1 - self.first).rem_euclid(self.long()) / self.long() * self.pieces as f32) as usize % self.pieces)
     }
 
     /// Where it is so far along, looking the way it goes.
@@ -370,7 +394,7 @@ impl Loop {
     fn now(&self, k: usize, t: &Turned) -> Mat4 {
         let one = self.long() / self.pieces as f32;
         let gone = (t[self.by as usize] * self.radius as f64).rem_euclid(one as f64) as f32;
-        let s = (k as f32 + 0.5) * one;
+        let s = self.first + (k as f32 + 0.5) * one;
         self.at(s + gone) * self.at(s).inverse()
     }
 }
@@ -480,6 +504,7 @@ power Test Tank = no
 spin Test Engine = crank 1  0 0 0  0 0 1  10 12
 spin Test Engine = throttle 60  0 0 40  0 0 1  5 12
 belt Test Engine = crank 9  20 2 -40 -30  0 0 12  0 -60 22
+tread Test Tread = 38 50  28 0 9 -25 25  -80 0 38.2  80 0 38.2
 clutch Test Clutch = 5000 7500
 gears Test Gearbox = 12 -12 60
 turn Test Gearbox = motor 0 0 10  0 0 1

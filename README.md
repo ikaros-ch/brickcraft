@@ -72,6 +72,18 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.11.1
+
+- **Rubber treads work:** the ones in a single piece (53992, 43903, 71965, 71372, 71735) snap onto their wheels as a tyre does.
+  The wheels turn them in *Movement*, and in *Play* a tank drives on them. Each one keeps its shape, so the wheels have to stand
+  as far apart as it is made for: put the tread down first and set the wheels in it.
+- **Chains laid by hand may be a little off:** a small gap between two links no longer stops the whole chain.
+- **Road wheels inside a track** no longer count as wheels that stand on the ground.
+- **Fast cars no longer flip for no reason:** at 3 to 5 times power a car could jump, lose its top speed or push straight on
+  instead of turning. The weight now moves from side to side and from front to rear as it should, and a differential
+  that is built a little off its axle stays open. A tall, light car can still fall over in a fast bend.
+- **For AI assistants:** `chain_round` tells how to put on a rubber tread.
+
 ## What's new in 7.11.0
 
 - **A clutch for petrol engines in *Play*:** hold Q, or B or circle on a controller, and the engine revs freely; let go, and it
@@ -488,6 +500,7 @@ New in the Robotic bricks bundle since 5.2.0:
 
 - **Flexible parts** (Build > Make > Flexible): click two connectors to run a cable, a ribbed hose, a string or a rubber band between them. Cables sag with a Slack slider; bands wrap round two axles or pulleys. They are saved inside the .io file.
 - **Gears:** a Gears heading in the parts palette, and **Gear Ratios** (Build > Analyze): each gear train in its own colour (bevel gears, chains, gearboxes and differentials too), spinning arrows showing which way and how fast every gear turns, the ratio on every meshing pair, and each train's overall ratio. With a motor in the train it also shows the torque on every gear, and the speed and torque that reach the wheels (as if nothing were lost to friction).
+- **Chains, tracks and rubber treads:** *Chain round Gears* lays a chain round gears, or a track round sprockets. Rubber treads snap onto their wheels. All go round in *Movement* and carry a tank or a bicycle in *Play*.
 - **Point at a tyre or a motor** and wait a moment, in the model, in the parts palette or in *Play*: a tyre tells its tread, its width and how well it grips on every ground, a motor its speed (rpm), torque (N cm) and power (W). In *Play* the numbers are what it does right now.
 - **The model check warns when gears don't mesh** (too close and jamming, or too far apart).
 - **Render: Fall to the ground** drops the model onto the floor and tips it over until it rests the way it would really land.

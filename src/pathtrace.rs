@@ -402,7 +402,7 @@ fn add_part(lib: &mut Library, inst: &Instance, tris: &mut Vec<Tri>, mats: &mut 
     let glow = inst.glow.as_ref().and_then(|g| g.whole);
     // Tyres, rubber bands and belts are matte rubber whatever their colour is called.
     let desc = lib.description(&inst.name).to_lowercase();
-    let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads"].iter().any(|w| desc.contains(w));
+    let rubber = ["tyre", "tire", "rubber", "band", "belt", "treads", "technic tread (", "technic tread with", "caterpillar"].iter().any(|w| desc.contains(w));
     // Seams between bricks: nothing else shows where one ends here.
     let pm = crate::render::seam_matrix(&inst.m, g.body());
     let shining = crate::lamp::shining(&g, inst.glow.as_ref());

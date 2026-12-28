@@ -807,6 +807,16 @@ impl Track {
         // How far each link reaches out, with what is on it.
         let mut deep = vec![0.0f64; count];
         let (mut half, mut soft) = (0.0f64, false);
+        if let Some(p) = b.whole {
+            // (rubber, and nowhere hollow: as far as it reaches that way)
+            soft = true;
+            let all: Vec<DVec3> = lib.part(&inst[p].name).tris.iter().flat_map(|t| t.0).map(|q| inst[p].m.transform_point3(q).as_dvec3()).collect();
+            half = all.iter().map(|q| (*q - mid).dot(axis).abs()).fold(0.0, f64::max);
+            for (link, deep) in deep.iter_mut().enumerate() {
+                let out = (at[(link + 1) % count] - at[link]).normalize_or_zero().cross(axis);
+                *deep = all.iter().map(|q| (*q - at[link]).dot(out)).fold(0.0, f64::max);
+            }
+        }
         for &(p, link) in &b.parts {
             let g = lib.part(&inst[p].name);
             soft |= rubber(&lib.description(&inst[p].name)) || lib.description(&inst[p].name).to_lowercase().contains("rubber");
@@ -1054,7 +1064,7 @@ impl Car {
         let mut points: Vec<Vec<Vec3>> = vec![vec![]; n];
         let mut wheels: Vec<Wheel> = Vec::new();
         // (chains stand on their outside, wherever their links are)
-        let on_belt: Vec<(&str, Mat4)> = mech.belts.iter().flat_map(|b| b.parts.iter().map(|p| (inst[p.0].name.as_str(), inst[p.0].m))).collect();
+        let on_belt: Vec<(&str, Mat4)> = mech.belts.iter().flat_map(|b| b.parts.iter().map(|p| p.0).chain(b.whole)).map(|p| (inst[p].name.as_str(), inst[p].m)).collect();
         // The solids of each body, seen from `from`.
         let mut skin: Vec<Vec<(Piece, Tread)>> = vec![vec![]; n];
         for (body, name, m, grams) in &made {
@@ -1100,10 +1110,16 @@ impl Car {
         // A rim inside its tyre never touches anything.
         let inner = |w: &Wheel| wheels.iter().any(|o| o.body == w.body && o.radius > w.radius && o.axis.dot(w.axis).abs() > 0.99 && (o.at - w.at).cross(w.axis).length() < 2.0 && (o.at - w.at).length() < o.half + 10.0);
         let wheels: Vec<Wheel> = wheels.iter().filter(|w| !inner(w)).cloned().collect();
+        let tracks: Vec<Track> = mech.belts.iter().enumerate().map(|(n, b)| Track::new(lib, inst, n, b, mech.bodies[b.frame].from)).collect();
+        // Nor does one inside a track, which rolls on that.
+        let on_track = |w: &Wheel| tracks.iter().any(|t| {
+            let (axis, c) = (mech.belts[t.belt].axis(), mech.bodies[w.body].from + w.at - mech.bodies[mech.belts[t.belt].frame].from);
+            w.axis.dot(axis).abs() > 0.99 && t.outside.iter().all(|p| (p[0] - c).dot(p[2]) > w.radius - 1.0) && (c - t.outside[0][0]).dot(axis).abs() < t.half + w.half
+        });
+        let wheels: Vec<Wheel> = wheels.into_iter().filter(|w| !on_track(w)).collect();
         for (n, w) in wheels.iter().enumerate() {
             skin[w.body].push((Piece::wheel(w.at, w.axis, w.radius, w.half.max(1.0)), Tread::Wheel(n)));
         }
-        let tracks: Vec<Track> = mech.belts.iter().enumerate().map(|(n, b)| Track::new(lib, inst, n, b, mech.bodies[b.frame].from)).collect();
         for (n, t) in tracks.iter().enumerate() {
             let axis = mech.belts[t.belt].axis();
             let edges: Vec<Vec3> = t.outside.iter().flat_map(|p| [p[0] + axis * t.half, p[0] - axis * t.half]).map(|p| p.as_vec3()).collect();
@@ -2649,6 +2665,73 @@ pub mod tests {
             parts.extend(places.into_iter().map(|m| Instance { m, name: name.clone(), ..gears[0].clone() }));
         }
         (lib, parts, weights)
+    }
+
+    /// The same on rubber treads round wheels, each a single part.
+    fn rubber_tank() -> Model {
+        let (mut lib, mut parts, weights) = tank();
+        for (n, t) in crate::chain::tests::rubber() {
+            lib.put_virtual(&format!("{n}.dat"), format!("0 {t}").into_bytes());
+        }
+        parts.retain(|i| crate::chain::link(&i.name).is_none());
+        parts.iter_mut().filter(|i| i.name == "gear40.dat").for_each(|i| i.name = "rim.dat".into());
+        parts.extend([50.0, -50.0].map(|z| at("tread", 0.0, 0.0, z, 0.0)));
+        (lib, parts, weights)
+    }
+
+    /// It stands on them and not on the wheels inside, and goes as fast as they go round.
+    #[test]
+    fn a_tank_drives_on_rubber_treads() {
+        let (mut l, i, w) = rubber_tank();
+        let mut c = Car::new(&mut l, &i, &w).unwrap();
+        assert_eq!((c.bodies(), c.wheels(), c.tracks()), (5, 0, 2), "{}", c.about(&mut l));
+        c.settle();
+        let all = c.weight().0;
+        let [front, rear, drags] = c.balance();
+        assert!((front + rear - all).abs() < 0.05 * all && drags < 0.02 * all && c.tilt() < 1.0, "{front} {rear} {drags} of {all}");
+        // (6 out from where the ridges are evenly apart)
+        let low = i.iter().find(|i| i.name == "tread.dat").unwrap().m.w_axis.y as f64 + 44.2;
+        let gap = c.mech.bodies[0].pos.y - c.mech.bodies[0].from.y + low;
+        assert!(gap.abs() < 1.5, "its treads are {gap} from the floor");
+        let jobs = c.jobs();
+        let ways: Vec<(f64, f64)> = jobs.iter().map(|j| if let Job::Drives { ahead, right } = j { (ahead.signum(), right.signum()) } else { panic!("{jobs:?}") }).collect();
+        let go = |c: &mut Car, seconds: f64, o: [f64; 2]| (0..(seconds * 10.0) as i32).for_each(|_| c.run(0.1, &o.map(|to| Order { to, hold: false })));
+        go(&mut c, 2.0, [ways[0].0, ways[1].0]);
+        let rolls = c.power[0].pace.abs() * 38.2 / 2500.0;
+        assert!(c.speed() > 0.9 * rolls && c.speed() < 1.02 * rolls && c.tilt() < 2.0, "{} m/s, its treads {rolls}", c.speed());
+        assert!(c.mech.belts.iter().all(|b| b.gone.abs() > 200.0), "{}", c.about(&mut l));
+        let was = c.heading();
+        go(&mut c, 1.0, [ways[0].1, ways[1].1]);
+        assert!(was.dot(c.heading()) < 0.9 && c.tilt() < 3.0, "it turns on the spot: {was} {}", c.heading());
+        // Each of its ridges is drawn where it has gone.
+        let (own, poses) = (c.pieces(&[]), c.poses(DVec3::ZERO));
+        assert_eq!(own.len(), poses.len());
+        let ridges = own.iter().zip(&poses).filter(|x| x.0.first().is_some_and(|i| i.name.ends_with("/tread.dat")));
+        assert_eq!(ridges.count(), 2 * 29);
+    }
+
+    /// In Movement a motor turns both wheels of a tread, which goes round on the spot, and back to how it was.
+    #[test]
+    fn rubber_treads_go_round_in_movement() {
+        let (mut l, i, _) = rubber_tank();
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        let tread = i.iter().position(|x| x.name == "tread.dat").unwrap();
+        assert!(m.belts.len() == 2 && m.moves(tread) && m.in_pieces(tread), "{}", m.about(&mut l, &i));
+        let mut shown = |m: &Mechanism| -> Vec<Vec3> { m.drawn(tread, &i[tread]).iter().map(|x| x.m.transform_point3(l.part(&x.name).body().center())).collect() };
+        let was = shown(&m);
+        m.motors.iter_mut().for_each(|x| x.speed = 60.0);
+        // (a quarter of a turn is three ridges)
+        (0..25).for_each(|_| m.step(0.01));
+        assert!(m.belts.iter().all(|b| (b.gone.abs() - 60.0).abs() < 1.0), "{:?}", m.belts.iter().map(|b| b.gone).collect::<Vec<_>>());
+        let now = shown(&m);
+        for k in 1..was.len() {
+            let near = was[1..].iter().map(|p| p.distance(now[k])).fold(f32::MAX, f32::min);
+            assert!(near < 1.5, "ridge {k} is {near} from where one was");
+        }
+        let wheels: Vec<usize> = (0..i.len()).filter(|k| i[*k].name == "rim.dat").collect();
+        assert!(wheels.iter().all(|k| m.placed(*k, &i[*k].m).x_axis.dot(i[*k].m.x_axis).abs() < 0.05), "all four wheels have turned");
+        m.reset();
+        assert_eq!(shown(&m), was);
     }
 
     /// It stands on its tracks, goes the way they roll, as fast as they do, and turns on the spot.

@@ -175,7 +175,7 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
 fn goes_round(desc: &str) -> bool {
     let d = desc.trim_start_matches(['~', '=', '_', ' ']);
     let d = d.strip_prefix("Technic ").unwrap_or(d);
-    d.starts_with("Wedge Belt") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Worm", "Sprocket"].contains(&w)) || is_tyre(d)
+    d.starts_with("Wedge Belt") || d.starts_with("Tread Sprocket") || d.split_whitespace().next().is_some_and(|w| ["Axle", "Pin", "Bush", "Gear", "Wheel", "Worm", "Sprocket"].contains(&w)) || is_tyre(d)
 }
 
 /// Whether a part is a wheel or a tyre, by its description.
@@ -281,6 +281,8 @@ struct Belt {
     frame: usize,
     /// Its links with what is on them: each part, and on which link that is.
     parts: Vec<(usize, usize)>,
+    /// The part, if it is a rubber tread in one piece.
+    whole: Option<usize>,
     /// The bodies of its gears, and how far it goes for each radian that they turn in the frame about its axis.
     gears: Vec<(usize, f64)>,
     /// How far it has gone.
@@ -474,6 +476,10 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                 return vec![];
             }
             let g = lib.part(&i.name);
+            // (wheels turn a rubber tread: `Belt`)
+            if g.tread.is_some() {
+                return vec![];
+            }
             [placed(&g.conns, &i.m), placed(&g.holes, &i.m)].concat()
         })
         .collect();
@@ -920,7 +926,7 @@ impl Mechanism {
             }
         }
         let trains = engine::trains(lib, inst, &motors.iter().map(|m| m.part).collect::<Vec<_>>());
-        let turning: Vec<_> = trains.iter().flat_map(|t| &t.parts).filter_map(|p| Some((*p, lib.own_moves(&inst[*p].name)?, [0.0; 6]))).collect();
+        let mut turning: Vec<_> = trains.iter().flat_map(|t| &t.parts).filter_map(|p| Some((*p, lib.own_moves(&inst[*p].name)?, [0.0; 6]))).collect();
         for (k, m) in motors.iter_mut().enumerate() {
             m.petrol = engine::driven(lib, &inst[m.part].name);
             m.dead = m.petrol && !trains.iter().any(|t| t.motor == Some(k));
@@ -933,12 +939,26 @@ impl Mechanism {
         links.extend(guides(&teeth, &links));
         let shifts = shift::find(lib, inst);
         // A chain lies in what its gears turn in.
-        let mut belts: Vec<(Loop, Vec<(usize, f64)>, Vec<(usize, usize)>)> = Vec::new();
+        let mut belts: Vec<(Loop, Vec<(usize, f64)>, Vec<(usize, usize)>, Option<usize>)> = Vec::new();
+        for t in chain::treads(lib, inst) {
+            let part = t.run.parts[0];
+            let on: Vec<(usize, f64)> = t.on.iter().map(|w| (w.0, w.2 as f64)).collect();
+            let rims: Vec<(usize, Ring)> = t.on.iter().map(|w| (w.0, w.1)).collect();
+            // (round wheels that turn in nothing it goes with them)
+            let frame = bearing(&on, &rims, &links);
+            if let Some(with) = frame.or(on.first().map(|w| w.0)) {
+                links.push(Link { parts: [with, part], how: How::Fast, at: t.run.at[0], axis: t.run.axis, loose: false, holds: breaks::FAST, tips: 0.0 });
+            }
+            if frame.is_some() {
+                turning.push((part, lib.own_moves(&inst[part].name).unwrap(), [0.0; 6]));
+                belts.push((t.run, on, vec![], Some(part)));
+            }
+        }
         for (run, on) in chains(inst, &teeth) {
             let parts = riders(&run, &links);
             if let Some(frame) = bearing(&on, &teeth, &links) {
                 links.push(Link { parts: [frame, run.parts[0]], how: How::Fast, at: run.at[0], axis: run.axis, loose: false, holds: breaks::FAST, tips: 0.0 });
-                belts.push((run, on, parts));
+                belts.push((run, on, parts, None));
             }
         }
         // (the gears on one chain turn each other)
@@ -1182,7 +1202,7 @@ impl Mechanism {
             .collect();
         let belts: Vec<Belt> = belts
             .into_iter()
-            .map(|(run, on, parts)| Belt { frame: of[run.parts[0]], parts, gears: on.iter().map(|g| (of[g.0], g.1)).collect(), run: Arc::new(run), gone: 0.0 })
+            .map(|(run, on, parts, whole)| Belt { frame: of[run.parts[0]], parts, whole, gears: on.iter().map(|g| (of[g.0], g.1)).collect(), run: Arc::new(run), gone: 0.0 })
             .collect();
         // What stands on the floor: the wheels of each body that moves.
         let mut on_wheels: HashMap<usize, (DVec3, f64)> = HashMap::new();
@@ -1277,6 +1297,9 @@ impl Mechanism {
             // (a gear that has gone round once is where it was, but not its chain)
             let round = TAU * per.abs();
             b.gone += (to - b.gone + round / 2.0).rem_euclid(round) - round / 2.0;
+            if let Some(s) = b.whole.and_then(|p| self.seen.iter_mut().find(|s| s.0 == p)) {
+                s.2[engine::By::Out as usize] = b.gone;
+            }
         }
     }
 
@@ -1372,7 +1395,7 @@ impl Mechanism {
         self.turns_inside(k) || self.inside.iter().any(|x| x.part == k)
     }
 
-    /// Whether pieces of part `k` are seen to turn with an engine.
+    /// Whether pieces of part `k` are seen to turn with an engine, or go round its wheels.
     pub fn turns_inside(&self, k: usize) -> bool {
         self.seen.iter().any(|s| s.0 == k)
     }
@@ -1528,7 +1551,7 @@ impl Mechanism {
             out += &format!("\nSEE gears {}-{}: {:?} {} and {:?} {}", m.body[0], m.body[1], m.ring[0].kind, m.ring[0].teeth, m.ring[1].kind, m.ring[1].teeth);
         }
         for b in &self.belts {
-            out += &format!("\nSEE chain of {} links in body {} on {:.1?}, gone {:.1}", b.run.parts.len(), b.frame, b.gears, b.gone);
+            out += &format!("\nSEE chain of {} links in body {} on {:.1?}, gone {:.1}", b.run.at.len(), b.frame, b.gears, b.gone);
         }
         out
     }

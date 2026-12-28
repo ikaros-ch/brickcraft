@@ -1211,6 +1211,12 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 all.extend(x.filter(|x| !all.contains(x)).into_iter().collect::<Vec<_>>());
                 ok
             }
+            Some(("tread", desc, v)) => {
+                let x = crate::motion::engine::Loop::read_tread(v);
+                let (ok, all) = (x.is_some(), &mut m.entry(desc.to_string()).or_default().moves.loops);
+                all.extend(x.filter(|x| !all.contains(x)).into_iter().collect::<Vec<_>>());
+                ok
+            }
             Some(("grams", desc, v)) => {
                 let g = v.parse().ok().filter(|g: &f32| *g > 0.0 && g.is_finite());
                 if g.is_some() {
@@ -1397,6 +1403,8 @@ pub struct PartGeom {
     pub mouths: std::sync::OnceLock<Vec<Conn>>,
     /// Points all over its faces, for the cables that go round it (worked out when first asked for).
     pub skin: std::sync::OnceLock<Vec<Vec3>>,
+    /// How it goes round its wheels, if it is a rubber tread in one piece.
+    pub tread: Option<&'static crate::motion::engine::Loop>,
     /// See `near`.
     pub groups: std::sync::OnceLock<Vec<(Aabb, Vec<u32>)>>,
 }
@@ -2175,6 +2183,13 @@ impl Library {
                 crate::tyres::along(&mut g.conns, &seat);
                 g.conns.push(seat);
             }
+        }
+        // Wheels go in a rubber tread as in a tyre, each in its place. (Studio takes some of its ridges for studs.)
+        if let Some(t) = [by_file, by_desc].into_iter().flatten().flat_map(|x| &x.moves.loops).find(|l| l.rims.is_some()) {
+            g.conns.clear();
+            g.holes.clear();
+            g.conns.extend(crate::tyres::in_tread(t));
+            g.tread = Some(t);
         }
         g.desc = shown_name(&n, &own_desc);
         for p in &pictures {

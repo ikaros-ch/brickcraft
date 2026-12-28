@@ -76,6 +76,13 @@ pub fn seat(name: &str, g: &PartGeom) -> Option<Conn> {
 }
 
 /// Whether a part is a wheel by its name, without a tyre on it or tread of its own.
+/// Where the wheels go in a rubber tread.
+pub fn in_tread(t: &'static crate::motion::engine::Loop) -> impl Iterator<Item = Conn> {
+    let [edge, wide] = t.rims.unwrap_or_default().map(|v| (v * 10.0).round() as u16);
+    let kind = ConnKind::Tyre([edge; 2], wide);
+    t.wheels.iter().map(move |w| Conn { kind, pos: Vec3::new(w.x, w.y, (t.z[0] + t.z[1]) / 2.0), axis: Vec3::Z, lo: 0.0, hi: 0.0 })
+}
+
 fn bare_wheel(desc: &str) -> bool {
     let d = desc.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let wheel = ["wheel ", "rim ", "technic wedge belt wheel"].iter().any(|n| d.starts_with(n)) && !d.starts_with("wheel cover");
@@ -94,6 +101,8 @@ fn known(name: &str) -> Option<Seat> {
         // Rims with a wider lip in front of the edge, and one whose edge goes on up.
         "37383" | "37383p01" | "68577" => (4.0, 104.0, [78.0, 78.0]),
         "32197" => (0.0, 74.0, [76.0, 76.0]),
+        // The sprockets of one-piece treads, which grip them at their full width.
+        "32007" | "32089" => (0.0, 50.0, [30.0, 30.0]),
         // A minifig's bicycle: both are only a few units wide.
         "4720" | "2807" => (0.0, 5.0, [18.0, 18.0]),
         // Train wheels: the tyre lies beside the flange.

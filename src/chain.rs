@@ -2,7 +2,7 @@
 //! its like), which run round sprockets of their own. A closed one goes round as it was built: each link moves to where
 //! the next one was. `laid` puts a new one round gears.
 
-use crate::ldraw::{Instance, Library, norm_name};
+use crate::ldraw::{ConnKind, Instance, Library, norm_name, placed};
 use crate::motion::{Kind, Ring, rings};
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::HashMap;
@@ -11,11 +11,14 @@ use std::f32::consts::TAU;
 /// What a chain holds together: each two links that hang in each other, and each gear with the links that lie on it.
 /// These may be in each other.
 pub fn joined(lib: &mut Library, inst: &[Instance]) -> Vec<(usize, usize)> {
+    let whole = treads(lib, inst).into_iter().flat_map(|t| t.on.into_iter().map(move |w| (w.0, t.run.parts[0])));
+    let mut out: Vec<(usize, usize)> = whole.collect();
     let all = loops(inst);
     if all.is_empty() {
-        return vec![];
+        return out;
     }
-    let mut out: Vec<(usize, usize)> = all.iter().flat_map(|l| (0..l.parts.len()).map(|k| (l.parts[k], l.parts[(k + 1) % l.parts.len()]))).collect();
+    let hung = all.iter().flat_map(|l| (0..l.parts.len()).map(|k| (l.parts[k], l.parts[(k + 1) % l.parts.len()])));
+    out.extend(hung);
     for (g, i) in inst.iter().enumerate() {
         for r in rings(lib, &i.name) {
             let r = Ring { at: i.m.transform_point3(r.at), axis: i.m.transform_vector3(r.axis).normalize_or_zero(), ..r };
@@ -94,7 +97,9 @@ pub struct Loop {
 
 /// The closed chains among the parts.
 pub fn loops(inst: &[Instance]) -> Vec<Loop> {
-    let cell = |p: Vec3| (p / 4.0).round().as_ivec3();
+    // (laid by hand they don't always meet exactly)
+    const NEAR: f32 = 6.0;
+    let cell = |p: Vec3| (p / NEAR).round().as_ivec3();
     let mut first: HashMap<(glam::IVec3, bool), Vec<usize>> = HashMap::new();
     let mut ends: HashMap<usize, (Size, [Vec3; 2])> = HashMap::new();
     for (k, i) in inst.iter().enumerate() {
@@ -108,7 +113,7 @@ pub fn loops(inst: &[Instance]) -> Vec<Loop> {
         let (size, e) = ends[&k];
         let around = (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| glam::IVec3::new(x, y, z))));
         let near = around.filter_map(|d| first.get(&(cell(e[1]) + d, size == Size::Chain))).flatten().copied();
-        near.filter(|j| *j != k).map(|j| (j, ends[&j].1[0].distance(e[1]))).filter(|x| x.1 < 3.0).min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|x| x.0)
+        near.filter(|j| *j != k).map(|j| (j, ends[&j].1[0].distance(e[1]))).filter(|x| x.1 < NEAR).min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|x| x.0)
     };
     let mut seen: Vec<bool> = vec![false; inst.len()];
     let mut out = Vec::new();
@@ -140,6 +145,41 @@ pub fn loops(inst: &[Instance]) -> Vec<Loop> {
         let axis: Vec3 = (0..at.len()).map(|j| (at[j] - mid).cross(at[(j + 1) % at.len()] - mid)).sum();
         let Some(axis) = axis.try_normalize().filter(|a| at.iter().all(|p| (*p - mid).dot(*a).abs() < 4.0)) else { continue };
         out.push(Loop { size: ends[&k].0, parts, at, axis });
+    }
+    out
+}
+
+/// A rubber tread in one piece, which lies round its wheels as it is drawn: it goes round there as a chain does.
+#[derive(Clone, Debug)]
+pub struct Whole {
+    /// Its one part, and where its ridges begin.
+    pub run: Loop,
+    /// The wheels in it, each with what turns and how far that takes the tread for each radian.
+    pub on: Vec<(usize, Ring, f32)>,
+}
+
+/// The rubber treads among the parts.
+pub fn treads(lib: &mut Library, inst: &[Instance]) -> Vec<Whole> {
+    let mut out = Vec::new();
+    for (p, i) in inst.iter().enumerate() {
+        let g = lib.part(&i.name);
+        let Some(t) = g.tread else { continue };
+        let at: Vec<Vec3> = t.places().into_iter().map(|p| i.m.transform_point3(p)).collect();
+        let mid = at.iter().sum::<Vec3>() / at.len() as f32;
+        let axis = (0..at.len()).map(|j| (at[j] - mid).cross(at[(j + 1) % at.len()] - mid)).sum::<Vec3>().normalize_or_zero();
+        let seats = placed(&g.conns, &i.m);
+        let mut on = Vec::new();
+        for (q, o) in inst.iter().enumerate().filter(|x| x.0 != p) {
+            let wheel = lib.part(&o.name);
+            for c in placed(&wheel.conns, &o.m).iter().filter(|c| matches!(c.kind, ConnKind::Rim(..))) {
+                let seat = seats.iter().position(|s| s.kind.mates(c.kind) && s.pos.distance(c.pos) < 3.0 && s.axis.dot(c.axis).abs() > 0.99);
+                if let Some(k) = seat {
+                    let radius = t.wheels[k].z;
+                    on.push((q, Ring { kind: Kind::Sprocket, teeth: 0.0, at: c.pos, axis: c.axis.normalize_or_zero(), radius, dial: None }, radius));
+                }
+            }
+        }
+        out.push(Whole { run: Loop { size: Size::Track, parts: vec![p], at, axis }, on });
     }
     out
 }
@@ -497,6 +537,28 @@ pub mod tests {
         ])
     }
 
+    /// A box about `at` that lies along `a` (radians), as it is seen from the front.
+    fn brick(at: Vec2, a: f32, half: Vec2, wide: f32) -> String {
+        let p = |x: f32, y: f32, z: f32| {
+            let q = at + Vec2::from_angle(a).rotate(half * Vec2::new(x, y));
+            format!("{} {} {}", q.x, q.y, z * wide)
+        };
+        let side = |a: (f32, f32), b: (f32, f32)| format!("4 16 {} {} {} {}\n", p(a.0, a.1, -1.0), p(b.0, b.1, -1.0), p(b.0, b.1, 1.0), p(a.0, a.1, 1.0));
+        let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let ends: String = [-1.0, 1.0].map(|z| format!("4 16 {}\n", c.map(|c| p(c.0, c.1, z)).join(" "))).concat();
+        (0..4).map(|k| side(c[k], c[(k + 1) % 4])).collect::<String>() + &ends
+    }
+
+    /// The wheel and the rubber tread of `engine::TESTED`.
+    pub fn rubber() -> [(&'static str, String); 2] {
+        let round = |k: usize| Vec2::from_angle(k as f32 / 48.0 * TAU) * 38.0;
+        let rim: String = (0..48).map(|k| (round(k), round(k + 1))).map(|(a, b)| format!("4 16 {} {} -25 {} {} -25 {} {} 25 {} {} 25\n3 16 0 0 -25 {} {} -25 {} {} -25\n3 16 0 0 25 {} {} 25 {} {} 25\n", a.x, a.y, b.x, b.y, b.x, b.y, a.x, a.y, a.x, a.y, b.x, b.y, a.x, a.y, b.x, b.y)).collect();
+        let t = crate::motion::engine::Loop::read_tread("38 50  28 0 9 -25 25  -80 0 38.2  80 0 38.2").unwrap();
+        let at = t.places();
+        let ridges: String = (0..28).map(|k| (at[k].truncate(), at[(k + 1) % 28].truncate())).map(|(a, b)| brick((a + b) / 2.0, (b - a).to_angle(), Vec2::new(9.0, 6.0), 25.0)).collect();
+        [("rim", format!("Wheel Rim 20 x 30 Test\n{rim}0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20")), ("tread", format!("Test Tread\n{ridges}"))]
+    }
+
     fn chain(lib: &mut Library, gears: &[Instance]) -> Vec<Instance> {
         let (name, at) = laid(lib, gears, None).unwrap();
         at.into_iter().map(|m| Instance { m, name: name.clone(), ..gears[0].clone() }).collect()
@@ -574,6 +636,65 @@ pub mod tests {
         }
         for (n, studs) in [("24375", 1), ("14149", 2)] {
             assert_eq!(crate::shapes::of_part(n, Mat4::IDENTITY).filter(|c| c.kind == crate::ldraw::ConnKind::Stud && c.axis.y > 0.9).count(), studs, "{n}");
+        }
+    }
+
+    /// A rubber tread takes its wheels as a tyre does, however it is turned over, and goes round them ridge by ridge.
+    #[test]
+    fn a_rubber_tread_goes_round_its_wheels() {
+        let own = rubber();
+        let mut l = lib(&own.each_ref().map(|x| (x.0, x.1.as_str())));
+        let parts = [at("tread", 0.0, 0.0, 0.0, 0.0), at("rim", -80.0, 0.0, 0.0, 0.0), at("rim", 80.0, 0.0, 0.0, 30.0), at("rim", 0.0, 90.0, 0.0, 0.0)];
+        let found = treads(&mut l, &parts);
+        assert_eq!((found.len(), found[0].on.iter().map(|w| w.0).collect::<Vec<_>>()), (1, vec![1, 2]));
+        assert_eq!(joined(&mut l, &parts), [(1, 0), (2, 0)]);
+        let c = crate::ldraw::connectivity(&mut l, &parts).1;
+        assert!(c.pinned.contains(&(0, 1)) && c.pinned.contains(&(0, 2)) && !c.pinned.contains(&(0, 3)), "{:?}", c.pinned);
+        // Each of its pieces is one ridge, and goes to where the next one was.
+        let moves = l.own_moves("tread.dat").unwrap();
+        let ridge = |l: &mut Library, k: usize| l.part(&format!("{}{k}/tread.dat", crate::ldraw::OWN_PIECE));
+        // (`lib` gives each part a face in its middle)
+        assert_eq!(ridge(&mut l, 0).tris.len(), 1);
+        for k in 1..=28 {
+            assert_eq!(ridge(&mut l, k).tris.len(), 12, "piece {k}");
+            let (a, b) = (ridge(&mut l, k).body().center(), ridge(&mut l, k % 28 + 1).body().center());
+            let gone = |far: f64| moves.now(&[0.0, 0.0, far, 0.0, 0.0, 0.0])[k];
+            assert!(gone(0.0).transform_point3(a).distance(a) < 0.01);
+            assert!(gone(19.9).transform_point3(a).distance(b) < 1.5, "piece {k}: {} {b}", gone(19.9).transform_point3(a));
+            assert!(gone(-0.1).transform_point3(a).distance(b) < 1.5, "piece {k}, the other way");
+        }
+    }
+
+    /// Every tread in the list is read, with its wheels as far apart as its ridges say.
+    #[test]
+    fn the_real_rubber_treads_are_known() {
+        let all: Vec<_> = crate::ldraw::part_extras().iter().filter(|x| x.0 != "Test Tread").filter_map(|(n, x)| Some((n, x.moves.loops.iter().find(|l| l.rims.is_some())?))).collect();
+        assert_eq!(all.len(), 16);
+        for (n, t) in all {
+            let at = t.places();
+            for (k, p) in at.iter().enumerate() {
+                let far = p.distance(at[(k + 1) % at.len()]);
+                assert!((far - 20.0).abs() < 1.2, "{n}: ridge {k} is {far} long");
+            }
+            assert!(t.rims.is_some_and(|r| r[0] < t.wheels[0].z + 1.0 && t.wheels.len() >= 2), "{n}");
+        }
+    }
+
+    /// Laid by hand, with small gaps and one larger one where it closes, it is still one chain, and runs on both gears.
+    #[test]
+    fn a_chain_may_be_a_little_off() {
+        let mut l = parts();
+        let gears = [at("gear24", 0.0, 0.0, 0.0, 0.0), at("gear24", 160.0, 0.0, 0.0, 0.0)];
+        let mut links = chain(&mut l, &gears);
+        for (k, i) in links.iter_mut().enumerate() {
+            let off = Vec3::new([0.0, 1.5, -1.0][k % 3], [1.0, -1.5][k % 2], 0.5) * if k == 9 { 2.2 } else { 1.0 };
+            i.m = Mat4::from_translation(off) * i.m;
+        }
+        let found = loops(&links);
+        assert_eq!((found.len(), found[0].parts.len()), (1, links.len()));
+        for g in &gears {
+            let r = Ring { at: g.m.w_axis.truncate(), ..rings(&mut l, &g.name)[0] };
+            assert!(found[0].runs_on(&r).is_some());
         }
     }
 

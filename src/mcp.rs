@@ -2187,7 +2187,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
             json!({ "tread": crate::motion::tread::kind(x.open), "grooves": round(x.open, 100.0), "wide_mm": round(x.wide, 10.0), "each_carries": round(x.load, 1.0), "width": x.width, "road": road, "grass": grass, "loose": loose, "wet": wet, "ice": ice })
         };
         out["tyres"] = json!(c.tyres().into_iter().map(tyre).collect::<Vec<_>>());
-        out["grams"] = json!({ "all": round(c.weight().0, 1.0), "front_wheels": round(front, 1.0), "rear_wheels": round(rear, 1.0), "dragging": round(body, 1.0), "from_size_only": p.guessed });
+        out["grams"] = json!({ "all": round(c.weight().0, 1.0), "front_wheels": round(front, 1.0), "rear_wheels": round(rear, 1.0), "left_wheels": round(c.sides()[0], 1.0), "right_wheels": round(c.sides()[1], 1.0), "dragging": round(body, 1.0), "from_size_only": p.guessed });
         if !c.world.machines.is_empty() {
             let one = |m: &crate::motion::machines::Machine| {
                 let [ahead, right, turn] = p.from_start([m.at.x, m.at.z], m.turn.to_euler(glam::EulerRot::YXZ).0.to_degrees());

@@ -863,6 +863,16 @@ pub fn is_flex(name: &str) -> bool {
     name.to_lowercase().starts_with("bc-flex-")
 }
 
+/// What a flexible part weighs, by its length (`0 Flexible Hose 12.3 Studs`) and how thick it is. The box round one that
+/// is bent is mostly air.
+pub fn grams(name: &str, desc: &str) -> Option<f32> {
+    let d = desc.strip_prefix("Flexible ").filter(|_| is_flex(name))?;
+    let studs: f32 = d.strip_suffix(" Studs")?.rsplit(' ').next()?.parse().ok()?;
+    let kind = FlexKind::all().into_iter().filter(|k| d.starts_with(&format!("{} ", k.label()))).max_by_key(|k| k.label().len())?;
+    // (rubber and copper: 1.1 g a cubic centimetre, and a gram for its ends)
+    Some(studs * 20.0 * std::f32::consts::PI * kind.radius().powi(2) * 7e-5 + if kind.plugged() { 1.0 } else { 0.0 })
+}
+
 /// Which cable with plugs a part file is (the palette's straight ones too).
 pub fn cable_kind(name: &str) -> Option<FlexKind> {
     if !is_flex(name) {

@@ -84,7 +84,13 @@ impl Weights {
 
 /// Grams for part `name`: what the bundle it is from says, or else as `weights` has it for that size.
 pub fn grams(lib: &mut crate::ldraw::Library, weights: &Weights, name: &str, size: glam::Vec3) -> f32 {
-    lib.extra(name, |x| x.grams.is_some()).and_then(|x| x.grams).unwrap_or_else(|| weights.grams(name, size))
+    if let Some(g) = lib.extra(name, |x| x.grams.is_some()).and_then(|x| x.grams) {
+        return g;
+    }
+    if crate::flex::is_flex(name) && let Some(g) = crate::flex::grams(name, &lib.part(name).desc) {
+        return g;
+    }
+    weights.grams(name, size)
 }
 
 /// Weak-joint key (0..=3) for each part, or None where it holds well. `links` are the joined
@@ -299,6 +305,14 @@ mod tests {
 
     fn studs(pairs: &[((usize, usize), usize)]) -> HashMap<(usize, usize), Vec<f32>> {
         pairs.iter().map(|(k, n)| (*k, vec![1.0; *n])).collect()
+    }
+
+    /// A long cable that goes round a model is not as heavy as the box round it.
+    #[test]
+    fn a_cable_weighs_what_is_in_it() {
+        let g = crate::flex::grams("bc-flex-0123.dat", "Flexible Hose 25.0 Studs").unwrap();
+        assert!((3.0..6.0).contains(&g), "{g}");
+        assert!(crate::flex::grams("3001.dat", "Brick  2 x  4").is_none());
     }
 
     #[test]

@@ -1435,6 +1435,18 @@ impl Car {
         self.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>().dot(self.heading()) / all / 2500.0
     }
 
+    /// What the wheels on its left and on its right carry (grams).
+    pub fn sides(&self) -> [f64; 2] {
+        let right = DVec3::Y.cross(self.heading());
+        let across = |w: &Wheel| (self.mech.bodies[w.body].pos + self.mech.bodies[w.body].rot * w.at).dot(right);
+        let (low, high) = self.wheels.iter().map(across).fold((f64::MAX, f64::MIN), |r, a| (r.0.min(a), r.1.max(a)));
+        let mut out = [0.0; 2];
+        for w in &self.wheels {
+            out[usize::from(across(w) > (low + high) / 2.0)] += w.load;
+        }
+        out
+    }
+
     /// What its wheels in front and at the back carry (grams), and what lies on the floor beside them.
     pub fn balance(&self) -> [f64; 3] {
         let way = self.heading();

@@ -17,6 +17,8 @@ pub const FALL: f64 = 24525.0;
 const N: f64 = 2.5e6;
 const NCM: f64 = N * 25.0;
 const STEP: f64 = 1.0 / 240.0;
+/// How far a body may turn in one step (radians); what spins faster gets shorter steps.
+const FAR: f64 = 0.5;
 /// How firmly joints and gears hold (grams), and pins with friction.
 const FIRM: f64 = 1e7;
 const HOLD: f64 = 1e5;
@@ -934,8 +936,12 @@ fn meet_each_other(a: &Car, b: &Car, one: &mut Turn, two: &mut Turn, h: f64) {
 /// Lets `dt` seconds pass for these cars (one or two), whose motors are told so, and for all that lies about them.
 pub fn run(world: &mut World, cars: &mut [(&mut Car, &[Order])], dt: f64) {
     let n = (dt / STEP - 1e-6).ceil().clamp(1.0, 60.0);
+    let h = dt.min(n * STEP) / n;
     for _ in 0..n as usize {
-        tick(world, cars, dt.min(n * STEP) / n);
+        // Shorter steps while something spins fast: what turns far in one step wobbles on its axle, and that brakes it.
+        let spin = cars.iter().flat_map(|c| &c.0.rigid).map(|r| r.w.length()).fold(0.0, f64::max);
+        let parts = (spin * h / FAR).ceil().clamp(1.0, 4.0);
+        (0..parts as usize).for_each(|_| tick(world, cars, h / parts));
     }
 }
 
@@ -1961,9 +1967,9 @@ impl Car {
             let gap = com[j.a] + ra - com[j.b] - rb;
             let (na, nb) = (place(j.a, j.axis[0]), place(j.b, j.axis[1]));
             let (u, v) = na.any_orthonormal_pair();
-            let to = gap - na * gap.dot(na);
             for e in [u, v, na].into_iter().take(if j.slides { 2 } else { 3 }) {
-                a.wish(&[(j.a, e, (ra - gap + to).cross(e)), (j.b, -e, -rb.cross(e))], (-mend * gap.dot(e)).clamp(-400.0, 400.0), FIRM);
+                // (both at one and the same point, or a joint that is open a little would turn the whole car)
+                a.wish(&[(j.a, e, (ra - gap).cross(e)), (j.b, -e, -rb.cross(e))], (-mend * gap.dot(e)).clamp(-400.0, 400.0), FIRM);
             }
             if !j.ball {
                 for e in [u, v] {
@@ -2265,10 +2271,11 @@ impl Car {
         }
         self.mech.show_turned();
         let turns = self.mech.turned_by(&v, h);
+        let goes = self.mech.gone_round(&v, &turns, &com, h);
         for (b, (body, r)) in self.mech.bodies.iter_mut().zip(&mut self.rigid).enumerate() {
             (r.v, r.w) = v[b];
             body.rot = (turns[b] * body.rot).normalize();
-            body.pos = com[b] + r.v * h - body.rot * r.com;
+            body.pos = goes[b] - body.rot * r.com;
         }
         self.mech.chains_go();
         self.kicked();
@@ -3532,6 +3539,135 @@ pub mod tests {
             let all = c.weight().0 + 84.0;
             assert!((carries / all - 1.0).abs() < 0.12, "{second}: {carries} of {all}");
             assert!(w.things[1].at.0.y < -60.0, "{second}: {:?}", w.things[1].at.0);
+        }
+    }
+
+    /// How far the joints of a car have come apart, the worst one.
+    fn apart(c: &Car) -> f64 {
+        let at = |b: usize, p: DVec3| c.mech.bodies[b].pos + c.mech.bodies[b].rot * p;
+        c.mech.joints.iter().filter(|j| !j.slides).map(|j| at(j.a, j.at[0]).distance(at(j.b, j.at[1]))).fold(0.0, f64::max)
+    }
+
+    /// The small gears that go round with a differential stay in it however fast it spins, and take none of the motor's
+    /// strength for that. (Moved straight on in each step they came out of it more and more, and braked it.)
+    #[test]
+    fn what_goes_round_fast_stays_in_its_place() {
+        let (mut l, mut i) = super::super::tests::open_case();
+        l.put_virtual("stand.dat", format!("0 Stand\n{}0 !BC_CONN PinHole 0 0 -60 0 0 1 0 10\n0 !BC_CONN PinHole 0 0 60 0 0 1 0 10\n0 !BC_CONN PinHole 70 0 20 1 0 0 0 10\n0 !BC_CONN AntiStud 120 50 20 0 -1 0\n", solid([-400, 300, -300], [400, 310, 300])).into_bytes());
+        l.put_virtual("motor.dat", b"0 Test Motor\n0 !BC_CONN Stud 120 50 20 0 1 0\n0 !BC_CONN AxleHole 120 0 20 1 0 0 0 20\n".to_vec());
+        i[11].name = "stand.dat".into();
+        i.push(at("motor", 0.0, 0.0, 0.0, 0.0));
+        let car = weighed(&mut l, &i, &[("65414", 7.0), ("6589", 0.5), ("69761", 3.0), ("long", 2.0)]);
+        for boost in [1.0, 4.0, 8.0] {
+            let (mut c, mut most) = (car.clone(), 0.0f64);
+            c.boost = boost;
+            for _ in 0..240 {
+                c.run(STEP, &[Order { to: 1.0, hold: false }]);
+                let at = |b: usize, p: DVec3| c.mech.bodies[b].pos + c.mech.bodies[b].rot * p;
+                most = c.mech.joints.iter().filter(|j| !j.slides).map(|j| at(j.a, j.at[0]).distance(at(j.b, j.at[1]))).fold(most, f64::max);
+            }
+            let p = &c.power[0];
+            println!("power {boost}: {most:.3} apart, {:.0} rpm, works {:.3}", p.pace.abs() * 60.0 / TAU, p.works);
+            assert!(most < 0.1 && p.works < 0.1, "power {boost}: {most} apart, the motor works {}", p.works);
+        }
+    }
+
+    /// A differential whose parts were put a little beside their axle lets its two sides turn as differently as one
+    /// that is built exactly: they are where the axle holds them, and none of its gears fights another.
+    #[test]
+    fn a_differential_a_little_off_its_axle_stays_open() {
+        let works = [0.0, 0.65].map(|off: f32| {
+            let (mut l, mut i) = super::super::tests::open_case();
+            l.put_virtual("stand.dat", format!("0 Stand\n{}0 !BC_CONN PinHole 0 0 -60 0 0 1 0 10\n0 !BC_CONN PinHole 0 0 60 0 0 1 0 10\n0 !BC_CONN PinHole 70 0 20 1 0 0 0 10\n0 !BC_CONN AntiStud 0 50 100 0 -1 0\n", solid([-400, 300, -300], [400, 310, 300])).into_bytes());
+            // (a motor on one of the axles, and what holds the case)
+            l.put_virtual("motor.dat", b"0 Test Motor\n0 !BC_CONN Stud 0 50 100 0 1 0\n0 !BC_CONN AxleHole 0 0 100 0 0 1 0 20\n".to_vec());
+            i[11].name = "stand.dat".into();
+            // The case, its small gears and the gear on one of its axles.
+            for k in [0, 4, 5, 6, 7] {
+                i[k].m.w_axis.y += off;
+            }
+            i.push(at("motor", 0.0, 0.0, 0.0, 0.0));
+            let mut c = weighed(&mut l, &i, &[("65414", 2000.0), ("6589", 0.5), ("69761", 3.0), ("long", 2.0)]);
+            c.boost = 0.3;
+            let hold = Order { to: 1.0, hold: false };
+            (0..120).for_each(|_| c.run(STEP, &[hold]));
+            let spin = |k: usize| c.rigid[c.mech.of[k]].w.z;
+            println!("{off} off: the axles turn at {:.1} and {:.1}, the case at {:.1}, the motor works {:.3}", spin(8), spin(9), spin(0), c.power[0].works);
+            c.power[0].works
+        });
+        assert!((works[0] - works[1]).abs() < 0.05, "{works:?}");
+    }
+
+    /// In the air its motor turns the wheels one way and the car the other, no more than that, also while an axle is a
+    /// little out of its hole: what the parts of a joint do to each other adds up to nothing.
+    #[test]
+    fn joints_give_a_car_no_swing_of_its_own() {
+        let mut c = car(40);
+        c.fall = DVec3::ZERO;
+        c.mech.bodies.iter_mut().for_each(|b| b.pos.y -= 2000.0);
+        let swing = |c: &Car| -> DVec3 {
+            let (all, mid) = c.weight();
+            let v = c.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>() / all;
+            let own = |b: usize| c.mech.bodies[b].rot * (c.rigid[b].inertia * (c.mech.bodies[b].rot.inverse() * c.rigid[b].w));
+            (0..c.rigid.len()).map(|b| (c.com(b) - mid).cross((c.rigid[b].v - v) * c.rigid[b].mass) + own(b)).sum()
+        };
+        // (up out of its hole, and pushed ahead there)
+        let on = c.wheels[0].body;
+        let mut most = 0.0f64;
+        for n in 0..60 {
+            c.mech.bodies[on].pos.y = c.mech.bodies[0].pos.y - 2.0;
+            c.rigid[0].v.x += if n % 2 == 0 { 100.0 } else { -100.0 };
+            let was = swing(&c);
+            c.run(STEP, &[STILL]);
+            most = most.max((swing(&c) - was).length() / c.weight().0);
+        }
+        println!("{most}");
+        assert!(most < 5.0, "{most}");
+    }
+
+    /// Drives a model of one's own at several powers and in steps of several lengths: `BC_MODEL=<file>`.
+    #[test]
+    #[ignore]
+    fn how_a_model_drives() {
+        let get = |k: &str, d: &str| -> Vec<f64> { std::env::var(k).unwrap_or(d.into()).split(',').map(|x| x.parse().unwrap()).collect() };
+        let mut ed = crate::editor::Editor::headless();
+        ed.load_file(std::path::Path::new(&std::env::var("BC_MODEL").unwrap())).unwrap();
+        let car = ed.play().car.clone().unwrap();
+        let (jobs, all) = (car.jobs(), car.weight());
+        println!("{:.0} g, {} bodies, middle {:.0} high; {:?}", all.0, car.bodies(), -all.1.y, jobs);
+        for w in &car.wheels {
+            println!("  wheel r {:.1} half {:.1} at {:.0} grip {:.2} load {:.0} body {} grams {:.1} inertia about axle {:.0}", w.radius, w.half, car.mech.bodies[w.body].pos + car.mech.bodies[w.body].rot * w.at, w.grip, w.load, w.body, car.rigid[w.body].mass, w.axis.dot(car.rigid[w.body].inertia * w.axis));
+        }
+        let (steer, turn_at, long, say) = (get("BC_STEER", "0")[0], get("BC_AT", "1.5")[0], get("BC_LONG", "3")[0], get("BC_SAY", "0.125")[0]);
+        for boost in get("BC_POWER", "1,3,5") {
+            for fine in get("BC_FINE", "1,8") {
+                let (mut c, mut w) = (car.clone(), World::default());
+                c.boost = boost;
+                println!("== power {boost}, steps 1/{:.0}", 240.0 * fine);
+                let h = STEP / fine;
+                let (mut from, mut yaw, mut was) = (c.heading(), 0.0, (0.0, 0.0));
+                for n in 0..(long / h) as usize {
+                    let t = n as f64 * h;
+                    let o: Vec<Order> = jobs.iter().map(|j| match j {
+                        Job::Drives { ahead, .. } => Order { to: ahead.signum(), hold: false },
+                        Job::Steers { right, left } if t >= turn_at && steer != 0.0 => Order { to: if steer > 0.0 { *right } else { -*left } * steer, hold: true },
+                        _ => Order { to: 0.0, hold: true },
+                    }).collect();
+                    if fine == 1.0 { run(&mut w, &mut [(&mut c, &o)], h) } else { tick(&mut w, &mut [(&mut c, &o)], h) }
+                    let (way, side) = (c.heading(), c.heading().cross(DVec3::NEG_Y));
+                    yaw += from.cross(way).dot(DVec3::NEG_Y).asin().to_degrees();
+                    from = way;
+                    if (t / say) as usize != ((t + h) / say + 1e-9) as usize {
+                        let v = c.rigid.iter().map(|r| r.v * r.mass).sum::<DVec3>() / c.weight().0 / 2500.0;
+                        let rate = (yaw - was.0).to_radians() / say;
+                        let points: Vec<String> = c.wheels.iter().map(|w| (c.mech.bodies[w.body].rot * w.axis).normalize()).map(|a| format!("{:.0}", (a.dot(way) * a.dot(side).signum()).asin().to_degrees())).collect();
+                        let loads: Vec<String> = c.wheels.iter().map(|w| format!("{:.0}", w.load)).collect();
+                        println!("{:.2} s: {:.2} m/s ahead, {:.2} aside, {:.1} m/s2, turned {yaw:.0}, {:.0} a second, round {:.2} m, {:.2} g aside, tilts {:.1} | wheels point {} | carry {} | {:.0} rpm works {:.2}",
+                            t + h, v.dot(way), v.dot(side), (v.dot(way) - was.1) / say, rate.to_degrees(), v.length() / rate, v.length() * rate / 9.81, c.tilt(), points.join(" "), loads.join(" "), c.power[0].pace.abs() * 60.0 / TAU, c.power[0].works);
+                        was = (yaw, v.dot(way));
+                    }
+                }
+            }
         }
     }
 

@@ -1146,12 +1146,33 @@ impl Mechanism {
                 None => joints.push(Joint { a, b, at, axis: [axis; 2], ball: l.how == How::Ball, slides, splined: false, runs: false, drive, rub }),
             }
         }
+        // What turns on an axle turns about the line that the frame holds this on, also a gear or a differential that was
+        // put a little beside it: bricks would have pulled it straight. (Else the gears in a differential would disagree
+        // about how fast they go, and lock it.)
+        let beside = |joints: &[Joint], b: usize, at: DVec3, axis: DVec3| -> DVec3 {
+            let on = joints.iter().filter(|j| !j.ball && (j.a == b || j.b == b)).filter_map(|j| {
+                let k = (j.a != b) as usize;
+                let off = (at - j.at[k]).reject_from_normalized(j.axis[k].normalize_or(DVec3::X));
+                (j.axis[k].dot(axis).abs() > 0.999 && off.length() < 2.0).then_some((j.a != 0 && j.b != 0, off))
+            });
+            on.min_by(|x, y| (x.0, x.1.length()).partial_cmp(&(y.0, y.1.length())).unwrap()).map_or(DVec3::ZERO, |x| x.1)
+        };
+        for k in 0..joints.len() {
+            let j = &joints[k];
+            if j.ball || j.a == 0 || j.b == 0 {
+                continue;
+            }
+            let off = beside(&joints, j.a, j.at[0], j.axis[0]);
+            let off = if off == DVec3::ZERO { beside(&joints, j.b, j.at[1], j.axis[1]) } else { off };
+            joints[k].at = joints[k].at.map(|p| p - off);
+        }
+        let centred = |b: usize, at: DVec3, axis: DVec3| at - beside(&joints, b, at, axis);
         let meshes: Vec<Mesh> = meshes
             .iter()
             .map(|&(a, b)| (teeth[a], teeth[b]))
             .map(|(x, y)| ([of[x.0], of[y.0]], [x.1, y.1]))
             .filter(|(body, _)| body[0] != body[1])
-            .map(|(body, ring)| Mesh { body, ring: [0, 1].map(|k| Ring { at: own(body[k], ring[k].at).as_vec3(), ..ring[k] }) })
+            .map(|(body, ring)| Mesh { body, ring: [0, 1].map(|k| Ring { at: centred(body[k], own(body[k], ring[k].at), ring[k].axis.as_dvec3()).as_vec3(), ..ring[k] }) })
             .collect();
         let cased = cased.iter().map(|c| c.iter().map(|p| of[*p]).collect()).collect();
         let differentials = cases
@@ -1817,6 +1838,34 @@ impl Mechanism {
                         out[other] = Some(out[b].unwrap() * DQuat::from_scaled_axis((v[other].1 - v[b].1) * h));
                         next.push(other);
                     }
+                }
+            }
+        }
+        out.into_iter().flatten().collect()
+    }
+
+    /// Where the middles of the bodies' weights go in a step with those speeds, turned like that (see `turned_by`). What
+    /// sits on something that turns goes round with it: straight on it would leave its hole a little in every step.
+    fn gone_round(&self, v: &[(DVec3, DVec3)], turns: &[DQuat], mid: &[DVec3], h: f64) -> Vec<DVec3> {
+        let mut out: Vec<Option<DVec3>> = vec![None; self.bodies.len()];
+        let mut next = Vec::new();
+        for first in 0..out.len() {
+            if out[first].is_none() {
+                out[first] = Some(mid[first] + v[first].0 * h);
+                next.push(first);
+            }
+            while let Some(b) = next.pop() {
+                for j in &self.joints {
+                    let (other, at) = if j.a == b { (j.b, j.at[1]) } else if j.b == b { (j.a, j.at[0]) } else { continue };
+                    if out[other].is_some() {
+                        continue;
+                    }
+                    // Where they are joined: it goes along with the one, and past it as fast as the two differ there.
+                    let p = self.bodies[other].pos + self.bodies[other].rot * at;
+                    let [x, y] = [b, other].map(|k| p - mid[k]);
+                    let past = v[other].0 + v[other].1.cross(y) - v[b].0 - v[b].1.cross(x);
+                    out[other] = Some(out[b].unwrap() + turns[b] * x + past * h - turns[other] * y);
+                    next.push(other);
                 }
             }
         }

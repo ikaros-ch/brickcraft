@@ -457,7 +457,7 @@ impl App {
             ui.weak(t("Click a part in the model to see it here."));
             return;
         };
-        let d = self.lib.description(&p.name);
+        let d = self.called(&p.name);
         ui.strong(if sel.len() > 1 { format!("{} {}", sel.len(), t("parts selected")) } else { d });
         // Three decimals: float noise (-15.999998) reads as -16.
         let show = |v: f32| crate::ldraw::fmt_num(((v as f64 * 1000.0).round() / 1000.0) as f32);

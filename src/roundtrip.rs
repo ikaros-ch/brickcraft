@@ -630,6 +630,8 @@ mod tests {
         // Alone in an empty model it stays where it is in its file.
         let mut ed = open("0 Yard\n");
         assert_eq!(ed.import_submodel(&file), Ok(("Red car.ldr".into(), 5)));
+        // Lists call it by its name.
+        assert_eq!((ed.called("Red car.ldr"), ed.called("nothing.ldr")), ("Red car".into(), "Missing part nothing.ldr".into()));
         let alone = places(&ed);
         assert_eq!(alone, [("box.dat", [300., -24., 0.]), ("box.dat", [320., -24., 0.]), ("box.dat", [300., -48., 0.]), ("box.dat", [300., -48., 40.]), ("bc-flex-1.dat", [340., -24., 0.])].map(|(n, p)| (n.to_string(), p)));
         // Beside a model that has a wheel of its own, and twice.

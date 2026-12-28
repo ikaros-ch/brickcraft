@@ -91,6 +91,8 @@ or only the library: `brickcraft --download-library <folder>`.
 - **The circuit starts beside the pits:** the start line of the timed track is on the straight at the garages.
 - **New parts in old models:** a model saves a copy of the custom parts in it, so an old one kept showing the old micro:bit.
   Now it shows the parts of the bundle that you have installed.
+- **Without Stud.io, parts under an old number connect:** LDraw gives some parts a new number, such as the 24 tooth gear 3648,
+  now 3648b. Under the old number its axle hole was missing, so a car with it didn't drive.
 
 ## What's new in 7.6.2
 

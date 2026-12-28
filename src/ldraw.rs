@@ -1787,6 +1787,17 @@ impl Library {
         d
     }
 
+    /// The file and the description of the part that a number so described ("~Moved to 32198a") was renamed to.
+    fn became(&mut self, desc: &str) -> Option<(String, String)> {
+        let (mut n, mut d) = (String::new(), desc.to_string());
+        for _ in 0..4 {
+            let Some(to) = d.strip_prefix("~Moved to ").map(str::trim).filter(|to| !to.is_empty()) else { break };
+            n = norm_name(&format!("{}.dat", to.trim_end_matches(".dat")));
+            d = description_of(&self.commands(&n)?.cmds);
+        }
+        (!n.is_empty() && !d.is_empty()).then_some((n, d))
+    }
+
     /// The file a part is in now: LDraw leaves "~Moved to 32198a" under an old number.
     pub fn now_called(&mut self, name: &str) -> String {
         let mut n = norm_name(name);
@@ -1892,6 +1903,10 @@ impl Library {
         if !body.is_empty() {
             g.body = Some(body);
         }
+        // What an old number is called tells nothing ("~Moved to 3648b"): what it became does.
+        let own_desc = std::mem::take(&mut g.desc);
+        let (now, desc) = self.became(&own_desc).unwrap_or_else(|| (n.clone(), own_desc.clone()));
+        g.desc = desc;
         // A plain cylinder inside an axle hole is the round bore its cross is drawn in, and a shallow
         // one next to it is its rim: neither takes a pin. Other shallow ones are pieces of a deeper
         // pin hole or a hose's rings, or on their own no hole at all.
@@ -2021,7 +2036,7 @@ impl Library {
             }
         }
         // Known custom parts: an English name and the connections their own files lack.
-        let by_file = part_extras().get(n.trim_end_matches(".dat"));
+        let by_file = [&n, &now].iter().find_map(|n| part_extras().get(n.trim_end_matches(".dat")));
         let by_desc = part_extras().get(g.desc.trim()).filter(|x| !by_file.is_some_and(|f| std::ptr::eq(f, *x)));
         for x in [by_desc, by_file].into_iter().flatten() {
             for (v, col) in g.tris.iter_mut().filter(|t| t.1 == 16) {
@@ -2054,7 +2069,7 @@ impl Library {
                 g.conns.push(seat);
             }
         }
-        g.desc = shown_name(&n, &g.desc);
+        g.desc = shown_name(&n, &own_desc);
         for p in &pictures {
             crate::partpic::paint(&mut g, p);
         }
@@ -4283,6 +4298,34 @@ mod real_library {
             .filter_map(|(name, clean, lines)| check_technic_case(&mut lib, *clean, lines).err().map(|e| format!("{name}: {e}")))
             .collect();
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// An old number connects like the part it was renamed to: the 24 tooth gear 3648 has 3648b's axle hole.
+    #[test]
+    fn renamed_parts_connect_like_what_they_became() {
+        let Ok(dir) = std::env::var("LDRAWDIR") else { return };
+        let mut lib = Library::new(Some(PathBuf::from(&dir)));
+        let all = std::env::var("BC_ALL_RENAMED").is_ok();
+        let mut old: Vec<String> = match all {
+            true => std::fs::read_dir(Path::new(&dir).join("parts")).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
+            false => ["3648.dat", "32198.dat", "206.dat", "6538.dat"].map(String::from).to_vec(),
+        };
+        old.sort();
+        let mut differ = vec![];
+        for o in old {
+            let Some(to) = lib.commands(&o).and_then(|f| Some(description_of(&f.cmds).strip_prefix("~Moved to ")?.trim().to_string())) else { continue };
+            // (only where nothing but the number changed)
+            let same = lib.commands(&o).and_then(|f| only_piece(&f.cmds)).is_some_and(|p| p.1 == Mat4::IDENTITY);
+            let kinds = |c: &[Conn]| c.iter().map(|c| format!("{:?}", c.kind)).fold(std::collections::BTreeMap::new(), |mut m, k| { *m.entry(k).or_insert(0) += 1; m });
+            let (a, b) = (kinds(&lib.part(&o).conns), kinds(&lib.part(&format!("{to}.dat")).conns));
+            if same && a != b {
+                differ.push(format!("{o} {a:?}, {to} {b:?}"));
+            }
+        }
+        if all {
+            return eprintln!("{} differ\n{}", differ.len(), differ.join("\n"));
+        }
+        assert!(differ.is_empty(), "{differ:#?}");
     }
 
     /// Runs against the official LDraw library when LDRAWDIR points at it.

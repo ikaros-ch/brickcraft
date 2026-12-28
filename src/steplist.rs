@@ -484,7 +484,7 @@ impl App {
                     if let Some(t) = self.thumb(&ctx, name, color) {
                         ui.painter().image(t.id(), Rect::from_min_size(prow.min + EVec2::new(18.0, 0.0), EVec2::splat(PART_ROW)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), if hidden { Color32::from_white_alpha(90) } else { Color32::WHITE });
                     }
-                    let desc = self.lib.description(name);
+                    let desc = self.called(name);
                     let pc = if hidden { text.gamma_multiply(0.45) } else if on { Color32::WHITE } else { text };
                     let tools = presp.hovered() || on;
                     line_of_text(ui, prow.left_center() + EVec2::new(22.0 + PART_ROW, 0.0), &desc, 12.0, pc, prow.width() - PART_ROW - 26.0 - if tools { 42.0 } else { 0.0 });

@@ -219,6 +219,12 @@ impl Editor {
 }
 
 impl Editor {
+    /// What lists call the part or the submodel that a line of the model names.
+    pub fn called(&mut self, name: &str) -> String {
+        let model = !name.to_lowercase().ends_with(".dat") && self.doc.find_submodel(name).is_some();
+        if model { name.trim_end_matches(".ldr").trim_end_matches(".mpd").to_string() } else { self.lib.description(name) }
+    }
+
     /// The instruction pages, with BrickCraft's own pages for steps no page holds.
     pub fn pages(&self) -> Vec<crate::ins::Page> {
         self.ins.pages(crate::ins::flat_steps(&self.doc).len())

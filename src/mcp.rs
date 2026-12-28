@@ -331,7 +331,7 @@ fn part_row(ed: &mut Editor, line: usize, step: usize, ldu: bool) -> Value {
     let mut row = json!({
         "index": line,
         "part": p.name,
-        "description": ed.lib.description(&p.name),
+        "description": ed.called(&p.name),
         "color": p.color,
         "color_name": ed.lib.colours.name(p.color),
         "step": step + 1,

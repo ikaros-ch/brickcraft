@@ -72,6 +72,12 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.7.1
+
+- **The playground's mountain road has wider hairpins:** in 7.7.0 the second one was too tight for a car like the example car,
+  which ran off the road there. Now it drives up to the summit.
+- **The ring road is clear:** a stand with spectators reached onto its edge.
+
 ## What's new in 7.7.0
 
 - **Demolition derby:** a new place in *Play* (*More places*). Six LEGO cars with drivers ram you and each other as soon as

@@ -3558,7 +3558,7 @@ pub mod tests {
         i[11].name = "stand.dat".into();
         i.push(at("motor", 0.0, 0.0, 0.0, 0.0));
         let car = weighed(&mut l, &i, &[("65414", 7.0), ("6589", 0.5), ("69761", 3.0), ("long", 2.0)]);
-        for boost in [1.0, 4.0, 8.0] {
+        for boost in [1.0, 8.0, 32.0] {
             let (mut c, mut most) = (car.clone(), 0.0f64);
             c.boost = boost;
             for _ in 0..240 {

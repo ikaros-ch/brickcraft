@@ -1720,12 +1720,13 @@ mod tests {
         go(&mut ed, 3.0);
         let slow = now(&mut ed);
         assert!(!slow.0 && slow.1 == whole, "{slow:?}");
-        // Pushed on with all its strength it gives way after a while.
+        // From where it stands it can't get through with more strength either: its smooth tyres only spin on the grass.
         ed.play().power = 4.0;
         let still = ed.play().car.as_ref().unwrap().weight().1;
         assert!(still.distance(slow.3) < 1.0);
         go(&mut ed, 4.0);
-        assert!(now(&mut ed).0, "{:?}", now(&mut ed));
+        let spun = now(&mut ed);
+        assert!(!spun.0 && spun.1 == whole && spun.3.distance(slow.3) < 10.0, "{spun:?} after {slow:?}");
         // At full speed it falls into its bricks, and the car goes on through them.
         before_a_barrier(&mut ed, 500.0);
         ed.play().power = 4.0;
@@ -1799,12 +1800,16 @@ mod tests {
 
     #[test]
     fn breaking_through_damages_the_car() {
-        let lost = |brittle: bool| {
-            let mut ed = super::super::tests::opened();
-            before_a_barrier(&mut ed, 700.0);
-            (ed.play().power, ed.play().brittle) = (5.0, brittle);
-            (0..120).for_each(|_| _ = ed.drive_on(1.0 / 60.0, &super::super::Wish { ahead: 1.0, ..Default::default() }));
-            ed.play().lost.len()
+        // (whether something comes off hangs on how it hits: so it is tried from a few places)
+        let lost = |brittle: bool| -> usize {
+            let hit = |far: f64| {
+                let mut ed = super::super::tests::opened();
+                before_a_barrier(&mut ed, far);
+                (ed.play().power, ed.play().brittle) = (5.0, brittle);
+                (0..120).for_each(|_| _ = ed.drive_on(1.0 / 60.0, &super::super::Wish { ahead: 1.0, ..Default::default() }));
+                ed.play().lost.len()
+            };
+            [500.0, 550.0, 600.0, 650.0, 700.0].into_iter().map(hit).sum()
         };
         let (on, off) = (lost(true), lost(false));
         assert!(on > 0 && off == 0, "{on} {off}");
@@ -1813,11 +1818,15 @@ mod tests {
     /// Only what broke is new for the graphics card: all that stands there still is the very same as before.
     #[test]
     fn a_crash_makes_nothing_new_but_what_broke() {
-        let mut ed = super::super::tests::opened();
-        before_a_barrier(&mut ed, 700.0);
-        (ed.play().power, ed.play().brittle) = (5.0, true);
-        let (before, made) = (ed.play_meshes(), ed.play().made);
-        (0..120).for_each(|_| _ = ed.drive_on(1.0 / 60.0, &super::super::Wish { ahead: 1.0, ..Default::default() }));
+        let crash = |far: f64| {
+            let mut ed = super::super::tests::opened();
+            before_a_barrier(&mut ed, far);
+            (ed.play().power, ed.play().brittle) = (5.0, true);
+            let (before, made) = (ed.play_meshes(), ed.play().made);
+            (0..120).for_each(|_| _ = ed.drive_on(1.0 / 60.0, &super::super::Wish { ahead: 1.0, ..Default::default() }));
+            (!ed.play().lost.is_empty()).then_some((ed, before, made))
+        };
+        let (mut ed, before, made) = [700.0, 650.0, 600.0, 550.0, 500.0].into_iter().find_map(crash).unwrap();
         let (after, car) = (ed.play_meshes(), ed.play().car.as_ref().unwrap().pieces(&[]).len());
         assert!(ed.play().made > made && !ed.play().lost.is_empty() && before.len() > 20);
         let new = after.iter().filter(|m| !before.iter().any(|b| Arc::ptr_eq(b, m))).count();

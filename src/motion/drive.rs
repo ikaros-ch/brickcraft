@@ -1091,7 +1091,9 @@ impl Car {
         };
         let inner: HashSet<usize> = m.springs.iter().map(|s| s.joint).collect();
         let rub = |(k, j): (usize, &Joint)| {
-            let most = if j.runs {
+            // (nothing rests on the axles in a differential's case: with more it would drive on with a wheel in the air)
+            let within = j.rub < PIN && self.mech.cased.iter().any(|d| d.contains(&j.a) && d.contains(&j.b));
+            let most = if j.runs || within {
                 AXLE * 0.1
             } else if self.wheels.iter().any(|w| on(w, j)) {
                 AXLE
@@ -1099,7 +1101,7 @@ impl Car {
                 if j.rub >= PIN { ROUGH } else { AXLE }
             } else if self.mech.cased.iter().any(|d| d.contains(&j.a) && d.contains(&j.b)) {
                 // (no motor shows that: straight ahead both sides turn with the case)
-                if j.rub >= PIN { ROUGH } else { AXLE }
+                ROUGH
             } else if j.rub < PIN && castor(j) {
                 AXLE
             } else {
@@ -2765,6 +2767,63 @@ pub mod tests {
             let (c, ..) = sides(150.0, 1.0);
             assert!(!lifts(&c, left, needs, way) && lifts(&c, right, needs, way), "{what}: a wheel in the air takes all of it");
         }
+    }
+
+    /// A car on four wheels whose motor turns the case of a differential between the two at +x, 8 teeth on 24, with
+    /// `left` as its wheel at +z and that side's axle in a hole of that kind; or the two on one axle.
+    fn with_differential(left: &str, hole: &str, differential: bool) -> (Car, Library, Vec<Instance>) {
+        let (mut l, _) = super::super::tests::halves();
+        let (k, _) = kit(40);
+        l.custom.extend(k.custom.into_iter().filter(|c| c.0.contains("wheel")));
+        let holes = |x: i32, a: &str| format!("0 !BC_CONN PinHole {x} 0 -60 0 0 1 0 10\n0 !BC_CONN {a} {x} 0 50 0 0 1 0 10\n");
+        l.put_virtual("frame.dat", format!("0 Frame\n{}{}{}0 !BC_CONN PinHole 40 0 -60 0 0 1 0 110\n0 !BC_CONN AntiStud 40 0 30 0 0 1\n0 !BC_CONN Stud -60 -40 0 0 -1 0\n", solid([-100, -40, -60], [100, 0, 60]), holes(-80, "PinHole"), holes(80, hole)).into_bytes());
+        l.put_virtual("motor.dat", b"0 Test Motor\n0 !BC_CONN Stud 0 0 10 0 0 -1\n0 !BC_CONN AxleHole 0 0 10 0 0 1 0 20\n".to_vec());
+        l.put_virtual("lead.dat", format!("0 Lead\n{}0 !BC_CONN AntiStud 0 0 0 0 1 0\n", solid([-20, -20, -20], [20, 0, 20])).into_bytes());
+        l.put_virtual("small.dat", format!("0 Wheel 20\n{}0 !BC_CONN AxleHole 0 0 -8 0 0 1 0 16\n", solid([-10, -10, -8], [10, 10, 8])).into_bytes());
+        // (that of the Movement tests would scrape the floor)
+        let case = String::from_utf8(l.custom["case.dat"].clone()).unwrap().replace("-30 -30 -30 30 30 -30 0 0 30", "-20 -20 -30 20 20 -30 0 0 30");
+        l.put_virtual("case.dat", case.into_bytes());
+        l.put_virtual("whole.dat", b"0 Axle\n0 !BC_CONN Axle 0 0 -80 0 0 1 0 160\n".to_vec());
+        l.put_virtual("big24.dat", b"0 Technic Gear 24 Tooth\n3 16 -30 -30 -8 30 30 -8 0 0 8\n0 !BC_CONN AxleHole 0 0 -10 0 0 1 0 20\n".to_vec());
+        let mut i = vec![at("frame", 0.0, 0.0, 0.0, 0.0), at("lead", -60.0, -40.0, 0.0, 0.0), at(left, 80.0, 0.0, 75.0, 0.0), at("wheel", 80.0, 0.0, -75.0, 0.0)];
+        i.extend([at("motor", 40.0, 0.0, 20.0, 0.0), at("axle", 40.0, 0.0, 0.0, 0.0), at("g8", 40.0, 0.0, 0.0, 0.0)]);
+        i.extend([at("whole", -80.0, 0.0, 0.0, 0.0), at("wheel", -80.0, 0.0, 75.0, 0.0), at("wheel", -80.0, 0.0, -75.0, 0.0)]);
+        i.extend(match differential {
+            true => vec![at("case", 80.0, 0.0, 0.0, 0.0), at("half", 80.0, 0.0, 15.0, 0.0), at("half", 80.0, 0.0, -75.0, 0.0)],
+            false => vec![at("big24", 80.0, 0.0, 0.0, 0.0), at("whole", 80.0, 0.0, 0.0, 0.0)],
+        });
+        let mut c = weighed(&mut l, &i, &[("frame", 150.0), ("lead", 150.0), ("motor", 40.0), ("wheel", 10.0)]);
+        c.settle();
+        (c, l, i)
+    }
+
+    /// An open differential in a car that stands on its wheels: a wheel in the air takes all of the turn, and the one on
+    /// the ground doesn't push; with a wheel that is locked the other turns twice as fast as the case.
+    #[test]
+    fn an_open_differential_drives_the_wheel_that_turns_most_easily() {
+        // How fast the left wheel, the right one and what turns them go (radians a second), and how far the car came.
+        let goes = |left: &str, hole: &str, differential: bool| {
+            let (mut c, mut l, i) = with_differential(left, hole, differential);
+            assert_eq!((c.mech.differentials.len(), c.mech.meshes.len()), (differential as usize, 1), "{}", c.about(&mut l));
+            let start = c.weight().1;
+            (0..90).for_each(|_| c.run(1.0 / 60.0, &[Order { to: 1.0, hold: true }]));
+            let axle = (c.now_at(0, DVec3::Z) - c.now_at(0, DVec3::ZERO)).normalize();
+            let spin = |k: usize| (c.rigid[c.mech.of[k]].w - c.rigid[0].w).dot(axle).abs();
+            assert!(i[10].name == "case.dat" || !differential);
+            let v = ([spin(2), spin(3), spin(10)], c.weight().1.distance(start));
+            println!("{left} {hole} {differential}: {v:.2?}");
+            v
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 0.05 * b.max(1.0);
+        let ([left, right, case], far) = goes("wheel", "PinHole", true);
+        assert!(near(left, case) && near(right, case) && far > 200.0);
+        let ([left, right, case], far) = goes("small", "PinHole", true);
+        assert!(near(left, 2.0 * case) && right < 0.05 * case && far < 5.0, "the one in the air spins, and the car stays");
+        let ([left, right, case], _) = goes("wheel", "AxleHole", true);
+        assert!(left < 0.01 && near(right, 2.0 * case) && case > 2.0);
+        // One axle through both drives on with a wheel in the air.
+        let ([left, right, axle], far) = goes("small", "PinHole", false);
+        assert!(near(left, axle) && near(right, axle) && far > 200.0);
     }
 
     #[test]

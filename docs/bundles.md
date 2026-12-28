@@ -104,6 +104,13 @@ shift <part> = socket | dogs | fork  x y z  ax ay az
 shift <part> = drum  x y z  ax ay az  zx zy zz  distance  <24 numbers>
 plug <name> = <socket>
 power <part> = yes | no | <socket>  [what belongs there]
+engine <part> = idle top torque
+clutch <part> = from full
+gears <part> = forward reverse most
+spin <part> = <what> times  x y z  ax ay az  radius width
+belt <part> = <what> radius  pieces thick  z z  <x y radius of each pulley>
+needs <part> = <socket> power | start | <what> | -  <what is said without it>
+gives <part> = <what>
 ```
 
 `<part>` is the part's file name without `.dat`, or its description (the first line of the file, without the `0`).
@@ -191,6 +198,27 @@ Use one of these when the same cable fits, and your part works with the cables t
 
 The last six rows belong to the [Robotic bricks](https://github.com/ikaros-ch/robotic-bricks-bundle) bundle, which has
 their cables.
+
+#### Petrol engines
+
+BrickCraft 7.10.0 or later runs these in Play and turns them in Movement.
+
+- **`engine`**: turns a minute when it idles and at most, and its torque (newton centimetres).
+- **`clutch`**: turns a minute at which it begins to grip, and at which it holds fast.
+- **`gears`**: how many times the engine turns for one turn of the shaft that comes out, forwards and (negative)
+  backwards, and the most torque it passes on. It also has the brake.
+- The end of each shaft is a socket whose name ends in `Shaft`, with a `plug` line for what goes on it
+  (`plug MyCrankShaft = MyCrankHoleShaft`). What is joined by them, from the engine on, turns together. The last part,
+  the gearbox or an adapter for an axle, has a `turn … = motor` and a `motor` line for what comes out of it.
+- **`spin`**: the part's faces inside a cylinder (its middle, the way of its axis, its radius and width) are seen to
+  turn: so many `times` for each turn of `crank` (the engine), `behind` (behind the clutch), `out` (the shaft that
+  comes out) or `starter` (the engine while it is started). For `throttle` and `lever` (of the gears) `times` is the
+  angle in degrees.
+- **`belt`**: a belt round pulleys, about the part's z. The radius it is driven with, how many alike pieces it is
+  drawn in, how thick it is, from where to where along z, then the pulleys with the belt on them. Draw each piece with
+  faces of its own.
+- **`needs`**: in a realistic project that socket must lead to something, by cables and through other parts: `power`,
+  `start` (power, without which the starter doesn't turn either), what another part `gives`, or `-` for anything.
 
 ### `flexible/<id>.json`
 

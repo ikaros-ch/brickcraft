@@ -137,7 +137,7 @@ impl Play {
             race: Default::default(),
             brittle: false,
             wires: None,
-            wired: None,
+            starves: vec![], wired: None,
             plain: false,
             dead: vec![],
             sky: sky::Sky::Plain,

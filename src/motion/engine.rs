@@ -93,6 +93,9 @@ pub enum Gear {
     Back,
 }
 
+/// The starter lets go after so many seconds.
+const GIVES_UP: f64 = 3.0;
+
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum State {
     #[default]
@@ -110,8 +113,9 @@ pub struct Runs {
     pub gears: Option<Gears>,
     /// How strong it is, times its own (the power chosen in Play).
     pub boost: f64,
-    /// Whether it gets fuel, and sparks.
+    /// Whether it gets fuel, and sparks; and whether its starter has power.
     pub fed: bool,
+    pub starter: bool,
     pub state: State,
     pub gear: Gear,
     /// 0 to 1.
@@ -121,6 +125,8 @@ pub struct Runs {
     pub angle: f64,
     /// How far the shaft behind the clutch has turned (radians).
     pub behind: f64,
+    /// The car goes ahead in what the gearbox alone would call its reverse gear.
+    pub mirrored: bool,
 }
 
 /// What the engine asks of the shaft behind it in one step: to turn this fast (radians a second), with so much weight
@@ -134,7 +140,7 @@ pub struct Asks {
 
 impl Runs {
     pub fn new(engine: Engine, clutch: Option<Clutch>, gears: Option<Gears>) -> Runs {
-        Runs { engine, clutch, gears, boost: 1.0, fed: true, state: State::Off, gear: Gear::Neutral, throttle: 0.0, rpm: 0.0, angle: 0.0, behind: 0.0 }
+        Runs { engine, clutch, gears, boost: 1.0, fed: true, starter: true, state: State::Off, gear: Gear::Neutral, throttle: 0.0, rpm: 0.0, angle: 0.0, behind: 0.0, mirrored: false }
     }
 
     /// Turns of the engine for one of the shaft that drives; None out of gear.
@@ -147,8 +153,17 @@ impl Runs {
         }
     }
 
+    /// The gear as the driver of the car sees it.
+    pub fn named(&self) -> Gear {
+        match self.gear {
+            Gear::Ahead if self.mirrored => Gear::Back,
+            Gear::Back if self.mirrored => Gear::Ahead,
+            g => g,
+        }
+    }
+
     pub fn start(&mut self) {
-        if self.state == State::Off {
+        if self.state == State::Off && self.starter {
             self.state = State::Cranks(0.0);
         }
     }
@@ -174,7 +189,7 @@ impl Runs {
         let pull = match self.state {
             State::Off => 0.0,
             State::Cranks(t) => {
-                self.state = if t + h >= FIRES && self.fed { State::Runs } else { State::Cranks(t + h) };
+                self.state = if t + h >= FIRES && self.fed { State::Runs } else if t > GIVES_UP { State::Off } else { State::Cranks(t + h) };
                 e.drag(self.rpm) + (CRANKS - self.rpm) * 0.05 * e.ncm / 100.0
             }
             State::Runs if !self.fed || self.rpm < (DIES.0 * e.idle).min(DIES.1) => {
@@ -189,6 +204,14 @@ impl Runs {
         };
         self.rpm = (self.rpm + (pull - e.drag(self.rpm)) / 100.0 / TURNS * h * 60.0 / TAU).max(0.0);
         self.angle = (self.angle + self.rpm * TAU / 60.0 * h) % (TAU * 1000.0);
+    }
+
+    /// In the Movement tool: the shaft that drives has turned by `by`, and everything with it; `pedal`: how far the throttle
+    /// is open.
+    pub fn follow(&mut self, by: f64, pedal: f64) {
+        self.gear = if by < 0.0 { Gear::Back } else { Gear::Ahead };
+        let on = by * self.ratio().unwrap_or(1.0);
+        (self.angle, self.behind, self.throttle) = (self.angle + on, self.behind + on, pedal.clamp(0.0, 1.0));
     }
 
     /// What the shaft took from it (newton centimetres times seconds, on that shaft), and how fast that turns now.
@@ -400,7 +423,7 @@ impl Train {
     pub fn turned(&self, out: f64) -> Turned {
         let r = &self.runs;
         let cranks = if matches!(r.state, State::Cranks(_)) { r.angle } else { 0.0 };
-        let lever = match r.gear {
+        let lever = match r.named() {
             Gear::Neutral => 0.0,
             Gear::Ahead => 1.0,
             Gear::Back => -1.0,
@@ -434,6 +457,9 @@ pub fn trains(lib: &mut Library, inst: &[Instance], motors: &[usize]) -> Vec<Tra
     }).collect()
 }
 
+/// Said of a gearbox or an adapter without an engine, after its name.
+pub const ALONE: &str = "no engine is joined to it.";
+
 /// Whether part `name` turns only when an engine drives it.
 pub fn driven(lib: &mut Library, name: &str) -> bool {
     lib.part(name).conns.iter().any(shaft)
@@ -445,6 +471,10 @@ pub const TESTED: &str = "
 plug TestCrankShaft = TestCrankHoleShaft
 plug TestDrumShaft = TestDrumHoleShaft
 engine Test Engine = 4000 12000 48
+needs Test Wired Engine = PowerFunctionsWire power Its wire needs a battery.
+needs Test Wired Engine = PowerFunctionsWire fuel Its wire needs a tank.
+gives Test Tank = fuel
+power Test Tank = no
 spin Test Engine = crank 1  0 0 0  0 0 1  10 12
 spin Test Engine = throttle 60  0 0 40  0 0 1  5 12
 belt Test Engine = crank 9  20 2 -40 -30  0 0 12  0 -60 22
@@ -452,6 +482,8 @@ clutch Test Clutch = 5000 7500
 gears Test Gearbox = 12 -12 60
 turn Test Gearbox = motor 0 0 10  0 0 1
 motor Test Gearbox = 1000 60
+turn Test Adapter = motor 0 0 -10  0 0 -1
+motor Test Adapter = 2480 48
 ";
 
 #[cfg(test)]

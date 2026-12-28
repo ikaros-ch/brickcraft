@@ -12,6 +12,7 @@ const R: f32 = RATE as f32;
 const GONE: f32 = 0.25;
 /// This many motors and clicks can be told apart; more only cost time.
 const MOTORS: usize = 6;
+const ENGINES: usize = 4;
 const CLICKS: usize = 72;
 
 /// How loud it is at first (of 1).
@@ -102,6 +103,25 @@ struct Whine {
     strays: f32,
 }
 
+/// A small petrol engine: a pop for each time it fires, which run together into a buzz.
+#[derive(Clone, Copy, Default)]
+struct Popper {
+    /// Pops a second.
+    tone: Soft,
+    loud: Soft,
+    /// How hard it works, and how much of it is the starter.
+    works: Soft,
+    starts: Soft,
+    phase: f32,
+    whine: f32,
+    /// No pop is like the last one, and the two cylinders differ.
+    odd: bool,
+    hard: f32,
+    strays: f32,
+    air: Soft,
+    bands: [Band; 2],
+}
+
 /// What the wheels do, all together.
 #[derive(Clone, Copy, Default)]
 struct Rumble {
@@ -146,6 +166,7 @@ struct Note {
 pub struct Mixer {
     dice: Dice,
     whines: [Whine; MOTORS],
+    poppers: [Popper; ENGINES],
     rumble: Rumble,
     clicks: Vec<Click>,
     notes: Vec<Note>,
@@ -162,6 +183,7 @@ impl Default for Mixer {
         Mixer {
             dice: Dice(0x2545_F491),
             whines: Default::default(),
+            poppers: Default::default(),
             rumble: Rumble::default(),
             clicks: vec![],
             notes: vec![],
@@ -199,6 +221,19 @@ impl Mixer {
             // (a servo that only holds still stands still)
             let turns = (pace - 0.01).max(0.0);
             w.loud.to = 0.13 * turns / (turns + 0.25) * (0.4 + 0.6 * m.load as f32) * if m.servo { 0.8 } else { 1.0 };
+        }
+        for (k, e) in self.poppers.iter_mut().enumerate() {
+            let Some(f) = h.engines.get(k) else {
+                e.loud.to = 0.0;
+                continue;
+            };
+            // (two cylinders of four strokes fire once a turn)
+            let rpm = f.rpm as f32;
+            e.tone.to = rpm / 60.0;
+            e.works.to = if f.fire { 0.35 + 0.65 * f.throttle as f32 } else { 0.0 };
+            e.starts.to = if f.cranks { 1.0 } else { 0.0 };
+            let level = if f.fire { 0.16 + 0.2 * f.throttle as f32 + 0.06 * (rpm / 12000.0).min(1.5) } else { 0.07 };
+            e.loud.to = level * (rpm / 500.0).min(1.0);
         }
         let r = &mut self.rumble;
         let sum = |f: &dyn Fn(&Rolls) -> f64| h.wheels.iter().map(|w| w.share * f(w)).sum::<f64>() as f32;
@@ -285,7 +320,7 @@ impl Mixer {
             self.since += 1.0 / R;
             self.near.to = if self.since < GONE { 1.0 } else { 0.0 };
             let near = self.near.next(0.03);
-            let car = if near > 1e-4 { (self.motors() + self.rolls()) * near } else { 0.0 };
+            let car = if near > 1e-4 { (self.motors() + self.engines() + self.rolls()) * near } else { 0.0 };
             let mid = car + self.bells();
             let mut lr = [mid; 2];
             self.clatter(&mut lr);
@@ -311,6 +346,33 @@ impl Mixer {
             let growl = 1.0 + 0.4 * wave(g) * wave(g * 3.0);
             let hum = 0.45 * wave(p) + 0.32 * wave(p * 2.0 + 0.1) + 0.24 * wave(p * 3.0) + 0.12 * wave(p * 5.0 + 0.3) + 0.08 * wave(p * 8.0);
             all += loud * growl * (hum + 0.07 * self.dice.wild());
+        }
+        all
+    }
+
+    fn engines(&mut self) -> f32 {
+        let mut all = 0.0;
+        for e in &mut self.poppers {
+            let (tone, loud, works, starts) = (e.tone.next(0.05), e.loud.next(0.04), e.works.next(0.05), e.starts.next(0.02));
+            if loud < 1e-5 {
+                continue;
+            }
+            e.strays += (self.dice.wild() - e.strays) * 0.0006;
+            let was = e.phase;
+            let p = turn(&mut e.phase, tone * (1.0 + 0.5 * e.strays));
+            if p < was {
+                (e.odd, e.hard) = (!e.odd, self.dice.within(0.86, 1.0) * if e.odd { 1.0 } else { 0.84 });
+            }
+            // A pop: up at once, and gone before the next one; the exhaust rings with it.
+            let pop = (-p * 5.5).exp() * (p * 14.0).min(1.0) * e.hard;
+            let hiss = e.air.now + (self.dice.wild() - e.air.now) * 0.35;
+            e.air.now = hiss;
+            let blast = (pop - 0.17) * 1.5 + pop * hiss * 1.1;
+            let pipe = e.bands[0].next(blast, 430.0, 0.7) * 0.8 + e.bands[1].next(blast, 1250.0, 0.6) * 0.45 * works;
+            let whirs = turn(&mut e.whine, 90.0 + tone * 26.0);
+            let starter = (wave(whirs) + 0.4 * wave(whirs * 2.0)) * 0.55 * starts;
+            // (valves, belt and gears go on ticking when it only runs out)
+            all += loud * ((blast + pipe) * (0.25 + works) + starter + 0.12 * pop * self.dice.wild());
         }
         all
     }
@@ -574,7 +636,7 @@ mod out {
 mod tests {
     use super::*;
     use crate::motion::drive::tests::model;
-    use crate::motion::heard::Runs;
+    use crate::motion::heard::{Fires, Runs};
     use crate::play::floor::{Do, Kind};
     use crate::play::{Wish, tests::playing};
 
@@ -609,6 +671,24 @@ mod tests {
 
     fn runs(pace: f64) -> Heard {
         Heard { motors: vec![Runs { pace, load: 0.3, servo: false }], ..Heard::default() }
+    }
+
+    fn fires(rpm: f64, throttle: f64, cranks: bool) -> Heard {
+        Heard { engines: vec![Fires { rpm, throttle, cranks, fire: !cranks && rpm > 0.0 }], ..Heard::default() }
+    }
+
+    #[test]
+    fn a_petrol_engine_pops_once_a_turn_and_louder_when_it_works() {
+        let of = |h: Heard| {
+            let mut m = Mixer::default();
+            after(&mut m, &h, 0.5);
+            after(&mut m, &h, 1.0)
+        };
+        let [idle, pulls, starts] = [fires(4200.0, 0.0, false), fires(12000.0, 1.0, false), fires(900.0, 0.0, true)].map(of);
+        // (70 and 200 times a second, not in between)
+        assert!(tone(&idle, 70.0) > 4.0 * tone(&idle, 53.0) && tone(&pulls, 200.0) > 4.0 * tone(&pulls, 157.0), "{} {}", tone(&idle, 70.0), tone(&pulls, 200.0));
+        assert!(loud(&pulls) > 1.3 * loud(&idle) && loud(&idle) > 0.02 && loud(&starts) > 0.005, "{} {} {}", loud(&idle), loud(&pulls), loud(&starts));
+        assert!(pulls.iter().all(|x| x.abs() < 1.0) && loud(&of(fires(0.0, 0.0, false))) < 1e-6);
     }
 
     fn rolls(speed: f64, slides: f64, on: u8) -> Heard {

@@ -461,6 +461,16 @@ impl App {
                     });
                 }
             }
+            if !p.starves.is_empty() {
+                head(ui, "Why the engine doesn't start");
+                for why in &p.starves {
+                    ui.horizontal_top(|ui| {
+                        ui.colored_label(tk.warning, "•");
+                        ui.add(egui::Label::new(egui::RichText::new(why).color(tk.text)).wrap());
+                    });
+                }
+                wrapped(ui, egui::RichText::new(t("To lay a cable or a hose: in Build, press Flexible, then click its two ends.")).color(tk.text_dim));
+            }
             if !p.dead.is_empty() {
                 head(ui, "No power");
                 for (k, why) in &p.dead {

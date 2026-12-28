@@ -64,6 +64,8 @@ pub struct Wiring {
     /// Whether it has a plug, a socket or a wire, and whether something is plugged into it.
     sockets: Vec<bool>,
     plugged: Vec<bool>,
+    /// What is in what: a part, its socket and where that is, and the part that is in it.
+    links: Vec<(usize, &'static str, Vec3, usize)>,
 }
 
 fn ends(name: &str, what: &str) -> bool {
@@ -84,6 +86,7 @@ impl Wiring {
             (plugged[a], plugged[b]) = (true, true);
         };
         let mut cables = Vec::new();
+        let mut links = Vec::new();
         for (k, i) in inst.iter().enumerate() {
             if gone.contains(&k) || crate::flex::cable_kind(&i.name).is_none() {
                 continue;
@@ -93,8 +96,13 @@ impl Wiring {
                 let fits = |c: &Conn| c.kind.mark().is_some_and(|m| s.kind.takes(m));
                 all.iter().filter(|(o, c)| *o != k && fits(c)).map(|(o, c)| (*o, c.pos.distance(p))).filter(|x| x.1 < 2.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
             };
+            let socket = |p: Vec3, o: usize| all.iter().filter(|(a, c)| *a == o && c.pos.distance(p) < 2.0).filter_map(|(_, c)| Some((c.kind.mark()?, c.pos))).next();
             let c = Cable { part: k, ends: [into(s.a), into(s.b)], at: [s.a, s.b], way };
             c.ends.iter().flatten().for_each(|e| join(k, *e));
+            for (e, p) in c.ends.iter().zip(c.at).filter_map(|(e, p)| Some(((*e)?, p))) {
+                links.extend(socket(p, e).map(|(m, at)| (e, m, at, k)));
+                links.push((k, "", p, e));
+            }
             cables.push(c);
         }
         // What is pushed straight into something else: a board in its slot, or LEGO's own plug on a port.
@@ -106,6 +114,7 @@ impl Wiring {
                 if x.kind.mates(y.kind) && x.axis.dot(y.axis).abs() > 0.9 {
                     join(*a, *b);
                     filled.extend([(*a, p), (*b, q)]);
+                    links.extend([(*a, p, x.pos, *b), (*b, q, y.pos, *a)]);
                 } else if lego(p, q) || lego(q, p) {
                     join(*a, *b);
                 }
@@ -138,7 +147,34 @@ impl Wiring {
             let d = lib.description(&i.name).to_lowercase();
             runs[k] |= BATTERIES.iter().any(|w| d.contains(w)) && !["motor", " lid", "cover"].iter().any(|w| d.contains(w));
         }
-        Wiring { cables, of, runs, empty, sockets: conns.iter().map(|c| !c.is_empty()).collect(), plugged }
+        Wiring { cables, of, runs, empty, sockets: conns.iter().map(|c| !c.is_empty()).collect(), plugged, links }
+    }
+
+    /// What engine `k` lacks to run, in words, and whether that keeps even its starter still. What leads on through the
+    /// engine itself doesn't count.
+    pub fn starves(&self, lib: &mut Library, inst: &[Instance], k: usize) -> Vec<(String, bool)> {
+        let Some(x) = lib.extra(&inst[k].name, |x| !x.needs.is_empty()) else { return vec![] };
+        let conns = world_conns(lib, &inst[k]);
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for [socket, what, words] in &x.needs {
+            let mut leads = |at: Vec3| {
+                let mut seen: Vec<usize> = self.links.iter().filter(|l| l.0 == k && l.1 == socket && l.2.distance(at) < 0.5).map(|l| l.3).collect();
+                let mut n = 0;
+                while let Some(b) = seen.get(n).copied() {
+                    if what == "-" || ["power", "start"].contains(&what.as_str()) && self.runs[b] || lib.extra(&inst[b].name, |x| x.gives.as_ref() == Some(what)).is_some() {
+                        return true;
+                    }
+                    let more: Vec<usize> = self.links.iter().filter(|l| l.0 == b && l.3 != k && !seen.contains(&l.3)).map(|l| l.3).collect();
+                    seen.extend(more);
+                    n += 1;
+                }
+                false
+            };
+            if conns.iter().filter(|c| c.kind.mark() == Some(socket.as_str())).any(|c| !leads(c.pos)) && !out.iter().any(|o| o.0 == *words) {
+                out.push((words.clone(), what == "start"));
+            }
+        }
+        out
     }
 
     /// Why part `k` has no power, if it has none.
@@ -259,6 +295,30 @@ pub mod tests {
         assert_eq!((lacks(&mut ed, old), lacks(&mut ed, motor)), (Some(Lack::Battery), Some(Lack::Cable)));
         put(&mut ed, "nine", "Electric 9V Battery Box", "", Vec3::Z * 600.0);
         assert_eq!((lacks(&mut ed, old), lacks(&mut ed, motor)), (None, None));
+    }
+
+    /// What an engine needs is found through what is plugged in between, but not through the engine itself.
+    #[test]
+    fn an_engine_needs_what_its_bundle_says() {
+        let mut ed = editor();
+        let engine = put(&mut ed, "e", "Test Wired Engine", &format!("{WIRE}\n0 !BC_CONN TestCrankShaft 0 0 0 0 0 1"), Vec3::ZERO);
+        let starves = |ed: &mut Editor| {
+            let (inst, k) = (ed.instances.clone(), ed.instances.iter().position(|i| i.line == engine).unwrap());
+            Wiring::new(&mut ed.lib, &inst, &[]).starves(&mut ed.lib, &inst, k).into_iter().map(|x| x.0).collect::<Vec<_>>()
+        };
+        let all = ["Its wire needs a battery.", "Its wire needs a tank."];
+        assert_eq!(starves(&mut ed), all);
+        let receiver = put(&mut ed, "r", "Test Receiver", &format!("{PORT}\n{WIRE}"), Vec3::X * 200.0);
+        cable(&mut ed, "power functions", (engine, "PowerFunctionsWire"), (receiver, "PowerFunctionsPort"));
+        assert_eq!(starves(&mut ed), all);
+        let battery = put(&mut ed, "b", "Test Battery", PORT, Vec3::X * 400.0);
+        let second = cable(&mut ed, "power functions", (receiver, "PowerFunctionsWire"), (battery, "PowerFunctionsPort"));
+        assert_eq!(starves(&mut ed), all[1..]);
+        ed.selection = vec![second];
+        ed.delete_selection();
+        let tank = put(&mut ed, "t", "Test Tank", PORT, Vec3::X * 600.0);
+        cable(&mut ed, "power functions", (receiver, "PowerFunctionsWire"), (tank, "PowerFunctionsPort"));
+        assert_eq!(starves(&mut ed), all[..1]);
     }
 
     /// A board of the test bundle, a servo on a cable, and the micro:bit in the board's slot or not.

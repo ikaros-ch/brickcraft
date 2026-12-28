@@ -2,6 +2,7 @@
 //! knocked against what. `play/sound.rs` makes sounds of it.
 
 use super::drive::Car;
+use super::engine::State;
 
 /// From grams times (LDU a second) twice over to joules, and from LDU to metres.
 const JOULE: f64 = 1.6e-10;
@@ -46,9 +47,20 @@ pub struct Rolls {
     pub tyre: bool,
 }
 
+/// A petrol engine: its turns a minute, how far its throttle is open, and whether the starter turns it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fires {
+    pub rpm: f64,
+    pub throttle: f64,
+    pub cranks: bool,
+    /// Whether there is fire in it: one that is off only runs out.
+    pub fire: bool,
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct Heard {
     pub motors: Vec<Runs>,
+    pub engines: Vec<Fires>,
     pub wheels: Vec<Rolls>,
     /// How hard plastic drags over something (watts).
     pub drags: f64,
@@ -62,7 +74,7 @@ pub struct Heard {
 impl Heard {
     /// What came after it.
     pub fn add(&mut self, later: Heard) {
-        (self.motors, self.wheels, self.drags) = (later.motors, later.wheels, later.drags);
+        (self.motors, self.engines, self.wheels, self.drags) = (later.motors, later.engines, later.wheels, later.drags);
         self.knocks.extend(later.knocks);
         loudest(&mut self.knocks);
         self.snaps += later.snaps;
@@ -72,6 +84,7 @@ impl Heard {
     /// Another car beside it.
     pub fn beside(&mut self, other: Heard) {
         self.motors.extend(other.motors);
+        self.engines.extend(other.engines);
         self.wheels.extend(other.wheels);
         self.drags += other.drags;
         self.knocks.extend(other.knocks);
@@ -92,7 +105,8 @@ pub(super) fn loudest(all: &mut Vec<Knock>) {
 impl Car {
     /// What was to be heard since this was last asked.
     pub fn hear(&mut self) -> Heard {
-        let motors = self.power.iter().zip(self.motors()).map(|(p, m)| Runs { pace: p.pace.abs() / p.free.max(1e-6), load: p.works, servo: m.servo }).collect();
+        let motors = self.power.iter().zip(self.motors()).filter(|x| !x.1.petrol).map(|(p, m)| Runs { pace: p.pace.abs() / p.free.max(1e-6), load: p.works, servo: m.servo }).collect();
+        let engines = self.mech.trains.iter().map(|t| &t.runs).map(|r| Fires { rpm: r.rpm, throttle: r.throttle, cranks: matches!(r.state, State::Cranks(_)), fire: r.state == State::Runs }).collect();
         let all = self.weight().0.max(1.0);
         let wheels = (self.wheels.iter())
             .filter(|w| w.load > 0.01 * all)
@@ -108,6 +122,6 @@ impl Car {
         let blow = (2000.0 * knocks.iter().map(|k| k.joules).sum::<f64>().max(0.0) / all).sqrt();
         knocks.append(&mut self.world.knocks);
         loudest(&mut knocks);
-        Heard { motors, wheels, drags: self.drags * JOULE, knocks, snaps: 0, blow }
+        Heard { motors, engines, wheels, drags: self.drags * JOULE, knocks, snaps: 0, blow }
     }
 }

@@ -1529,6 +1529,7 @@ impl Mechanism {
         }
         self.belts.iter_mut().for_each(|b| b.gone = 0.0);
         self.seen.iter_mut().for_each(|s| s.2 = [0.0; 6]);
+        self.trains.iter_mut().for_each(|t| (t.runs.angle, t.runs.behind, t.runs.throttle, t.runs.gear) = (0.0, 0.0, 0.0, engine::Gear::Neutral));
         (self.pull, self.weight, self.given, self.still) = (None, 0.0, Given::default(), true);
     }
 
@@ -1773,7 +1774,24 @@ impl Mechanism {
                 }
             }
             left -= h;
+            if run {
+                self.run_trains(h, &v);
+            }
         }
+    }
+
+    /// The engines go as fast as what they drive; one that drives nothing turns slowly, to be looked at.
+    fn run_trains(&mut self, h: f64, v: &[(DVec3, DVec3)]) {
+        for k in 0..self.trains.len() {
+            let on = self.trains[k].motor;
+            let by = on.map_or(TAU * h, |m| self.speed_of(m, v).unwrap_or(0.0) * h);
+            let r = &mut self.trains[k].runs;
+            let pedal = on.map_or(0.5 - 0.5 * (r.angle / 6.0).cos(), |m| self.motors[m].speed.abs() / 100.0);
+            r.follow(by, pedal);
+            self.rested &= by.abs() < 1e-9;
+            self.still &= by.abs() < 1e-9;
+        }
+        self.show_turned();
     }
 
     /// How fast motor `k` turns what is on it, at these speeds of the bodies (None: nothing is).
@@ -2161,8 +2179,9 @@ impl crate::editor::Editor {
         m.wires = (real && m.mech.is_some()).then(|| crate::wiring::Wiring::new(&mut self.lib, &self.instances, &m.torn));
         let mut called = |k: usize| crate::ldraw::shown_name(&self.instances[k].name, &self.lib.description(&self.instances[k].name));
         m.dead.clear();
-        for x in m.mech.iter_mut().flat_map(|m| &mut m.motors) {
-            let why = m.wires.as_ref().filter(|_| !x.by_hand).and_then(|w| w.why(x.part, &mut called));
+        let driven: Vec<usize> = m.mech.iter().flat_map(|m| m.trains.iter().filter_map(|t| t.motor)).collect();
+        for (k, x) in m.mech.iter_mut().flat_map(|m| &mut m.motors).enumerate() {
+            let why = if x.petrol { (!driven.contains(&k)).then(|| crate::i18n::t(engine::ALONE).to_string()) } else { m.wires.as_ref().filter(|_| !x.by_hand).and_then(|w| w.why(x.part, &mut called)) };
             x.dead = why.is_some();
             m.dead.push(why);
         }
@@ -2564,7 +2583,7 @@ pub mod tests {
         d.x_axis.y.atan2(d.x_axis.x)
     }
 
-    fn run(m: &mut Mechanism, seconds: f64) {
+    pub fn run(m: &mut Mechanism, seconds: f64) {
         for _ in 0..(seconds * 60.0).round() as i32 {
             m.step(1.0 / 60.0);
         }

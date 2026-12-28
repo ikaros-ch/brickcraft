@@ -998,6 +998,12 @@ pub struct PartExtra {
     pub clutch: Option<crate::motion::engine::Clutch>,
     pub gears: Option<crate::motion::engine::Gears>,
     pub moves: crate::motion::engine::Moves,
+    /// The sockets of an engine that must lead to something: to "power" ("start": without it the starter
+    /// doesn't turn either), to what `gives` that, or ("-") just to anything;
+    /// and what is said when one doesn't.
+    pub needs: Vec<[String; 3]>,
+    /// What it gives through its sockets, such as fuel.
+    pub gives: Option<String>,
     /// What it weighs.
     pub grams: Option<f32>,
     /// The socket that must have something in it for it to run, and what belongs there; or "yes" or "no", if it always
@@ -1154,6 +1160,21 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 let ok = mark_name(slot);
                 if ok {
                     m.entry(desc.to_string()).or_default().power = Some((slot.to_string(), what.trim().to_string()));
+                }
+                ok
+            }
+            Some(("needs", desc, v)) => {
+                let mut f = v.splitn(3, ' ').map(|w| w.trim().to_string());
+                let need = [(); 3].map(|_| f.next().unwrap_or_default());
+                let ok = mark_name(&need[0]) && !need[1].is_empty() && !need[2].is_empty();
+                let x = m.entry(desc.to_string()).or_default();
+                x.needs.extend(Some(need).filter(|n| ok && !x.needs.contains(n)));
+                ok
+            }
+            Some(("gives", desc, v)) => {
+                let ok = !v.is_empty() && !v.contains(' ');
+                if ok {
+                    m.entry(desc.to_string()).or_default().gives = Some(v.to_string());
                 }
                 ok
             }

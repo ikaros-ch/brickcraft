@@ -1838,10 +1838,39 @@ impl Car {
         self.mech.trains.first().map(|t| &t.runs)
     }
 
+    /// The parts that are its engines, and whether each one's shaft drives something.
+    pub fn engines(&self) -> Vec<(usize, bool)> {
+        self.mech.trains.iter().map(|t| (t.parts[0], t.motor.is_some())).collect()
+    }
+
+    /// Whether motor `k` drives the car ahead by turning the other way round, so that its gears are called right.
+    pub fn mirror(&mut self, k: usize, other: bool) {
+        self.mech.trains.iter_mut().filter(|t| t.motor == Some(k)).for_each(|t| t.runs.mirrored = other);
+    }
+
+    /// Whether each of them gets fuel and sparks, and its starter power.
+    pub fn feed(&mut self, fed: &[[bool; 2]]) {
+        self.mech.trains.iter_mut().zip(fed).for_each(|(t, f)| [t.runs.fed, t.runs.starter] = *f);
+    }
+
+    /// The engines run on as they did in the car that this was before parts came off: part `k` was part `old(k)`.
+    pub fn runs_on(&mut self, was: &Car) {
+        for t in &mut self.mech.trains {
+            let part = self.parts[t.parts[0]];
+            if let Some(w) = was.mech.trains.iter().find(|w| was.parts[w.parts[0]] == part) {
+                t.runs = super::engine::Runs { clutch: t.runs.clutch, gears: t.runs.gears, ..w.runs };
+            }
+        }
+    }
+
     /// Starts its engines, or stops them if one runs.
     pub fn turn_key(&mut self) {
         let on = self.mech.trains.iter().any(|t| t.runs.state != super::engine::State::Off);
         self.mech.trains.iter_mut().for_each(|t| if on { t.runs.stop() } else { t.runs.start() });
+    }
+
+    pub fn stop_engines(&mut self) {
+        self.mech.trains.iter_mut().for_each(|t| t.runs.stop());
     }
 
     /// Whether an engine of it turns.
@@ -1856,7 +1885,8 @@ impl Car {
             r.boost = self.boost;
             let order = t.motor.and_then(|m| orders.get(m)).copied().unwrap_or_default();
             let pace = t.motor.map_or(0.0, |m| self.power[m].pace);
-            let mut brake = order.hold && order.to == 0.0;
+            // (the brake is in the gearbox: a bare shaft has none, or the engine could never idle)
+            let mut brake = order.hold && order.to == 0.0 && r.gears.is_some();
             r.throttle = 0.0;
             if order.to.abs() > 0.02 {
                 if r.gears.is_some() && pace * order.to < -0.6 {
@@ -2961,6 +2991,35 @@ pub mod tests {
         let (mut lib, parts, weights) = petrol(false);
         let c = Car::new(&mut lib, &parts, &weights).unwrap();
         assert!(c.motors()[0].dead);
+    }
+
+    /// Straight on its shaft, without a clutch or a gearbox, an engine idles with a wheel in the air and revs when told to.
+    #[test]
+    fn an_engine_turns_what_is_straight_on_its_shaft() {
+        let (mut lib, _, weights) = petrol(true);
+        lib.put_virtual("adapter.dat", format!("0 Test Adapter\n{}0 !BC_CONN AxleHole 0 0 -20 0 0 1 0 20\n0 !BC_CONN TestCrankHoleShaft 0 0 0 0 0 1\n", solid([-8, -8, -20], [8, 8, 0])).into_bytes());
+        let i = [at("engine", 0.0, 0.0, 0.0, 0.0), at("adapter", 0.0, 0.0, 0.0, 0.0), at("axle", 0.0, 0.0, -40.0, 90.0)];
+        let mut c = Car::new(&mut lib, &i, &weights).unwrap();
+        c.turn_key();
+        (0..120).for_each(|_| c.run(1.0 / 60.0, &[Order { to: 0.0, hold: true }]));
+        assert!((c.engine().unwrap().rpm - 4000.0).abs() < 300.0, "{:?}", c.engine());
+    }
+
+    /// The Movement tool turns all of it, also of an engine that drives nothing.
+    #[test]
+    fn movement_turns_an_engine_too() {
+        let (mut lib, parts, _) = petrol(true);
+        for alone in [false, true] {
+            let inst = if alone { vec![parts.iter().find(|p| p.name == "engine.dat").unwrap().clone()] } else { parts.clone() };
+            let k = inst.iter().position(|p| p.name == "engine.dat").unwrap();
+            let mut m = Mechanism::new(&mut lib, &inst, &[]).unwrap();
+            m.motors.iter_mut().for_each(|x| x.speed = 30.0);
+            let was = m.drawn(k, &inst[k]);
+            crate::motion::tests::run(&mut m, 0.2);
+            let now = m.drawn(k, &inst[k]);
+            let moved = now.iter().zip(&was).filter(|(a, b)| !a.m.abs_diff_eq(b.m, 1e-4)).count();
+            assert_eq!((was.len(), moved), (23, 22), "all but its block moves (alone: {alone})");
+        }
     }
 
     /// What turns with an engine is drawn where it has turned to: its shaft, the throttle's arm and each piece of a belt.

@@ -215,7 +215,7 @@ const ACTS: [(Act, Key, PadIn, &str); 5] = [
     (Act::Restart, Key::Backspace, PadIn::Select, "to the start"),
     (Act::Eye, Key::C, PadIn::West, "camera"),
     (Act::Pause, Key::P, PadIn::Start, "pause"),
-    (Act::Start, Key::T, PadIn::L3, "engine on or off"),
+    (Act::Start, Key::E, PadIn::L3, "engine on or off"),
 ];
 
 /// The key of the first or the second player for that. What is for both has only one.
@@ -317,6 +317,8 @@ pub struct Play {
     /// and why.
     wires: Option<crate::wiring::Wiring>,
     wired: Option<(u64, bool)>,
+    /// What its petrol engine lacks to run.
+    pub starves: Vec<String>,
     /// It is another model than the open one and has nothing that gives its motors power: then they don't need any, also
     /// while the open one is Realistic.
     pub plain: bool,
@@ -664,6 +666,11 @@ impl Play {
         let (power, brittle) = (self.power, self.brittle);
         let Some(car) = &mut self.car else { return false };
         (car.boost, car.brittle) = (power, brittle);
+        for (k, c) in self.controls.iter().enumerate() {
+            if let Job::Drives { ahead, .. } = c.job() {
+                car.mirror(k, ahead < 0.0);
+            }
+        }
         if !asked && self.rest > 0.5 && self.mate.as_ref().is_none_or(|m| m.rest > 0.5) {
             // (the clock goes on all the same)
             self.race.waits(dt);
@@ -1100,8 +1107,11 @@ fn fitted(lib: &mut crate::ldraw::Library, weights: &crate::clutch::Weights, ins
     let mut trouble = Vec::new();
     if let Some(c) = &car {
         let loose = c.loose_wheels;
-        if jobs.is_empty() {
+        if jobs.is_empty() && c.engines().is_empty() {
             trouble.push(t("It has no motor. In Build, search for \"Power Functions motor\", add one and put the axle of a wheel in it.").to_string());
+        }
+        if c.engines().iter().any(|e| !e.1) {
+            trouble.push(t("The shaft of its engine turns nothing. Put a clutch and a gearbox on it, or a shaft adapter.").to_string());
         }
         if c.wheels() == 0 && c.tracks() == 0 {
             trouble.push(t("It has no wheels.").to_string());
@@ -1174,6 +1184,14 @@ impl Editor {
         if p.wires.is_none() {
             why.iter_mut().for_each(|w| *w = None);
         }
+        // (a gearbox has no cable: the engine before it needs some)
+        let driven = car.motors().iter().map(|m| m.petrol && m.dead).collect::<Vec<_>>();
+        for (k, w) in why.iter_mut().enumerate().filter(|x| car.motors()[x.0].petrol) {
+            *w = driven[k].then(|| t(crate::motion::engine::ALONE).to_string());
+        }
+        let lacks: Vec<Vec<(String, bool)>> = car.engines().iter().map(|e| p.wires.as_ref().map_or(vec![], |w| w.starves(&mut self.lib, &inst, e.0))).collect();
+        car.feed(&lacks.iter().map(|l| [l.is_empty(), !l.iter().any(|x| x.1)]).collect::<Vec<_>>());
+        p.starves = lacks.concat().into_iter().map(|x| x.0).collect();
         car.unplug(why.iter().map(|w| w.is_some()));
         p.dead = why.into_iter().enumerate().filter_map(|(k, w)| Some((k, w?))).collect();
     }
@@ -1228,7 +1246,9 @@ impl Editor {
         let side = |m: &crate::motion::Motor| m.wheel.map(|w| if w == crate::motion::Side::Left { "left" } else { "right" });
         let before = std::mem::take(&mut p.controls);
         p.controls = rest.motors().iter().filter_map(|m| before.iter().find(|c| (c.part, c.side) == (rest.parts[m.part], side(m))).cloned()).collect();
-        let was = p.car.replace(rest).unwrap();
+        let mut was = p.car.replace(rest).unwrap();
+        p.car.as_mut().unwrap().runs_on(&was);
+        was.stop_engines();
         p.whole.get_or_insert((was, before));
         p.heard.get_or_insert_default().snaps += loose.iter().map(|l| l.of.len()).sum::<usize>();
         p.car.as_mut().unwrap().world.stir();
@@ -1705,8 +1725,9 @@ impl App {
         let brakes = p.players().iter().filter_map(|p| p.by(Slot::Car(4)).iter().find(|i| !i.pad()).map(|i| i.name(Kind::Xbox))).collect::<Vec<_>>().join(" / ");
         let brake = (p.goes() && !brakes.is_empty()).then_some((brakes, "brake"));
         // On a controller too, when there is one.
+        let petrol = p.car.as_ref().is_some_and(|c| c.engine().is_some());
         let keys = |with_pad: bool| -> Vec<(String, &str)> {
-            let acts = ACTS.iter().filter_map(|(a, key, pad, what)| {
+            let acts = ACTS.iter().filter(|a| a.0 != Act::Start || petrol).filter_map(|(a, key, pad, what)| {
                 if two {
                     // (those of both players)
                     let both = (0..2).filter_map(|w| act_key(*a, *key, w)).filter_map(|k| named(Input::Key(k)));
@@ -1998,6 +2019,26 @@ impl App {
         painter.rect_filled(r, 10.0, tk.panel.gamma_multiply(0.94));
         painter.galley(Pos2::new(r.left() + 92.0 - big.size().x, r.center().y - big.size().y / 2.0), big, tk.text);
         painter.galley(Pos2::new(r.left() + 100.0, r.center().y - small.size().y / 2.0), small, tk.text);
+        // And its engine.
+        if let Some(e) = car.engine() {
+            use crate::motion::engine::{Gear, State};
+            let gear = match e.named() {
+                Gear::Ahead => "F",
+                Gear::Back => "R",
+                Gear::Neutral => "N",
+            };
+            let does = match e.state {
+                State::Off => t("engine off").to_string(),
+                State::Cranks(_) => t("starting").to_string(),
+                State::Runs => e.gears.map_or(String::new(), |_| format!("{} {gear}", t("gear"))),
+            };
+            let big = painter.layout_no_wrap(format!("{:.0}", (e.rpm / 100.0).round() * 100.0), FontId::proportional(28.0), tk.text);
+            let small = painter.layout_no_wrap(format!("{}\n{does}", t("rpm")), FontId::proportional(13.0), tk.text);
+            let r = Rect::from_min_size(Pos2::new(r.right() + 8.0, r.top()), Vec2::new(98.0 + small.size().x, 52.0));
+            painter.rect_filled(r, 10.0, tk.panel.gamma_multiply(0.94));
+            painter.galley(Pos2::new(r.left() + 80.0 - big.size().x, r.center().y - big.size().y / 2.0), big, tk.text);
+            painter.galley(Pos2::new(r.left() + 88.0, r.center().y - small.size().y / 2.0), small, tk.text);
+        }
         if p.two() {
             sign(&painter, Pos2::new(rect.left() + 38.0, r.center().y), p.who, 20.0);
             // Whose car the other one is.

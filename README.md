@@ -72,6 +72,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.10.0
+
+- **Petrol engines in *Play*:** press E, or press in the left stick, to start one. It idles, the clutch grips when it revs up,
+  its strength changes with the revs, and you hear it. In *Play* and *Movement* its flywheel, fan and belts turn.
+- **RC bricks**, a new [bundle](BUNDLES.md) for it: the TOYAN FS-L200GC two-cylinder engine with mounts for bricks and for
+  liftarms, clutch, gearbox, steering servo, tank, ignition and battery. With *Realistic* on, it only runs when everything is
+  connected. Get it from *File > Import > Bundles of parts (.brick)…*; two example cars are on [its page](https://github.com/ikaros-ch/rc-bricks-bundle).
+- **Cables weigh what they should:** in *Play* a long cable could weigh over 100 g, now it is a few grams.
+- **For AI assistants:** `play` can start and stop the engine and tells its revs, and how much weight is on the left and right wheels.
+
 ## What's new in 7.9.0
 
 - **Point at a tyre or a motor** and wait a moment, in your model, in the parts palette or in *Play*. A tyre tells its tread, its

@@ -313,6 +313,9 @@ pub struct Play {
     /// and why.
     wires: Option<crate::wiring::Wiring>,
     wired: Option<(u64, bool)>,
+    /// It is another model than the open one and has nothing that gives its motors power: then they don't need any, also
+    /// while the open one is Realistic.
+    pub plain: bool,
     pub dead: Vec<(usize, String)>,
     web: Option<Web>,
     whole: Option<(Car, Vec<Control>)>,
@@ -1152,9 +1155,18 @@ impl Editor {
         p.wired = Some((p.made, real));
         let Some(car) = &mut p.car else { return };
         let inst = car.built().to_vec();
-        p.wires = real.then(|| crate::wiring::Wiring::new(&mut self.lib, &inst, &[]));
+        let guest = p.other.is_some();
+        let wires = (real || guest).then(|| crate::wiring::Wiring::new(&mut self.lib, &inst, &[]));
         let mut called = |k: usize| crate::ldraw::shown_name(&inst[k].name, &self.lib.description(&inst[k].name));
-        let why: Vec<Option<String>> = car.motors().iter().map(|m| p.wires.as_ref()?.why(m.part, &mut called)).collect();
+        let mut why: Vec<Option<String>> = car.motors().iter().map(|m| wires.as_ref()?.why(m.part, &mut called)).collect();
+        // (once it lost something it is as it was before)
+        if p.whole.is_none() {
+            p.plain = guest && why.iter().all(|w| w.is_some());
+        }
+        p.wires = wires.filter(|_| real && !p.plain);
+        if p.wires.is_none() {
+            why.iter_mut().for_each(|w| *w = None);
+        }
         car.unplug(why.iter().map(|w| w.is_some()));
         p.dead = why.into_iter().enumerate().filter_map(|(k, w)| Some((k, w?))).collect();
     }

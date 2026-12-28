@@ -2090,6 +2090,7 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
                 v["model"] = json!(m.name);
                 (v["drives"], v["steers"], v["trouble"], v["motors"]) = (json!(o.drives), json!(o.steers()), json!(o.notes()), motors(o, &line2));
                 v["grams"] = json!(round(car.weight().0, 1.0));
+                v["realistic"] = json!(o.drive.real && !o.plain);
             }
             if p.ground.course.is_some() {
                 v["laps"] = o.race.laps.iter().map(|x| round(*x, 100.0)).collect();

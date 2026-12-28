@@ -138,6 +138,7 @@ impl Play {
             brittle: false,
             wires: None,
             wired: None,
+            plain: false,
             dead: vec![],
             sky: sky::Sky::Plain,
             web: None,
@@ -858,6 +859,27 @@ pub mod tests {
         ed.instances.clear();
         ed.edits += 1;
         assert!(ed.second_car(Second::Same).is_err());
+    }
+
+    /// The open model is Realistic; the other has no battery that a cable could lead to.
+    #[test]
+    fn another_car_without_a_battery_drives_beside_a_realistic_one() {
+        let mut ed = playing(robot());
+        ed.play().make_real(true);
+        assert_eq!(ed.play().dead.len(), 2);
+        let f = file("toy", &model(40).1);
+        ed.second_car(Second::File(f.clone())).unwrap();
+        assert!(ed.play().dead.len() == 2 && of(&mut ed, 1).dead.is_empty() && ed.play().plain && ed.play().drive.real);
+        ed.take_seat(0);
+        let start = at(&mut ed);
+        go(&mut ed, [&ahead(), &ahead()], 1.0);
+        let now = at(&mut ed);
+        assert!(now[0].distance(start[0]) < 5.0 && now[1].distance(start[1]) > 40.0, "{start:?} {now:?}");
+        // The same car as the first needs what that one needs.
+        ed.second_car(Second::Same).unwrap();
+        assert!(of(&mut ed, 1).dead.len() == 2 && !ed.play().plain);
+        ed.take_seat(0);
+        let _ = std::fs::remove_file(f);
     }
 
     /// Nobody gets a key by themselves that was chosen for the other car.

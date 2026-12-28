@@ -39,7 +39,8 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   well falls off in a hard crash; R puts the car together again, and the model itself never changes. With *Realistic*,
   motors need a cable to a hub, a battery box or a board that runs, and cables can tear. Hold R (Triangle or
   Y on a controller) and the car goes back the way it came, faster and faster, with all that it pushed; let go, and it
-  stands there on its wheels. With *Two players*, two people drive on a split screen, each with a car, a lap clock and
+  stands there on its wheels. With *Two players*, two people drive on a split screen, each with a car (the same one
+  or a different model), a lap clock and
   keys or a controller of their own; F11 fills the whole screen. MCP: `play`.
 - Welcome screen at start (new, open, two examples, recent files with pictures and part counts; it
   can be turned off), reference images in the building area (Model > Add Reference Image; kept in
@@ -79,7 +80,17 @@ or only the library: `brickcraft --download-library <folder>`.
   fast and strong its own motors are ([how](docs/bundles.md)).
 - **A differential lets its sides turn at their own speed:** where its axles didn't lead straight to a wheel, such as with
   gears or joints in between, it worked like one axle in *Play*. Now the side that turns more easily turns more, and the
-  other gets no more strength than that one.
+  other gets no more strength than that one: with a wheel in the air that wheel spins and the car stays, and with a wheel
+  that is locked the other turns twice as fast.
+- **A model comes into another as a submodel:** *File > Import > Model as a submodel…*, or *Submodel from a file…* on the
+  *Steps* tab. It keeps its building steps, its own submodels and its cables, stands beside your model and is selected.
+  *Model as loose parts…* is there too.
+- **Two players with different cars:** *Two players* now asks what player 2 drives: the same car, the example car or any
+  model file. Each car has its own keys, and the file of the second one isn't changed. If your model is *Realistic* and the
+  second car has no battery, that car drives without cables.
+- **The circuit starts beside the pits:** the start line of the timed track is on the straight at the garages.
+- **New parts in old models:** a model saves a copy of the custom parts in it, so an old one kept showing the old micro:bit.
+  Now it shows the parts of the bundle that you have installed.
 
 ## What's new in 7.6.2
 
@@ -814,7 +825,7 @@ What the tools cover:
   `delete_selection`, `split_selection`, `merge_selection`, `glue_parts`, `set_color`, `hide_parts`,
   `show_parts`, `undo`, `redo`.
 - Steps and submodels: `add_step`, `remove_step`, `goto_step`, `move_to_step`, `create_submodel`,
-  `release_submodel`, `list_submodels`.
+  `import_model`, `release_submodel`, `list_submodels`.
 - Any finished menu command: `run_command` with the original's handler name (the list is in the
   tool's description; dialogs and panels stay in the window).
 - Brick Creator: `creator_new`, `creator_open`, `creator_add_brick`, `creator_add_stud`,

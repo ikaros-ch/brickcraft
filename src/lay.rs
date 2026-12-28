@@ -686,7 +686,8 @@ impl<'a> Search<'a> {
                     }
                 }
                 (spent[j], back[j]) = (next, (i as u32, k as u8));
-                open.push(Reverse((next + left(self, p), j)));
+                // (reckoned from its middle as when its turn comes: from `p` it can be a hair more, and it would be left out)
+                open.push(Reverse((next + left(self, self.middle(j)), j)));
             }
         }
         let Some((cost, mut i, to)) = best else { return Found { from: 0, to: 0, cells: Vec::new(), cost: u64::MAX } };
@@ -954,6 +955,28 @@ mod tests {
         assert_eq!(ed.doc.part(line).unwrap().name, name);
         assert!(ed.lib.read_file(&name).unwrap() == bytes && !String::from_utf8(bytes).unwrap().contains("!BC_LAID"));
         assert!(way.iter().zip(flex::centre_line(&s)).all(|(p, q)| p.distance(q) < 0.01));
+    }
+
+    /// A place that was reached a hair dearer than reckoned was thrown away, and now and then the end with it: then
+    /// there was no way at all, and BrickCraft fell over.
+    #[test]
+    fn there_is_always_a_way() {
+        let kind = FlexKind::parse("rj11").unwrap();
+        let mut none = vec![];
+        for k in 0..6000 {
+            let f = |m: f32| (k as f32 * m).sin();
+            let a = Vec3::new(f(1.37), f(2.11), f(0.73)) * 170.0;
+            let b = a + Vec3::new(f(3.31), f(1.93), f(2.57)) * 45.0;
+            let s = FlexSpec { kind, a, da: Vec3::X, b, db: Vec3::X, slack: 0.1, ra: 0.0, rb: 0.0, ua: Vec3::Y, ub: Vec3::Y, falls: false };
+            let room = box_of([a, b].into_iter(), 25.0);
+            let around = Around::new(std::iter::empty(), &room);
+            let mut search = Search::new(&s, &around, room, 400.0, AIR);
+            // (as in a large model: cells whose middles are no even numbers)
+            search.cell = 5.909_459;
+            let way = search.way(&[(a, Vec3::X, 0.0)], To::Ends(&[(b, Vec3::X, 0.0)]));
+            none.extend(way.cells.is_empty().then_some(k));
+        }
+        assert!(none.is_empty(), "{} of 6000 found none: {none:?}", none.len());
     }
 
     /// In a picture the cables can fall while the model keeps its own.

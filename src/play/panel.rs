@@ -13,7 +13,7 @@ const BOXES: [f32; 2] = [54.0, 90.0];
 /// How wide those of the keys are when there is none.
 const ALONE: f32 = 86.0;
 
-const CAR: [&str; 5] = ["Ahead", "Back", "Left", "Right", "Brake"];
+const CAR: [&str; 6] = ["Ahead", "Back", "Left", "Right", "Brake", "Clutch"];
 
 /// What a controller is called in the panel.
 fn called(kind: Kind, name: &str) -> String {

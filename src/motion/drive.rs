@@ -1881,6 +1881,16 @@ impl Car {
         self.mech.trains.iter_mut().for_each(|t| if on { t.runs.stop() } else { t.runs.start() });
     }
 
+    /// Holds the clutch of its engines open so far (0 to 1).
+    pub fn press_clutch(&mut self, x: f64) {
+        self.mech.trains.iter_mut().for_each(|t| t.runs.pressed = if t.runs.clutch.is_some() { x.clamp(0.0, 1.0) } else { 0.0 });
+    }
+
+    /// Whether it has a clutch to press.
+    pub fn has_clutch(&self) -> bool {
+        self.mech.trains.iter().any(|t| t.runs.clutch.is_some())
+    }
+
     pub fn stop_engines(&mut self) {
         self.mech.trains.iter_mut().for_each(|t| t.runs.stop());
     }
@@ -1898,7 +1908,8 @@ impl Car {
             let order = t.motor.and_then(|m| orders.get(m)).copied().unwrap_or_default();
             let pace = t.motor.map_or(0.0, |m| self.power[m].pace);
             // (the brake is in the gearbox: a bare shaft has none, or the engine could never idle)
-            let mut brake = order.hold && order.to == 0.0 && r.gears.is_some();
+            // (with the clutch open, the engine can rev while the brake holds the wheels)
+            let mut brake = order.hold && (order.to == 0.0 || r.pressed > 0.5) && r.gears.is_some();
             r.throttle = 0.0;
             if order.to.abs() > 0.02 {
                 if r.gears.is_some() && pace * order.to < -0.6 {
@@ -3003,6 +3014,33 @@ pub mod tests {
         let (mut lib, parts, weights) = petrol(false);
         let c = Car::new(&mut lib, &parts, &weights).unwrap();
         assert!(c.motors()[0].dead);
+    }
+
+    /// With the clutch open the engine revs up and the car rolls on; let go, it spins the wheels faster than the car goes.
+    #[test]
+    fn a_clutch_kick_spins_the_wheels() {
+        let (mut lib, parts, weights) = petrol(true);
+        let mut c = Car::new(&mut lib, &parts, &weights).unwrap();
+        let Job::Drives { ahead, .. } = c.jobs()[0] else { panic!() };
+        let go = |c: &mut Car, seconds: f64, x: f64, hold: bool| (0..(seconds * 60.0) as i32).for_each(|_| c.run(1.0 / 60.0, &[Order { to: x * ahead.signum(), hold }]));
+        let slides = |c: &Car| c.wheels.iter().map(|w| w.slides).fold(0.0, f64::max);
+        c.settle();
+        c.turn_key();
+        go(&mut c, 2.0, 0.0, false);
+        go(&mut c, 2.0, 0.3, false);
+        let (was, grips) = (c.speed(), slides(&c));
+        assert!(c.has_clutch() && was > 0.3, "{was}");
+        c.press_clutch(1.0);
+        go(&mut c, 0.5, 1.0, false);
+        let (rolls, rpm) = (c.speed(), c.engine().unwrap().rpm);
+        assert!(rpm > 11000.0 && rolls < was + 0.02, "{rolls:.2} m/s after {was:.2}, {rpm:.0} rpm");
+        c.press_clutch(0.0);
+        let most = (0..12).map(|_| { go(&mut c, 1.0 / 60.0 + 1e-6, 1.0, false); slides(&c) }).fold(0.0, f64::max);
+        assert!(most > grips * 3.0 + 100.0 && c.speed() > rolls, "it slides {most:.0} after {grips:.0}, {:.2} m/s", c.speed());
+        // (the brake holds the wheels while the engine goes on)
+        c.press_clutch(1.0);
+        go(&mut c, 1.5, 1.0, true);
+        assert!(c.speed().abs() < 0.05 && c.engine().unwrap().rpm > 11000.0, "{:.2} m/s, {:?}", c.speed(), c.engine());
     }
 
     /// Straight on its shaft, without a clutch or a gearbox, an engine idles with a wheel in the air and revs when told to.

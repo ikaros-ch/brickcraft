@@ -89,6 +89,8 @@ pub struct Wish {
     pub ahead: f64,
     pub right: f64,
     pub brake: bool,
+    /// How far the clutch of a petrol engine is held open (0 to 1).
+    pub clutch: f64,
     pub other: Vec<(usize, f64)>,
 }
 
@@ -192,7 +194,7 @@ impl Control {
 /// What can have a key.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Slot {
-    /// Ahead, back, left, right and the brake, as in `Drive`.
+    /// Ahead, back, left, right, the brake and the clutch, as in `Drive`.
     Car(usize),
     /// One way and the other of a motor.
     Motor(usize, usize),
@@ -249,7 +251,7 @@ pub struct Play {
     pub controls: Vec<Control>,
     pub drive: Drive,
     /// What drives the whole car of this player: that of `drive` that is theirs.
-    ways: [Vec<Input>; 5],
+    ways: [Vec<Input>; 6],
     asks: Option<Ask>,
     /// The key just chosen, until it is let go.
     quiet: Option<Input>,
@@ -400,7 +402,7 @@ impl Play {
         if two && who == 0 {
             // (the arrows are for the second player, unless they were chosen)
             let plain = Drive::default();
-            for (w, k) in self.ways.iter_mut().zip(0..5).filter(|x| *x.0 == plain.by[x.1]) {
+            for (w, k) in self.ways.iter_mut().zip(0..6).filter(|x| *x.0 == plain.by[x.1]) {
                 w.retain(|i| !plain.second[k].contains(i) || i.pad());
             }
         }
@@ -464,7 +466,11 @@ impl Play {
 
     /// Everything that listens to a key now.
     pub fn slots(&self) -> Vec<Slot> {
-        let car = (0..5).filter(|k| if matches!(k, 2 | 3) { self.steers() } else { self.goes() }).map(Slot::Car);
+        let car = (0..6).filter(|k| match k {
+            2 | 3 => self.steers(),
+            5 => self.goes() && self.car.as_ref().is_some_and(|c| c.has_clutch()),
+            _ => self.goes(),
+        }).map(Slot::Car);
         let own = self.controls.iter().enumerate().filter(|c| c.1.job() == Job::Other).flat_map(|(k, c)| [Slot::Motor(k, 0), Slot::Motor(k, 1)].into_iter().chain((0..c.own.spots.len()).map(move |n| Slot::Spot(k, n))));
         car.chain(own).collect()
     }
@@ -528,7 +534,7 @@ impl Play {
 
     /// What the driver asks for with what is pressed now.
     pub fn wish(&mut self, now: &Now) -> Wish {
-        let [ahead, back, left, right, brake] = self.ways.each_ref().map(|b| now.of(b));
+        let [ahead, back, left, right, brake, clutch] = self.ways.each_ref().map(|b| now.of(b));
         let built: Vec<f64> = self.car.iter().flat_map(|c| c.motors()).map(|m| m.built).collect();
         let (who, own) = (self.who, self.controls.iter_mut().enumerate().filter(|c| c.1.job() == Job::Other));
         let one = |(k, c): (usize, &mut Control)| {
@@ -551,7 +557,7 @@ impl Play {
             }
         };
         let other = own.map(one).collect();
-        Wish { ahead: ahead - back, right: right - left, brake: brake > 0.5, other }
+        Wish { ahead: ahead - back, right: right - left, brake: brake > 0.5, clutch, other }
     }
 
     fn act(&mut self, a: Act) {
@@ -645,7 +651,10 @@ impl Play {
     fn told(&mut self, dt: f64, w: &Wish) -> (Vec<Order>, bool) {
         // Keys are all or nothing: the pedal and the wheel follow them in a moment.
         let near = |now: f64, to: f64, by: f64| now + (to - now).clamp(-by, by);
-        self.pedal = near(self.pedal, if w.brake { 0.0 } else { w.ahead.clamp(-1.0, 1.0) }, dt * 5.0);
+        // (with its clutch open, an engine can rev while the brake holds the wheels)
+        let open = w.clutch > 0.5 && self.car.as_ref().is_some_and(|c| c.has_clutch());
+        self.car.iter_mut().for_each(|c| c.press_clutch(w.clutch));
+        self.pedal = near(self.pedal, if w.brake && !open { 0.0 } else { w.ahead.clamp(-1.0, 1.0) }, dt * 5.0);
         self.wheel = near(self.wheel, w.right.clamp(-1.0, 1.0), dt * 5.0);
         let asked = self.car.as_ref().is_some_and(|c| c.hums()) || self.pedal != 0.0 || self.wheel != 0.0 || w.other.iter().any(|o| o.1 != 0.0);
         self.driven |= asked;
@@ -1722,8 +1731,12 @@ impl App {
         let (grams, lost) = (p.car.as_ref().map(|c| c.weight().0), p.lost.len());
         let two = p.two();
         let named = |i: Input| (!p.taken(i)).then(|| i.name(kind.unwrap_or(Kind::Xbox)));
-        let brakes = p.players().iter().filter_map(|p| p.by(Slot::Car(4)).iter().find(|i| !i.pad()).map(|i| i.name(Kind::Xbox))).collect::<Vec<_>>().join(" / ");
-        let brake = (p.goes() && !brakes.is_empty()).then_some((brakes, "brake"));
+        let foot = |k: usize, what: &'static str| {
+            let own = p.players().into_iter().filter(|p| p.slots().contains(&Slot::Car(k)));
+            let keys = own.filter_map(|p| p.by(Slot::Car(k)).iter().find(|i| !i.pad()).map(|i| i.name(Kind::Xbox))).collect::<Vec<_>>().join(" / ");
+            (!keys.is_empty()).then_some((keys, what))
+        };
+        let feet: Vec<(String, &str)> = [foot(4, "brake"), foot(5, "clutch")].into_iter().flatten().collect();
         // On a controller too, when there is one.
         let petrol = p.car.as_ref().is_some_and(|c| c.engine().is_some());
         let keys = |with_pad: bool| -> Vec<(String, &str)> {
@@ -1736,7 +1749,7 @@ impl App {
                 let on = kind.filter(|k| with_pad && Input::Pad(*pad).on(*k)).and_then(|_| named(Input::Pad(*pad)));
                 Some(([named(Input::Key(*key)), on].into_iter().flatten().collect::<Vec<_>>().join(" / "), *what)).filter(|a| !a.0.is_empty())
             });
-            brake.clone().into_iter().chain(acts).chain([("Esc".to_string(), "back to Build")]).collect()
+            feet.clone().into_iter().chain(acts).chain([("Esc".to_string(), "back to Build")]).collect()
         };
         // Those of the controller only where there is room for them.
         let wide = |ui: &egui::Ui, k: &[(String, &str)]| -> f32 { k.iter().map(|(k, what)| crate::ribbon::text_width(ui, k, 14.0) + crate::ribbon::text_width(ui, &t(what), 14.0) + 26.0).sum() };
@@ -2030,6 +2043,7 @@ impl App {
             let does = match e.state {
                 State::Off => t("engine off").to_string(),
                 State::Cranks(_) => t("starting").to_string(),
+                State::Runs if e.pressed > 0.5 => t("clutch").to_string(),
                 State::Runs => e.gears.map_or(String::new(), |_| format!("{} {gear}", t("gear"))),
             };
             let big = painter.layout_no_wrap(format!("{:.0}", (e.rpm / 100.0).round() * 100.0), FontId::proportional(28.0), tk.text);

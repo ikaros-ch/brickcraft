@@ -204,7 +204,8 @@ their cables.
 BrickCraft 7.10.0 or later runs these in Play and turns them in Movement.
 
 - **`engine`**: turns a minute when it idles and at most, and its torque (newton centimetres).
-- **`clutch`**: turns a minute at which it begins to grip, and at which it holds fast.
+- **`clutch`**: turns a minute at which it begins to grip, and at which it holds fast. The driver can hold it open too
+  (Q, or B or circle on a controller): from BrickCraft 7.11.0.
 - **`gears`**: how many times the engine turns for one turn of the shaft that comes out, forwards and (negative)
   backwards, and the most torque it passes on. It also has the brake.
 - The end of each shaft is a socket whose name ends in `Shaft`, with a `plug` line for what goes on it

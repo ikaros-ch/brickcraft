@@ -120,6 +120,8 @@ pub struct Runs {
     pub gear: Gear,
     /// 0 to 1.
     pub throttle: f64,
+    /// How far the driver holds the clutch open (0 to 1). Let go at high revs, it throws all that turns at the wheels.
+    pub pressed: f64,
     /// Turns a minute, and how far it has turned (radians).
     pub rpm: f64,
     pub angle: f64,
@@ -140,7 +142,7 @@ pub struct Asks {
 
 impl Runs {
     pub fn new(engine: Engine, clutch: Option<Clutch>, gears: Option<Gears>) -> Runs {
-        Runs { engine, clutch, gears, boost: 1.0, fed: true, starter: true, state: State::Off, gear: Gear::Neutral, throttle: 0.0, rpm: 0.0, angle: 0.0, behind: 0.0, mirrored: false }
+        Runs { engine, clutch, gears, boost: 1.0, fed: true, starter: true, state: State::Off, gear: Gear::Neutral, throttle: 0.0, pressed: 0.0, rpm: 0.0, angle: 0.0, behind: 0.0, mirrored: false }
     }
 
     /// Turns of the engine for one of the shaft that drives; None out of gear.
@@ -179,7 +181,7 @@ impl Runs {
             self.turn(h / n);
         }
         let Some(ratio) = self.ratio() else { return Asks::default() };
-        let grip = self.clutch.map_or(1.0, |c| c.grip(self.rpm));
+        let grip = self.clutch.map_or(1.0, |c| c.grip(self.rpm) * (1.0 - self.pressed.clamp(0.0, 1.0)));
         let holds = grip * HOLDS * self.engine.ncm * self.boost.max(1.0) * ratio.abs();
         Asks { speed: self.rpm * TAU / 60.0 / ratio, weight: TURNS * ratio * ratio, most: holds.min(self.gears.map_or(f64::MAX, |g| g.slips * self.boost.max(1.0))) }
     }

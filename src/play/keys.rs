@@ -331,40 +331,40 @@ impl Now {
 /// What drives the whole car.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Drive {
-    /// Ahead, back, left, right and the brake.
-    pub by: [Vec<Input>; 5],
+    /// Ahead, back, left, right, the brake and the clutch.
+    pub by: [Vec<Input>; 6],
     /// The same for the second of two players.
-    pub second: [Vec<Input>; 5],
+    pub second: [Vec<Input>; 6],
     /// Its other end is the front.
     pub turned: bool,
     /// The project is realistic: motors need power (`wiring`), and cables can tear.
     pub real: bool,
 }
 
-pub const WAYS: [&str; 5] = ["ahead", "back", "left", "right", "brake"];
+pub const WAYS: [&str; 6] = ["ahead", "back", "left", "right", "brake", "clutch"];
 
 impl Default for Drive {
     fn default() -> Drive {
-        let by = ["key:W,key:ArrowUp,pad:r2,pad:ly+", "key:S,key:ArrowDown,pad:l2,pad:ly-", "key:A,key:ArrowLeft,pad:lx-", "key:D,key:ArrowRight,pad:lx+", "key:Space,pad:south"];
-        let second = ["key:ArrowUp,pad:r2,pad:ly+", "key:ArrowDown,pad:l2,pad:ly-", "key:ArrowLeft,pad:lx-", "key:ArrowRight,pad:lx+", "key:0,key:/,pad:south"];
+        let by = ["key:W,key:ArrowUp,pad:r2,pad:ly+", "key:S,key:ArrowDown,pad:l2,pad:ly-", "key:A,key:ArrowLeft,pad:lx-", "key:D,key:ArrowRight,pad:lx+", "key:Space,pad:south", "key:Q,pad:east"];
+        let second = ["key:ArrowUp,pad:r2,pad:ly+", "key:ArrowDown,pad:l2,pad:ly-", "key:ArrowLeft,pad:lx-", "key:ArrowRight,pad:lx+", "key:0,key:/,pad:south", "key:;,pad:east"];
         Drive { by: by.map(list), second: second.map(list), turned: false, real: false }
     }
 }
 
 impl Drive {
     /// Those of the first (0) or the second player (1).
-    pub fn of(&self, who: usize) -> &[Vec<Input>; 5] {
+    pub fn of(&self, who: usize) -> &[Vec<Input>; 6] {
         if who == 0 { &self.by } else { &self.second }
     }
 
-    pub fn of_mut(&mut self, who: usize) -> &mut [Vec<Input>; 5] {
+    pub fn of_mut(&mut self, who: usize) -> &mut [Vec<Input>; 6] {
         if who == 0 { &mut self.by } else { &mut self.second }
     }
 
     fn text(&self) -> String {
         let plain = Drive::default();
-        let mut out: Vec<String> = (0..5).filter(|k| self.by[*k] != plain.by[*k]).map(|k| format!("{}={}", WAYS[k], listed(&self.by[k]))).collect();
-        out.extend((0..5).filter(|k| self.second[*k] != plain.second[*k]).map(|k| format!("second-{}={}", WAYS[k], listed(&self.second[k]))));
+        let mut out: Vec<String> = (0..WAYS.len()).filter(|k| self.by[*k] != plain.by[*k]).map(|k| format!("{}={}", WAYS[k], listed(&self.by[k]))).collect();
+        out.extend((0..WAYS.len()).filter(|k| self.second[*k] != plain.second[*k]).map(|k| format!("second-{}={}", WAYS[k], listed(&self.second[k]))));
         out.extend(self.turned.then(|| "turned".to_string()));
         out.extend(self.real.then(|| "realistic".to_string()));
         out.join(" ")
@@ -615,6 +615,10 @@ mod tests {
         let mut d = Drive { turned: true, ..Drive::default() };
         d.by[4] = list("key:B");
         assert_eq!((d.text().as_str(), Drive::parse(&d.text())), ("brake=key:B turned", d));
+        let plain = Drive::default();
+        assert!(plain.by.iter().chain(&plain.second).all(|b| b.len() > 1), "{plain:?}");
+        let d = Drive { by: { let mut b = plain.by.clone(); b[5] = list("key:X"); b }, ..plain };
+        assert_eq!((d.text().as_str(), Drive::parse(&d.text())), ("clutch=key:X", d));
         // What the second of two players chose.
         o.second = [None, Some(list("key:8"))];
         o.spots[1].second = list("key:9");

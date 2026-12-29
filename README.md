@@ -72,7 +72,7 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in the next version
+## What's new in 7.12.0
 
 - **A Chain tool** (*Build > Chain*, or right-click a gear and *Chain from here…*): all gears and tread sprockets that a chain
   can run on are marked. Click two, and the chain or the track lies round them, with every link in its place. Click another

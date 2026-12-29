@@ -653,7 +653,10 @@ impl Play {
         let near = |now: f64, to: f64, by: f64| now + (to - now).clamp(-by, by);
         // (with its clutch open, an engine can rev while the brake holds the wheels)
         let open = w.clutch > 0.5 && self.car.as_ref().is_some_and(|c| c.has_clutch());
-        self.car.iter_mut().for_each(|c| c.press_clutch(w.clutch));
+        self.car.iter_mut().for_each(|c| {
+            c.press_clutch(w.clutch);
+            c.press_brakes(w.brake);
+        });
         self.pedal = near(self.pedal, if w.brake && !open { 0.0 } else { w.ahead.clamp(-1.0, 1.0) }, dt * 5.0);
         self.wheel = near(self.wheel, w.right.clamp(-1.0, 1.0), dt * 5.0);
         let asked = self.car.as_ref().is_some_and(|c| c.hums()) || self.pedal != 0.0 || self.wheel != 0.0 || w.other.iter().any(|o| o.1 != 0.0);

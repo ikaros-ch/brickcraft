@@ -288,6 +288,15 @@ impl Power {
     }
 }
 
+/// A caliper on a disc: the bodies of both, the way of the axle in the disc's, and its torque.
+#[derive(Clone, Copy)]
+struct Brake {
+    disc: usize,
+    caliper: usize,
+    axis: DVec3,
+    most: f64,
+}
+
 /// What of a body touches a thing.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tread {
@@ -379,6 +388,9 @@ pub struct Car {
     pub ahead: DVec3,
     /// How much stronger and faster than real its motors are.
     pub boost: f64,
+    /// Its disc brakes, and whether they are pressed.
+    brakes: Vec<Brake>,
+    brakes_on: bool,
     /// How many of its wheels only touch it: they are on nothing that holds them.
     pub loose_wheels: usize,
     /// Which way and how hard things fall.
@@ -1147,6 +1159,12 @@ impl Car {
         pairs.extend(mech.differentials.iter().flat_map(|d| [[d.body[0], d.body[1]], [d.body[0], d.body[2]], [d.body[1], d.body[2]]]));
         // (what touches one end of a chain pulls at its frame and its first gear)
         pairs.extend(mech.belts.iter().flat_map(|b| b.gears.iter().flat_map(|g| [[b.gears[0].0, g.0], [b.frame, g.0]])));
+        let brakes: Vec<Brake> = super::engine::brakes(lib, inst)
+            .into_iter()
+            .map(|(d, c, axis, holds)| Brake { disc: mech.of[d], caliper: mech.of[c], axis: axis.as_dvec3(), most: holds * NCM })
+            .filter(|b| b.disc != b.caliper)
+            .collect();
+        pairs.extend(brakes.iter().map(|b| [b.disc, b.caliper]));
         let power = mech
             .motors
             .iter()
@@ -1157,7 +1175,7 @@ impl Car {
             })
             .collect();
         let matrix = Blocks::new(n, &pairs);
-        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, tracks, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL, brittle: false, crash: None, felt: vec![], worst: None, calm: vec![], knocks: vec![], drags: 0.0, kicks: vec![] };
+        let mut car = Car { mech, inst: Arc::new(inst.to_vec()), parts: Arc::new(parts), rigid, wheels, balls, tracks, rubs: vec![], power, matrix, pressed: HashMap::new(), leaned: Pressed::default(), solids: Arc::new(solids), treads: Arc::new(treads), world: World::default(), shift: DVec3::ZERO, step: STEP, ahead: DVec3::NEG_Z, boost: 1.0, loose_wheels, fall: DVec3::Y * FALL, brittle: false, crash: None, felt: vec![], worst: None, calm: vec![], knocks: vec![], drags: 0.0, kicks: vec![], brakes, brakes_on: false };
         car.rubs = car.friction();
         car.ahead = car.front();
         car.put(DVec3::ZERO, 0.0);
@@ -1908,6 +1926,16 @@ impl Car {
         self.mech.trains.iter_mut().for_each(|t| t.runs.pressed = if t.runs.clutch.is_some() { x.clamp(0.0, 1.0) } else { 0.0 });
     }
 
+    /// Presses its disc brakes, or lets them go.
+    pub fn press_brakes(&mut self, on: bool) {
+        self.brakes_on = on;
+    }
+
+    /// How many brake discs have a caliper on them.
+    pub fn brakes(&self) -> usize {
+        self.brakes.len()
+    }
+
     /// Whether it has a clutch to press.
     pub fn has_clutch(&self) -> bool {
         self.mech.trains.iter().any(|t| t.runs.clutch.is_some())
@@ -2021,6 +2049,14 @@ impl Car {
             } else {
                 let hard = if order != 0.0 { 1.0 } else { 0.12 };
                 a.wish(&row, order.clamp(-1.0, 1.0) * free * ARM, hard * most / (free * ARM));
+            }
+        }
+        // (a pedal against the way that a petrol engine rolls is the brake too)
+        if self.brakes_on || self.power.iter().any(|p| p.asks.is_some_and(|a| a.1)) {
+            for b in &self.brakes {
+                let n = place(b.disc, b.axis);
+                let pace = (self.rigid[b.disc].w - self.rigid[b.caliper].w).dot(n).abs();
+                a.wish(&[(b.disc, DVec3::ZERO, n * ARM), (b.caliper, DVec3::ZERO, -n * ARM)], 0.0, HOLD.min(b.most * h / (pace * ARM * ARM).max(1e-9)));
             }
         }
         // Rings stay where they are pushed to. What they go into is not turned as fast at once, but in a moment.
@@ -3104,6 +3140,37 @@ pub mod tests {
         let (mut lib, parts, weights) = petrol(false);
         let c = Car::new(&mut lib, &parts, &weights).unwrap();
         assert!(c.motors()[0].dead);
+    }
+
+    /// A disc brake slows the axle that it sits on, also one that nothing drives; without a disc in it a caliper does nothing.
+    #[test]
+    fn a_disc_brake_stops_its_axle() {
+        let stops = |disc: Option<f32>, press: bool| {
+            let (mut lib, mut parts, weights) = model(40);
+            lib.put_virtual("disc.dat", format!("0 Test Disc\n{}0 !BC_CONN AxleHole 0 0 -4 0 0 1 0 8\n", solid([-20, -20, -2], [20, 20, 2])).into_bytes());
+            lib.put_virtual("caliper.dat", b"0 Test Caliper\n0 !BC_CONN Stud 0 0 10 0 0 -1\n".to_vec());
+            parts.push(at("caliper", -80.0, 0.0, 0.0, 0.0));
+            parts.extend(disc.map(|z| at("disc", -80.0, 0.0, z, 0.0)));
+            let mut c = Car::new(&mut lib, &parts, &weights).unwrap();
+            let Job::Drives { ahead, .. } = c.jobs()[0] else { panic!() };
+            let go = |c: &mut Car, seconds: f64, x: f64| (0..(seconds * 60.0) as i32).for_each(|_| c.run(1.0 / 60.0, &[Order { to: x * ahead.signum(), hold: false }]));
+            c.settle();
+            go(&mut c, 3.0, 1.0);
+            let was = c.speed();
+            c.press_brakes(press);
+            go(&mut c, 0.1, 0.0);
+            assert!(was > 0.15, "{was}");
+            let slowed = 1.0 - c.speed() / was;
+            // (let go, it drives off again)
+            go(&mut c, 0.5, 0.0);
+            c.press_brakes(false);
+            go(&mut c, 3.0, 1.0);
+            assert!(c.speed() > was * 0.95, "{} after {was}", c.speed());
+            (c.brakes(), slowed)
+        };
+        let (free, held, astray) = (stops(Some(36.0), false), stops(Some(36.0), true), stops(Some(-36.0), true));
+        assert_eq!((free.0, held.0, astray.0, stops(None, true).0), (1, 1, 0, 0));
+        assert!(held.1 > free.1 + 0.3 && (astray.1 - free.1).abs() < 0.1, "{free:?} {held:?} {astray:?}");
     }
 
     /// With the clutch open the engine revs up and the car rolls on; let go, it spins the wheels faster than the car goes.

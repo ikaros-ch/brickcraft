@@ -2126,6 +2126,9 @@ fn play(ed: &mut Editor, a: &Value) -> Result<Vec<Value>, String> {
         out["sound"] = json!({ "saved": f, "seconds": round(samples.len() as f64 / 2.0 / RATE as f64, 100.0), "loudest": round(loudest, 100.0) });
     }
     if let Some(c) = &p.car {
+        if c.brakes() > 0 {
+            out["brake_discs"] = json!(c.brakes());
+        }
         out["keys"] = WAYS.iter().zip(&p.drive.by).map(|(w, b)| (w.to_string(), json!(named(b)))).collect::<serde_json::Map<_, _>>().into();
         let [ahead, right, looks] = p.gone();
         let [front, rear, body] = c.balance();

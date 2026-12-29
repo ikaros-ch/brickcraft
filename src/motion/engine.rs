@@ -6,8 +6,10 @@ use crate::ldraw::{world_conns, Conn, Instance, Library};
 use glam::{Mat4, Vec2, Vec3};
 use std::f64::consts::TAU;
 
-/// What turns in it, as heavy as a flywheel of 5 cm and 150 grams (kg m2).
+/// What turns in it, as heavy as a flywheel of 5 cm and 150 grams (kg m2); in a stronger one than such an engine is (newton
+/// centimetres) it is as much heavier.
 const TURNS: f64 = 6e-5;
+const SMALL: f64 = 48.0;
 /// How fast the starter turns it (turns a minute), and how long that takes to fire it (seconds).
 const CRANKS: f64 = 900.0;
 const FIRES: f64 = 0.7;
@@ -18,19 +20,23 @@ const HOLDS: f64 = 1.6;
 /// How finely its own speed is followed (seconds).
 const FINE: f64 = 1.0 / 2000.0;
 
-/// `engine <part> = 4000 12000 48`: turns a minute when it idles and at most, and its best strength (newton centimetres).
+/// `engine <part> = 4000 12000 48 2`: turns a minute when it idles and at most, its best strength (newton centimetres), and
+/// how many cylinders it has (2 without that).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Engine {
     pub idle: f64,
     pub top: f64,
     pub ncm: f64,
+    pub cylinders: f64,
 }
 
-/// `clutch <part> = 5000 7500`: the turns a minute at which its shoes touch, and at which they hold.
+/// `clutch <part> = 5000 7500`: the turns a minute at which its shoes touch, and at which they hold; `42% 62%`: the same as
+/// shares of the most that its engine turns, for one whose springs are chosen to suit that.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clutch {
     pub from: f64,
     pub full: f64,
+    share: bool,
 }
 
 /// `gears <part> = 12 -12 60`: how many turns of the engine make one forwards and one backwards, and the newton
@@ -42,6 +48,43 @@ pub struct Gears {
     pub slips: f64,
 }
 
+/// `brake <part> = disc x y z  ax ay az`: a brake disc, its middle and its axle; `brake <part> = caliper 18  x y z  ax ay az`:
+/// what grips the disc whose middle is there, and the newton centimetres with which it holds that.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Brake {
+    pub holds: Option<f64>,
+    pub at: Vec3,
+    pub axis: Vec3,
+}
+
+impl Brake {
+    pub fn read(text: &str) -> Option<Brake> {
+        let (what, rest) = text.trim().split_once(char::is_whitespace)?;
+        let (holds, v) = match what {
+            "disc" => (None, numbers::<6>(rest)?),
+            "caliper" => {
+                let [n, v @ ..] = numbers::<7>(rest)?;
+                (Some(n).filter(|n| *n > 0.0), v)
+            }
+            _ => return None,
+        };
+        let v = v.map(|x| x as f32);
+        let axis = Vec3::new(v[3], v[4], v[5]).normalize_or_zero();
+        ((what == "disc" || holds.is_some()) && axis != Vec3::ZERO).then_some(Brake { holds, at: Vec3::new(v[0], v[1], v[2]), axis })
+    }
+
+    fn moved(&self, m: &Mat4) -> Brake {
+        Brake { holds: self.holds, at: m.transform_point3(self.at), axis: m.transform_vector3(self.axis).normalize_or_zero() }
+    }
+}
+
+/// Which part is a caliper on which other's disc: the disc, the caliper, the way of the axle, and how hard it holds.
+pub fn brakes(lib: &mut Library, inst: &[Instance]) -> Vec<(usize, usize, Vec3, f64)> {
+    let all: Vec<(usize, Brake)> = inst.iter().enumerate().filter_map(|(k, i)| Some((k, lib.extra(&i.name, |x| x.brake.is_some())?.brake?.moved(&i.m)))).collect();
+    let grips = |c: &Brake, d: &Brake| d.holds.is_none() && c.at.distance(d.at) < 3.0 && c.axis.dot(d.axis).abs() > 0.99;
+    all.iter().filter_map(|(k, c)| Some((c, k, c.holds?))).flat_map(|(c, k, holds)| all.iter().filter(move |d| grips(c, &d.1)).map(move |d| (d.0, *k, d.1.axis, holds))).collect()
+}
+
 fn numbers<const N: usize>(text: &str) -> Option<[f64; N]> {
     let f: Vec<f64> = text.split_whitespace().map(|v| v.parse().ok().filter(|v: &f64| v.is_finite())).collect::<Option<_>>()?;
     f.try_into().ok()
@@ -49,8 +92,13 @@ fn numbers<const N: usize>(text: &str) -> Option<[f64; N]> {
 
 impl Engine {
     pub fn read(text: &str) -> Option<Engine> {
-        let [idle, top, ncm] = numbers(text)?;
-        (idle > 0.0 && top > idle && ncm > 0.0).then_some(Engine { idle, top, ncm })
+        let ([idle, top, ncm], cylinders) = numbers(text).map(|v| (v, 2.0)).or_else(|| numbers::<4>(text).map(|[a, b, c, n]| ([a, b, c], n)))?;
+        (idle > 0.0 && top > idle && ncm > 0.0 && (1.0..=16.0).contains(&cylinders)).then_some(Engine { idle, top, ncm, cylinders })
+    }
+
+    /// How hard what turns in it is to turn faster (kg m2).
+    fn turns(&self) -> f64 {
+        TURNS * (self.ncm / SMALL).max(1.0)
     }
 
     /// How hard it turns with an open throttle (newton centimetres): hardest at seven tenths of its top speed.
@@ -67,8 +115,15 @@ impl Engine {
 
 impl Clutch {
     pub fn read(text: &str) -> Option<Clutch> {
-        let [from, full] = numbers(text)?;
-        (from > 0.0 && full > from).then_some(Clutch { from, full })
+        let share = text.contains('%');
+        let [from, full] = numbers(&if share { text.split_whitespace().map(|w| w.strip_suffix('%').unwrap_or("-")).collect::<Vec<_>>().join(" ") } else { text.to_string() })?;
+        (from > 0.0 && full > from && !(share && full > 100.0)).then_some(Clutch { from, full, share })
+    }
+
+    /// The same on this engine, in turns a minute.
+    fn on(self, engine: &Engine) -> Clutch {
+        let k = if self.share { engine.top / 100.0 } else { 1.0 };
+        Clutch { from: self.from * k, full: self.full * k, share: false }
     }
 
     /// How much of its hold it has.
@@ -142,7 +197,7 @@ pub struct Asks {
 
 impl Runs {
     pub fn new(engine: Engine, clutch: Option<Clutch>, gears: Option<Gears>) -> Runs {
-        Runs { engine, clutch, gears, boost: 1.0, fed: true, starter: true, state: State::Off, gear: Gear::Neutral, throttle: 0.0, pressed: 0.0, rpm: 0.0, angle: 0.0, behind: 0.0, mirrored: false }
+        Runs { engine, clutch: clutch.map(|c| c.on(&engine)), gears, boost: 1.0, fed: true, starter: true, state: State::Off, gear: Gear::Neutral, throttle: 0.0, pressed: 0.0, rpm: 0.0, angle: 0.0, behind: 0.0, mirrored: false }
     }
 
     /// Turns of the engine for one of the shaft that drives; None out of gear.
@@ -183,7 +238,7 @@ impl Runs {
         let Some(ratio) = self.ratio() else { return Asks::default() };
         let grip = self.clutch.map_or(1.0, |c| c.grip(self.rpm) * (1.0 - self.pressed.clamp(0.0, 1.0)));
         let holds = grip * HOLDS * self.engine.ncm * self.boost.max(1.0) * ratio.abs();
-        Asks { speed: self.rpm * TAU / 60.0 / ratio, weight: TURNS * ratio * ratio, most: holds.min(self.gears.map_or(f64::MAX, |g| g.slips * self.boost.max(1.0))) }
+        Asks { speed: self.rpm * TAU / 60.0 / ratio, weight: self.engine.turns() * ratio * ratio, most: holds.min(self.gears.map_or(f64::MAX, |g| g.slips * self.boost.max(1.0))) }
     }
 
     fn turn(&mut self, h: f64) {
@@ -204,7 +259,7 @@ impl Runs {
                 e.pull(self.rpm) * (self.throttle.clamp(0.0, 1.0) * self.boost).max(idles)
             }
         };
-        self.rpm = (self.rpm + (pull - e.drag(self.rpm)) / 100.0 / TURNS * h * 60.0 / TAU).max(0.0);
+        self.rpm = (self.rpm + (pull - e.drag(self.rpm)) / 100.0 / e.turns() * h * 60.0 / TAU).max(0.0);
         self.angle = (self.angle + self.rpm * TAU / 60.0 * h) % (TAU * 1000.0);
     }
 
@@ -219,7 +274,7 @@ impl Runs {
     /// What the shaft took from it (newton centimetres times seconds, on that shaft), and how fast that turns now.
     pub fn took(&mut self, push: f64, speed: f64, h: f64) {
         if let Some(ratio) = self.ratio() {
-            self.rpm = (self.rpm - push / 100.0 / ratio / TURNS * 60.0 / TAU).max(0.0);
+            self.rpm = (self.rpm - push / 100.0 / ratio / self.engine.turns() * 60.0 / TAU).max(0.0);
             self.behind = (self.behind + speed * ratio * h) % (TAU * 1000.0);
         }
     }
@@ -511,6 +566,8 @@ turn Test Gearbox = motor 0 0 10  0 0 1
 motor Test Gearbox = 1000 60
 turn Test Adapter = motor 0 0 -10  0 0 -1
 motor Test Adapter = 2480 48
+brake Test Disc = disc 0 0 0  0 0 1
+brake Test Caliper = caliper 3  0 0 36  0 0 -1
 ";
 
 #[cfg(test)]
@@ -537,8 +594,13 @@ mod tests {
 
     #[test]
     fn lines_are_read_and_odd_ones_are_not() {
-        assert_eq!(Engine::read("4000 12000 48"), Some(Engine { idle: 4000.0, top: 12000.0, ncm: 48.0 }));
-        assert!(["", "4000 12000", "4000 3000 48", "0 12000 48", "4000 12000 -1", "4000 12000 inf", "4000 12000 48 1"].iter().all(|l| Engine::read(l).is_none()));
+        assert_eq!(Engine::read("4000 12000 48"), Some(Engine { idle: 4000.0, top: 12000.0, ncm: 48.0, cylinders: 2.0 }));
+        let suits = Runs::new(Engine::read("2000 8000 300 8").unwrap(), Clutch::read("40% 60%"), None).clutch.unwrap();
+        assert_eq!((suits.from, suits.full), (3200.0, 4800.0));
+        assert!(["40% 120%", "40 60%", "% 60%", "60% 40%"].iter().all(|l| Clutch::read(l).is_none()));
+        assert_eq!(Engine::read("2000 8000 300 8").map(|e| e.cylinders), Some(8.0));
+        assert!(Engine::read("2000 8000 300 0").is_none());
+        assert!(["", "4000 12000", "4000 3000 48", "0 12000 48", "4000 12000 -1", "4000 12000 inf", "4000 12000 48 1 2"].iter().all(|l| Engine::read(l).is_none()));
         assert!(Clutch::read("5000 7500").is_some() && Clutch::read("7500 5000").is_none());
         assert!(Gears::read("12 -12 60").is_some() && Gears::read("12 12 60").is_none());
     }

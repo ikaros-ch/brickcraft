@@ -50,6 +50,8 @@ pub struct Rolls {
 /// A petrol engine: its turns a minute, how far its throttle is open, and whether the starter turns it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fires {
+    /// How often it fires in one turn.
+    pub beats: f64,
     pub rpm: f64,
     pub throttle: f64,
     pub cranks: bool,
@@ -106,7 +108,7 @@ impl Car {
     /// What was to be heard since this was last asked.
     pub fn hear(&mut self) -> Heard {
         let motors = self.power.iter().zip(self.motors()).filter(|x| !x.1.petrol).map(|(p, m)| Runs { pace: p.pace.abs() / p.free.max(1e-6), load: p.works, servo: m.servo }).collect();
-        let engines = self.mech.trains.iter().map(|t| &t.runs).map(|r| Fires { rpm: r.rpm, throttle: r.throttle, cranks: matches!(r.state, State::Cranks(_)), fire: r.state == State::Runs }).collect();
+        let engines = self.mech.trains.iter().map(|t| &t.runs).map(|r| Fires { rpm: r.rpm, beats: r.engine.cylinders / 2.0, throttle: r.throttle, cranks: matches!(r.state, State::Cranks(_)), fire: r.state == State::Runs }).collect();
         let all = self.weight().0.max(1.0);
         let wheels = (self.wheels.iter())
             .filter(|w| w.load > 0.01 * all)

@@ -228,9 +228,9 @@ impl Mixer {
                 e.loud.to = 0.0;
                 continue;
             };
-            // (two cylinders of four strokes fire once a turn)
+            // (a cylinder of four strokes fires in every other turn)
             let rpm = f.rpm as f32;
-            e.tone.to = rpm / 60.0;
+            e.tone.to = rpm / 60.0 * f.beats as f32;
             e.works.to = if f.fire { 0.35 + 0.65 * f.throttle as f32 } else { 0.0 };
             e.starts.to = if f.cranks { 1.0 } else { 0.0 };
             let level = if f.fire { 0.16 + 0.2 * f.throttle as f32 + 0.06 * (rpm / 12000.0).min(1.5) } else { 0.07 };
@@ -678,7 +678,7 @@ mod tests {
     }
 
     fn fires(rpm: f64, throttle: f64, cranks: bool) -> Heard {
-        Heard { engines: vec![Fires { rpm, throttle, cranks, fire: !cranks && rpm > 0.0 }], ..Heard::default() }
+        Heard { engines: vec![Fires { rpm, beats: 1.0, throttle, cranks, fire: !cranks && rpm > 0.0 }], ..Heard::default() }
     }
 
     #[test]

@@ -997,6 +997,8 @@ pub struct PartExtra {
     pub engine: Option<crate::motion::engine::Engine>,
     pub clutch: Option<crate::motion::engine::Clutch>,
     pub gears: Option<crate::motion::engine::Gears>,
+    /// A brake disc, or a caliper.
+    pub brake: Option<crate::motion::engine::Brake>,
     pub moves: crate::motion::engine::Moves,
     /// The sockets of an engine that must lead to something: to "power" ("start": without it the starter
     /// doesn't turn either), to what `gives` that, or ("-") just to anything;
@@ -1196,6 +1198,13 @@ pub fn read_extras(text: &str, into: Option<&mut Extras>) -> Vec<String> {
                 let x = crate::motion::engine::Gears::read(v);
                 if x.is_some() {
                     m.entry(desc.to_string()).or_default().gears = x;
+                }
+                x.is_some()
+            }
+            Some(("brake", desc, v)) => {
+                let x = crate::motion::engine::Brake::read(v);
+                if x.is_some() {
+                    m.entry(desc.to_string()).or_default().brake = x;
                 }
                 x.is_some()
             }

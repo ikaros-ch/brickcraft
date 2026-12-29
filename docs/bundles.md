@@ -104,9 +104,11 @@ shift <part> = socket | dogs | fork  x y z  ax ay az
 shift <part> = drum  x y z  ax ay az  zx zy zz  distance  <24 numbers>
 plug <name> = <socket>
 power <part> = yes | no | <socket>  [what belongs there]
-engine <part> = idle top torque
+engine <part> = idle top torque [cylinders]
 clutch <part> = from full
 gears <part> = forward reverse most
+brake <part> = disc x y z  ax ay az
+brake <part> = caliper strength  x y z  ax ay az
 spin <part> = <what> times  x y z  ax ay az  radius width
 belt <part> = <what> radius  pieces thick  z z  <x y radius of each pulley>
 needs <part> = <socket> power | start | <what> | -  <what is said without it>
@@ -203,11 +205,16 @@ their cables.
 
 BrickCraft 7.10.0 or later runs these in Play and turns them in Movement.
 
-- **`engine`**: turns a minute when it idles and at most, and its torque (newton centimetres).
-- **`clutch`**: turns a minute at which it begins to grip, and at which it holds fast. The driver can hold it open too
+- **`engine`**: turns a minute when it idles and at most, its torque (newton centimetres), and from BrickCraft 7.12.0 how many
+  cylinders it has, for its sound (2 without that).
+- **`clutch`**: turns a minute at which it begins to grip, and at which it holds fast. From BrickCraft 7.12.0 also as shares of
+  the engine's most, `42% 62%`, for one clutch that suits several engines. The driver can hold it open too
   (Q, or B or circle on a controller): from BrickCraft 7.11.0.
 - **`gears`**: how many times the engine turns for one turn of the shaft that comes out, forwards and (negative)
   backwards, and the most torque it passes on. It also has the brake.
+- **`brake`**: a disc brake for *Play*, from BrickCraft 7.12.0. The `disc` has an axle hole and says where its middle is and
+  the way of its axle. The `caliper` says where the middle of the disc must be that it grips, and with how many newton
+  centimetres it holds it. While the brake is pressed it slows only the axle of that disc, driven or not.
 - The end of each shaft is a socket whose name ends in `Shaft`, with a `plug` line for what goes on it
   (`plug MyCrankShaft = MyCrankHoleShaft`). What is joined by them, from the engine on, turns together. The last part,
   the gearbox or an adapter for an axle, has a `turn … = motor` and a `motor` line for what comes out of it.

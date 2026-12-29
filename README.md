@@ -72,6 +72,16 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.13.0
+
+- **Disc brakes in *Play*:** a disc with its caliper slows the axle it sits on, also one that no motor turns. With discs on
+  all four wheels a car stops much sooner. The parts are in RC bricks 1.2.0.
+- **Bigger petrol engines:** a V8 sounds like a V8, and one clutch suits engines of any size.
+- **RC bricks 1.2.0:** the TOYAN FS-V800G V8 with its mount, radiator and water hoses, disc brakes, and a much smaller
+  steering servo and gearbox with more pin holes. Get it from *File > Import > Bundles of parts (.brick)…*; two example cars
+  are on [its page](https://github.com/ikaros-ch/rc-bricks-bundle).
+- **For AI assistants:** `play` tells how many brake discs a car has.
+
 ## What's new in 7.12.0
 
 - **A Chain tool** (*Build > Chain*, or right-click a gear and *Chain from here…*): all gears and tread sprockets that a chain

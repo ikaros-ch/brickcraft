@@ -205,14 +205,14 @@ their cables.
 
 BrickCraft 7.10.0 or later runs these in Play and turns them in Movement.
 
-- **`engine`**: turns a minute when it idles and at most, its torque (newton centimetres), and from BrickCraft 7.12.0 how many
+- **`engine`**: turns a minute when it idles and at most, its torque (newton centimetres), and from BrickCraft 7.13.0 how many
   cylinders it has, for its sound (2 without that).
-- **`clutch`**: turns a minute at which it begins to grip, and at which it holds fast. From BrickCraft 7.12.0 also as shares of
+- **`clutch`**: turns a minute at which it begins to grip, and at which it holds fast. From BrickCraft 7.13.0 also as shares of
   the engine's most, `42% 62%`, for one clutch that suits several engines. The driver can hold it open too
   (Q, or B or circle on a controller): from BrickCraft 7.11.0.
 - **`gears`**: how many times the engine turns for one turn of the shaft that comes out, forwards and (negative)
   backwards, and the most torque it passes on. It also has the brake.
-- **`brake`**: a disc brake for *Play*, from BrickCraft 7.12.0. The `disc` has an axle hole and says where its middle is and
+- **`brake`**: a disc brake for *Play*, from BrickCraft 7.13.0. The `disc` has an axle hole and says where its middle is and
   the way of its axle. The `caliper` says where the middle of the disc must be that it grips, and with how many newton
   centimetres it holds it. While the brake is pressed it slows only the axle of that disc, driven or not.
 - The end of each shaft is a socket whose name ends in `Shaft`, with a `plug` line for what goes on it

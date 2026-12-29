@@ -51,6 +51,11 @@ impl Size {
         [Vec3::ZERO, if self == Size::Chain { Vec3::Z * 16.0 } else { Vec3::Z * -30.0 }]
     }
 
+    /// The one that runs on such a gear, if any does.
+    pub fn of(r: &Ring) -> Option<Size> {
+        [Size::Chain, Size::Track].into_iter().find(|s| s.round(r).is_some())
+    }
+
     /// How many links go once round such a gear, if one like this runs on it at all.
     fn round(self, r: &Ring) -> Option<usize> {
         let teeth = r.teeth.round() as usize;
@@ -255,7 +260,7 @@ const NO_LINK: &str = "That part is not a link of a chain.";
 impl crate::editor::Editor {
     /// Which of these parts of the model a chain can run on.
     pub fn gears_for_chain(&mut self, lines: &[usize]) -> Vec<Instance> {
-        let all = |i: &Instance, lib: &mut Library| rings(lib, &i.name).iter().any(|r| Size::Chain.round(r).or(Size::Track.round(r)).is_some());
+        let all = |i: &Instance, lib: &mut Library| rings(lib, &i.name).iter().any(|r| Size::of(r).is_some());
         let own: Vec<Instance> = lines.iter().filter_map(|l| self.doc.part(*l)).map(|p| Instance { line: 0, step: 0, m: p.m, color: 0, name: p.name.clone(), glow: None, glue: None }).collect();
         own.into_iter().filter(|i| all(i, &mut self.lib)).collect()
     }
@@ -282,29 +287,40 @@ impl crate::editor::Editor {
             return Err(LEVEL);
         }
         let there = loops(&self.instances);
-        let mut new: Vec<(String, Vec<Mat4>)> = Vec::new();
+        let mut new: Vec<(String, u32, Vec<Mat4>)> = Vec::new();
         for s in &sides {
             let has = |l: &Loop, lib: &mut Library| s.iter().filter(|g| rings(lib, &g.name).into_iter().any(|r| l.runs_on(&Ring { at: g.m.transform_point3(r.at), axis: g.m.transform_vector3(r.axis).normalize_or_zero(), ..r }).is_some())).count() >= 2;
             if there.iter().any(|l| has(l, &mut self.lib)) {
                 return Err(TWICE);
             }
-            new.push(laid(&mut self.lib, s, with)?);
+            let (name, at) = laid(&mut self.lib, s, with)?;
+            new.push((name, 0, at));
         }
+        Ok(self.put_links(vec![], new, None))
+    }
+
+    /// Takes the links at the lines `old` out and puts new ones in (the part, its colour, where they go), as one undo
+    /// step. Returns the new ones, which are selected then.
+    pub fn put_links(&mut self, mut old: Vec<usize>, new: Vec<(String, u32, Vec<Mat4>)>, step: Option<usize>) -> Vec<usize> {
         self.push_undo();
-        let step = if self.all_steps && self.mode == crate::Mode::Build { self.step_count() - 1 } else { self.step }.max(self.step);
+        let step = step.unwrap_or(if self.all_steps && self.mode == crate::Mode::Build { self.step_count() - 1 } else { self.step }.max(self.step));
+        old.sort_unstable();
+        old.into_iter().rev().for_each(|l| { self.doc.lines.remove(l); });
         let mut links: Vec<usize> = Vec::new();
-        for (name, places) in new {
+        for (name, color, places) in new {
             for m in places {
                 let sm = self.sm();
-                let (idx, n) = self.doc.insert_part(&sm, step, crate::ldraw::PartLine { color: 0, m, name: name.clone(), orig: None, hidden: false, glow: None, glue: None, play: None });
+                let (idx, n) = self.doc.insert_part(&sm, step, crate::ldraw::PartLine { color, m, name: name.clone(), orig: None, hidden: false, glow: None, glue: None, play: None });
                 links.iter_mut().filter(|l| **l >= idx).for_each(|l| *l += n);
                 links.push(idx);
             }
         }
         self.selection = links.clone();
         self.changed();
-        self.status = format!("{} {}", crate::i18n::t("Links in the chain:"), links.len());
-        Ok(links)
+        if !links.is_empty() {
+            self.status = format!("{} {}", crate::i18n::t("Links in the chain:"), links.len());
+        }
+        links
     }
 }
 

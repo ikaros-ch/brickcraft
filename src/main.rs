@@ -10,6 +10,7 @@ mod b64;
 mod builtin;
 mod cartoon;
 mod chain;
+mod chain_tool;
 mod bundle;
 mod chat;
 mod clutch;
@@ -900,6 +901,8 @@ impl App {
             // a selected part.
             let hint = if self.lamp_ui.picking {
                 Some(crate::i18n::t("Click the spot that should light up  |  Esc: stop"))
+            } else if self.placing.as_deref().is_some_and(|n| chain::link(n).is_some()) {
+                Some(crate::i18n::t("Click to place this link  |  Quicker: the Chain tool lays all the links round your gears"))
             } else if self.placing.is_some() {
                 Some("Click to place  |  R / T rotate  |  right-click or Esc to stop")
             } else if !self.selection.is_empty() {
@@ -923,6 +926,9 @@ impl App {
             self.draw_measure(&painter);
             if self.tools.tool == tools::Tool::Glue {
                 self.draw_glue(&painter);
+            }
+            if self.tools.tool == tools::Tool::Chain {
+                self.draw_chain(&painter, hover);
             }
             if let (Some(a), Some(b)) = (self.tools.box_start, hover) {
                 let r = Rect::from_two_pos(a, b);

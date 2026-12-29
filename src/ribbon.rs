@@ -73,6 +73,7 @@ pub const BUILD: &[Tab] = &[
                     Tool(tid::HIDE, Icon::Hide, "Hide", "Hide: click parts to hide them; Show all brings them back"),
                     Tool(tid::CONNECT, Icon::Connect, "Connect", "Connect: click a connector on one part, then one on another part to join them"),
                     Tool(tid::GLUE, Icon::Glue, "Glue", "Glue: click two parts to keep them together, also where nothing connects them"),
+                    Tool(tid::CHAIN, Icon::Chain, "Chain", "Chain: click two or more gears, or tread sprockets, and a chain or a track is laid round them, link by link"),
                 ],
             },
             Group {
@@ -189,6 +190,7 @@ pub mod tid {
     pub const HIDE: ToolId = ToolId::Hide;
     pub const CONNECT: ToolId = ToolId::Connect;
     pub const GLUE: ToolId = ToolId::Glue;
+    pub const CHAIN: ToolId = ToolId::Chain;
     pub const FLEX: ToolId = ToolId::Flex;
     pub const STABILITY: ToolId = ToolId::Stability;
     pub const MEASURE: ToolId = ToolId::Measure;

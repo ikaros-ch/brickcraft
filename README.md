@@ -10,7 +10,7 @@ An open-source common-bricks CAD and building-instructions editor written in Rus
   LDraw `.ldr` and multi-model `.mpd`; unedited saves keep every entry byte-for-byte.
 - Snap points (studs, anti-studs, pin and axle holes) come from LDraw geometry.
 - Build steps, parts list, connectivity and collision warnings, PDF instructions.
-- Studio-style toolbar (Select, Hinge, Move, Clone, Hide, Connect, Glue, Collision, Snap, Grid,
+- Studio-style toolbar (Select, Hinge, Move, Clone, Hide, Connect, Glue, Chain, Collision, Snap, Grid,
   Render, Stability, Instruction, Mosaic, Measure), view presets and orthographic view.
 - Model tools: submodels, step tools and playback, colour replace / eyedropper, statistics.
 - Right panel: Color Palette (paint bucket, eyedropper, colours by basic colour and by material,
@@ -71,6 +71,12 @@ It adds Start menu and desktop shortcuts and an entry in Windows' installed apps
 whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
+
+## What's new in 7.12.0
+
+- **A Chain tool** (*Build > Chain*, or right-click a gear and *Chain from here…*): all gears and tread sprockets that a chain
+  can run on are marked. Click two, and the chain or the track lies round them, with every link in its place. Click another
+  gear to take it along, or the dot of one to leave it out. *Other side too* does the second track of a tank.
 
 ## What's new in 7.11.1
 
@@ -500,7 +506,7 @@ New in the Robotic bricks bundle since 5.2.0:
 
 - **Flexible parts** (Build > Make > Flexible): click two connectors to run a cable, a ribbed hose, a string or a rubber band between them. Cables sag with a Slack slider; bands wrap round two axles or pulleys. They are saved inside the .io file.
 - **Gears:** a Gears heading in the parts palette, and **Gear Ratios** (Build > Analyze): each gear train in its own colour (bevel gears, chains, gearboxes and differentials too), spinning arrows showing which way and how fast every gear turns, the ratio on every meshing pair, and each train's overall ratio. With a motor in the train it also shows the torque on every gear, and the speed and torque that reach the wheels (as if nothing were lost to friction).
-- **Chains, tracks and rubber treads:** *Chain round Gears* lays a chain round gears, or a track round sprockets. Rubber treads snap onto their wheels. All go round in *Movement* and carry a tank or a bicycle in *Play*.
+- **Chains, tracks and rubber treads:** the *Chain* tool lays a chain round the gears that you click, or a track round tread sprockets. Rubber treads snap onto their wheels. All go round in *Movement* and carry a tank or a bicycle in *Play*.
 - **Point at a tyre or a motor** and wait a moment, in the model, in the parts palette or in *Play*: a tyre tells its tread, its width and how well it grips on every ground, a motor its speed (rpm), torque (N cm) and power (W). In *Play* the numbers are what it does right now.
 - **The model check warns when gears don't mesh** (too close and jamming, or too far apart).
 - **Render: Fall to the ground** drops the model onto the floor and tips it over until it rests the way it would really land.

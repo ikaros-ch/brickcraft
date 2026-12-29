@@ -20,6 +20,8 @@ pub enum Tool {
     Connect,
     /// Click two parts: they stay together from then on (`glue.rs`).
     Glue,
+    /// Click gears or tread sprockets: a chain is laid round them (`chain_tool.rs`).
+    Chain,
     Render,
     Stability,
     Instruction,
@@ -179,6 +181,7 @@ pub struct Tools {
     pub connect_first: Option<(usize, Conn)>,
     /// The part clicked first with the Glue tool, as long as it is the selection.
     pub glue_first: Option<usize>,
+    pub chain: crate::chain_tool::State,
     /// Flexible tool: the kind, its slack (0..1), whether it falls to the ground, and the first end picked.
     pub flex_kind: crate::flex::FlexKind,
     pub flex_slack: f32,
@@ -238,6 +241,7 @@ impl Default for Tools {
             clone_offset: [STUD, 0.0, 0.0],
             connect_first: None,
             glue_first: None,
+            chain: Default::default(),
             flex_kind: crate::flex::FlexKind::Cable,
             flex_slack: 0.25,
             flex_falls: false,
@@ -305,6 +309,7 @@ pub(crate) enum Icon {
     Hide,
     Connect,
     Glue,
+    Chain,
     Collision,
     Snap,
     Grid,
@@ -394,6 +399,14 @@ pub(crate) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             pts.push(at(0.0, -0.9));
             p.add(egui::Shape::closed_line(pts, st));
             p.add(egui::Shape::line(arc(at(0.0, 0.3), s * 0.28, 0.2, 1.4, 6), st));
+        }
+        Icon::Chain => {
+            // Round a large wheel and a small one.
+            let mut pts = arc(at(-0.35, 0.0), s * 0.6, 1.7, std::f32::consts::TAU - 1.7, 16);
+            pts.extend(arc(at(0.7, 0.0), s * 0.35, -1.45, 1.45, 10));
+            p.add(egui::Shape::dashed_line(&[pts.clone(), vec![pts[0]]].concat(), Stroke::new(2.4, col), 3.0, 1.6));
+            p.circle_filled(at(-0.35, 0.0), s * 0.18, col);
+            p.circle_filled(at(0.7, 0.0), s * 0.12, col);
         }
         Icon::Collision => {
             p.circle_stroke(at(-0.3, 0.0), s * 0.6, st);
@@ -701,6 +714,9 @@ impl App {
             Tool::Glue => {
                 ui.horizontal(|ui| self.glue_controls(ui));
             }
+            Tool::Chain => {
+                ui.horizontal_wrapped(|ui| self.chain_controls(ui));
+            }
             Tool::Render => {
                 // Every render setting is in the render window.
                 ui.horizontal_wrapped(|ui| self.photo_controls(ui));
@@ -903,6 +919,7 @@ impl App {
                     Tool::Glue => {
                         self.glue_click(p);
                     }
+                    Tool::Chain => self.chain_click(p),
                     Tool::Flex if self.own.picking => self.own_socket_click(p),
                     Tool::Flex => {
                         self.flex_click(p);
@@ -931,7 +948,7 @@ impl App {
                 }
             }
         }
-        if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Glue | Tool::Flex | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
+        if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(tool, Tool::Hide | Tool::Connect | Tool::Glue | Tool::Chain | Tool::Flex | Tool::Measure | Tool::Paint | Tool::Eyedrop) {
             // Where the button went down: once it counts as a drag the mouse is some way off, beside a thin part.
             if let Some(p) = resp.ctx.input(|i| i.pointer.press_origin()).or(press) {
                 match self.handle_at(p) {
@@ -1140,6 +1157,7 @@ impl crate::editor::Editor {
         self.tools.tool = tool;
         self.tools.connect_first = None;
         self.tools.glue_first = None;
+        self.tools.chain.start();
         self.placing = None;
         self.ghost = None;
         match tool {
@@ -2564,7 +2582,7 @@ mod tests {
         let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
         ed.lib.put_virtual("knob.dat", b"0 knob\n4 16 -9 0 -9 9 0 -9 9 0 9 -9 0 9\n0 !BC_CONN Stud 0 0 0 0 -1 0\n".to_vec());
         let line = ed.add_part("knob.dat", Mat4::IDENTITY, 15);
-        for tool in [Tool::Connect, Tool::Glue, Tool::Flex, Tool::Measure, Tool::Hinge, Tool::Clone, Tool::Hide, Tool::Paint, Tool::Eyedrop, Tool::Move] {
+        for tool in [Tool::Connect, Tool::Glue, Tool::Chain, Tool::Flex, Tool::Measure, Tool::Hinge, Tool::Clone, Tool::Hide, Tool::Paint, Tool::Eyedrop, Tool::Move] {
             ed.selection = vec![line];
             ed.set_tool(tool);
             if tool == Tool::Connect {

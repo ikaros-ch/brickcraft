@@ -1246,6 +1246,10 @@ impl App {
                 if ui.button(crate::i18n::t("Glue to…")).on_hover_text(crate::i18n::t("Then click the other part: the two stay together, also where nothing connects them")).clicked() {
                     self.glue_from(one);
                 }
+                if !self.gears_for_chain(&[one]).is_empty() && ui.button(crate::i18n::t("Chain from here…")).on_hover_text(crate::i18n::t("Then click the next gear: a chain is laid round both")).clicked() {
+                    self.chain_from(one);
+                    ui.close();
+                }
             }
             _ => {
                 if ui.add_enabled(sel, egui::Button::new(crate::i18n::t("Glue Together"))).on_hover_text(crate::i18n::t("The selected parts stay together, also where nothing connects them")).clicked() {
@@ -1376,7 +1380,7 @@ impl crate::editor::Editor {
             | "HandleSetAsOrigin" | "bc:StepBack" | "bc:StepForward" | "bc:PickColour" | "bc:ReplaceColour" | "bc:TrueMirror"
             | "bc:ZoomSelection" | "bc:DropToWorkplane" => sel,
             "HandlePaste" => !self.clipboard.is_empty(),
-            "bc:Combine" | "bc:Glue" | "bc:Chain" => self.selection.len() >= 2,
+            "bc:Combine" | "bc:Glue" => self.selection.len() >= 2,
             "bc:Unglue" => self.selection_glued(),
             "HandleEditSubmodel" | "HandleViewSubmodel" | "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReleaseSubmodel"
             | "HandleUnlinkSubmodel" => self.selected_submodel().is_some(),
@@ -1633,6 +1637,8 @@ impl crate::editor::Editor {
             "bc:Glue" => {
                 self.glue_lines(&self.selection.clone());
             }
+            // (with nothing selected to lay it round, they are clicked)
+            "bc:Chain" if self.gears_for_chain(&self.selection.clone()).len() < 2 => self.set_tool(crate::tools::Tool::Chain),
             "bc:Chain" => {
                 if let Err(e) = self.chain_round(&self.selection.clone(), None) {
                     self.status = crate::i18n::t(e).into();

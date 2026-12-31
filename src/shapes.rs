@@ -95,6 +95,14 @@ fn whole_part(name: &str) -> &'static [At] {
         "24375" => &[(ConnKind::Stud, [0.0, 6.0, 0.0], Y, 0.0)],
         "14149" => &[(ConnKind::Stud, [-20.0, 6.0, 0.0], Y, 0.0), (ConnKind::Stud, [20.0, 6.0, 0.0], Y, 0.0)],
         "273" => &[(ConnKind::Joint(6, 78), [0.0, 12.5, -10.0], X, 0.0), (ConnKind::Joint(6, 79), [0.0, 12.5, 10.0], X, 0.0)],
+        // The driver of a wheel's hub: its ball with a peg on either side, the cup with a slot for them, and the ring
+        // of the hub that turns in its bearing round the same point.
+        "32494" => &[(ConnKind::Joint(6, 123), [0.0; 3], Y, 0.0)],
+        "92906" => &[(ConnKind::Joint(6, 122), [0.0; 3], Y, 0.0)],
+        "92909" => &[(ConnKind::Joint(6, 122), [0.0, 0.0, 30.0], X, 0.0), (ConnKind::Joint(6, 21), [0.0, 0.0, 30.0], Z, 0.0)],
+        "11949" | "11950" => &[(ConnKind::Joint(6, 20), [0.0; 3], Z, 0.0)],
+        "52730" => &[(ConnKind::Joint(6, 284), [0.0; 3], X, 0.0)],
+        "52731" => &[(ConnKind::Joint(6, 285), [0.0; 3], X, 0.0)],
         _ => &[],
     }
 }

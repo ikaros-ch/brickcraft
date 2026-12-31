@@ -1247,10 +1247,15 @@ impl Car {
             };
             Rub { joint: k, most, about: None, rest: DQuat::IDENTITY, pace: 0.0 }
         };
-        let mut out: Vec<Rub> = m.joints.iter().enumerate().filter(|(k, j)| j.drive.is_none() && !j.splined && !inner.contains(k)).map(rub).collect();
+        let mut out: Vec<Rub> = m.joints.iter().enumerate().filter(|(k, j)| j.drive.is_none() && !j.splined && !j.bends && !inner.contains(k)).map(rub).collect();
         // A wheel on balls that no motor steers.
         let hub = |b: usize| b > 0 && self.wheels.iter().any(|w| w.body == b || m.joints.iter().any(|o| (o.a == b || o.b == b) && on(w, o)));
-        out.extend(m.joints.iter().enumerate().filter(|(k, j)| j.ball && !driven[*k] && (hub(j.a) || hub(j.b))).map(|(k, _)| Rub { joint: k, most: STUCK, about: Some(DVec3::Y), rest: DQuat::IDENTITY, pace: 0.0 }));
+        // The driver of a hub that no axle is in goes round with the hub.
+        let alone = |b: usize| b > 0 && m.joints.iter().filter(|o| o.a == b || o.b == b).count() == 1;
+        out.extend(m.joints.iter().enumerate().filter(|(_, j)| j.bends && (alone(j.a) || alone(j.b))).map(|(k, _)| Rub { joint: k, most: STUCK, about: None, rest: DQuat::IDENTITY, pace: 0.0 }));
+        // (its balls may be on pins of their own)
+        let hub = |b: usize| hub(b) || b > 0 && m.joints.iter().any(|o| !o.ball && o.rub >= PIN && (o.a == b || o.b == b) && hub(o.a + o.b - b));
+        out.extend(m.joints.iter().enumerate().filter(|(k, j)| j.ball && !j.bends && !driven[*k] && (hub(j.a) || hub(j.b))).map(|(k, _)| Rub { joint: k, most: STUCK, about: Some(DVec3::Y), rest: DQuat::IDENTITY, pace: 0.0 }));
         out
     }
 
@@ -2020,6 +2025,10 @@ impl Car {
                     a.wish(&[(j.a, DVec3::ZERO, e * ARM), (j.b, DVec3::ZERO, -e * ARM)], mend * ARM * na.cross(nb).dot(e), FIRM);
                 }
             }
+            if j.bends {
+                let half = (na + nb).normalize_or(na) * ARM;
+                a.wish(&[(j.b, DVec3::ZERO, half), (j.a, DVec3::ZERO, -half)], -mend * ARM * j.lags(bodies[j.a].rot, bodies[j.b].rot), FIRM);
+            }
             if j.splined {
                 let off = turned_about(bodies[j.a].rot, bodies[j.b].rot, j.axis[0]);
                 a.wish(&[(j.b, DVec3::ZERO, na * ARM), (j.a, DVec3::ZERO, -na * ARM)], -mend * ARM * off, FIRM);
@@ -2684,6 +2693,69 @@ pub mod tests {
             parts.extend([at(motor, 80.0, 0.0, 0.0, 0.0), at(half, 80.0, 0.0, 0.0, 0.0), at("wheel", 80.0, 0.0, z, 0.0)]);
         }
         (lib, parts, weights)
+    }
+
+    /// The same with hubs that turn in bearings on the box, each with its driver: a motor's axle is in the one, which is
+    /// bent, and none in the other.
+    fn on_hubs() -> Model {
+        let (mut lib, weights) = kit(40);
+        for (n, t) in super::super::tests::portal(0.0).0.custom {
+            if ["32494", "92909", "11949"].iter().any(|x| n.contains(x)) {
+                lib.put_virtual(&n, t);
+            }
+        }
+        let glue = |n: u64| Some(Arc::new(vec![n]));
+        let by = |name: &str, m: Mat4, n: u64| Instance { m, glue: glue(n), ..at(name, 0.0, 0.0, 0.0, 0.0) };
+        let mut parts = vec![by("box", Mat4::IDENTITY, 1), at("skid", -80.0, 0.0, 0.0, 0.0), at("motor", 80.0, 0.0, 0.0, 0.0), at("half", 80.0, 0.0, 0.0, 0.0)];
+        for (turn, bend) in [(std::f32::consts::PI, 0.1f32), (0.0, 0.0)] {
+            let ball = Mat4::from_rotation_x(turn) * Mat4::from_translation(Vec3::new(80.0, 0.0, -80.0));
+            let on = ball * Mat4::from_rotation_y(bend);
+            parts.push(Instance { m: ball, ..at("32494", 0.0, 0.0, 0.0, 0.0) });
+            parts.push(by("11949", on, 1));
+            parts.push(by("92909", on * Mat4::from_translation(Vec3::Z * -30.0), 2 + turn as u64));
+            parts.push(by("wheel", on * Mat4::from_translation(Vec3::Z * -40.0), 2 + turn as u64));
+        }
+        (lib, parts, weights)
+    }
+
+    #[test]
+    fn a_motor_drives_a_wheel_through_the_driver_of_its_hub() {
+        let (mut l, i, w) = on_hubs();
+        let mut c = Car::new(&mut l, &i, &w).unwrap();
+        assert_eq!(c.wheels(), 2, "a driver is no wheel: {}", c.about(&mut l));
+        c.settle();
+        let jobs = c.jobs();
+        assert!(matches!(jobs[..], [Job::Drives { .. }]), "{jobs:?} {}", c.about(&mut l));
+        (0..15).for_each(|_| c.run(0.1, &[Order { to: 1.0, hold: false }]));
+        let spins = |c: &Car, k: usize| c.rigid[c.mech.of[k]].w;
+        let (axle, wheel) = (spins(&c, 3).length(), spins(&c, 7).length());
+        assert!(axle > 5.0 && (wheel / axle - 1.0).abs() < 0.1 && c.tilt() < 2.0, "the axle {axle}, the wheel {wheel}");
+        // The one that no axle is in goes round with its hub.
+        assert!((spins(&c, 8) - spins(&c, 10)).length() < 0.05 * spins(&c, 10).length().max(1.0), "{} {}", spins(&c, 8), spins(&c, 10));
+    }
+
+    /// A bearing that hangs on two balls, each on a pin of its own: no servo steers it, so it looks ahead.
+    #[test]
+    fn a_steering_on_pins_that_nothing_drives_stays_as_it_is() {
+        let (mut l, mut i, w) = on_hubs();
+        for (n, piece) in [("ball", "joint8ball"), ("cup", "joint8socket1")] {
+            let g = crate::shapes::tests::part(n, &format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {piece}.dat\n"), &[piece]);
+            l.put_made(&format!("{n}.dat"), b"0 Part\n".to_vec(), g);
+        }
+        l.put_virtual("towpin.dat", b"0 Technic Pin Towball with Friction\n3 16 -4 0 -10 4 0 -10 0 4 10\n0 !BC_CONN Pin 0 0 -10 0 0 1 0 20\n".to_vec());
+        l.put_virtual("eye.dat", b"0 Eye\n3 16 -4 0 -10 4 0 -10 0 4 10\n0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20\n".to_vec());
+        i[5].glue = Some(Arc::new(vec![20]));
+        for (n, y) in [(21, -30.0), (22, 30.0)] {
+            let on = i[5].m * Mat4::from_translation(Vec3::Y * y) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            let by = |name: &str, n: u64| Instance { m: on, glue: Some(Arc::new(vec![n])), ..at(name, 0.0, 0.0, 0.0, 0.0) };
+            i.extend([by("eye", 20), by("towpin", n), by("ball", n), by("cup", 1)]);
+        }
+        let mut c = Car::new(&mut l, &i, &w).unwrap();
+        assert_eq!(c.rubs.iter().filter(|r| r.about.is_some()).count(), 2, "{}", c.about(&mut l));
+        c.settle();
+        (0..15).for_each(|_| c.run(0.1, &[Order { to: 1.0, hold: false }]));
+        let turn = c.mech.bodies[0].rot.inverse() * c.mech.bodies[c.mech.of[5]].rot;
+        assert!(turn.to_scaled_axis().length().to_degrees() < 3.0, "it has turned by {:.1}", turn.to_scaled_axis().length().to_degrees());
     }
 
     /// A box on two chains, 160 between the gears that each runs round and 100 between the two, with a motor for each.

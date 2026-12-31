@@ -539,6 +539,11 @@ impl ConnKind {
         matches!(self, ConnKind::Joint(1, _))
     }
 
+    /// The ball and the cup of a joint that bends and passes the turn of its axle on.
+    pub fn drives_on(self) -> bool {
+        matches!(self, ConnKind::Joint(6, 122 | 123 | 284 | 285))
+    }
+
     /// Joints whose parts may turn about the meeting point (they sit inside each other).
     pub fn pivot(self) -> bool {
         matches!(self, ConnKind::Hinge | ConnKind::Joint(..))

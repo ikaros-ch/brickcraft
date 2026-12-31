@@ -127,7 +127,7 @@ pub fn gear_report(lib: &mut Library, inst: &[Instance]) -> GearReport {
     let mut of: Vec<usize> = (0..inst.len()).collect();
     let rings = shift::find(lib, inst);
     let held = rings.iter().flat_map(|f| f.held().map(|g| [f.ring, g]));
-    for [a, b] in links.iter().filter(|l| matches!(l.how, How::Fast | How::Splined)).map(|l| l.parts).chain(held) {
+    for [a, b] in links.iter().filter(|l| matches!(l.how, How::Fast | How::Splined | How::Slips | How::Bends)).map(|l| l.parts).chain(held) {
         let (a, b) = (root(&mut of, a), root(&mut of, b));
         of[a] = b;
     }

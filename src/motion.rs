@@ -192,7 +192,8 @@ fn goes_round(desc: &str) -> bool {
 pub fn is_wheel(desc: &str) -> bool {
     let d = desc.trim_start_matches(['~', '=', '_', ' ']);
     let d = d.strip_prefix("Technic ").unwrap_or(d);
-    d.starts_with("Wheel") || d.starts_with("Wedge Belt Wheel") || is_tyre(d)
+    // (a spindle and its driver are what a wheel turns on)
+    d.starts_with("Wheel") && !d.starts_with("Wheel Spindle") || d.starts_with("Wedge Belt Wheel") || is_tyre(d)
 }
 
 /// Whether two lines (a point and a direction each) are the same one.
@@ -219,6 +220,8 @@ struct Joint {
     at: [DVec3; 2],
     axis: [DVec3; 2],
     ball: bool,
+    /// A ball that passes the turn on: each part turns as fast about its own line, however they are bent.
+    bends: bool,
     slides: bool,
     /// It only slides: a driving ring turns with what it is on.
     splined: bool,
@@ -469,6 +472,10 @@ enum How {
     Driven(usize),
     /// The second, a driving ring, slides along the first and turns with it.
     Splined,
+    /// The first, an axle, slides in the second, the driver of a hub, and turns it.
+    Slips,
+    /// A ball in a cup, with pegs that pass the turn on.
+    Bends,
     /// Two pieces of one part: its number in `inside`, and which of its joints.
     Inside(usize, usize),
 }
@@ -557,6 +564,7 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                             }
                             // A head is held by its neck.
                             (a, _) if crate::figures::NECK.contains(&a) => How::Fast,
+                            (a, _) if a.drives_on() => How::Bends,
                             (a, _) if a.axial() || a.pivot() && (!a.keyed() || a.diff_gear()) => if a.ball() { How::Ball } else { How::Turns },
                             _ => How::Fast,
                         };
@@ -568,6 +576,25 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                 }
             }
         }
+    }
+    // A driver keeps to its hub when a suspension moves: its axle slides in it.
+    for d in found.iter().filter(|l| l.how == How::Bends).flat_map(|l| l.parts).collect::<HashSet<_>>() {
+        let own = &conns[d];
+        if !own.iter().any(|c| matches!(c.kind, ConnKind::Joint(6, 123 | 285))) {
+            continue;
+        }
+        let mut on: HashSet<usize> = HashSet::new();
+        found.retain_mut(|l| {
+            if l.how != How::Fast || !l.parts.contains(&d) || l.axis == Vec3::ZERO {
+                return true;
+            }
+            let axle = l.parts[0] + l.parts[1] - d;
+            if !conns[axle].iter().any(|c| c.kind == ConnKind::Axle && on_line(c.pos, c.axis, l.at, l.axis)) {
+                return true;
+            }
+            (l.parts, l.how) = ([axle, d], How::Slips);
+            on.insert(axle)
+        });
     }
     // A tyre goes along with its wheel, and so does what is glued.
     for (n, x) in inside.iter().enumerate() {
@@ -618,6 +645,22 @@ impl Inside {
     fn number(&self, g: usize) -> usize {
         if g == 0 { self.part } else { self.next + g - 1 }
     }
+}
+
+impl Joint {
+    /// How far the second body of a joint that `bends` has turned about its line ahead of the first.
+    fn lags(&self, a: DQuat, b: DQuat) -> f64 {
+        let [n, o] = self.axis;
+        let level = DQuat::from_rotation_arc(a * n, b * o) * a * DQuat::from_rotation_arc(n, o).inverse();
+        turned_about(level, b, o)
+    }
+}
+
+/// The line of the axle, or of the hole for one, that goes through `at` in this part.
+fn shaft(lib: &mut Library, i: &Instance, at: Vec3) -> Option<Vec3> {
+    let g = lib.part(&i.name);
+    let all = [placed(&g.conns, &i.m), placed(&g.holes, &i.m)].concat();
+    all.iter().find(|c| matches!(c.kind, ConnKind::Axle | ConnKind::AxleHole) && (at - c.pos).cross(c.axis).length() < 2.0).map(|c| c.axis)
 }
 
 /// How two bodies stand to each other after they have moved: how far the second has turned about `axis`, the first's.
@@ -1021,7 +1064,7 @@ impl Mechanism {
                 }
                 let slide = slides(&mut of, l);
                 let v = lines.entry((a.min(b), a.max(b))).or_default();
-                if !matches!(l.how, How::Ball | How::Splined | How::Inside(..)) && !slide && !v.iter().any(|x| on_line(x.0, x.1, l.at, l.axis)) {
+                if !matches!(l.how, How::Ball | How::Bends | How::Slips | How::Splined | How::Inside(..)) && !slide && !v.iter().any(|x| on_line(x.0, x.1, l.at, l.axis)) {
                     v.push((l.at, l.axis));
                 }
                 for (me, other) in [(a, b), (b, a)] {
@@ -1160,15 +1203,22 @@ impl Mechanism {
                 // What only damps gives way as slowly as one with a spring of 6 newtons would.
                 let slow = (w.slow as f64 - 1.0) * if w.push > 0.0 { stiff } else { NEWTON / SPRING * 6.0 / way };
                 springs.push(Spring { inside: n, joint: joints.len(), turns: w.turns, range: w.range.map(|r| r.map(f64::from)), stiff, slow });
-                joints.push(Joint { a, b, at, axis: [axis; 2], ball: false, slides: !w.turns, splined: false, runs: false, drive: None, rub: 0.0 });
+                joints.push(Joint { a, b, at, axis: [axis; 2], ball: false, bends: false, slides: !w.turns, splined: false, runs: false, drive: None, rub: 0.0 });
                 continue;
             }
-            if l.how == How::Splined {
-                on_joiners.push((l.parts[1], joints.len()));
-                joints.push(Joint { a, b, at, axis: [axis; 2], ball: false, slides: true, splined: true, runs: false, drive: None, rub: 0.0 });
+            if l.how == How::Bends {
+                let [n, o] = l.parts.map(|p| shaft(lib, &inst[p], l.at).unwrap_or(l.axis).as_dvec3());
+                joints.push(Joint { a, b, at, axis: [n, if n.dot(o) < 0.0 { -o } else { o }], ball: true, bends: true, slides: false, splined: false, runs: false, drive: None, rub: 0.0 });
                 continue;
             }
-            let same = |j: &Joint| !j.splined && (j.a, j.b, j.drive) == (a, b, drive) && j.ball == (l.how == How::Ball) && on_line(j.at[0].as_vec3(), j.axis[0].as_vec3(), at[0].as_vec3(), axis.as_vec3());
+            if matches!(l.how, How::Splined | How::Slips) {
+                if l.how == How::Splined {
+                    on_joiners.push((l.parts[1], joints.len()));
+                }
+                joints.push(Joint { a, b, at, axis: [axis; 2], ball: false, bends: false, slides: true, splined: true, runs: false, drive: None, rub: 0.0 });
+                continue;
+            }
+            let same = |j: &Joint| !j.splined && !j.bends && (j.a, j.b, j.drive) == (a, b, drive) && j.ball == (l.how == How::Ball) && on_line(j.at[0].as_vec3(), j.axis[0].as_vec3(), at[0].as_vec3(), axis.as_vec3());
             let rough = |p: usize| p < inst.len() && lib.description(&inst[p].name).contains("with Friction");
             let rub = match l.how {
                 How::Ball => EASY,
@@ -1177,7 +1227,7 @@ impl Mechanism {
             };
             match joints.iter().position(same) {
                 Some(k) => joints[k].rub = joints[k].rub.max(rub),
-                None => joints.push(Joint { a, b, at, axis: [axis; 2], ball: l.how == How::Ball, slides, splined: false, runs: false, drive, rub }),
+                None => joints.push(Joint { a, b, at, axis: [axis; 2], ball: l.how == How::Ball, bends: false, slides, splined: false, runs: false, drive, rub }),
             }
         }
         // What turns on an axle turns about the line that the frame holds this on, also a gear or a differential that was
@@ -1241,8 +1291,9 @@ impl Mechanism {
             while n < train.len() {
                 let b = train[n];
                 let rings = shifts.iter().flat_map(|s| s.grips().map(|p| [of[s.ring], of[p]]).chain([[of[s.ring], of[s.joiner]]])).filter(|x| x.contains(&b)).map(|x| x[0] + x[1] - b);
+                let shafts = joints.iter().enumerate().filter(|(k, j)| (j.bends || j.splined || springs.iter().any(|s| s.joint == *k && s.turns && s.range.is_none())) && (j.a == b || j.b == b)).map(|(_, j)| j.a + j.b - b);
                 let chained = belts.iter().filter(|x| x.gears.iter().any(|g| g.0 == b)).flat_map(|x| x.gears.iter().map(|g| g.0));
-                for other in meshes.iter().filter(|x| x.body.contains(&b)).map(|x| x.body[0] + x.body[1] - b).chain(chained).chain(rings) {
+                for other in meshes.iter().filter(|x| x.body.contains(&b)).map(|x| x.body[0] + x.body[1] - b).chain(chained).chain(rings).chain(shafts) {
                     if other > 0 && !train.contains(&other) {
                         train.push(other);
                     }
@@ -1965,6 +2016,11 @@ impl Mechanism {
             let to = gap - na * gap.dot(na);
             for e in if j.slides { vec![u, v] } else { vec![u, v, na] } {
                 add(&[(j.a, e, (ra - gap + to).cross(e)), (j.b, -e, -rb.cross(e))], -PULL * gap.dot(e), 1.0);
+            }
+            if j.bends {
+                let half = (na + nb).normalize_or(na) * ARM;
+                let off = j.lags(self.bodies[j.a].rot, self.bodies[j.b].rot);
+                add(&[(j.b, DVec3::ZERO, half), (j.a, DVec3::ZERO, -half)], -PULL * ARM * off, 1.0);
             }
             if j.ball {
                 continue;
@@ -2924,6 +2980,45 @@ pub mod tests {
         assert!((angle(&m, 2) - 90.0).abs() < 0.5 && (angle(&m, 4) - 90.0).abs() < 0.5, "{} {}", angle(&m, 2), angle(&m, 4));
         assert!(m.apart() < 0.05);
         assert_eq!(m.drawn(3, &i[3]).len(), 3);
+    }
+
+    /// A motor's axle in the driver of a wheel's hub, which turns in a bearing of the frame at `bend`.
+    pub fn portal(bend: f32) -> (Library, Vec<Instance>) {
+        let mut l = kit();
+        let mut put = |n: &str, t: &str| l.put_virtual(&format!("{n}.dat"), format!("0 {t}").into_bytes());
+        put("32494", "Technic Wheel Spindle Axle Driver\n3 16 -9 -9 0 9 9 0 0 0 50\n0 !BC_CONN AxleHole 0 0 20 0 0 1 0 30\n");
+        put("92909", "Technic Steering Wheel Hub for Portal Axle\n3 16 -28 -28 0 28 28 0 0 0 36\n0 !BC_CONN AxleHole 0 0 5 0 0 1 0 10\n");
+        put("11949", "Technic Steering Wheel Bearing\n3 16 -28 -28 -30 28 28 -30 0 0 2\n");
+        put("block", "Block\n3 16 -90 -90 -10 90 90 -10 0 0 10\n0 !BC_CONN AntiStud 0 0 10 0 0 1\n0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20\n");
+        let glue = Some(Arc::new(vec![7u64]));
+        let on = Mat4::from_translation(Vec3::new(0.0, 0.0, -60.0)) * Mat4::from_rotation_x(bend);
+        let i = vec![
+            Instance { glue: glue.clone(), ..at("block", 0.0, 0.0, 0.0, 0.0) },
+            at("motor", 0.0, 0.0, 0.0, 0.0),
+            at("axle", 0.0, 0.0, -10.0, 0.0),
+            at("32494", 0.0, 0.0, -60.0, 0.0),
+            Instance { m: on * Mat4::from_translation(Vec3::new(0.0, 0.0, -30.0)), ..at("92909", 0.0, 0.0, 0.0, 0.0) },
+            Instance { m: on, glue, ..at("11949", 0.0, 0.0, 0.0, 0.0) },
+        ];
+        (l, i)
+    }
+
+    #[test]
+    fn a_wheel_hub_is_driven_round_a_corner() {
+        for bend in [0.0f32, 16.0, 30.0] {
+            let (mut l, i) = portal(bend.to_radians());
+            let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+            assert!(m.of[5] == 0 && m.moving() == 3, "bent by {bend}: the axle, the driver and the hub move: {}", m.about(&mut l, &i));
+            m.motors[0].speed = 30.0;
+            let angle = |m: &Mechanism, k: usize| (m.placed(k, &i[k].m) * i[k].m.inverse()).to_scale_rotation_translation().1.to_axis_angle();
+            for n in 1..=3 {
+                run(&mut m, 0.25);
+                let ((_, a), (way, b)) = (angle(&m, 2), angle(&m, 4));
+                // As fast as the axle all the way round, about its own line.
+                assert!((a.to_degrees() - 45.0 * n as f32).abs() < 0.5 && (b - a).abs().to_degrees() < 0.5, "bent by {bend}: {} {}", a.to_degrees(), b.to_degrees());
+                assert!(way.dot(i[4].m.z_axis.truncate()).abs() > 0.999 && m.apart() < 0.05, "{way} {}", m.apart());
+            }
+        }
     }
 
     /// A differential's case between two axles with a wheel each, and a small gear that turns the case.

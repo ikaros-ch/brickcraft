@@ -72,7 +72,7 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
-## What's new in the next version
+## What's new in 7.13.2
 
 - **Suspensions in Movement and Play:** a shock absorber saved under an old LDraw number (such as 2909c01) stays on its
   axles, and old gears turn about their own middle. An arm's ball joint also holds when it is up to 3 LDU beside its cup,

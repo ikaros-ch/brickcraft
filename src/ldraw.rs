@@ -1389,7 +1389,7 @@ impl Aabb {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct PartGeom {
     /// Triangles with LDraw colour code (16 = the part's own colour).
     pub tris: Vec<([Vec3; 3], u32)>,

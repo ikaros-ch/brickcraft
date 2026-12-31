@@ -2699,11 +2699,7 @@ pub mod tests {
     /// bent, and none in the other.
     fn on_hubs() -> Model {
         let (mut lib, weights) = kit(40);
-        for (n, t) in super::super::tests::portal(0.0).0.custom {
-            if ["32494", "92909", "11949"].iter().any(|x| n.contains(x)) {
-                lib.put_virtual(&n, t);
-            }
-        }
+        super::super::tests::hub_parts(&mut lib);
         let glue = |n: u64| Some(Arc::new(vec![n]));
         let by = |name: &str, m: Mat4, n: u64| Instance { m, glue: glue(n), ..at(name, 0.0, 0.0, 0.0, 0.0) };
         let mut parts = vec![by("box", Mat4::IDENTITY, 1), at("skid", -80.0, 0.0, 0.0, 0.0), at("motor", 80.0, 0.0, 0.0, 0.0), at("half", 80.0, 0.0, 0.0, 0.0)];

@@ -2982,13 +2982,29 @@ pub mod tests {
         assert_eq!(m.drawn(3, &i[3]).len(), 3);
     }
 
-    /// A motor's axle in the driver of a wheel's hub, which turns in a bearing of the frame at `bend`.
-    pub fn portal(bend: f32) -> (Library, Vec<Instance>) {
-        let mut l = kit();
-        let mut put = |n: &str, t: &str| l.put_virtual(&format!("{n}.dat"), format!("0 {t}").into_bytes());
+    /// A wheel's hub, its bearing and its driver, with the joints that they have without Stud.io.
+    pub fn hub_parts(l: &mut Library) {
+        let mut put = |n: &str, t: &str| {
+            let (name, text) = (format!("{n}.dat"), format!("0 {t}").into_bytes());
+            l.put_virtual(&name, text.clone());
+            let mut g = (*l.part(&name)).clone();
+            for c in crate::shapes::of_part(&name, Mat4::IDENTITY) {
+                if !g.conns.iter().any(|k| k.kind == c.kind) {
+                    g.conns.push(c);
+                }
+            }
+            l.put_made(&name, text, Arc::new(g));
+        };
         put("32494", "Technic Wheel Spindle Axle Driver\n3 16 -9 -9 0 9 9 0 0 0 50\n0 !BC_CONN AxleHole 0 0 20 0 0 1 0 30\n");
         put("92909", "Technic Steering Wheel Hub for Portal Axle\n3 16 -28 -28 0 28 28 0 0 0 36\n0 !BC_CONN AxleHole 0 0 5 0 0 1 0 10\n");
         put("11949", "Technic Steering Wheel Bearing\n3 16 -28 -28 -30 28 28 -30 0 0 2\n");
+    }
+
+    /// A motor's axle in the driver of a wheel's hub, which turns in a bearing of the frame at `bend`.
+    pub fn portal(bend: f32) -> (Library, Vec<Instance>) {
+        let mut l = kit();
+        hub_parts(&mut l);
+        let mut put = |n: &str, t: &str| l.put_virtual(&format!("{n}.dat"), format!("0 {t}").into_bytes());
         put("block", "Block\n3 16 -90 -90 -10 90 90 -10 0 0 10\n0 !BC_CONN AntiStud 0 0 10 0 0 1\n0 !BC_CONN PinHole 0 0 -10 0 0 1 0 20\n");
         let glue = Some(Arc::new(vec![7u64]));
         let on = Mat4::from_translation(Vec3::new(0.0, 0.0, -60.0)) * Mat4::from_rotation_x(bend);

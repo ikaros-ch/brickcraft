@@ -2979,8 +2979,9 @@ impl crate::editor::Editor {
                 // The one nearest to where the part is held, of those that go there as it is held if there are any.
                 // (a differential is open on all sides)
                 let hidden = !t.kind.axial() && !t.kind.rolls() && !t.kind.in_diff() && t.axis.dot(rd) > 0.2;
-                // A brick doesn't jump in below a beam, nor below anything that lies on the ground.
-                if hidden && (n >= listed || t.axis.y > 0.9 && t.pos.y > self.place_y - 4.0) {
+                // A brick doesn't jump in below a beam, nor below anything that lies on the ground. A plug
+                // only goes into its own socket: an engine's mount belongs under the engine.
+                if hidden && !t.kind.plug() && (n >= listed || t.axis.y > 0.9 && t.pos.y > self.place_y - 4.0) {
                     continue;
                 }
                 let mut nearest = |goes: &dyn Fn(&(Conn, usize)) -> bool| {
@@ -3030,6 +3031,20 @@ impl crate::editor::Editor {
                         if (!used || t.kind == ConnKind::Axle) && best.as_ref().is_none_or(|b| score < b.0) {
                             best = Some((score, o, k, t, flex::plug_up(&i.m, &t), i.clone()));
                         }
+                    }
+                }
+            }
+        }
+        // Held over the part itself and not near its socket (an engine's is underneath): a plug still
+        // goes there, to the nearest one that is free.
+        if best.is_none() && own.iter().any(|w| w.0.kind.plug()) && !candidates.is_empty() {
+            if let Some(i) = self.meets(ro, rd, exclude).0.map(|(n, _)| self.instances[n].clone()) {
+                for t in world_conns(&mut self.lib, &i) {
+                    let Some(n) = own.iter().enumerate().position(|(n, w)| w.0.kind.plug() && w.0.kind.mates(t.kind) && free(n)) else { continue };
+                    let Some((sp, _)) = self.to_screen(t.pos) else { continue };
+                    let score = sp.distance(mouse);
+                    if best.as_ref().is_none_or(|b| score < b.0) && !self.taken(&t, &i, &candidates, exclude) {
+                        best = Some((score, own[n].0, own[n].1, t, flex::plug_up(&i.m, &t), i.clone()));
                     }
                 }
             }

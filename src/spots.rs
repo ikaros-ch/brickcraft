@@ -503,6 +503,11 @@ impl crate::editor::Editor {
         spots.iter().enumerate().filter(|s| shown(s.1)).map(|s| (*s.1, faint(s))).collect()
     }
 
+    /// Every place of the parts in sight and whether something is in it already.
+    pub fn tool_places(&mut self) -> Vec<(Spot, bool)> {
+        self.spots().iter().map(|s| (*s, s.used)).collect()
+    }
+
     /// From `p` towards the camera.
     fn to_eye(&self, p: Vec3) -> Vec3 {
         if self.cam.ortho { self.cam.dir() } else { (self.cam.eye() - p).normalize_or_zero() }

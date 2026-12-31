@@ -551,6 +551,9 @@ pub fn driven(lib: &mut Library, name: &str) -> bool {
 pub const TESTED: &str = "
 plug TestCrankShaft = TestCrankHoleShaft
 plug TestDrumShaft = TestDrumHoleShaft
+plug TestBlock = TestCradle
+conn Test Block Engine = TestBlock 0 37 0  0 1 0
+conn Test Cradle Mount = TestCradle 0 7 0  0 -1 0  2
 engine Test Engine = 4000 12000 48
 needs Test Wired Engine = PowerFunctionsWire power Its wire needs a battery.
 needs Test Wired Engine = PowerFunctionsWire fuel Its wire needs a tank.

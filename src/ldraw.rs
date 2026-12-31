@@ -574,6 +574,11 @@ impl ConnKind {
         self.mark_of().is_some_and(|m| m.1.is_some()) || self.in_diff()
     }
 
+    /// A plug or socket of a whole part (an engine on its mount), not one of a differential's places.
+    pub fn plug(self) -> bool {
+        self.keyed() && !self.in_diff()
+    }
+
     /// What a differential is put together by: its small gears and their places in the case, or the
     /// large gear that closes a case and the end that it goes on.
     pub fn in_diff(self) -> bool {

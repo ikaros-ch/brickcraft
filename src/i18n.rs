@@ -457,7 +457,7 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Depth of field", "Βάθος πεδίου"),
     ("Detached sections", "Ασύνδετα τμήματα"),
     ("Don't save", "Να μην αποθηκευτεί"),
-    ("Click a mark on the part to move.", "Κάνε κλικ σε ένα σημάδι του κομματιού που θα μετακινηθεί."),
+    ("Click the part to move, or one of its marks.", "Κάνε κλικ στο κομμάτι που θα μετακινηθεί ή σε ένα σημάδι του."),
     ("now click where it goes. Only what fits is shown.", "κάνε τώρα κλικ εκεί που πάει. Φαίνονται μόνο όσα ταιριάζουν."),
     ("A filled mark goes into the hollow one of its colour.", "Το γεμάτο σημάδι μπαίνει στο κούφιο με το ίδιο χρώμα."),
     ("Stud", "Κουμπάκι"),

@@ -702,7 +702,7 @@ impl App {
             Tool::Connect => {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(match &self.tools.connect_first {
-                        None => crate::i18n::t("Click a mark on the part to move.").to_string(),
+                        None => crate::i18n::t("Click the part to move, or one of its marks.").to_string(),
                         Some((_, c)) => format!("{}: {}", crate::i18n::t(crate::spots::name(c.kind)), crate::i18n::t("now click where it goes. Only what fits is shown.")),
                     });
                     if self.tools.connect_first.is_some() && ui.button(crate::i18n::t("Cancel")).clicked() {
@@ -1781,9 +1781,62 @@ impl crate::editor::Editor {
         }
     }
 
+    /// The part under the mouse.
+    fn part_at(&mut self, pos: Pos2) -> Option<usize> {
+        let (o, d) = self.ray_at(pos);
+        self.pick(o, d).map(|p| p.0)
+    }
+
+    /// The plug of part `line` and the socket on `onto` that it goes into (or the other way round), when
+    /// they have such a pair: free ones first, then the nearest to `pos`.
+    fn plug_between(&mut self, line: usize, onto: Option<usize>, pos: Pos2) -> Option<(usize, Conn, usize, Conn)> {
+        let all = self.tool_places();
+        let mut best: Option<((bool, f32), (usize, Conn, usize, Conn))> = None;
+        for (a, _) in all.iter().filter(|s| s.0.line == line && s.0.conn.kind.plug()) {
+            for (b, used) in all.iter().filter(|s| s.0.line != line && onto.is_none_or(|o| s.0.line == o) && a.conn.kind.mates(s.0.conn.kind)) {
+                // Before the other part is picked it is the first one's own place that counts.
+                let at = if onto.is_some() { b.at } else { a.at };
+                let score = (*used, self.to_screen(at).map_or(f32::MAX, |p| p.0.distance(pos)));
+                if best.as_ref().is_none_or(|x| score < x.0) {
+                    best = Some((score, (a.line, a.conn, b.line, b.conn)));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Two parts that have a plug for each other (an engine and its mount, a clutch and a gearbox) join
+    /// by a click on each, wherever: their marks may lie underneath or among many others.
+    fn connect_parts(&mut self, pos: Pos2) -> Option<bool> {
+        let line = self.part_at(pos)?;
+        match self.tools.connect_first {
+            Some((first, _)) if first != line => {
+                let (a, x, b, y) = self.plug_between(first, Some(line), pos)?;
+                self.tools.connect_first = None;
+                Some(self.join_connectors((a, x), (b, y)))
+            }
+            _ => {
+                let (a, x, ..) = self.plug_between(line, None, pos)?;
+                self.tools.connect_first = Some((a, x));
+                Some(false)
+            }
+        }
+    }
+
     /// Connect tool click. Returns true when two parts were joined.
     pub fn connect_click(&mut self, pos: Pos2) -> bool {
         let near = self.connectors_at(pos);
+        // Off the marks, or on one that doesn't go with the first: then the parts themselves count.
+        let marked = match (near.first(), self.tools.connect_first) {
+            (None, _) => false,
+            (Some(n), Some((first, a))) => n.0 != first && near.iter().any(|n| n.0 != first && a.kind.mates(n.1.kind)) || n.0 == first && self.part_at(pos).is_none_or(|p| p == first),
+            _ => true,
+        };
+        if !marked {
+            if let Some(joined) = self.connect_parts(pos) {
+                return joined;
+            }
+        }
         let Some(&(line, c)) = near.first() else {
             let picked = self.tools.connect_first.is_some();
             self.status = if picked { "Nothing there fits; click one of the marks." } else { "Nothing connects there; click one of the marks." }.into();
@@ -3957,3 +4010,64 @@ mod tests {
 /// How much of a circle each rotate arc covers (radians).
 const RING_SPAN: f32 = 1.3;
 
+
+#[cfg(test)]
+mod plug_tests {
+    use super::*;
+
+    /// An engine stands on its mount: it got there neither by dragging (its socket is underneath, and
+    /// from above the mount fell beside it) nor with Connect (the mark can't be seen). The mount has
+    /// pin holes too, whose marks are the ones that get clicked. One that sits the wrong way round
+    /// goes right with the same two clicks.
+    #[test]
+    fn a_mount_goes_under_an_engine_that_stands_on_the_ground() {
+        let mut ed = crate::editor::Editor::new(Library::new(None), None, crate::creator::Creator::new(None, None));
+        ed.view_rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let block = |name: &str, x: f32, top: f32, low: f32, z: f32, more: &str| {
+            let sides: String = [[-x, -z, x, -z], [x, -z, x, z], [x, z, -x, z], [-x, z, -x, -z]].iter().map(|[a, b, c, d]| format!("4 16 {a} {top} {b} {c} {top} {d} {c} {low} {d} {a} {low} {b}\n")).collect();
+            format!("0 {name}\n{sides}4 16 {0} {top} {1} {x} {top} {1} {x} {top} {z} {0} {top} {z}\n4 16 {0} {low} {1} {x} {low} {1} {x} {low} {z} {0} {low} {z}\n{more}", -x, -z).into_bytes()
+        };
+        ed.lib.put_virtual("engine.dat", block("Test Block Engine", 50.0, -150.0, 36.0, 80.0, ""));
+        ed.lib.put_virtual("mount.dat", block("Test Cradle Mount", 90.0, 0.0, 20.0, 90.0, "0 !BC_CONN PinHole 80 10 -40 1 0 0 -10 10\n0 !BC_CONN PinHole 80 10 0 1 0 0 -10 10\n0 !BC_CONN PinHole -80 10 0 1 0 0 -10 10\n"));
+        let mut joined = [0; 4];
+        let right = |m: Mat4| m.w_axis.truncate().distance(Vec3::Y * 30.0) < 0.1 && m.y_axis.y > 0.99 && m.z_axis.z > 0.99;
+        for (yaw, pitch) in [(0.6, 0.5), (2.2, 0.5), (4.0, 0.9), (0.6, -0.4), (1.57, 0.1)] {
+            ed.set_doc(crate::ldraw::Document::new_empty("Untitled"), None, None, "Untitled".into());
+            let engine = ed.add_part("engine.dat", Mat4::IDENTITY, 4);
+            ed.cam.target = Vec3::Y * -60.0;
+            (ed.cam.yaw, ed.cam.pitch, ed.cam.dist) = (yaw, pitch, 1200.0);
+            // Pointing at the engine, not at the spot under it.
+            let at = ed.to_screen(Vec3::Y * -60.0).unwrap().0;
+            for quarter in [0.0, 1.0, 2.0] {
+                let m = ed.snap("mount.dat", Mat4::from_rotation_y(quarter * std::f32::consts::FRAC_PI_2), at, None, &[]).unwrap();
+                assert!(right(m), "dragged from {yaw} {pitch}, quarter {quarter}: {m}");
+            }
+            // Upside down where it is joined, and lying beside.
+            let over = Mat4::from_translation(Vec3::Y * 44.0) * Mat4::from_rotation_x(std::f32::consts::PI);
+            for (n, (how, there)) in [("over", over), ("beside", Mat4::from_translation(Vec3::new(300.0, 16.0, 40.0)) * Mat4::from_rotation_y(1.0))].into_iter().enumerate() {
+                for hole in [false, true] {
+                    ed.tools.tool = Tool::Connect;
+                    let mount = ed.add_part("mount.dat", there, 72);
+                    // On a pin hole's mark, or on the bare part.
+                    let spot = there.transform_point3(if hole { Vec3::new(90.0, 10.0, 0.0) } else { Vec3::new(75.0, 10.0, 88.0) });
+                    let p = ed.to_screen(spot).unwrap().0;
+                    ed.connect_click(p);
+                    if ed.tools.connect_first.is_none_or(|f| f.0 != mount) {
+                        // (from there the engine is in front of it)
+                        ed.tools.connect_first = None;
+                        ed.undo();
+                        continue;
+                    }
+                    assert!(ed.connect_click(at), "{how}, hole {hole}, from {yaw} {pitch}: {}", ed.status);
+                    assert!(right(ed.doc.part(mount).unwrap().m), "{how}, hole {hole}: {}", ed.doc.part(mount).unwrap().m);
+                    assert_eq!(ed.doc.part(engine).unwrap().m, Mat4::IDENTITY);
+                    joined[n * 2 + usize::from(hole)] += 1;
+                    ed.undo();
+                    ed.undo();
+                }
+            }
+        }
+        assert!(joined.iter().all(|n| *n > 0), "each way was tried: {joined:?}");
+        eprintln!("tried {joined:?}");
+    }
+}

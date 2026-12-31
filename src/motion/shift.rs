@@ -117,9 +117,9 @@ impl Found {
 fn all(lib: &mut Library, inst: &[Instance]) -> Vec<(usize, Shift)> {
     let mut out = Vec::new();
     for (k, i) in inst.iter().enumerate() {
-        let n = lib.now_called(&i.name);
+        let (n, at) = lib.moved_to(&i.name);
         if let Some(x) = lib.extra(&n, |x| !x.shifts.is_empty()) {
-            let there = i.m * Places::Studio.to(lib.places(), &n);
+            let there = i.m * at * Places::Studio.to(lib.places(), &n);
             out.extend(x.shifts.iter().map(|s| (k, s.moved(&there))));
         }
     }

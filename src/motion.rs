@@ -143,10 +143,15 @@ pub fn outputs(lib: &mut Library, name: &str) -> Vec<(Ring, Option<Strength>)> {
 
 /// What turns in a part: as listed for it, else read from its name.
 pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
-    let n = lib.now_called(name);
-    let g = lib.part(&n);
-    if let Some(x) = lib.extra(&n, |x| !x.turns.is_empty()) {
-        let there = Places::Studio.to(lib.places(), &n);
+    let (n, at) = lib.moved_to(name);
+    let put = |r: Ring| Ring { at: at.transform_point3(r.at), axis: at.transform_vector3(r.axis).normalize_or(r.axis), ..r };
+    rings_now(lib, &n).into_iter().map(put).collect()
+}
+
+fn rings_now(lib: &mut Library, n: &str) -> Vec<Ring> {
+    let g = lib.part(n);
+    if let Some(x) = lib.extra(n, |x| !x.turns.is_empty()) {
+        let there = Places::Studio.to(lib.places(), n);
         let put = |r: &Ring| Ring { at: there.transform_point3(r.at), axis: there.transform_vector3(r.axis), ..*r };
         return x.turns.iter().map(put).collect();
     }
@@ -169,6 +174,11 @@ pub fn rings(lib: &mut Library, name: &str) -> Vec<Ring> {
         }
     }
     out
+}
+
+/// Whether a part goes up and down with a wheel, and so is no frame: hubs, and the arms that hold them.
+fn goes_along(desc: &str) -> bool {
+    ["Suspension Arm", "Steering", "Wheel Spindle", "Wheel Hub"].iter().any(|w| desc.contains(w))
 }
 
 /// Whether a part turns with an axle (gears, wheels, the axle itself) and doesn't hold one.
@@ -463,6 +473,9 @@ enum How {
     Inside(usize, usize),
 }
 
+/// How far a ball may be from the middle of its cup (LDU): arms that are turned by whole degrees seldom meet a hub exactly.
+const BALL: f32 = 3.0;
+
 /// Which parts are connected and how. `out`: each motor's output lines. Of a part that moves `inside` each group of
 /// pieces counts as one of its own.
 fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize, usize, Ring)]) -> Vec<Link> {
@@ -519,7 +532,7 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                         if q <= p || whole[p] == whole[q] || !c.kind.mates(o.kind) || !done.insert((p, k, q, j)) {
                             continue;
                         }
-                        if !(if c.kind.axial() { c.joins_axially(o) } else { c.pos.distance(o.pos) < 1.5 }) {
+                        if !(if c.kind.axial() { c.joins_axially(o) } else { c.pos.distance(o.pos) < if c.kind.ball() || o.kind.ball() { BALL } else { 1.5 } }) {
                             continue;
                         }
                         // The line of the one that goes in: a slot's holes lie beside it.
@@ -986,7 +999,8 @@ impl Mechanism {
             .iter()
             .map(|i| {
                 let b = lib.part(&i.name).body();
-                if goes_round(&lib.description(&i.name)) { 0.0 } else { (b.max - b.min).max(Vec3::ZERO).element_product() }
+                let d = lib.description(&i.name);
+                if goes_round(&d) || goes_along(&d) { 0.0 } else { (b.max - b.min).max(Vec3::ZERO).element_product() }
             })
             .collect();
         big.resize(all, 0.0);
@@ -2741,6 +2755,59 @@ pub mod tests {
         assert!(end(&m).distance(Vec3::new(100.0, 0.0, -20.0)) < 0.1 && !m.stirs(), "let go it springs back and rests: {}", end(&m));
         // What stands still can't be pulled.
         assert!(!m.grab(0, 0, Vec3::ZERO));
+    }
+
+    #[test]
+    fn a_part_under_an_old_number_stays_where_it_is() {
+        let mut l = kit();
+        l.put_virtual("2909.dat", b"0 Cylinder\n3 16 0 0 0 8 0 0 0 60 0\n".to_vec());
+        l.put_virtual("2910.dat", b"0 Piston Rod\n3 16 0 0 0 4 0 0 0 -60 0\n".to_vec());
+        l.put_virtual("new.dat", b"0 Shock Absorber\n1 16 0 50 0 1 0 0 0 1 0 0 0 1 2909.dat\n1 16 0 170 0 1 0 0 0 1 0 0 0 1 2910.dat\n".to_vec());
+        l.put_virtual("between.dat", b"0 ~Moved to new\n1 16 0 0 7 1 0 0 0 1 0 0 0 1 new.dat\n".to_vec());
+        l.put_virtual("old.dat", b"0 ~Moved to between\n1 16 -20 -50 0 1 0 0 0 1 0 0 0 1 between.dat\n".to_vec());
+        let (old, new) = (jointed(&mut l, "old.dat").unwrap(), jointed(&mut l, "new.dat").unwrap());
+        let by = Vec3::new(-20.0, -50.0, 7.0);
+        let i = at("old", 0.0, 0.0, 0.0, 0.0);
+        let drawn = |j: &Jointed| j.drawn(&i, &[Mat4::IDENTITY; 2], 0.0, &[]).iter().map(|p| p.m.w_axis.truncate()).collect::<Vec<_>>();
+        for (a, b) in drawn(&old).iter().zip(drawn(&new)) {
+            assert!(a.distance(b + by) < 1e-3, "{a} {b}");
+        }
+        assert!(old.within[0].at.distance(new.within[0].at + by) < 1e-3);
+        // A gear that lies another way under its old number turns about its own line.
+        l.put_virtual("oldgear.dat", b"0 ~Moved to g24\n1 16 0 5 0 0 0 1 0 1 0 -1 0 0 g24.dat\n".to_vec());
+        let r = rings(&mut l, "oldgear.dat")[0];
+        assert!(r.axis.dot(Vec3::X).abs() > 0.99 && r.at.distance(Vec3::Y * 5.0) < 1e-3, "{} {}", r.at, r.axis);
+    }
+
+    #[test]
+    fn a_wheel_hub_on_arms_goes_up_and_down_beside_its_frame() {
+        let (mut l, mut i) = sprung("73129");
+        let hole = |x: i32, y: i32| format!("0 !BC_CONN PinHole {x} {y} -10 0 0 1 0 20\n");
+        let mut put = |n: &str, t: String| l.put_virtual(&format!("{n}.dat"), format!("0 {t}").into_bytes());
+        put("tower", format!("Tower\n3 16 0 -200 -10 100 0 -10 0 80 10\n{}{}{}", hole(0, 0), hole(60, -110), hole(0, 60)));
+        put("arm", format!("Technic Suspension Arm  2 x  6\n3 16 0 -2 0 100 0 0 0 2 0\n{}{}{}", hole(0, 0), hole(60, 0), hole(100, 0)));
+        // (bigger than the tower)
+        put("hub", format!("Technic Steering Wheel Hub\n3 16 0 -50 -50 100 50 50 0 50 -50\n{}{}", hole(0, 0), hole(0, 60)));
+        i.truncate(6);
+        i.extend([at("arm", 0.0, 60.0, -20.0, 0.0), at("lpin", 0.0, 60.0, 0.0, 0.0), at("hub", 100.0, 0.0, 0.0, 0.0), at("lpin", 100.0, 0.0, 0.0, 0.0), at("lpin", 100.0, 60.0, 0.0, 0.0)]);
+        let mut m = Mechanism::new(&mut l, &i, &[]).unwrap();
+        assert!(m.of[0] == 0 && m.of[8] > 0, "the tower stands still: {}", m.about(&mut l, &i));
+        assert!(m.grab(8, 0, Vec3::X * 100.0));
+        m.pull(Vec3::new(100.0, -20.0, 0.0));
+        run(&mut m, 2.0);
+        let up = -m.placed(8, &i[8].m).w_axis.y;
+        assert!(up > 5.0 && m.squeezes()[0].now > 2.0 && m.of[1] != m.of[8] && m.of[6] != m.of[8] && m.apart() < 0.1, "{up} {}", m.about(&mut l, &i));
+    }
+
+    #[test]
+    fn a_ball_a_little_beside_its_cup_is_in_it() {
+        let mut l = lib(&[]);
+        for (n, piece) in [("ball", "joint8ball"), ("cup", "joint8socket1")] {
+            let g = crate::shapes::tests::part(n, &format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {piece}.dat\n"), &[piece]);
+            l.put_made(&format!("{n}.dat"), b"0 Part\n".to_vec(), g);
+        }
+        let mut joined = |off: f32| links(&mut l, &[at("cup", 0.0, 0.0, 0.0, 0.0), at("ball", 0.0, off, 0.0, 0.0)], &[], &[]).iter().any(|k| k.how == How::Ball);
+        assert!(joined(0.0) && joined(1.8) && !joined(6.0));
     }
 
     #[test]

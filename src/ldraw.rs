@@ -1908,6 +1908,19 @@ impl Library {
         n
     }
 
+    /// The same, and where that file's part lies in this one: the old one may have had another middle or another front.
+    pub fn moved_to(&mut self, name: &str) -> (String, Mat4) {
+        let (mut n, mut at) = (norm_name(name), Mat4::IDENTITY);
+        for _ in 0..4 {
+            if !self.part(&n).desc.starts_with("~Moved to ") {
+                break;
+            }
+            let [p] = &self.pieces(&n)[..] else { return (self.now_called(name), at) };
+            (n, at) = (norm_name(&p.name), at * p.m);
+        }
+        (n, at)
+    }
+
     /// What the extras say about part `name`, if that `has` what is asked for.
     pub fn extra(&mut self, name: &str, has: impl Fn(&PartExtra) -> bool) -> Option<&'static PartExtra> {
         let n = self.now_called(name);

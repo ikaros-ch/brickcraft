@@ -96,14 +96,26 @@ pub fn number(name: &str) -> String {
 
 /// What moves inside part `name`, or None when it is all one piece.
 pub fn jointed(lib: &mut Library, name: &str) -> Option<Jointed> {
-    let name = lib.now_called(name);
-    let wheels = lib.own_wheels(&name).0;
+    let (name, there) = lib.moved_to(name);
+    let mut own = jointed_now(lib, &name)?;
+    if there != Mat4::IDENTITY {
+        own.groups.iter_mut().flatten().chain(&mut own.coils).for_each(|p| p.m = there * p.m);
+        for w in &mut own.within {
+            (w.at, w.axis) = (there.transform_point3(w.at), there.transform_vector3(w.axis).normalize_or(w.axis));
+        }
+        own.base = there * own.base;
+    }
+    Some(own)
+}
+
+fn jointed_now(lib: &mut Library, name: &str) -> Option<Jointed> {
+    let wheels = lib.own_wheels(name).0;
     if !wheels.is_empty() {
         let group = |k: usize| vec![Piece { name: format!("{OWN_PIECE}{k}/{name}"), color: 16, m: Mat4::IDENTITY }];
         let within = |(k, w): (usize, &OwnWheel)| Within { groups: [0, k + 1], at: w.at, axis: w.axis, turns: true, range: None, push: 0.0, slow: 1.0, motor: Some(w.motor) };
         return Some(Jointed { groups: (0..=wheels.len()).map(group).collect(), within: wheels.iter().enumerate().map(within).collect(), coils: vec![], base: Mat4::IDENTITY });
     }
-    let refs = lib.pieces(&name);
+    let refs = lib.pieces(name);
     if !(2..=14).contains(&refs.len()) {
         return None;
     }

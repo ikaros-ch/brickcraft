@@ -23,6 +23,7 @@ pub mod machines;
 pub mod ratios;
 pub mod rivals;
 pub mod shift;
+pub mod slide;
 pub mod things;
 pub mod tread;
 
@@ -472,7 +473,7 @@ enum How {
     Driven(usize),
     /// The second, a driving ring, slides along the first and turns with it.
     Splined,
-    /// The first, an axle, slides in the second, the driver of a hub, and turns it.
+    /// The second only slides along the first: the driver of a hub on its axle, a rack between beams.
     Slips,
     /// A ball in a cup, with pegs that pass the turn on.
     Bends,
@@ -481,7 +482,7 @@ enum How {
 }
 
 /// How far a ball may be from the middle of its cup (LDU): arms that are turned by whole degrees seldom meet a hub exactly.
-const BALL: f32 = 3.0;
+pub const BALL: f32 = 3.0;
 
 /// Which parts are connected and how. `out`: each motor's output lines. Of a part that moves `inside` each group of
 /// pieces counts as one of its own.
@@ -632,6 +633,25 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
     }
     for l in found.iter_mut().filter(|l| round.contains_key(&l.parts[0]) && round.get(&l.parts[0]) == round.get(&l.parts[1])) {
         (l.how, l.holds) = (How::Fast, breaks::FAST);
+    }
+    // A rack between beams slides along them, unless it is held fast or runs on an axle.
+    let mut fast: Vec<usize> = (0..conns.len()).collect();
+    for l in found.iter().filter(|l| l.how == How::Fast) {
+        let (a, b) = (root(&mut fast, l.parts[0]), root(&mut fast, l.parts[1]));
+        fast[a] = b;
+    }
+    for s in slide::find(lib, inst) {
+        let own = root(&mut fast, s.rack);
+        let on_axle = found.iter().any(|l| l.loose && l.axis.dot(s.axis).abs() > 0.99 && l.parts.iter().any(|p| root(&mut fast, *p) == own));
+        if !on_axle && s.beside.iter().all(|p| root(&mut fast, *p) != own) {
+            found.push(Link { parts: [s.guide, s.rack], how: How::Slips, at: s.at, axis: s.axis, loose: false, holds: breaks::holds(ConnKind::Pin, false), tips: breaks::tips(ConnKind::Axle) });
+            // The friction of its pins holds what guides it, also when they are all on one line.
+            for l in found.iter_mut().filter(|l| l.how == How::Turns && l.parts.contains(&s.guide)) {
+                if l.parts.iter().any(|p| lib.description(&inst[*p].name).contains("with Friction")) {
+                    l.how = How::Fast;
+                }
+            }
+        }
     }
     let tyres = tyres_on_wheels(lib, inst).into_iter().map(|p| (p, breaks::TYRE));
     let glued = crate::glue::pairs(inst).into_iter().map(|p| (p, breaks::FAST));
@@ -1316,6 +1336,7 @@ impl Mechanism {
                 let mut o = Obstacles::new(lib, inst, &pieces, &of, &bodies.iter().map(|b| b.from).collect::<Vec<_>>());
                 // (a ring goes into its gears, and what pushes it is in its groove)
                 o.let_in(shifts.iter().flat_map(|s| s.others().map(|p| (s.ring, p))));
+                o.let_in(slide::find(lib, inst).into_iter().flat_map(|s| s.near.into_iter().chain(s.beside).map(move |p| (s.rack, p))));
                 Arc::new(o)
             });
             let mut m = Mechanism { bodies, of, joints, meshes, differentials, cased, belts, shifters: vec![], told: None, inside, springs, trains, seen: turning, pull: None, given: Given::default(), still: true, wheels: stand, weight: 0.0, motors, walls, restrict: false, rested: false };
@@ -1711,7 +1732,24 @@ impl Mechanism {
 
     /// Pins with friction hold a frame together, but not what a spring is there to move: its own ends turn easily, and
     /// when that is not enough to let it give way, so does what the parts at its ends turn on.
+    /// The pins that a motor turns do so easily too: it is far stronger than they are.
     fn loosen(&mut self) {
+        let turned: Vec<usize> = {
+            let rubs: Vec<f64> = self.joints.iter_mut().map(|j| std::mem::take(&mut j.rub)).collect();
+            let mut turned = vec![];
+            for k in 0..self.motors.len() {
+                let want: Vec<f64> = (0..self.motors.len()).map(|m| if m == k { 1.0 } else { 0.0 }).collect();
+                let v = self.settle(&want, 0.01).0;
+                turned.extend((0..rubs.len()).filter(|&n| {
+                    let j = &self.joints[n];
+                    let w = v[j.b].1 - v[j.a].1;
+                    rubs[n] > 0.0 && j.drive.is_none() && self.lines(j).into_iter().any(|e| w.dot(e).abs() > 0.02)
+                }));
+            }
+            self.joints.iter_mut().zip(rubs).for_each(|(j, r)| j.rub = r);
+            turned
+        };
+        turned.into_iter().for_each(|k| self.joints[k].rub = 0.0);
         let ends: Vec<[usize; 2]> = self.springs.iter().filter(|s| s.range.is_some()).map(|s| [self.joints[s.joint].a, self.joints[s.joint].b]).collect();
         let at = |m: &Mechanism, on: &[usize]| -> Vec<usize> { m.rubbing().filter(|(_, j)| on.contains(&j.a) || on.contains(&j.b)).map(|x| x.0).collect() };
         for e in &ends {

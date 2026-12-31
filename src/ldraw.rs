@@ -2966,7 +2966,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     for a in 0..joints.len() {
         for b in a + 1..joints.len() {
             let ((pa, ca), (pb, cb)) = (joints[a], joints[b]);
-            if pa != pb && ca.kind.mates(cb.kind) && ca.pos.distance(cb.pos) < 1.0 {
+            if pa != pb && ca.kind.mates(cb.kind) && ca.pos.distance(cb.pos) < if ca.kind.ball() { crate::motion::BALL } else { 1.0 } {
                 join(&mut parent, pa, pb);
                 let pair = (pa.min(pb), pa.max(pb));
                 pinned.insert(pair);
@@ -2978,7 +2978,8 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
             }
         }
     }
-    for (a, b) in crate::chain::joined(lib, inst) {
+    let slid = crate::motion::slide::find(lib, inst).into_iter().flat_map(|s| s.beside.into_iter().map(move |p| (s.rack, p)));
+    for (a, b) in crate::chain::joined(lib, inst).into_iter().chain(slid) {
         join(&mut parent, a, b);
         pinned.insert((a.min(b), a.max(b)));
     }

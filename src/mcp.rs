@@ -75,7 +75,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("select", "Select parts: by indices, or mode all / none / same_part / same_colour / same_part_colour / connected (the last four start from index).", json!({ "indices": indices("Part indices"), "mode": { "type": "string", "enum": ["indices", "all", "none", "same_part", "same_colour", "same_part_colour", "connected"] }, "index": { "type": "integer" }, "add": { "type": "boolean", "description": "Add to the selection instead of replacing it" } }), &[]),
         tool("move_selection", &format!("Move the selected parts by dx, dy, dz. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
         tool("rotate_selection", "Turn the selected parts about their centre: axis x, y (vertical) or z, by degrees. Quarter turns land back on the stud grid.", json!({ "axis": { "type": "string", "enum": ["x", "y", "z"] }, "degrees": { "type": "number" } }), &["degrees"]),
-        tool("hinge", "Hinge tool: turn the selection by degrees, + clockwise seen from the axis' + side. pivot 'centre' (default) turns about the selection's centre on axis x, y (up) or z; 'joint' turns about the pin, axle or stud joining the selection to the rest, along that connector's axis (Studio's hinge). Returns the pivot used (LDraw coordinates).", json!({ "degrees": { "type": "number" }, "axis": { "type": "string", "enum": ["x", "y", "z"] }, "pivot": { "type": "string", "enum": ["centre", "joint"] } }), &["degrees"]),
+        tool("hinge", "Hinge tool: turn the selection by degrees, + clockwise seen from the axis' + side. pivot 'joint' (default) turns about the pin, axle, hinge, ball or stud joining the selection to the rest, along that connector's axis (a ball: the given axis), and takes along what hangs only on the selection; 'centre', and a selection that nothing holds, turns about the selection's centre on axis x, y (up) or z. Returns the pivot used (LDraw coordinates).", json!({ "degrees": { "type": "number" }, "axis": { "type": "string", "enum": ["x", "y", "z"] }, "pivot": { "type": "string", "enum": ["centre", "joint"] } }), &["degrees"]),
         tool("delete_selection", "Delete the selected parts.", json!({}), &[]),
         tool("split_selection", "Split the selected bricks, plates and tiles into 1 x 1 parts of the same kind and colour, one per stud (the original's right-click Split). The new parts become the selection.", json!({}), &[]),
         tool("merge_selection", "Merge the selected bricks, plates or tiles into the one part that covers them (the original's right-click Merge). They must be the same kind, colour and height, face the same way up and fill one whole rectangle of studs.", json!({}), &[]),
@@ -512,7 +512,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 "z" => 2,
                 _ => 1,
             };
-            ed.tools.hinge_on_joint = text(a, "pivot") == Some("joint");
+            ed.tools.hinge_on_joint = text(a, "pivot") != Some("centre");
             let joint = if ed.tools.hinge_on_joint { ed.hinge_joint() } else { None };
             ed.hinge(num(a, "degrees").ok_or("degrees is required")?);
             ok(json!({

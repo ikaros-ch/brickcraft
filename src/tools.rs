@@ -235,7 +235,7 @@ impl Default for Tools {
             hinge_angle: 90.0,
             turn_angle: 90.0,
             ring_drag: None,
-            hinge_on_joint: false,
+            hinge_on_joint: true,
             move_offset: STUD,
             clone_stack: true,
             clone_offset: [STUD, 0.0, 0.0],
@@ -607,10 +607,10 @@ impl App {
                     axis_pick(ui, &mut self.tools.axis);
                     ui.separator();
                     ui.label(crate::i18n::t("Pivot"));
-                    ui.selectable_value(&mut self.tools.hinge_on_joint, false, crate::i18n::t("Selection centre"));
                     ui.selectable_value(&mut self.tools.hinge_on_joint, true, crate::i18n::t("Joint")).on_hover_text(
-                        "Turn about the pin, axle or stud joining the selection to the rest of the model, along that connector's own axis",
+                        "Turn about the pin, axle, hinge or stud joining the selection to the rest of the model, along that connector's own axis. What hangs only on the selection goes along.",
                     );
+                    ui.selectable_value(&mut self.tools.hinge_on_joint, false, crate::i18n::t("Selection centre"));
                     ui.separator();
                     for (label, a) in [("-90°", -90.0), ("-45°", -45.0), ("+45°", 45.0), ("+90°", 90.0)] {
                         if ui.button(label).clicked() {
@@ -1342,65 +1342,88 @@ impl crate::editor::Editor {
         self.mesh_dirty = true;
     }
 
-    /// Turn the selection by `deg`: about the chosen axis through its own centre, or (pivot
-    /// "Joint") about the connector joining it to the rest, as Studio's hinge tool does.
+    /// Turn the selection by `deg` about the connector joining it to the rest, as Studio's hinge tool does, with what
+    /// hangs only on it; about the chosen axis through its own centre when nothing joins it, or when that is picked.
     pub fn hinge(&mut self, deg: f32) {
         if self.tools.hinge_on_joint && self.placing.is_none() {
-            match self.hinge_joint() {
-                Some((at, axis)) => {
+            match self.hinge_on() {
+                Some((at, axis, along)) => {
                     let r = Mat4::from_axis_angle(axis, deg.to_radians());
+                    let picked = self.selection.clone();
+                    self.selection.extend(along);
                     self.transform_selection(Mat4::from_translation(at) * r * Mat4::from_translation(-at));
-                    self.status = format!("Turned {deg}° about the joint at ({:.0}, {:.0}, {:.0}).", at.x, -at.y, at.z);
-                    return;
+                    self.selection = picked;
+                    self.mesh_dirty = true;
+                    self.status = crate::i18n::t("Turned about its connection.").into();
                 }
-                None => self.status = "No joint between the selection and the rest: turned about the selection's centre.".into(),
+                None => {
+                    self.rotate_selection(hinge_axis(self.tools.axis), deg.to_radians());
+                    self.status = crate::i18n::t("Nothing holds the selection: turned about its centre.").into();
+                }
             }
+            return;
         }
         self.rotate_selection(hinge_axis(self.tools.axis), deg.to_radians());
     }
 
-    /// The connector the selection hangs on: (point, axis), the axis signed like the picked
-    /// hinge axis so + still turns clockwise from its + side. A pin or axle through a hole
-    /// wins over a stud (which turns about its own upright axis); the first one found in line
-    /// order otherwise.
+    /// The connector the selection hangs on: (point, axis), the axis signed like the picked hinge axis so + still turns
+    /// clockwise from its + side. A ball turns about the picked axis itself.
     pub fn hinge_joint(&mut self) -> Option<(Vec3, Vec3)> {
+        self.hinge_on().map(|(at, axis, _)| (at, axis))
+    }
+
+    /// The same, and the lines of the parts that hang on nothing but the selection. Of several connectors it is one that
+    /// leads to the most parts; there a hinge or a ball wins over a pin or an axle, and these over a stud.
+    fn hinge_on(&mut self) -> Option<(Vec3, Vec3, Vec<usize>)> {
         let sel: HashSet<usize> = self.moving().into_iter().collect();
         if sel.is_empty() {
             return None;
         }
         let vis = self.visible_instances();
-        let (mine, rest): (Vec<&Instance>, Vec<&Instance>) = vis.iter().partition(|i| sel.contains(&i.line));
-        let theirs: Vec<Conn> = rest.iter().flat_map(|i| world_conns(&mut self.lib, i)).collect();
-        let mut stud: Option<(Vec3, Vec3)> = None;
-        let mut axial: Option<(Vec3, Vec3)> = None;
-        'outer: for i in mine {
-            for a in world_conns(&mut self.lib, i) {
-                for b in &theirs {
-                    if a.kind.axial() && (a.joins_axially(b) || b.joins_axially(&a)) {
-                        // The middle of where the two overlap along the shaft.
+        let whole = crate::ldraw::connectivity(&mut self.lib, &vis).0;
+        let (mine, rest): (Vec<usize>, Vec<usize>) = (0..vis.len()).partition(|k| sel.contains(&vis[*k].line));
+        let own: HashSet<usize> = mine.iter().map(|k| whole[*k]).collect();
+        // The rest of what it belongs to, and into which pieces that falls without it.
+        let rest: Vec<usize> = rest.into_iter().filter(|k| own.contains(&whole[*k])).collect();
+        let others: Vec<Instance> = rest.iter().map(|k| vis[*k].clone()).collect();
+        let piece = crate::ldraw::connectivity(&mut self.lib, &others).0;
+        let mut size: HashMap<usize, usize> = HashMap::new();
+        piece.iter().for_each(|p| *size.entry(*p).or_default() += 1);
+        let theirs: Vec<(usize, Conn)> = others.iter().zip(&piece).flat_map(|(i, p)| world_conns(&mut self.lib, i).into_iter().map(|c| (*p, c))).collect();
+        let want = hinge_axis(self.tools.axis);
+        // (how many parts it leads to and what kind it is, that piece, the point and the axis)
+        let mut best: Option<((usize, u8), usize, Vec3, Vec3)> = None;
+        for &i in &mine {
+            for a in world_conns(&mut self.lib, &vis[i]) {
+                for (p, b) in &theirs {
+                    let jointed = matches!(a.kind, ConnKind::Hinge | ConnKind::Joint(..));
+                    let near = if a.kind.ball() { crate::motion::BALL } else { 1.0 };
+                    let (rank, at, axis) = if a.kind.axial() && (a.joins_axially(b) || b.joins_axially(&a)) {
+                        // The middle of where the two overlap along the shaft. What turns freely wins over an axle's cross.
                         let (a0, a1) = a.span_along(a.axis);
                         let (b0, b1) = b.span_along(a.axis);
                         let mid = (a0.max(b0) + a1.min(b1)) * 0.5;
-                        let at = a.pos + a.axis * (mid - a.pos.dot(a.axis));
-                        axial = Some((at, a.axis));
-                        break 'outer;
-                    }
-                    // Two hinge points at one spot on one axis: the joint itself.
-                    if a.kind == ConnKind::Hinge && b.kind == ConnKind::Hinge && (a.pos - b.pos).length() < 0.5 && a.axis.dot(b.axis).abs() > 0.99 {
-                        axial = Some((a.pos, a.axis));
-                        break 'outer;
-                    }
-                    if stud.is_none() && !a.kind.axial() && a.kind.mates(b.kind) && (a.pos - b.pos).length() < 0.5 {
-                        stud = Some((a.pos, a.axis));
+                        let cross = matches!((a.kind, b.kind), (ConnKind::Axle, ConnKind::AxleHole) | (ConnKind::AxleHole, ConnKind::Axle));
+                        (if cross { 2 } else { 3 }, a.pos + a.axis * (mid - a.pos.dot(a.axis)), a.axis)
+                    } else if !a.kind.axial() && a.kind.mates(b.kind) && a.pos.distance(b.pos) < near {
+                        (if jointed { 4 } else { 1 }, a.pos, if a.kind.ball() { want } else { a.axis })
+                    } else {
+                        continue;
+                    };
+                    let score = (size[p], rank);
+                    if best.is_none_or(|x| score > x.0) && axis.length() > 1e-3 {
+                        best = Some((score, *p, at, axis.normalize()));
                     }
                 }
             }
         }
-        let (at, axis) = axial.or(stud)?;
-        let want = hinge_axis(self.tools.axis);
-        let axis = axis.normalize_or_zero();
-        let axis = if axis.dot(want) < 0.0 { -axis } else { axis };
-        (axis != Vec3::ZERO).then_some((at, axis))
+        let (score, main, at, axis) = best?;
+        // (a submodel goes along as a whole or not at all, and never what is bigger than what stays)
+        let stays: HashSet<usize> = (0..others.len()).filter(|k| piece[*k] == main || size[&piece[*k]] > score.0).map(|k| others[k].line).collect();
+        let mut along: Vec<usize> = others.iter().map(|i| i.line).filter(|l| !stays.contains(l)).collect();
+        along.sort_unstable();
+        along.dedup();
+        Some((at, if axis.dot(want) < 0.0 { -axis } else { axis }, along))
     }
 
     /// The hole of the selected beam, gear or wheel that a pin or an axle holds: its middle, from end to end
@@ -2661,6 +2684,33 @@ mod tests {
         ed.cr_set_tool(crate::creator::Tool::Brick);
         ed.cr_escape();
         assert!(ed.creator.tool == crate::creator::Tool::Select);
+    }
+
+    /// A beam turns on the pin that holds it to the rest, not on one of its own, which goes along; a part that nothing
+    /// holds turns about its middle.
+    #[test]
+    fn hinge_turns_a_part_about_what_holds_it() {
+        let mut ed = crate::editor::Editor::headless();
+        let solid = |x: i32| crate::motion::tests::solid([-x, -10, -10], [x, 10, 10]);
+        let holes = "0 !BC_CONN PinHole -40 0 0 0 1 0 -10 10\n0 !BC_CONN PinHole 40 0 0 0 1 0 -10 10\n";
+        ed.lib.put_virtual("beam.dat", format!("0 Beam\n{}{holes}", solid(50)).into_bytes());
+        ed.lib.put_virtual("peg.dat", format!("0 Peg\n{}0 !BC_CONN Pin 0 0 0 0 1 0 -20 20\n", solid(5)).into_bytes());
+        let mut put = |name: &str, x: f32, y: f32| ed.add_part(name, Mat4::from_translation(Vec3::new(x, y, 0.0)), 4);
+        // The beam's own peg comes first in the file; the other one leads on to two more beams.
+        let (own, beam, pin, _under, far) = (put("peg.dat", -40.0, 0.0), put("beam.dat", 0.0, 0.0), put("peg.dat", 40.0, 10.0), put("beam.dat", 80.0, 20.0), put("peg.dat", 120.0, 20.0));
+        let at = |ed: &crate::editor::Editor, l: usize| ed.doc.part(l).unwrap().m.w_axis.truncate();
+        assert!(ed.tools.hinge_on_joint, "that is how the tool starts");
+        ed.selection = vec![beam];
+        ed.hinge(90.0);
+        assert!((at(&ed, beam).x - 40.0).abs() < 0.1 && (at(&ed, own).x - 40.0).abs() < 0.1 && at(&ed, own).z.abs() > 79.0, "{} {}", at(&ed, beam), at(&ed, own));
+        assert!((at(&ed, pin) - Vec3::new(40.0, 10.0, 0.0)).length() < 0.01 && (at(&ed, far) - Vec3::new(120.0, 20.0, 0.0)).length() < 0.01);
+        assert_eq!(ed.selection, [beam]);
+        ed.undo();
+        assert!(at(&ed, beam).length() < 0.01 && (at(&ed, own).x + 40.0).abs() < 0.01, "one step back");
+        let alone = ed.add_part("beam.dat", Mat4::from_translation(Vec3::new(0.0, 0.0, 400.0)), 4);
+        ed.selection = vec![alone];
+        ed.hinge(90.0);
+        assert!((at(&ed, alone) - Vec3::new(0.0, 0.0, 400.0)).length() < 0.01);
     }
 
     #[test]

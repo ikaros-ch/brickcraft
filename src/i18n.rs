@@ -524,6 +524,8 @@ const GREEK_TEXT: &[(&str, &str)] = &[
     ("Height (plates)", "Ύψος (πλάκες)"),
     ("Hide others", "Απόκρυψη των υπόλοιπων"),
     ("Hide selection", "Απόκρυψη επιλογής"),
+    ("Turned about its connection.", "Στράφηκε γύρω από τη σύνδεσή του."),
+    ("Nothing holds the selection: turned about its centre.", "Τίποτα δεν κρατά την επιλογή: στράφηκε γύρω από το κέντρο της."),
     ("Hinge about", "Άρθρωση γύρω από"),
     ("Image…", "Εικόνα…"),
     ("Import 3D model as bricks", "Εισαγωγή τρισδιάστατου μοντέλου ως τουβλάκια"),

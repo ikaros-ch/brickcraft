@@ -72,6 +72,14 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.14.0
+
+- **Rack steering in *Movement* and *Play*:** a gear rack that slides between beams now works. A servo or motor with a
+  gear pushes it along, and both wheels steer. *Build* no longer says that such a rack is not attached.
+- **Power through a universal joint:** a wheel hub with a ball joint is driven by its axle and driver (32494), also
+  while it steers or the suspension moves. Put the motor in line with the universal joint.
+- **Smoother *Movement*:** the friction of pins no longer makes a servo jerk in a model with springs.
+
 ## What's new in 7.13.2
 
 - **Suspensions in Movement and Play:** a shock absorber saved under an old LDraw number (such as 2909c01) stays on its

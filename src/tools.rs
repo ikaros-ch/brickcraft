@@ -126,6 +126,49 @@ impl RenderBg {
     }
 }
 
+/// What the Hinge tool turns the selection about.
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub at: Vec3,
+    axis: Vec3,
+    /// It turns any way.
+    ball: bool,
+    /// The lines of the parts that hang on nothing but the selection: they go along.
+    pub along: Vec<usize>,
+}
+
+impl Held {
+    /// Which of the three axes its own is nearest to.
+    fn nearest(&self) -> usize {
+        let a = self.axis.abs();
+        if a.y >= a.x.max(a.z) - 1e-3 { 1 } else if a.x >= a.z { 0 } else { 2 }
+    }
+
+    /// Whether arc `a` turns it.
+    fn turns(&self, a: usize) -> bool {
+        self.ball || a == self.nearest()
+    }
+
+    /// What arc `a` turns it about: the way of that axis' arrow.
+    fn about(&self, a: usize) -> Vec3 {
+        let n = axis_dir(a);
+        if !self.turns(a) || self.ball { n } else if self.axis.dot(n) < 0.0 { -self.axis } else { self.axis }
+    }
+
+    /// What the buttons and arrow keys turn it about, + clockwise from the + side of the picked axis; across that one, of
+    /// the axis that is nearest.
+    fn signed(&self, picked: usize) -> Vec3 {
+        let mut n = hinge_axis(picked);
+        if self.ball {
+            return n;
+        }
+        if self.axis.dot(n).abs() < 0.01 {
+            n = hinge_axis(self.nearest());
+        }
+        if self.axis.dot(n) < 0.0 { -self.axis } else { self.axis }
+    }
+}
+
 /// Handles drawn on the selection: the pivot, axis arrows, and Studio's rotate arcs (one per
 /// axis; `true` is the end that turns the part the positive way about that axis).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -136,7 +179,7 @@ pub enum Handle {
 }
 
 pub struct RingDrag {
-    axis: usize,
+    about: Vec3,
     pivot: Vec3,
     start_doc: Document,
     pub starts: Vec<(usize, Mat4)>,
@@ -175,6 +218,8 @@ pub struct Tools {
     /// Hinge pivot: the connector joining the selection to the rest (Studio's hinge tool)
     /// instead of the selection's centre.
     pub hinge_on_joint: bool,
+    /// What holds the selection, for the model and the selection as they were.
+    pub hinge_cache: Option<(String, Option<Held>)>,
     pub move_offset: f32,
     pub clone_stack: bool,
     pub clone_offset: [f32; 3],
@@ -236,6 +281,7 @@ impl Default for Tools {
             turn_angle: 90.0,
             ring_drag: None,
             hinge_on_joint: true,
+            hinge_cache: None,
             move_offset: STUD,
             clone_stack: true,
             clone_offset: [STUD, 0.0, 0.0],
@@ -1347,14 +1393,9 @@ impl crate::editor::Editor {
     pub fn hinge(&mut self, deg: f32) {
         if self.tools.hinge_on_joint && self.placing.is_none() {
             match self.hinge_on() {
-                Some((at, axis, along)) => {
-                    let r = Mat4::from_axis_angle(axis, deg.to_radians());
-                    let picked = self.selection.clone();
-                    self.selection.extend(along);
-                    self.transform_selection(Mat4::from_translation(at) * r * Mat4::from_translation(-at));
-                    self.selection = picked;
-                    self.mesh_dirty = true;
-                    self.status = crate::i18n::t("Turned about its connection.").into();
+                Some(h) => {
+                    let n = h.signed(self.tools.axis);
+                    self.turn_held(&h, n, deg.to_radians());
                 }
                 None => {
                     self.rotate_selection(hinge_axis(self.tools.axis), deg.to_radians());
@@ -1369,12 +1410,36 @@ impl crate::editor::Editor {
     /// The connector the selection hangs on: (point, axis), the axis signed like the picked hinge axis so + still turns
     /// clockwise from its + side. A ball turns about the picked axis itself.
     pub fn hinge_joint(&mut self) -> Option<(Vec3, Vec3)> {
-        self.hinge_on().map(|(at, axis, _)| (at, axis))
+        self.hinge_on().map(|h| (h.at, h.signed(self.tools.axis)))
     }
 
-    /// The same, and the lines of the parts that hang on nothing but the selection. Of several connectors it is one that
-    /// leads to the most parts; there a hinge or a ball wins over a pin or an axle, and these over a stud.
-    fn hinge_on(&mut self) -> Option<(Vec3, Vec3, Vec<usize>)> {
+    /// Turns the selection and what hangs only on it by `angle` (radians) about `n` through its connection.
+    fn turn_held(&mut self, h: &Held, n: Vec3, angle: f32) {
+        let picked = self.selection.clone();
+        self.selection.extend(&h.along);
+        self.transform_selection(Mat4::from_translation(h.at) * Mat4::from_axis_angle(n, angle) * Mat4::from_translation(-h.at));
+        self.selection = picked;
+        self.mesh_dirty = true;
+        self.status = crate::i18n::t("Turned about its connection.").into();
+    }
+
+    /// What holds the selection while the Hinge tool turns about that: its arcs do so too. (Worked out again after edits.)
+    fn hinge_held(&mut self) -> Option<Held> {
+        if self.tools.tool != Tool::Hinge || !self.tools.hinge_on_joint || self.placing.is_some() {
+            return None;
+        }
+        let shown = self.instances.iter().filter(|i| self.visible(i)).count();
+        let key = format!("{}/{shown}/{:?}", self.model_key(), self.selection);
+        if self.tools.hinge_cache.as_ref().is_none_or(|c| c.0 != key) {
+            let h = self.hinge_on();
+            self.tools.hinge_cache = Some((key, h));
+        }
+        self.tools.hinge_cache.as_ref().and_then(|c| c.1.clone())
+    }
+
+    /// What the selection hangs on. Of several connectors it is one that leads to the most parts; there a hinge or a
+    /// ball wins over a pin or an axle, and these over a stud.
+    fn hinge_on(&mut self) -> Option<Held> {
         let sel: HashSet<usize> = self.moving().into_iter().collect();
         if sel.is_empty() {
             return None;
@@ -1390,9 +1455,8 @@ impl crate::editor::Editor {
         let mut size: HashMap<usize, usize> = HashMap::new();
         piece.iter().for_each(|p| *size.entry(*p).or_default() += 1);
         let theirs: Vec<(usize, Conn)> = others.iter().zip(&piece).flat_map(|(i, p)| world_conns(&mut self.lib, i).into_iter().map(|c| (*p, c))).collect();
-        let want = hinge_axis(self.tools.axis);
-        // (how many parts it leads to and what kind it is, that piece, the point and the axis)
-        let mut best: Option<((usize, u8), usize, Vec3, Vec3)> = None;
+        // (how many parts it leads to and what kind it is, that piece, the point, the axis, and whether it is a ball)
+        let mut best: Option<((usize, u8), usize, Vec3, Vec3, bool)> = None;
         for &i in &mine {
             for a in world_conns(&mut self.lib, &vis[i]) {
                 for (p, b) in &theirs {
@@ -1406,24 +1470,24 @@ impl crate::editor::Editor {
                         let cross = matches!((a.kind, b.kind), (ConnKind::Axle, ConnKind::AxleHole) | (ConnKind::AxleHole, ConnKind::Axle));
                         (if cross { 2 } else { 3 }, a.pos + a.axis * (mid - a.pos.dot(a.axis)), a.axis)
                     } else if !a.kind.axial() && a.kind.mates(b.kind) && a.pos.distance(b.pos) < near {
-                        (if jointed { 4 } else { 1 }, a.pos, if a.kind.ball() { want } else { a.axis })
+                        (if jointed { 4 } else { 1 }, a.pos, a.axis)
                     } else {
                         continue;
                     };
                     let score = (size[p], rank);
                     if best.is_none_or(|x| score > x.0) && axis.length() > 1e-3 {
-                        best = Some((score, *p, at, axis.normalize()));
+                        best = Some((score, *p, at, axis.normalize(), a.kind.ball()));
                     }
                 }
             }
         }
-        let (score, main, at, axis) = best?;
+        let (score, main, at, axis, ball) = best?;
         // (a submodel goes along as a whole or not at all, and never what is bigger than what stays)
         let stays: HashSet<usize> = (0..others.len()).filter(|k| piece[*k] == main || size[&piece[*k]] > score.0).map(|k| others[k].line).collect();
         let mut along: Vec<usize> = others.iter().map(|i| i.line).filter(|l| !stays.contains(l)).collect();
         along.sort_unstable();
         along.dedup();
-        Some((at, if axis.dot(want) < 0.0 { -axis } else { axis }, along))
+        Some(Held { at, axis, ball, along })
     }
 
     /// The hole of the selected beam, gear or wheel that a pin or an axle holds: its middle, from end to end
@@ -2196,12 +2260,14 @@ impl crate::editor::Editor {
         if !self.handles_active() {
             return None;
         }
-        let c = self.pivot_world();
+        // In the Hinge tool they sit on the connection, with one arc about its axis (a ball has all three).
+        let held = self.hinge_held();
+        let c = held.as_ref().map_or_else(|| self.pivot_world(), |h| h.at);
         let (pc, _) = self.to_screen(c)?;
         let len = self.cam.dist * 0.12;
         let mut tips = [pc; 3];
         for (a, tip) in tips.iter_mut().enumerate() {
-            *tip = self.to_screen(c + axis_dir(a) * len)?.0;
+            *tip = self.to_screen(c + held.as_ref().map_or(axis_dir(a), |h| h.about(a)) * len)?.0;
         }
         // Studio's rotate arcs: a short arc per axis just outside the selection, on the side
         // facing the viewer, from its negative end to its positive end.
@@ -2210,10 +2276,14 @@ impl crate::editor::Editor {
         let r = (size * 0.62).clamp(self.cam.dist * 0.04, self.cam.dist * 0.16);
         let toward = self.cam.dir();
         let ring = |app: &crate::editor::Editor, a: usize| -> Vec<Pos2> {
-            let n = axis_dir(a);
+            if held.as_ref().is_some_and(|h| !h.turns(a)) {
+                return vec![];
+            }
+            let n = held.as_ref().map_or(axis_dir(a), |h| h.about(a));
             let mut w = toward - n * toward.dot(n);
             if w.length() < 0.2 {
                 w = if a == 1 { Vec3::X } else { Vec3::NEG_Y };
+                w -= n * w.dot(n);
             }
             let w = w.normalize();
             let v = n.cross(w);
@@ -2247,7 +2317,8 @@ impl crate::editor::Editor {
 
     pub fn handle_at(&mut self, pos: Pos2) -> Option<Handle> {
         let (pc, tips, rings) = self.handle_geom()?;
-        if (pos - pc).abs().max_elem() < 9.0 {
+        let held = self.hinge_held().is_some();
+        if !held && (pos - pc).abs().max_elem() < 9.0 {
             return Some(Handle::Cube);
         }
         let seg_dist = |p: Pos2, a: Pos2, b: Pos2| {
@@ -2257,7 +2328,7 @@ impl crate::editor::Editor {
         };
         for (a, tip) in tips.iter().enumerate() {
             let start = pc + (*tip - pc) * 0.3;
-            if seg_dist(pos, start, *tip) < 7.0 {
+            if !held && seg_dist(pos, start, *tip) < 7.0 {
                 return Some(Handle::Axis(a));
             }
         }
@@ -2424,7 +2495,8 @@ impl crate::editor::Editor {
     pub fn draw_handles(&mut self, painter: &egui::Painter) {
         let Some((pc, tips, rings)) = self.handle_geom() else { return };
         let hover = painter.ctx().pointer_hover_pos().and_then(|p| self.handle_at(p));
-        for (a, tip) in tips.iter().enumerate() {
+        let held = self.hinge_held().is_some();
+        for (a, tip) in tips.iter().enumerate().filter(|_| !held) {
             let on = hover == Some(Handle::Axis(a));
             let col = if on { AXIS_COLOURS[a] } else { AXIS_COLOURS[a].gamma_multiply(0.8) };
             painter.line_segment([pc + (*tip - pc) * 0.3, *tip], Stroke::new(if on { 3.0 } else { 2.0 }, col));
@@ -2497,17 +2569,20 @@ impl crate::editor::Editor {
         }
     }
 
-    /// Dragging along a rotate arc: the selection turns about that axis through its centre by
+    /// Dragging along a rotate arc: the selection turns about that axis through its centre (or its connection) by
     /// the angle the pointer moves round it, in whole degrees (15° steps with Shift).
     pub fn start_ring_drag(&mut self, axis: usize, mouse: Pos2) {
         let starts = self.moving().iter().filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))).collect();
-        let pivot = self.pivot_world();
-        self.tools.ring_drag = Some(RingDrag { axis, pivot, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
+        let mut starts: Vec<(usize, Mat4)> = starts;
+        let held = self.hinge_held();
+        starts.extend(held.iter().flat_map(|h| &h.along).filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))));
+        let (pivot, about) = held.map_or_else(|| (self.pivot_world(), axis_dir(axis)), |h| (h.at, h.about(axis)));
+        self.tools.ring_drag = Some(RingDrag { about, pivot, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
     }
 
     pub fn update_ring_drag(&mut self, mouse: Pos2, coarse: bool) {
         let Some(d) = self.tools.ring_drag.as_ref() else { return };
-        let n = axis_dir(d.axis);
+        let n = d.about;
         let (pivot, start) = (d.pivot, d.start_mouse);
         // Where the pointer meets the arc's plane, then the turn from the press to now about n.
         let on_plane = |app: &Self, p: Pos2| {
@@ -2547,7 +2622,11 @@ impl crate::editor::Editor {
     /// Rotate arc click on one of its ends: 90° (45° with Shift) the way that end points.
     pub fn ring_turn(&mut self, axis: usize, positive: bool, shift: bool) {
         let a = if shift { FRAC_PI_4 } else { FRAC_PI_2 };
-        self.rotate_selection(axis_dir(axis), if positive { a } else { -a });
+        let a = if positive { a } else { -a };
+        match self.hinge_held() {
+            Some(h) => self.turn_held(&h, h.about(axis), a),
+            None => self.rotate_selection(axis_dir(axis), a),
+        }
     }
 
     /// Rotate arc click: 90° clockwise about that axis (45° with Shift).
@@ -2707,6 +2786,26 @@ mod tests {
         assert_eq!(ed.selection, [beam]);
         ed.undo();
         assert!(at(&ed, beam).length() < 0.01 && (at(&ed, own).x + 40.0).abs() < 0.01, "one step back");
+        // The arc on the part does the same: one, about the pin, to click or to drag.
+        ed.set_tool(Tool::Hinge);
+        ed.selection = vec![beam];
+        let (centre, _, rings) = ed.handle_geom().unwrap();
+        let joint = ed.hinge_joint().unwrap().0;
+        assert!(centre.distance(ed.to_screen(joint).unwrap().0) < 0.1);
+        assert_eq!(rings.clone().map(|r| r.is_empty()), [true, false, true]);
+        let (from, to) = (rings[1][3], rings[1][11]);
+        assert!(matches!(ed.handle_at(from), Some(Handle::Ring(1, false))));
+        ed.start_ring_drag(1, from);
+        ed.update_ring_drag(to, false);
+        ed.finish_ring_drag();
+        let away = |ed: &crate::editor::Editor, l: usize| at(ed, l).with_y(0.0).distance(Vec3::new(40.0, 0.0, 0.0));
+        assert!(at(&ed, beam).z.abs() > 5.0 && (away(&ed, beam) - 40.0).abs() < 0.1 && (away(&ed, own) - 80.0).abs() < 0.1, "{} {}", at(&ed, beam), at(&ed, own));
+        ed.undo();
+        ed.selection = vec![beam];
+        ed.ring_turn(1, true, false);
+        assert!(at(&ed, beam).z.abs() > 39.0 && (away(&ed, own) - 80.0).abs() < 0.1);
+        ed.undo();
+        ed.set_tool(Tool::Select);
         let alone = ed.add_part("beam.dat", Mat4::from_translation(Vec3::new(0.0, 0.0, 400.0)), 4);
         ed.selection = vec![alone];
         ed.hinge(90.0);

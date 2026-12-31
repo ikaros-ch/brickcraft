@@ -72,6 +72,15 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.13.1
+
+- **Dragging fixed:** drag an engine mount onto an engine that stands on the ground, and it goes underneath, the right
+  way round. Before, it landed on the grid beside the engine. The same goes for other parts whose socket faces down.
+- **Connect is easier:** for parts that plug into each other, such as an engine and its mount or a clutch and a
+  gearbox, click one part and then the other, anywhere on them. You no longer have to find the mark.
+- **Is a part joined upside down?** The same two clicks put it right. Then take off the beams that were pinned to it
+  and pin them on again.
+
 ## What's new in 7.13.0
 
 - **Disc brakes in *Play*:** a disc with its caliper slows the axle it sits on, also one that no motor turns. With discs on

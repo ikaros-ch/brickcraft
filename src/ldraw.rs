@@ -2197,6 +2197,13 @@ impl Library {
                 }
             }
         }
+        // The pieces of a universal joint hold on to each other: nothing else goes on where they do.
+        let jointed = crate::ujoint::conns(&n);
+        if !jointed.is_empty() && !g.missing {
+            let own = placed(&jointed, &Places::LDraw.to(self.places, &n));
+            g.conns.retain(|c| !matches!(c.kind, crate::ujoint::FORK | crate::ujoint::PEGS) && (c.kind.axial() || own.iter().all(|o| o.pos.distance(c.pos) > 6.0)));
+            g.conns.extend(own);
+        }
         if g.conns.iter().any(|c| c.kind.in_diff()) {
             g.conns.retain(|c| !matches!(c.kind, ConnKind::Joint(t, s) if STUDIO_DIFF.contains(&(t, s))));
         }
@@ -2598,7 +2605,7 @@ fn dedupe_conns(c: &mut Vec<Conn>) {
     let mut out: Vec<Conn> = Vec::new();
     for x in c.drain(..) {
         // Same point, same direction: one connection covering both lengths.
-        match out.iter_mut().find(|o| o.kind == x.kind && o.pos.distance(x.pos) < 0.5 && (!x.kind.axial() || o.axis.dot(x.axis) > 0.99)) {
+        match out.iter_mut().find(|o| o.kind == x.kind && crate::ujoint::in_line(&o, &x) && o.pos.distance(x.pos) < 0.5 && (!x.kind.axial() || o.axis.dot(x.axis) > 0.99)) {
             Some(o) => {
                 o.lo = o.lo.min(x.lo);
                 o.hi = o.hi.max(x.hi);
@@ -2966,7 +2973,7 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
     for a in 0..joints.len() {
         for b in a + 1..joints.len() {
             let ((pa, ca), (pb, cb)) = (joints[a], joints[b]);
-            if pa != pb && ca.kind.mates(cb.kind) && ca.pos.distance(cb.pos) < if ca.kind.ball() { crate::motion::BALL } else { 1.0 } {
+            if pa != pb && ca.kind.mates(cb.kind) && crate::ujoint::in_line(&ca, &cb) && ca.pos.distance(cb.pos) < if ca.kind.ball() { crate::motion::BALL } else { 1.0 } {
                 join(&mut parent, pa, pb);
                 let pair = (pa.min(pb), pa.max(pb));
                 pinned.insert(pair);
@@ -2976,6 +2983,12 @@ pub fn connectivity(lib: &mut Library, inst: &[Instance]) -> (Vec<usize>, Overla
                 }
                 links.entry(pair).or_default().push(clutch_weight(&ca, &cb));
             }
+        }
+    }
+    // The two forks of a universal joint reach round each other.
+    for a in joints.iter().filter(|j| j.1.kind == crate::ujoint::FORK) {
+        for b in joints.iter().filter(|j| j.1.kind == crate::ujoint::FORK && j.0 > a.0 && j.1.pos.distance(a.1.pos) < 1.0) {
+            pinned.insert((a.0, b.0));
         }
     }
     let slid = crate::motion::slide::find(lib, inst).into_iter().flat_map(|s| s.beside.into_iter().map(move |p| (s.rack, p)));

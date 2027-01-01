@@ -135,6 +135,8 @@ pub struct Held {
     ball: bool,
     /// The lines of the parts that hang on nothing but the selection: they go along.
     pub along: Vec<usize>,
+    /// It is half of a universal joint: its cross turns with it.
+    bend: Option<crate::ujoint::Bend>,
 }
 
 impl Held {
@@ -179,6 +181,7 @@ pub enum Handle {
 }
 
 pub struct RingDrag {
+    bend: Option<crate::ujoint::Bend>,
     about: Vec3,
     pivot: Vec3,
     start_doc: Document,
@@ -215,6 +218,8 @@ pub struct Tools {
     pub turn_angle: f32,
     /// Dragging along a rotate arc turns the selection freely.
     pub ring_drag: Option<RingDrag>,
+    /// Why a universal joint couldn't bend to what was clicked.
+    pub joint_says: Option<&'static str>,
     /// Hinge pivot: the connector joining the selection to the rest (Studio's hinge tool)
     /// instead of the selection's centre.
     pub hinge_on_joint: bool,
@@ -279,6 +284,7 @@ impl Default for Tools {
             axis: 1,
             hinge_angle: 90.0,
             turn_angle: 90.0,
+            joint_says: None,
             ring_drag: None,
             hinge_on_joint: true,
             hinge_cache: None,
@@ -1417,7 +1423,15 @@ impl crate::editor::Editor {
     fn turn_held(&mut self, h: &Held, n: Vec3, angle: f32) {
         let picked = self.selection.clone();
         self.selection.extend(&h.along);
-        self.transform_selection(Mat4::from_translation(h.at) * Mat4::from_axis_angle(n, angle) * Mat4::from_translation(-h.at));
+        let turn = Mat4::from_axis_angle(n, angle);
+        let bent = h.bend.as_ref().map(|b| (b.turned(turn), b.cross));
+        self.transform_selection(bent.map_or(Mat4::from_translation(h.at) * turn * Mat4::from_translation(-h.at), |b| b.0.0));
+        if let Some(((_, m), cross)) = bent {
+            if let Some(p) = self.doc.part_mut(cross) {
+                (p.m, p.orig) = (m, None);
+            }
+            self.changed();
+        }
         self.selection = picked;
         self.mesh_dirty = true;
         self.status = crate::i18n::t("Turned about its connection.").into();
@@ -1469,7 +1483,7 @@ impl crate::editor::Editor {
                         let mid = (a0.max(b0) + a1.min(b1)) * 0.5;
                         let cross = matches!((a.kind, b.kind), (ConnKind::Axle, ConnKind::AxleHole) | (ConnKind::AxleHole, ConnKind::Axle));
                         (if cross { 2 } else { 3 }, a.pos + a.axis * (mid - a.pos.dot(a.axis)), a.axis)
-                    } else if !a.kind.axial() && a.kind.mates(b.kind) && a.pos.distance(b.pos) < near {
+                    } else if !a.kind.axial() && a.kind.mates(b.kind) && crate::ujoint::in_line(&a, b) && a.pos.distance(b.pos) < near {
                         (if jointed { 4 } else { 1 }, a.pos, a.axis)
                     } else {
                         continue;
@@ -1487,7 +1501,10 @@ impl crate::editor::Editor {
         let mut along: Vec<usize> = others.iter().map(|i| i.line).filter(|l| !stays.contains(l)).collect();
         along.sort_unstable();
         along.dedup();
-        Some(Held { at, axis, ball, along })
+        // (half of a universal joint turns any way, as far as that bends)
+        let pick = |of: &[usize]| of.iter().map(|k| vis[*k].clone()).collect::<Vec<_>>();
+        let bend = crate::ujoint::bend_of(&mut self.lib, &pick(&mine), &others).filter(|b| b.at().distance(at) < 1.0 && !along.contains(&b.cross));
+        Some(Held { at, axis, ball: ball || bend.is_some(), along, bend })
     }
 
     /// The hole of the selected beam, gear or wheel that a pin or an axle holds: its middle, from end to end
@@ -1944,7 +1961,11 @@ impl crate::editor::Editor {
         }
         // Another part's mark may lie over the wanted one: then the next nearest that does go on.
         let joined = near.into_iter().any(|next| next.0 != first_line && self.join_connectors((first_line, a), next));
-        if !joined {
+        if let Some(why) = self.tools.joint_says.take() {
+            if !joined {
+                self.status = crate::i18n::t(why).into();
+            }
+        } else if !joined {
             self.status = format!("This {} doesn't go into that {} from there.", crate::spots::name(a.kind).to_lowercase(), crate::spots::name(c.kind).to_lowercase());
         }
         joined
@@ -1969,7 +1990,25 @@ impl crate::editor::Editor {
         };
         let (xs, ys) = (meant(&i, a), meant(&on, b));
         let Some((x, y)) = xs.iter().find_map(|x| ys.iter().find(|y| x.kind.mates(y.kind)).map(|y| (*x, *y))) else { return false };
-        let t = if x.kind.axial() {
+        // A universal joint that a shaft holds already bends towards the other one.
+        match self.bend_joint((line, &x), (onto, &y)) {
+            Some(Ok(())) => {
+                self.status = crate::i18n::t("Joined: the joint bends to that shaft.").into();
+                return true;
+            }
+            Some(Err(e)) => {
+                self.tools.joint_says = Some(e);
+                return false;
+            }
+            None => {}
+        }
+        let t = if matches!(x.kind, crate::ujoint::FORK | crate::ujoint::PEGS) {
+            let all = self.instances.clone();
+            match crate::ujoint::seat(&mut self.lib, &i, &on, &all) {
+                Some(t) => t,
+                None => return false,
+            }
+        } else if x.kind.axial() {
             let screw = self.lib.part(&i.name).screw() || self.lib.part(&on.name).screw();
             let all = self.instances.clone();
             let (moving, staying) = if screw { (world_conns(&mut self.lib, &i), self.on_line(&y, &all, &lines)) } else { Default::default() };
@@ -2576,8 +2615,8 @@ impl crate::editor::Editor {
         let mut starts: Vec<(usize, Mat4)> = starts;
         let held = self.hinge_held();
         starts.extend(held.iter().flat_map(|h| &h.along).filter_map(|l| self.doc.part(*l).map(|p| (*l, p.m))));
-        let (pivot, about) = held.map_or_else(|| (self.pivot_world(), axis_dir(axis)), |h| (h.at, h.about(axis)));
-        self.tools.ring_drag = Some(RingDrag { about, pivot, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
+        let (pivot, about) = held.as_ref().map_or_else(|| (self.pivot_world(), axis_dir(axis)), |h| (h.at, h.about(axis)));
+        self.tools.ring_drag = Some(RingDrag { bend: held.and_then(|h| h.bend), about, pivot, start_doc: self.doc.clone(), starts, start_mouse: mouse, applied: 0.0 });
     }
 
     pub fn update_ring_drag(&mut self, mouse: Pos2, coarse: bool) {
@@ -2597,8 +2636,15 @@ impl crate::editor::Editor {
         if (deg - d.applied).abs() < 1e-3 {
             return;
         }
-        let t = Mat4::from_translation(pivot) * Mat4::from_axis_angle(n, deg.to_radians()) * Mat4::from_translation(-pivot);
+        let turn = Mat4::from_axis_angle(n, deg.to_radians());
+        let bent = d.bend.as_ref().map(|b| (b.turned(turn), b.cross));
+        let t = bent.map_or(Mat4::from_translation(pivot) * turn * Mat4::from_translation(-pivot), |b| b.0.0);
         let starts = d.starts.clone();
+        if let Some(((_, m), cross)) = bent {
+            if let Some(p) = self.doc.part_mut(cross) {
+                (p.m, p.orig) = (m, None);
+            }
+        }
         for (l, m0) in starts {
             if let Some(p) = self.doc.part_mut(l) {
                 p.m = t * m0;

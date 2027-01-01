@@ -81,6 +81,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("merge_selection", "Merge the selected bricks, plates or tiles into the one part that covers them (the original's right-click Merge). They must be the same kind, colour and height, face the same way up and fill one whole rectangle of studs.", json!({}), &[]),
         tool("clone_selection", &format!("Copy the selected parts, offset by dx, dy, dz (default: stacked on top). The copies become the selection. {UNITS}"), json!({ "dx": { "type": "number" }, "dy": { "type": "number" }, "dz": { "type": "number" }, "units": { "type": "string", "enum": ["studs", "ldu"] } }), &[]),
         tool("glue_parts", "Glue tool: these parts (default: the selection) stay together from now on, also where nothing connects them: moving, turning or connecting one brings the others along, and they count as connected. Each keeps its own colour and can be deleted on its own; overlaps are still reported. off: true lets these parts go again.", json!({ "indices": indices("Part indices"), "off": { "type": "boolean" } }), &[]),
+        tool("split_joint", "Take Joint Apart: a whole universal joint (61903, 3712c01...) becomes its two halves and the cross between them, still joined, so that it can bend. Returns the lines: halves and cross. Not needed before connect: an end of a joint that sits on a shaft by its other end bends by itself towards the axle it is connected to.", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("chain_round", "Chain round Gears: lays a closed chain of new links round these gears (default: the selection), or a tank's track round sprockets, each link in its place. The gears have to stand in one line on parallel axles (those of several sides, as of a tank, get a chain each) and must not mesh. In motion and play the chain turns them all and goes round, and a car can drive on its tracks. Links hang together only as a closed loop: don't take single ones out. A rubber tread is one part instead (such as 53992-f1 for wheels 12 studs apart, 43903-f1 for small ones 6 studs apart, 71965-f1 for 10): connect each of its Tyre connectors to the Rim of a wheel; the wheels turn it and a car drives on it.", json!({ "indices": indices("Part indices of the gears"), "part": { "type": "string", "description": "Which link: for gears 3711 (default) or 3873 (rubber-like tread), for sprockets (57519, 57520 or 42529) 88323 (default), 57518 or 69910" } }), &[]),
         tool("set_color", "Make a colour current and give it to the selected parts.", json!({ "color": { "type": ["string", "integer"] } }), &["color"]),
         tool("hide_parts", "Hide parts (default: the selection). Hidden parts stay in the file.", json!({ "indices": indices("Part indices") }), &[]),
@@ -118,7 +119,7 @@ pub fn tool_list() -> Vec<Value> {
         tool("set_reference_image", &format!("Move, size, fade, hide or lock a reference image (index from list_reference_images, 1-based). {UNITS}"), xyz(json!({ "index": { "type": "integer" }, "width": { "type": "number" }, "facing": { "type": "string", "enum": ["ground", "front", "side"] }, "opacity": { "type": "number" }, "hidden": { "type": "boolean" }, "locked": { "type": "boolean" } })), &["index"]),
         tool("remove_reference_image", "Remove a reference image (1-based index).", json!({ "index": { "type": "integer" } }), &["index"]),
         tool("list_connectors", "The connectors of a part (index from list_parts): kind (stud, anti-stud, pin, hole, axle...), position (world LDU, where the part now stands, LDraw axes: y points down), axis, and length: how far a pin, axle or hole runs along its axis from the position ([from, to] in LDU; a gear can go anywhere along an axle). Use their numbers with connect.", json!({ "index": { "type": "integer" } }), &["index"]),
-        tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole, a screw through a hole up to its head, a Tyre on a Rim of its size, a micro:bit's Edge in a board's EdgeSlot, a module's I2cPins in an I2cPort).", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
+        tool("connect", "Connect tool: move part `index` so its connector `from` sits on connector `to` of part `onto`, turned to fit (a stud on an anti-stud, a pin or axle in a hole, a screw through a hole up to its head, a Tyre on a Rim of its size, a micro:bit's Edge in a board's EdgeSlot, a module's I2cPins in an I2cPort). An end (AxleHole) of a universal joint whose other end is on a shaft bends up to 45° to take the axle `to`, and slides along its shaft to where the two lines meet.", json!({ "index": { "type": "integer" }, "from": { "type": "integer" }, "onto": { "type": "integer" }, "to": { "type": "integer" } }), &["index", "from", "onto", "to"]),
         tool("add_flexible", "Model > Flexible part: a cable, hose, string or rubber band bent between two connectors (indices from list_parts, connector numbers from list_connectors). A cable/hose/string leaves each end along its connector and sags with slack (0..1). It goes round the parts in its way; falls: true lets it hang down from both ends and lie on the ground (the lowest point of the other parts), still connected. A band loops round the two axles or pulleys (its size from the parts there). LEGO's cables: ev3 between two Ev3 sockets (EV3 and NXT bricks, motors, sensors); powered up for WeDo 2.0 and SPIKE, from a motor's or sensor's PoweredUpWire to a PoweredUpPort on a hub; power functions from a PowerFunctionsWire to a PowerFunctionsPort (battery box, receiver, switch, or the plug of another such cable). These take the colour of the wire they start at (EV3: black) unless color is given. Other kinds come with bundles (the bundles tool; the robotic-bricks bundle has the ELECFREAKS ones: rj11, servo, motor, 3pin, 4pin) or are made with the flexible_kind tool, which also lists every kind there is and the sockets each goes to. They are laid again when a part they are connected to moves or another one gets in their way. Returns the new part's index, its file name, its length in studs, whether its way is clear, and the parts it goes through when there is no clear way. Flexible parts are left out of the connection and collision checks.", json!({ "kind": { "type": "string", "description": "cable, hose, string, band, ev3, powered up, power functions, or a kind of a bundle or your own" }, "from_index": { "type": "integer" }, "from_connector": { "type": "integer" }, "to_index": { "type": "integer" }, "to_connector": { "type": "integer" }, "slack": { "type": "number" }, "falls": { "type": "boolean" }, "color": { "type": ["string", "integer"] } }), &["kind", "from_index", "from_connector", "to_index", "to_connector"]),
         tool("lay_flexible", "Lays flexible parts of the model again (one undo step): round the other parts, or with falls: true down onto the ground. For cables that run through parts, and to switch between the two. Without slack or falls each keeps its own. Rubber bands stay as they are, and so do cables inside a submodel (edit that one to lay them). Returns for each the same as add_flexible.", json!({ "indices": indices("The flexible parts (default: all of them)"), "slack": { "type": "number" }, "falls": { "type": "boolean" } }), &[]),
         tool("flexible_kind", "Your own kinds of cable or hose for add_flexible. action list: every kind there is, with the sockets each end goes to. save: makes one, or changes the one with the same id (made from its name when not given). remove: takes one of your own away (id); cables already in models stay. start and end: { sockets: names of the sockets that end fits (see cable_socket; the start and end may differ, and without end both are alike), plug: a part's file name, or LDraw lines (x right, y down, z out of the socket, its place at 0 0 0; 16 is the cable's colour), or nothing for loose wires, and for a part: cable_side: the side the cable leaves it from (x, -x, y, -y, z, -z), depth: LDU of it inside the socket, turn: quarter turns about the cable, color; sticks_out: how far out of the socket the cable starts (worked out for a part) }. Without start it goes between any two connectors and hangs with slack. wires: LDraw colours from left to right (16: the colour it is placed in; \"0x2RRGGBB\" for any other). Sizes in LDU (1 mm is 2.5): thickness of a wire, pitch from wire to wire at a plug, twist: the length they go once round each other in; flat: times as wide as thick; ribs: ribbed like a hose.", json!({ "action": { "type": "string", "enum": ["list", "save", "remove"] }, "id": { "type": "string" }, "name": { "type": "string" }, "hint": { "type": "string", "description": "What the Flexible tool asks for first" }, "start": { "type": "object" }, "end": { "type": "object" }, "wires": { "type": "array", "items": { "type": ["integer", "string"] } }, "thickness": { "type": "number" }, "flat": { "type": "number" }, "pitch": { "type": "number" }, "twist": { "type": "number" }, "ribs": { "type": "boolean" } }), &["action"]),
@@ -576,6 +577,12 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             ed.glue_lines(&t);
             ok(json!({ "one_piece": ed.doc.mates(&t[..1]) }))
         }
+        "split_joint" => {
+            let l = a.get("index").and_then(Value::as_u64).ok_or("index is required")? as usize;
+            ed.selection = vec![l];
+            let [one, cross, other] = ed.selected_joint().and_then(|l| ed.split_joint(l)).ok_or("that is not a whole universal joint")?;
+            ok(json!({ "halves": [one, other], "cross": cross }))
+        }
         "chain_round" => {
             let t = targets(ed, a);
             let with = text(a, "part").map(|p| format!("{}.dat", p.trim_end_matches(".dat")));
@@ -724,6 +731,9 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 return Err("they are glued together already (glue_parts with off lets them go)".into());
             }
             if !ed.join_connectors((l, ca), (o, cb)) {
+                if let Some(why) = ed.tools.joint_says.take() {
+                    return Err(why.into());
+                }
                 let size = if ca.kind.rolls() && cb.kind.rolls() { " (their sizes differ)" } else { "" };
                 return Err(format!("a {} doesn't fit a {}{}", kind_name(ca.kind), kind_name(cb.kind), size));
             }
@@ -841,6 +851,7 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
             let m = ed.motion_found().mech.as_ref();
             let turning: Vec<(usize, crate::motion::Motor)> = m.into_iter().flat_map(|m| m.motors.iter().enumerate().filter(|(k, _)| m.turns(*k)).map(|x| (x.0, x.1.clone()))).collect();
             let moving = m.map_or(0, |m| (0..parts).filter(|k| m.moves(*k)).count());
+            let idle: Vec<usize> = m.into_iter().flat_map(|m| m.motors.iter().enumerate().filter(|(k, x)| !m.turns(*k) && !x.stalled && x.against.is_none()).map(|x| x.1.part)).collect();
             let rings = m.map_or(vec![], |m| m.in_gear());
             let (real, dead) = (ed.realistic(), ed.motion().dead.clone());
             let mut part = |k: usize| json!({ "index": ed.instances[k].line, "name": crate::ldraw::shown_name(&ed.instances[k].name, &ed.lib.description(&ed.instances[k].name)) });
@@ -869,9 +880,13 @@ pub fn call(ed: &mut Editor, name: &str, a: &Value) -> Result<Vec<Value>, String
                 })
                 .collect();
             let rings: Vec<Value> = rings.iter().map(|g| in_gear(g, &mut part)).collect();
+            let idle: Vec<Value> = idle.into_iter().map(&mut part).collect();
             let grams = a.get("weight").and_then(|v| v.as_f64()).map(|g| g.clamp(0.0, 5000.0));
             let springs = ed.motion().mech.as_mut().map_or(vec![], |m| m.squeezed_under(grams.unwrap_or(0.0)));
             let mut out = json!({ "motors": motors, "moving_parts": moving, "realistic": real });
+            if !idle.is_empty() {
+                out["nothing_on_shaft"] = json!(idle);
+            }
             if !rings.is_empty() {
                 out["driving_rings"] = json!(rings);
             }

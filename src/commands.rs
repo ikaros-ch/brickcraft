@@ -183,6 +183,7 @@ pub const COMMANDS: &[Cmd] = &[
     sep("Model"),
     c("Model", "Set as Origin", "HandleSetAsOrigin", "", Done, "Moves the model so the selection's centre is at the origin"),
     c("Model", "Drop to Workplane", "bc:DropToWorkplane", "", Done, "The selected parts fall straight down, as one piece, onto the ground where the lowest part stands"),
+    c("Model", "Take Joint Apart", "bc:SplitJoint", "", Done, "The selected universal joint becomes its two halves and the cross between them: then it bends (Hinge, or Connect an end to the next axle)"),
     c("Model", "Glue Together", "bc:Glue", "", Done, "The selected parts move, turn and snap as one piece from then on, also where nothing connects them; kept in the model's file"),
     c("Model", "Unglue", "bc:Unglue", "", Done, "The selected parts move on their own again"),
     c("Model", "Chain round Gears", "bc:Chain", "", Done, "Lays a chain round the selected gears, or a track round the selected sprockets: as many links as it takes, each in its place"),
@@ -1246,6 +1247,10 @@ impl App {
                 if ui.button(crate::i18n::t("Glue to…")).on_hover_text(crate::i18n::t("Then click the other part: the two stay together, also where nothing connects them")).clicked() {
                     self.glue_from(one);
                 }
+                if self.selected_joint().is_some() && ui.button(crate::i18n::t("Take Joint Apart")).on_hover_text(crate::i18n::t("Two halves and the cross between them: then it bends")).clicked() {
+                    self.run_command(&ctx, "bc:SplitJoint");
+                    ui.close();
+                }
                 if !self.gears_for_chain(&[one]).is_empty() && ui.button(crate::i18n::t("Chain from here…")).on_hover_text(crate::i18n::t("Then click the next gear: a chain is laid round both")).clicked() {
                     self.chain_from(one);
                     ui.close();
@@ -1382,6 +1387,7 @@ impl crate::editor::Editor {
             "HandlePaste" => !self.clipboard.is_empty(),
             "bc:Combine" | "bc:Glue" => self.selection.len() >= 2,
             "bc:Unglue" => self.selection_glued(),
+            "bc:SplitJoint" => self.selection.len() == 1,
             "HandleEditSubmodel" | "HandleViewSubmodel" | "HandleEditSubmodelOrAssemblyOrFlexiblePart" | "HandleReleaseSubmodel"
             | "HandleUnlinkSubmodel" => self.selected_submodel().is_some(),
             "HandleReturnToMainModel" | "HandleReturnToUpperModel" => self.model != 0,
@@ -1634,6 +1640,10 @@ impl crate::editor::Editor {
             "HandlePaste" => self.paste(),
             "HandleDelete" => self.delete_selection(),
             "bc:DropToWorkplane" => self.drop_selection(),
+            "bc:SplitJoint" => {
+                let done = self.selected_joint().and_then(|l| self.split_joint(l)).is_some();
+                self.status = crate::i18n::t(if done { "Apart: select one half and turn it with Hinge." } else { "Select a universal joint first." }).into();
+            }
             "bc:Glue" => {
                 self.glue_lines(&self.selection.clone());
             }

@@ -537,7 +537,7 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
                 for d in (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| IVec3::new(x, y, z)))) {
                     for &(q, j) in near.get(&(at + d)).map_or(&[][..], |v| v) {
                         let o = &conns[q][j];
-                        if q <= p || whole[p] == whole[q] || !c.kind.mates(o.kind) || !done.insert((p, k, q, j)) {
+                        if q <= p || whole[p] == whole[q] || !c.kind.mates(o.kind) || !crate::ujoint::in_line(c, o) || !done.insert((p, k, q, j)) {
                             continue;
                         }
                         if !(if c.kind.axial() { c.joins_axially(o) } else { c.pos.distance(o.pos) < if c.kind.ball() || o.kind.ball() { BALL } else { 1.5 } }) {
@@ -620,7 +620,7 @@ fn links(lib: &mut Library, inst: &[Instance], inside: &[Inside], out: &[(usize,
     let forks = of(FORKS);
     for c in of(CROSSES) {
         let at = inst[c].m.w_axis.truncate();
-        for &f in forks.iter().filter(|f| inst[**f].m.w_axis.truncate().distance(at) < 1.0) {
+        for &f in forks.iter().filter(|f| crate::ldraw::world_conns(lib, &inst[**f]).iter().any(|k| k.kind == crate::ujoint::FORK && k.pos.distance(at) < 1.0)) {
             // (Stud.io has a connection there of its own)
             found.retain(|l| !(l.parts.contains(&c) && l.parts.contains(&f)));
             found.push(Link { parts: [c, f], how: How::Turns, at, axis: inst[f].m.x_axis.truncate().normalize_or_zero(), loose: false, holds: breaks::holds(ConnKind::Pin, false), tips: breaks::tips(ConnKind::Axle) });
@@ -2554,7 +2554,21 @@ impl crate::editor::Editor {
                     mech.press(grams);
                 }
             }
-            for k in (0..names.len()).filter(|k| mech.turns(*k) || mech.motors[*k].stalled || mech.motors[*k].against.is_some()).collect::<Vec<_>>() {
+            let (busy, idle): (Vec<usize>, Vec<usize>) = (0..names.len()).partition(|k| mech.turns(*k) || mech.motors[*k].stalled || mech.motors[*k].against.is_some());
+            if !idle.is_empty() {
+                let mut who: Vec<(&str, usize)> = Vec::new();
+                for k in &idle {
+                    match who.iter_mut().find(|w| w.0 == names[*k]) {
+                        Some(w) => w.1 += 1,
+                        None => who.push((&names[*k], 1)),
+                    }
+                }
+                let who: Vec<String> = who.into_iter().map(|(name, n)| if n > 1 { format!("{n} × {name}") } else { name.to_string() }).collect();
+                ui.separator();
+                let text = format!("{} {}", t("Motors with nothing on their shaft:"), who.join(", "));
+                ui.label(egui::RichText::new(text).color(egui::Color32::from_rgb(240, 160, 60))).on_hover_text(t("Put an axle or a gear in it: then it can turn something, and is listed here with its switch."));
+            }
+            for k in busy {
                 // Of several alike each gets its number.
                 let alike = names.iter().filter(|n| **n == names[k]).count();
                 let nth = names[..=k].iter().filter(|n| **n == names[k]).count();

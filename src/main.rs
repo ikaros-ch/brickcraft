@@ -23,6 +23,7 @@ mod exchange;
 mod flex;
 mod follow;
 mod glue;
+mod ujoint;
 mod export;
 mod designer;
 mod editor;
@@ -2927,7 +2928,7 @@ impl crate::editor::Editor {
         let fits = |o: &Conn, t: &Conn| {
             let d = o.axis.dot(t.axis);
             o.kind.mates(t.kind)
-                && (o.kind.keyed() || o.kind.ball() || o.kind.rolls() || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
+                && (o.kind.keyed() || o.kind.ball() || o.kind.rolls() || matches!(o.kind, ujoint::FORK | ujoint::PEGS) || if o.kind.axial() { d.abs() >= SHAFT_TURN_COS } else if o.kind.pivot() { d.abs() > 0.9 } else { d < -0.9 })
         };
         // A screw turns to go in however it is held, also with the boards and washers on it, and so does what
         // goes on one by a screw hole, a pin hole or its only hole. With more than that it keeps its turn: a model with a
@@ -3052,6 +3053,13 @@ impl crate::editor::Editor {
         if let Some((_, o, k, t, up, on)) = best {
             // The piece that holds a connector, as it is held now.
             let held = |k: usize| Instance { m: rot * pieces[k].m, ..pieces[k].clone() };
+            if matches!(o.kind, ujoint::FORK | ujoint::PEGS) {
+                let stay: Vec<Instance> = candidates.iter().filter(|i| !exclude.contains(&i.line)).cloned().collect();
+                // (usize::MAX: a part that is not in the model yet)
+                if let Some(t) = ujoint::seat(&mut self.lib, &Instance { line: usize::MAX, ..held(k) }, &on, &stay) {
+                    return Some(t * rot);
+                }
+            }
             if o.kind.axial() {
                 // Of a pin's halves first the one that goes in away from you: you point at the end of
                 // the hole that you see.

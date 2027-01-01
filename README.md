@@ -939,7 +939,7 @@ What the tools cover:
   `part_numbers` (what a motor or a tyre can do), `gear_ratios` (with the torque of its motors),
   `export` (ldr, mpd, io, obj, stl, dae, pov, csv, wantedlist, pdf).
 - Building: `place_part`, `select`, `move_selection`, `rotate_selection`, `clone_selection`,
-  `delete_selection`, `split_selection`, `merge_selection`, `glue_parts`, `set_color`, `hide_parts`,
+  `delete_selection`, `split_selection`, `merge_selection`, `glue_parts`, `split_joint`, `set_color`, `hide_parts`,
   `show_parts`, `undo`, `redo`.
 - Steps and submodels: `add_step`, `remove_step`, `goto_step`, `move_to_step`, `create_submodel`,
   `import_model`, `release_submodel`, `list_submodels`.

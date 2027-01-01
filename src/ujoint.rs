@@ -14,7 +14,7 @@ pub const PEGS: ConnKind = ConnKind::Joint(6, 129);
 /// How far a joint bends (radians): further the forks touch.
 pub const MOST: f32 = std::f32::consts::FRAC_PI_4;
 /// How far apart two shafts may pass and still be taken for meeting.
-const MISS: f32 = 2.5;
+const MISS: f32 = 4.0;
 /// How far a shaft has to go into a hole at least.
 const GRIP: f32 = 3.0;
 
@@ -238,6 +238,8 @@ impl Editor {
         let slide = if 1.0 - b * b < 1e-3 { 0.0 } else { (b * w.dot(d) - w.dot(along)) / (1.0 - b * b) };
         let at = f.at + along * slide;
         let to = if (middle - at).dot(d) < 0.0 { -d } else { d };
+        // Two shafts that pass each other by a little: then it points at the middle of the next one.
+        let to = (middle - at).try_normalize().filter(|t| t.dot(to) > 0.996).unwrap_or(to);
         if (at - middle).reject_from_normalized(d).length() > MISS {
             return Some(Err("The two shafts don't meet: move one until their lines cross."));
         }
@@ -326,12 +328,12 @@ mod tests {
 
     #[test]
     fn a_joint_on_a_shaft_bends_to_the_next_one() {
-        for (deg, fits) in [(0.0, true), (20.0, true), (-40.0, true), (60.0, false)] {
+        for (deg, beside, fits) in [(0.0, 0.0, true), (20.0, 0.0, true), (-40.0, 0.0, true), (20.0, 3.0, true), (20.0, 9.0, false), (60.0, 0.0, false)] {
             let mut ed = kit();
             let held = ed.add_part("rod.dat", Mat4::from_translation(Vec3::new(0.0, 0.0, 42.0)), 4);
             let joint = ed.add_part("61903.dat", Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0)), 7);
             // A shaft that leaves from a point 4 further along.
-            let on = Mat4::from_rotation_x(f32::to_radians(deg)) * Mat4::from_translation(Vec3::new(0.0, 0.0, -41.0));
+            let on = Mat4::from_translation(Vec3::X * beside) * Mat4::from_rotation_x(f32::to_radians(deg)) * Mat4::from_translation(Vec3::new(0.0, 0.0, -41.0));
             let next = ed.add_part("rod.dat", on, 4);
             let (x, y) = (hole(&mut ed, joint, Vec3::new(0.0, 0.0, -40.0)), axle(&mut ed, next));
             assert_eq!(ed.join_connectors((joint, x), (next, y)), fits, "{deg}");
@@ -348,11 +350,30 @@ mod tests {
             let all = ed.instances.clone();
             let forks: Vec<Fork> = all.iter().filter_map(|i| fork(&mut ed.lib, i)).collect();
             assert_eq!(forks.len(), 2);
-            assert!(forks[0].at.length() < 0.05 && (180.0 - forks[0].out.angle_between(forks[1].out).to_degrees() - f32::abs(deg)).abs() < 0.2 && forks[0].pin.dot(forks[1].pin).abs() < 0.001, "{deg}: {forks:?}");
+            assert!(forks[0].at.length() < 0.05 && (180.0 - forks[0].out.angle_between(forks[1].out).to_degrees() - f32::abs(deg)).abs() < 0.6 && forks[0].pin.dot(forks[1].pin).abs() < 0.001, "{deg}: {forks:?}");
             assert!(ed.instances[0].line == held);
             ed.undo();
             assert_eq!(ed.instances.len(), 3, "one step back");
         }
+    }
+
+    #[test]
+    fn two_clicks_bend_a_joint() {
+        let mut ed = kit();
+        ed.add_part("rod.dat", Mat4::from_translation(Vec3::new(0.0, 0.0, 42.0)), 4);
+        let joint = ed.add_part("61903.dat", Mat4::IDENTITY, 7);
+        let next = ed.add_part("rod.dat", Mat4::from_rotation_x(0.4) * Mat4::from_translation(Vec3::new(0.0, 0.0, -43.0)), 4);
+        ed.set_tool(crate::tools::Tool::Connect);
+        ed.cam.target = Vec3::new(0.0, 0.0, -30.0);
+        let mark = |ed: &mut Editor, line: usize, near: Vec3, kind: ConnKind| {
+            let s = ed.tool_spots().into_iter().filter(|s| s.0.line == line && s.0.conn.kind == kind).min_by(|a, b| a.0.at.distance(near).total_cmp(&b.0.at.distance(near))).unwrap().0;
+            ed.to_screen(s.at).unwrap().0
+        };
+        let p = mark(&mut ed, joint, Vec3::new(0.0, 0.0, -40.0), ConnKind::AxleHole);
+        assert!(!ed.connect_click(p) && ed.tools.connect_first.is_some_and(|f| f.0 == joint), "{}", ed.status);
+        let p = mark(&mut ed, next, Vec3::ZERO, ConnKind::Axle);
+        assert!(ed.connect_click(p), "{}", ed.status);
+        assert!(ed.instances.len() == 5 && one_piece(&mut ed), "{}", ed.status);
     }
 
     #[test]

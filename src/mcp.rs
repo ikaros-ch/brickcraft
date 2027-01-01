@@ -1707,8 +1707,12 @@ fn kind_name(k: ConnKind) -> String {
 }
 
 fn part_conns(ed: &mut Editor, line: usize) -> Result<Vec<Conn>, String> {
-    let inst = ed.instances.iter().find(|i| i.line == line).cloned().ok_or_else(|| bad_index(ed, line))?;
-    Ok(crate::spots::with_mouths(&mut ed.lib, &inst))
+    // (of a submodel all its parts)
+    let all: Vec<crate::ldraw::Instance> = ed.instances.iter().filter(|i| i.line == line).cloned().collect();
+    if all.is_empty() {
+        return Err(bad_index(ed, line));
+    }
+    Ok(all.iter().flat_map(|i| crate::spots::with_mouths(&mut ed.lib, i)).collect())
 }
 
 /// Part indices are the part's line in the model file (they don't start at 0), so say which

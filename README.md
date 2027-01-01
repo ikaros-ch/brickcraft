@@ -72,6 +72,18 @@ whether to delete the downloaded library too). Without a window:
 `brickcraft --install <folder> [--library <folder>] [--download-library] [--custom-parts <folder>] [--portable]`,
 or only the library: `brickcraft --download-library <folder>`.
 
+## What's new in 7.15.0
+
+- **Universal joints bend:** with *Connect*, click the free end of a joint that sits on an axle, then the next axle. The
+  joint comes apart and bends to it, up to 45°, so a motor can drive a wheel that is not in line with it.
+- **Joints in halves:** *Take Joint Apart* (also in the right-click menu) splits a whole joint. Loose halves snap to the
+  cross, and *Hinge* turns one half while the cross follows.
+- **Hinge turns about the connection:** a part that is connected to another turns about the place where it is held, and
+  takes along what hangs only on it.
+- **Motors without a load:** *Movement* names the motors that have nothing on their shaft instead of leaving them out.
+- **For AI assistants:** `split_joint` takes a joint apart, `movement` lists `nothing_on_shaft`, and the connections of a
+  submodel are listed in full.
+
 ## What's new in 7.14.0
 
 - **Rack steering in *Movement* and *Play*:** a gear rack that slides between beams now works. A servo or motor with a
